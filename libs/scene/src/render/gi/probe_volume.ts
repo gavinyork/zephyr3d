@@ -520,7 +520,7 @@ export class ProbeVolume {
    */
   setReadExposure(camera: Camera) {
     const scene = this._scene;
-    const live = scene.lightingMode === 'physical' ? camera.exposure : 1;
+    const live = scene.lightingMode === 'physical' ? camera.preExposure : 1;
     this._exposureScale = live / getGICacheExposure(scene.lightingMode);
     // Before the first update there are no maps; that update writes the params
     if (this._irradiance && this._visibility) {

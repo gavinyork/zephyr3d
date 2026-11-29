@@ -1,3 +1,4 @@
+import type { Nullable } from '@zephyr3d/base';
 import type { PBInsideFunctionScope, PBShaderExp } from '@zephyr3d/device';
 
 /**
@@ -45,6 +46,9 @@ const TONEMAPPED_MAX = FLT_MAX / (FLT_MAX + 1);
  * @param uv - Fragment uv coordinate
  * @param workSize - Target texture size
  * @param debug - Value for debugging
+ * @param historyScale - Factor the history color is multiplied by, the ratio of this frame's
+ *   pre-exposure to the history's, so a history rendered at another exposure blends at this one;
+ *   null for none
  * @returns
  *
  * @public
@@ -58,7 +62,8 @@ export function temporalResolve(
   prevMotionVectorTex: PBShaderExp,
   uv: PBShaderExp,
   workSize: PBShaderExp,
-  debug = TAA_DEBUG_NONE
+  debug = TAA_DEBUG_NONE,
+  historyScale: Nullable<PBShaderExp> = null
 ) {
   const pb = scope.$builder;
   // Defined ahead of the neighbourhood helpers because clipHistoryColor calls
@@ -225,6 +230,9 @@ export function temporalResolve(
     this.$l.reprojectedUV = pb.sub(this.screenUV, this.velocityClosest.xy);
     //this.$l.historyColor = pb.textureSampleLevel(historyColorTex, this.reprojectedUV, 0).rgb;
     this.$l.historyColor = this.sampleHistoryColorCatmulRom9(this.reprojectedUV, this.texSize);
+    if (historyScale) {
+      this.historyColor = pb.mul(this.historyColor, historyScale);
+    }
     this.$l.blendFactor = pb.div(this.velocityClosest.z, 50000);
     // Tonemap, then clip -- not the other way round. The neighbourhood box is
     // built in Reinhard space, so the history has to be in it as well; the

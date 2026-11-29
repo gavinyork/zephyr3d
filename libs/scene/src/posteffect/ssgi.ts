@@ -513,6 +513,7 @@ export class SSGI extends AbstractPostEffect {
         'historyRejectParams',
         new Vector2(ctx.camera.ssgiDepthReject, ctx.camera.ssgiNormalReject)
       );
+      bindGroup.setValue('historyScale', ctx.camera.historyPreExposureCorrection);
     }
     bindGroup.setValue('cameraNearFar', new Vector2(ctx.camera.getNearPlane(), ctx.camera.getFarPlane()));
     bindGroup.setValue('viewMatrix', ctx.camera.viewMatrix);
@@ -596,6 +597,9 @@ export class SSGI extends AbstractPostEffect {
       this._temporalBindGroups[hash] = bindGroup;
     }
     bindGroup.setValue('targetSize', new Vector4(width, height, depth.width, depth.height));
+    if (hasHistory) {
+      bindGroup.setValue('historyScale', ctx.camera.historyPreExposureCorrection);
+    }
     bindGroup.setValue(
       'temporalParams',
       new Vector4(
@@ -748,6 +752,8 @@ export class SSGI extends AbstractPostEffect {
           this.motionTex = pb.tex2D().uniform(0);
           this.previousSurfaceTex = pb.tex2D().uniform(0);
           this.historyRejectParams = pb.vec2().uniform(0);
+          // The previous scene color is at the last frame's pre-exposure
+          this.historyScale = pb.float().uniform(0);
         }
         if (useHiZ) {
           // Hi-Z is r32f read with nearest; unfilterable sample type for adapters without
@@ -946,11 +952,14 @@ export class SSGI extends AbstractPostEffect {
                   pb.all(pb.lessThanEqual(this.previousHitUV, pb.vec2(1))),
                   pb.all(pb.lessThan(pb.abs(this.hitMotion), pb.vec2(5e4)))
                 );
-                this.$l.historyRadiance = pb.textureSampleLevel(
-                  this.previousColorTex,
-                  pb.clamp(this.previousHitUV, pb.vec2(0), pb.vec2(1)),
-                  0
-                ).rgb;
+                this.$l.historyRadiance = pb.mul(
+                  pb.textureSampleLevel(
+                    this.previousColorTex,
+                    pb.clamp(this.previousHitUV, pb.vec2(0), pb.vec2(1)),
+                    0
+                  ).rgb,
+                  this.historyScale
+                );
                 this.$l.currentHitDepth = pb.mul(
                   ShaderHelper.sampleLinearDepth(this, this.depthTex, this.hitUV, 0),
                   this.cameraNearFar.y
@@ -1083,6 +1092,8 @@ export class SSGI extends AbstractPostEffect {
           this.previousSurfaceTex = pb.tex2D().uniform(0);
           this.previousMomentsTex = pb.tex2D().uniform(0);
           this.previousAOTex = pb.tex2D().uniform(0);
+          // The irradiance and moments histories are at the last frame's pre-exposure
+          this.historyScale = pb.float().uniform(0);
         }
         this.targetSize = pb.vec4().uniform(0);
         this.temporalParams = pb.vec4().uniform(0);
@@ -1156,11 +1167,21 @@ export class SSGI extends AbstractPostEffect {
               pb.clamp(this.previousUV, pb.vec2(0), pb.vec2(1)),
               0
             );
-            this.$l.previousClamped = pb.clamp(this.previous.rgb, this.neighborhoodMin, this.neighborhoodMax);
+            this.$l.previousClamped = pb.clamp(
+              pb.mul(this.previous.rgb, this.historyScale),
+              this.neighborhoodMin,
+              this.neighborhoodMax
+            );
             this.$l.previousMoment = pb.textureSampleLevel(
               this.previousMomentsTex,
               pb.clamp(this.previousUV, pb.vec2(0), pb.vec2(1)),
               0
+            );
+            // First and second luminance moments scale with the exposure and its square
+            this.previousMoment = pb.vec4(
+              pb.mul(this.previousMoment.x, this.historyScale),
+              pb.mul(this.previousMoment.y, this.historyScale, this.historyScale),
+              this.previousMoment.zw
             );
             this.$l.validity = pb.mul(
               pb.float(pb.and(this.validUV, this.surfaceValid)),

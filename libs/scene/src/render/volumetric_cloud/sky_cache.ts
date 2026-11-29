@@ -297,6 +297,8 @@ export class VolumetricCloudSkyCache extends Disposable {
   private readonly _compactFramebuffer: DRef<FrameBuffer>;
   /** Elevation remap each map was traced with */
   private readonly _deltas: number[];
+  /** What the sun light each map was traced with was multiplied by, see {@link VolumetricCloudSkyCache.update} */
+  private readonly _scales: number[];
   private _writeIndex: number;
   private _fromIndex: number;
   private _toIndex: number;
@@ -318,6 +320,7 @@ export class VolumetricCloudSkyCache extends Disposable {
     this._compact = new DRef();
     this._compactFramebuffer = new DRef();
     this._deltas = [0, 0, 0];
+    this._scales = [1, 1, 1];
     this._writeIndex = 0;
     this._fromIndex = 1;
     this._toIndex = 2;
@@ -344,6 +347,14 @@ export class VolumetricCloudSkyCache extends Disposable {
   get toDelta() {
     return this._deltas[this._toIndex];
   }
+  /** Luminance scale {@link VolumetricCloudSkyCache.fromMap} was traced at */
+  get fromScale() {
+    return this._scales[this._fromIndex];
+  }
+  /** Luminance scale {@link VolumetricCloudSkyCache.toMap} was traced at */
+  get toScale() {
+    return this._scales[this._toIndex];
+  }
   /** Progress of the round in flight, the weight of {@link VolumetricCloudSkyCache.toMap} */
   get blend() {
     return this._framesPerUpdate > 0 ? this._frame / this._framesPerUpdate : 1;
@@ -362,12 +373,16 @@ export class VolumetricCloudSkyCache extends Disposable {
    *
    * @param atmosphere - Current atmosphere parameters (observer frame, sun, luminance units)
    * @param time - Seconds, drives the wind
+   * @param luminanceScale - Factor the sun light of a round starting now is multiplied by, so the
+   *   half float maps keep their precision at night; readers divide each map by the one it was
+   *   traced at ({@link VolumetricCloudSkyCache.fromScale}, {@link VolumetricCloudSkyCache.toScale})
    */
   update(
     params: VolumetricCloud,
     resources: VolumetricCloudResources,
     atmosphere: AtmosphereParams,
-    time: number
+    time: number,
+    luminanceScale = 1
   ) {
     this.roundCompleted = false;
     if (!resources.baseNoise || !resources.detailNoise || !resources.weatherMap) {
@@ -388,13 +403,13 @@ export class VolumetricCloudSkyCache extends Disposable {
       // Two rounds fill the map blended from and the one
       // blended to, then the regular rounds take over at full quality
       for (let round = 0; round < 2; round++) {
-        this._startRound(params, atmosphere, time);
+        this._startRound(params, atmosphere, time, luminanceScale);
         for (let i = 0; i < this._framesPerUpdate; i++) {
           this._traceBlock(resources, i, REBUILD_STEP_SCALE);
         }
         this._completeRound();
       }
-      this._startRound(params, atmosphere, time);
+      this._startRound(params, atmosphere, time, luminanceScale);
       this.roundCompleted = true;
       return;
     }
@@ -402,7 +417,7 @@ export class VolumetricCloudSkyCache extends Disposable {
     this._frame++;
     if (this._frame >= this._framesPerUpdate) {
       this._completeRound();
-      this._startRound(params, atmosphere, time);
+      this._startRound(params, atmosphere, time, luminanceScale);
       this.roundCompleted = true;
     }
   }
@@ -479,8 +494,15 @@ export class VolumetricCloudSkyCache extends Disposable {
     }
     return bindGroup;
   }
-  private _startRound(params: VolumetricCloud, atmosphere: AtmosphereParams, time: number) {
+  private _startRound(
+    params: VolumetricCloud,
+    atmosphere: AtmosphereParams,
+    time: number,
+    luminanceScale: number
+  ) {
     const atmo = cloneAtmosphere(atmosphere);
+    atmo.lightColor.w *= luminanceScale;
+    this._scales[this._writeIndex] = luminanceScale;
     const R = atmo.plantRadius;
     const eyeHeight = R + atmo.observerAltitude;
     // Horizon dip of the raised observer plus a margin

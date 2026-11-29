@@ -6,18 +6,52 @@ import type { AbstractDevice, BindGroup, GPUProgram, Texture2D } from '@zephyr3d
 import type { DrawContext } from '../render';
 import type { RGHandle } from '../render/rendergraph/types';
 import { fetchSampler } from '../utility/misc';
-import type { Nullable } from '@zephyr3d/base';
-import { Vector2, Vector4 } from '@zephyr3d/base';
+import type { Interpolator, Nullable } from '@zephyr3d/base';
+import { halfToFloat, Vector2, Vector4 } from '@zephyr3d/base';
 
 /** Side of the texture the scene is metered into before it is reduced to one value */
 const METER_SIZE = 64;
 /** Scene luminance metered to this value, before the ACES input scale, shows as middle grey */
 const MIDDLE_GREY = 0.18;
-/** Luminance floor of the metering, so black pixels do not drag the log average to minus infinity */
-const METER_MIN_LOG2 = -16;
-const METER_MAX_LOG2 = 16;
+/**
+ * Luminance floor of the metering, in the scene's units (cd/m² in physical lighting), and the
+ * range of its log2: black pixels count as 2^-10 instead of dragging the log average towards minus
+ * infinity, and a sun disk counts no more than 2^20.
+ */
+const METER_LUMINANCE_MIN = 1e-4;
+const METER_MIN_LOG2 = -10;
+const METER_MAX_LOG2 = 20;
+/**
+ * Luminance at EV100 0 of the saturation-based calibration the physical camera uses (see
+ * calculatePhysicalExposure): a view whose average luminance is 0.18 × 1.2 × 2^EV100 is the one a
+ * camera exposed for that EV100 shows as middle grey.
+ */
+const LUMINANCE_PER_EV100 = 1.2;
+/** Samples of the exposure compensation curve, evenly spread over its EV100 range */
+const CURVE_SAMPLES = 64;
+const CURVE_MIN_EV100 = -10;
+const CURVE_MAX_EV100 = 20;
 /** Longest frame the adaptation steps over, so a stall does not snap the exposure */
 const MAX_ADAPT_DT = 0.25;
+/** Codes of the adaptation pass for how the target exposure is picked */
+const TARGET_MIDDLE_GREY = 0;
+const TARGET_PERCEPTUAL = 1;
+const TARGET_CURVE = 2;
+
+/**
+ * How auto exposure decides how bright a view looks.
+ *
+ * - `'perceptual'`: as eyes see it, after Krawczyk et al. 2005, "Perceptual Effects in Real-time
+ *   Tone Mapping": the darker the view in absolute terms, the darker it stays, so a night looks
+ *   like a night (dim but readable) and a sunny day brighter than an office. Needs physical
+ *   lighting; in legacy lighting, whose units are not luminance, every view is brought to middle
+ *   grey instead.
+ * - `'curve'`: every view is brought to middle grey, then offset by the stops the exposure
+ *   compensation curve gives for its brightness; without a curve every view looks equally bright.
+ *
+ * @public
+ */
+export type AutoExposureMode = 'perceptual' | 'curve';
 
 /**
  * The tonemap post effect
@@ -42,21 +76,36 @@ export class Tonemap extends AbstractPostEffect {
   private _exposure: number;
   private _dither: boolean;
   private _autoExposure: boolean;
-  private _autoExposureMinEV: number;
-  private _autoExposureMaxEV: number;
+  private _autoExposureMode: AutoExposureMode;
+  private _autoExposureMinEV100: number;
+  private _autoExposureMaxEV100: number;
   private _autoExposureBias: number;
+  private _autoExposureCurve: Nullable<Interpolator>;
   private _autoExposureSpeedUp: number;
   private _autoExposureSpeedDown: number;
-  private _autoExposureStrength: number;
   /** Adapted exposure of the last frame, carried over to the next */
   private _adaptHistory: Nullable<Texture2D>;
   /** Adapted exposure of this frame, between the auto exposure pass and the tonemap pass */
   private _adaptCurrent: Nullable<Texture2D>;
+  /** log2 of the pre-exposure of this frame's input, taken off the adapted exposure when tone mapping */
+  private _inputPreExposureLog2: number;
   private _adaptReset: boolean;
   private _adaptFrame: number;
+  /** Lighting mode the adapted exposure is in, which a change of starts the adaptation over */
+  private _adaptLightingMode: Nullable<string>;
+  /** log2 of the adapted exposure last read back, null until one arrives after a reset */
+  private _adaptedLog2: Nullable<number>;
+  /** Settle at once on the next frame: the first read back exposure has just arrived */
+  private _snapAfterReadback: boolean;
+  private _readbackPending: boolean;
+  /** Bumped on a reset, so a readback requested before it is dropped */
+  private _readbackGeneration: number;
+  private readonly _readbackBuffer: Uint16Array<ArrayBuffer>;
   private readonly _meterParams: Vector4;
   private readonly _adaptParams: Vector4;
   private readonly _adaptParams2: Vector4;
+  private readonly _adaptParams3: Vector4;
+  private readonly _curveLUT: Float32Array<ArrayBuffer>;
   /**
    * Creates an instance of tonemap post effect
    */
@@ -67,30 +116,41 @@ export class Tonemap extends AbstractPostEffect {
     this._exposure = 1;
     this._dither = true;
     this._autoExposure = false;
-    this._autoExposureMinEV = -8;
-    this._autoExposureMaxEV = 8;
+    this._autoExposureMode = 'perceptual';
+    this._autoExposureMinEV100 = -10;
+    this._autoExposureMaxEV100 = 20;
     this._autoExposureBias = 0;
+    this._autoExposureCurve = null;
     this._autoExposureSpeedUp = 3;
     this._autoExposureSpeedDown = 1;
-    this._autoExposureStrength = 1;
     this._adaptHistory = null;
     this._adaptCurrent = null;
+    this._inputPreExposureLog2 = 0;
     this._adaptReset = true;
     this._adaptFrame = -1;
+    this._adaptLightingMode = null;
+    this._adaptedLog2 = null;
+    this._snapAfterReadback = false;
+    this._readbackPending = false;
+    this._readbackGeneration = 0;
+    this._readbackBuffer = new Uint16Array(4);
     this._meterParams = new Vector4();
     this._adaptParams = new Vector4();
     this._adaptParams2 = new Vector4();
+    this._adaptParams3 = new Vector4();
+    this._curveLUT = new Float32Array(CURVE_SAMPLES);
   }
   /**
    * Whether the exposure follows the brightness of the scene, like an eye or a camera adapting.
    *
    * @remarks
    * The scene is metered every frame, centre-weighted, as the average of the log of its luminance,
-   * and the exposure moves towards bringing that average to middle grey at
-   * {@link Tonemap.autoExposureSpeedUp} or {@link Tonemap.autoExposureSpeedDown}. The adjustment is
-   * made on top of {@link Tonemap.exposure}, within {@link Tonemap.autoExposureMinEV} and
-   * {@link Tonemap.autoExposureMaxEV} stops of it, and then offset by
-   * {@link Tonemap.autoExposureBias}. Everything stays on the GPU; nothing is read back.
+   * and the exposure moves towards the one {@link Tonemap.autoExposureMode} picks for it at
+   * {@link Tonemap.autoExposureSpeedUp} or {@link Tonemap.autoExposureSpeedDown}. The average is
+   * clamped to {@link Tonemap.autoExposureMinEV100}..{@link Tonemap.autoExposureMaxEV100} first,
+   * and the result offset by {@link Tonemap.autoExposureBias}. {@link Tonemap.exposure} no longer
+   * applies. The adaptation stays on the GPU; its result is read back a few frames late only for
+   * the camera to pre-expose the lighting with it.
    */
   get autoExposure() {
     return this._autoExposure;
@@ -99,26 +159,38 @@ export class Tonemap extends AbstractPostEffect {
     val = !!val;
     if (val !== this._autoExposure) {
       this._autoExposure = val;
-      this._adaptReset = true;
+      this.resetAutoExposure();
     }
   }
-  /** Lowest adjustment auto exposure makes, in stops below {@link Tonemap.exposure}. Default -8 */
-  get autoExposureMinEV() {
-    return this._autoExposureMinEV;
+  /** How auto exposure decides how bright a view looks, see {@link AutoExposureMode}. */
+  get autoExposureMode(): AutoExposureMode {
+    return this._autoExposureMode;
   }
-  set autoExposureMinEV(val: number) {
-    this._autoExposureMinEV = val;
+  set autoExposureMode(val: AutoExposureMode) {
+    this._autoExposureMode = val === 'curve' ? 'curve' : 'perceptual';
   }
-  /** Highest adjustment auto exposure makes, in stops above {@link Tonemap.exposure}. Default 8 */
-  get autoExposureMaxEV() {
-    return this._autoExposureMaxEV;
+  /**
+   * EV100 of the darkest average luminance auto exposure adapts to: a darker view is exposed as
+   * one this bright and shows darker. Default -10
+   */
+  get autoExposureMinEV100() {
+    return this._autoExposureMinEV100;
   }
-  set autoExposureMaxEV(val: number) {
-    this._autoExposureMaxEV = val;
+  set autoExposureMinEV100(val: number) {
+    this._autoExposureMinEV100 = val;
+  }
+  /**
+   * EV100 of the brightest average luminance auto exposure adapts to: a brighter view is exposed
+   * as one this bright and shows brighter. Default 20
+   */
+  get autoExposureMaxEV100() {
+    return this._autoExposureMaxEV100;
+  }
+  set autoExposureMaxEV100(val: number) {
+    this._autoExposureMaxEV100 = val;
   }
   /**
    * Stops added to the exposure auto exposure settles on: positive brightens, negative darkens.
-   * Applied after {@link Tonemap.autoExposureMinEV} and {@link Tonemap.autoExposureMaxEV}.
    * Default 0
    */
   get autoExposureBias() {
@@ -126,6 +198,17 @@ export class Tonemap extends AbstractPostEffect {
   }
   set autoExposureBias(val: number) {
     this._autoExposureBias = val;
+  }
+  /**
+   * Exposure compensation curve of the `'curve'` {@link Tonemap.autoExposureMode}: stops added
+   * for the EV100 of the view's average luminance, evaluated between EV100 -10 and 20. Null adds
+   * none. Default null
+   */
+  get autoExposureCurve(): Nullable<Interpolator> {
+    return this._autoExposureCurve;
+  }
+  set autoExposureCurve(val: Nullable<Interpolator>) {
+    this._autoExposureCurve = val ?? null;
   }
   /**
    * How fast auto exposure adapts when the scene gets brighter, as the rate of an exponential
@@ -148,24 +231,23 @@ export class Tonemap extends AbstractPostEffect {
     this._autoExposureSpeedDown = Math.max(0, val);
   }
   /**
-   * Share of the adjustment to middle grey auto exposure makes, 0 to 1. At 1 every view is brought
-   * to middle grey; lower adapts only part of the way, as eyes do, so a dark room or a night stays
-   * darker than daylight and a bright view brighter, by how far they are from the camera's own
-   * exposure. Applied before {@link Tonemap.autoExposureMinEV} and
-   * {@link Tonemap.autoExposureMaxEV}. Default 1
-   */
-  get autoExposureStrength() {
-    return this._autoExposureStrength;
-  }
-  set autoExposureStrength(val: number) {
-    this._autoExposureStrength = Math.max(0, Math.min(1, val));
-  }
-  /**
    * Makes auto exposure settle on the next frame's scene at once instead of adapting to it, for a
    * cut to a different view.
    */
   resetAutoExposure() {
     this._adaptReset = true;
+    this._adaptedLog2 = null;
+    this._snapAfterReadback = false;
+    this._readbackGeneration++;
+  }
+  /**
+   * The exposure auto exposure has adapted to, as last read back from the GPU: what the scene's
+   * luminance is multiplied by before the ACES input scale. Null without auto exposure, outside
+   * physical lighting, and until the first readback after a reset.
+   * @internal
+   */
+  get adaptedExposure(): Nullable<number> {
+    return this._adaptedLog2 === null ? null : Math.pow(2, this._adaptedLog2);
   }
   /**
    * Whether to dither the result before it is quantized to an 8-bit target.
@@ -190,7 +272,7 @@ export class Tonemap extends AbstractPostEffect {
    *
    * @remarks
    * Physical lighting pre-exposes every light quantity on the CPU, so this stays at 1 there and
-   * only legacy uses it as a brightness control.
+   * only legacy uses it as a brightness control. Not applied while auto exposure runs.
    */
   get exposure() {
     return this._exposure;
@@ -211,8 +293,21 @@ export class Tonemap extends AbstractPostEffect {
     // Metering renders to half float targets; without them the exposure stays where it is set
     if (!this._autoExposure || !s.ctx.device.getDeviceCaps().textureCaps.supportHalfFloatColorBuffer) {
       this._adaptCurrent = null;
+      if (this._adaptedLog2 !== null) {
+        this.resetAutoExposure();
+      }
       return this._setupFromApply(s);
     }
+    const lightingMode = s.ctx.scene.lightingMode;
+    if (lightingMode !== this._adaptLightingMode) {
+      // The adapted exposure is in the units of the lighting it metered
+      this._adaptLightingMode = lightingMode;
+      this.resetAutoExposure();
+    }
+    const physical = lightingMode === 'physical';
+    // What the input is already multiplied by: the camera's pre-exposure in physical lighting
+    const preExposure = physical ? s.ctx.camera.preExposure : 1;
+    this._inputPreExposureLog2 = Math.log2(preExposure);
     // Meter the scene and adapt in a pass of its own; the tonemap pass reads its 1x1 result
     const exposure = s.graph.addPass('Tonemap:AutoExposure', (builder) => {
       builder.read(s.input);
@@ -233,7 +328,9 @@ export class Tonemap extends AbstractPostEffect {
           this._adaptCurrent = this._updateExposure(
             device,
             rg.getTexture<Texture2D>(s.input),
-            rg.getTexture<Texture2D>(out)
+            rg.getTexture<Texture2D>(out),
+            preExposure,
+            physical
           );
         } finally {
           device.popDeviceStates();
@@ -256,19 +353,22 @@ export class Tonemap extends AbstractPostEffect {
     this._adaptHistory?.dispose();
     this._adaptHistory = null;
     this._adaptCurrent = null;
+    this.resetAutoExposure();
   }
   /** @internal */
   private _tonemap(device: AbstractDevice, inputColorTexture: Texture2D, sRGBOutput: boolean) {
+    // Without auto exposure the adjustment texture is not read; any texture keeps the binding valid
+    const adapt = this._adaptCurrent;
     Tonemap._bindgroupTonemap!.setValue('srgbOut', sRGBOutput ? 1 : 0);
     // Only dither when this pass feeds an 8-bit target. Writing into a half-float intermediate
     // (an effect still follows) has ~11 bits of mantissa to spare, so noise there is pure loss.
     Tonemap._bindgroupTonemap!.setValue('dither', this._dither && sRGBOutput ? 1 : 0);
-    Tonemap._bindgroupTonemap!.setValue('exposure', this._exposure * Tonemap.ACES_INPUT_SCALE);
+    // Auto exposure replaces the authored exposure
+    Tonemap._bindgroupTonemap!.setValue('exposure', (adapt ? 1 : this._exposure) * Tonemap.ACES_INPUT_SCALE);
     Tonemap._bindgroupTonemap!.setValue('flip', this.needFlip(device) ? 1 : 0);
     Tonemap._bindgroupTonemap!.setTexture('tex', inputColorTexture, fetchSampler('clamp_nearest_nomip'));
-    // Without auto exposure the adjustment texture is not read; any texture keeps the binding valid
-    const adapt = this._adaptCurrent;
     Tonemap._bindgroupTonemap!.setValue('autoExposure', adapt ? 1 : 0);
+    Tonemap._bindgroupTonemap!.setValue('adaptOffset', adapt ? -this._inputPreExposureLog2 : 0);
     Tonemap._bindgroupTonemap!.setTexture(
       'adaptTex',
       adapt ?? inputColorTexture,
@@ -280,16 +380,22 @@ export class Tonemap extends AbstractPostEffect {
   }
   /**
    * Meters the scene, reduces it to one centre-weighted log average and moves last frame's
-   * exposure adjustment towards the one that brings it to middle grey. Writes the adjustment in
-   * stops to the red channel of `out` and keeps a copy for the next frame.
+   * exposure towards the one picked for it. Writes the log2 of the exposure to the red channel of
+   * `out`, keeps a copy for the next frame and reads it back for the camera's pre-exposure.
    * @internal
    */
-  private _updateExposure(device: AbstractDevice, input: Texture2D, out: Texture2D): Texture2D {
+  private _updateExposure(
+    device: AbstractDevice,
+    input: Texture2D,
+    out: Texture2D,
+    preExposure: number,
+    physical: boolean
+  ): Texture2D {
     this._prepareAutoExposure(device);
     if (!this._adaptHistory || this._adaptHistory.disposed) {
       this._adaptHistory = device.createTexture2D('rgba16f', 1, 1, { mipmapping: false })!;
       this._adaptHistory.name = 'TonemapAdaptHistory';
-      this._adaptReset = true;
+      this.resetAutoExposure();
     }
     const frame = device.frameInfo.frameCounter;
     // Several views of one camera in a frame adapt once
@@ -301,7 +407,8 @@ export class Tonemap extends AbstractPostEffect {
     device.setFramebuffer([meter]);
     device.setViewport(null);
     device.setScissor(null);
-    this._meterParams.setXYZW(this._exposure, input.width / Math.max(1, input.height), METER_SIZE, 0);
+    // Metered in the scene's units, with the pre-exposure taken off
+    this._meterParams.setXYZW(1 / preExposure, input.width / Math.max(1, input.height), METER_SIZE, 0);
     const bgMeter = Tonemap._bindgroupMeter!;
     bgMeter.setTexture('tex', input, fetchSampler('clamp_linear_nomip'));
     bgMeter.setValue('params', this._meterParams);
@@ -317,36 +424,102 @@ export class Tonemap extends AbstractPostEffect {
       temps.push(dst);
       src = dst;
     }
-    // 3. Adapt from last frame's adjustment, then carry the result over to the next frame
+    // 3. Adapt from last frame's exposure, then carry the result over to the next frame
     device.setFramebuffer([out]);
     device.setViewport(null);
     device.setScissor(null);
+    const target =
+      this._autoExposureMode === 'curve' ? TARGET_CURVE : physical ? TARGET_PERCEPTUAL : TARGET_MIDDLE_GREY;
+    const greyLog2 = Math.log2(MIDDLE_GREY * LUMINANCE_PER_EV100);
     this._adaptParams.setXYZW(
-      Math.log2(MIDDLE_GREY),
-      this._autoExposureMinEV,
-      Math.max(this._autoExposureMinEV, this._autoExposureMaxEV),
-      this._autoExposureBias
+      greyLog2 + this._autoExposureMinEV100,
+      greyLog2 + Math.max(this._autoExposureMinEV100, this._autoExposureMaxEV100),
+      this._autoExposureBias,
+      target
     );
+    // Settle at once after a reset, and in physical lighting until the camera pre-exposes with a
+    // read back exposure: before that a view far from the camera's own exposure meters coarsely
+    const snap = this._adaptReset || this._snapAfterReadback || (physical && this._adaptedLog2 === null);
     this._adaptParams2.setXYZW(
       1 - Math.exp(-dt * this._autoExposureSpeedUp),
       1 - Math.exp(-dt * this._autoExposureSpeedDown),
-      this._adaptReset ? 1 : 0,
-      this._autoExposureStrength
+      snap ? 1 : 0,
+      Math.log2(MIDDLE_GREY)
     );
+    this._adaptParams3.setXYZW(
+      CURVE_MIN_EV100,
+      (CURVE_SAMPLES - 1) / (CURVE_MAX_EV100 - CURVE_MIN_EV100),
+      greyLog2,
+      0
+    );
+    this._bakeCurve(target === TARGET_CURVE ? this._autoExposureCurve : null);
     const bgAdapt = Tonemap._bindgroupAdapt!;
     bgAdapt.setTexture('avgTex', src, fetchSampler('clamp_nearest_nomip'));
     bgAdapt.setTexture('historyTex', this._adaptHistory, fetchSampler('clamp_nearest_nomip'));
     bgAdapt.setValue('params', this._adaptParams);
     bgAdapt.setValue('params2', this._adaptParams2);
+    bgAdapt.setValue('params3', this._adaptParams3);
+    bgAdapt.setValue('curve', this._curveLUT);
     device.setProgram(Tonemap._programAdapt);
     device.setBindGroup(0, bgAdapt);
     this.drawFullscreenQuad();
     this._reduce(device, out, this._adaptHistory);
     this._adaptReset = false;
+    this._snapAfterReadback = false;
+    if (physical) {
+      this._readBack(this._adaptHistory);
+    }
     for (const tex of temps) {
       device.pool.releaseTexture(tex);
     }
     return out;
+  }
+  /** Samples the exposure compensation curve over its EV100 range, zero without one @internal */
+  private _bakeCurve(curve: Nullable<Interpolator>) {
+    const lut = this._curveLUT;
+    const value = [0];
+    for (let i = 0; i < CURVE_SAMPLES; i++) {
+      if (curve && curve.target === 'number' && curve.inputs.length > 0) {
+        curve.interpolate(
+          CURVE_MIN_EV100 + ((CURVE_MAX_EV100 - CURVE_MIN_EV100) * i) / (CURVE_SAMPLES - 1),
+          value
+        );
+        lut[i] = Number.isFinite(value[0]) ? value[0] : 0;
+      } else {
+        lut[i] = 0;
+      }
+    }
+  }
+  /**
+   * Reads the adapted exposure back for the camera, one request at a time; a request made before
+   * a reset is dropped.
+   * @internal
+   */
+  private _readBack(history: Texture2D) {
+    if (this._readbackPending) {
+      return;
+    }
+    this._readbackPending = true;
+    const generation = this._readbackGeneration;
+    const buffer = this._readbackBuffer;
+    history.readPixels(0, 0, 1, 1, 0, 0, buffer).then(
+      () => {
+        this._readbackPending = false;
+        if (generation !== this._readbackGeneration) {
+          return;
+        }
+        const log2 = halfToFloat(buffer[0]);
+        if (Number.isFinite(log2)) {
+          if (this._adaptedLog2 === null) {
+            this._snapAfterReadback = true;
+          }
+          this._adaptedLog2 = log2;
+        }
+      },
+      () => {
+        this._readbackPending = false;
+      }
+    );
   }
   /** Averages 4x4 texels of `src` into each texel of `dst`, clamping at the edges @internal */
   private _reduce(device: AbstractDevice, src: Texture2D, dst: Texture2D) {
@@ -374,7 +547,7 @@ export class Tonemap extends AbstractPostEffect {
     Tonemap._programMeter = device.buildRenderProgram({
       vertex,
       fragment(pb) {
-        // x: exposure applied before metering, y: aspect ratio of the input, z: meter size
+        // x: 1 / the pre-exposure of the input, y: aspect ratio of the input, z: meter size
         this.params = pb.vec4().uniform(0);
         this.tex = pb.tex2D().uniform(0);
         this.$outputs.outColor = pb.vec4();
@@ -398,11 +571,7 @@ export class Tonemap extends AbstractPostEffect {
               this.$l.lum = pb.mul(pb.dot(this.rgb, pb.vec3(0.2126, 0.7152, 0.0722)), this.params.x);
               this.sum = pb.add(
                 this.sum,
-                pb.clamp(
-                  pb.log2(pb.max(this.lum, Math.pow(2, METER_MIN_LOG2))),
-                  METER_MIN_LOG2,
-                  METER_MAX_LOG2
-                )
+                pb.clamp(pb.log2(pb.max(this.lum, METER_LUMINANCE_MIN)), METER_MIN_LOG2, METER_MAX_LOG2)
               );
             });
           });
@@ -439,25 +608,84 @@ export class Tonemap extends AbstractPostEffect {
     Tonemap._programAdapt = device.buildRenderProgram({
       vertex,
       fragment(pb) {
-        // x: log2 of middle grey, y: min EV, z: max EV, w: bias
+        // x, y: log2 of the darkest and brightest average luminance adapted to, z: bias in stops,
+        // w: how the target is picked (TARGET_*)
         this.params = pb.vec4().uniform(0);
         // x: blend towards a brighter scene, y: towards a darker scene, z: 1 to settle at once,
-        // w: share of the way to middle grey to go
+        // w: log2 of middle grey
         this.params2 = pb.vec4().uniform(0);
+        // x: EV100 of the first curve sample, y: curve samples per EV, z: log2 of the average
+        // luminance at EV100 0
+        this.params3 = pb.vec4().uniform(0);
+        // The exposure compensation curve, CURVE_SAMPLES stops packed four to a vec4
+        this.curve = pb.vec4[CURVE_SAMPLES / 4]().uniform(0);
         this.avgTex = pb.tex2D().uniform(0);
         this.historyTex = pb.tex2D().uniform(0);
         this.$outputs.outColor = pb.vec4();
+        // One sample of the curve
+        pb.func('curveSample', [pb.int('i')], function () {
+          this.$l.q = pb.div(this.i, pb.int(4));
+          this.$l.v = this.curve.at(this.q);
+          this.$l.c = pb.sub(this.i, pb.mul(this.q, pb.int(4)));
+          this.$l.r = this.v.x;
+          this.$if(pb.equal(this.c, pb.int(1)), function () {
+            this.r = this.v.y;
+          })
+            .$elseif(pb.equal(this.c, pb.int(2)), function () {
+              this.r = this.v.z;
+            })
+            .$elseif(pb.equal(this.c, pb.int(3)), function () {
+              this.r = this.v.w;
+            });
+          this.$return(this.r);
+        });
+        // Inverse of RRTAndODTFit on [0, 0.5]: (x² + a·x − b) / (c·x² + d·x + e) = y solved for x.
+        // A = c·y − 1 is negative and C = e·y + b positive there, so the roots have opposite signs
+        // and the positive one is (−B − √(B² − 4AC)) / 2A.
+        pb.func('acesFitInverse', [pb.float('y')], function () {
+          this.$l.qa = pb.sub(pb.mul(this.y, 0.983729), 1);
+          this.$l.qb = pb.sub(pb.mul(this.y, 0.432951), 0.0245786);
+          this.$l.qc = pb.add(pb.mul(this.y, 0.238081), 0.000090537);
+          this.$l.disc = pb.max(pb.sub(pb.mul(this.qb, this.qb), pb.mul(this.qa, this.qc, 4)), 0);
+          this.$return(pb.div(pb.sub(pb.neg(this.qb), pb.sqrt(this.disc)), pb.mul(this.qa, 2)));
+        });
         pb.main(function () {
           this.$l.avg = pb.textureLoad(this.avgTex, pb.ivec2(0, 0), 0);
           this.$l.logLum = pb.div(this.avg.x, pb.max(this.avg.y, 1e-6));
-          this.$l.targetEV = pb.add(
-            pb.clamp(
-              pb.mul(pb.sub(this.params.x, this.logLum), this.params2.w),
-              this.params.y,
-              this.params.z
-            ),
-            this.params.w
-          );
+          // Views darker or brighter than the range are exposed as its ends
+          this.$l.logLumClamped = pb.clamp(this.logLum, this.params.x, this.params.y);
+          // Middle grey: the average comes out at 0.18 before the ACES input scale
+          this.$l.targetEV = pb.sub(this.params2.w, this.logLumClamped);
+          this.$if(pb.equal(this.params.w, TARGET_PERCEPTUAL), function () {
+            // Krawczyk et al. 2005, the key value for the absolute adapting luminance (cd/m²):
+            // α(Y) = 1.03 − 2 / (2 + log10(Y + 1)). Their photographic operator shows the average
+            // as α / (1 + α); expose so that ACES shows it at that value too
+            this.$l.key = pb.sub(
+              1.03,
+              pb.div(
+                2,
+                pb.add(2, pb.mul(pb.log2(pb.add(pb.exp2(this.logLumClamped), 1)), Math.LOG10E / Math.LOG2E))
+              )
+            );
+            this.$l.display = pb.div(this.key, pb.add(this.key, 1));
+            this.$l.exposed = pb.div(this.acesFitInverse(this.display), Tonemap.ACES_INPUT_SCALE);
+            this.targetEV = pb.sub(pb.log2(pb.max(this.exposed, 1e-8)), this.logLumClamped);
+          }).$elseif(pb.equal(this.params.w, TARGET_CURVE), function () {
+            // The curve is looked up with the view's own EV100, not the clamped one
+            this.$l.u = pb.clamp(
+              pb.mul(pb.sub(pb.sub(this.logLum, this.params3.z), this.params3.x), this.params3.y),
+              0,
+              CURVE_SAMPLES - 1
+            );
+            this.$l.i0 = pb.int(pb.floor(this.u));
+            this.$l.i1 = pb.min(pb.add(this.i0, pb.int(1)), pb.int(CURVE_SAMPLES - 1));
+            this.$l.f = pb.sub(this.u, pb.float(this.i0));
+            this.targetEV = pb.add(
+              this.targetEV,
+              pb.mix(this.curveSample(this.i0), this.curveSample(this.i1), this.f)
+            );
+          });
+          this.targetEV = pb.add(this.targetEV, this.params.z);
           this.$l.previous = pb.textureLoad(this.historyTex, pb.ivec2(0, 0), 0).x;
           // A lower target exposure means the scene got brighter
           this.$l.rate = pb.float(0);
@@ -498,6 +726,8 @@ export class Tonemap extends AbstractPostEffect {
           this.exposure = pb.float().uniform(0);
           this.dither = pb.int().uniform(0);
           this.autoExposure = pb.int().uniform(0);
+          // Stops taken off the adapted exposure: the pre-exposure the input already carries
+          this.adaptOffset = pb.float().uniform(0);
           this.tex = pb.tex2D().uniform(0);
           this.adaptTex = pb.tex2D().uniform(0);
           this.$outputs.outColor = pb.vec4();
@@ -534,10 +764,10 @@ export class Tonemap extends AbstractPostEffect {
               1.07602
             );
             this.$l.color = pb.mul(this.vSample.rgb, this.exposure);
-            // Auto exposure adjustment in stops, sampled unconditionally to stay in uniform control flow
+            // Adapted exposure in stops, sampled unconditionally to stay in uniform control flow
             this.$l.adaptEV = pb.textureSampleLevel(this.adaptTex, pb.vec2(0.5), 0).r;
             this.$if(pb.notEqual(this.autoExposure, 0), function () {
-              this.color = pb.mul(this.color, pb.exp2(this.adaptEV));
+              this.color = pb.mul(this.color, pb.exp2(pb.add(this.adaptEV, this.adaptOffset)));
             });
             this.color = pb.mul(this.ACESInputMat, this.color);
             this.color = this.RRTAndODTFit(this.color);

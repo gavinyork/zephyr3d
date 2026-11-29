@@ -1,7 +1,9 @@
+import { Interpolator } from '@zephyr3d/base';
 import { defineProps, type SerializableClass } from '../types';
 import { Camera, OrthoCamera, PerspectiveCamera } from '../../../camera';
 import type { CameraOITMode, SSGIQualityPreset, SSSDebugView, SSSQualityPreset } from '../../../camera';
 import type { SSSDebugOutput } from '../../../posteffect/postsss';
+import type { AutoExposureMode } from '../../../posteffect/tonemap';
 import { SceneNode } from '../../../scene';
 import type { CameraProjectionMode, CameraSensorFit } from '../../physical';
 import {
@@ -376,7 +378,7 @@ export function getCameraClass(): SerializableClass {
         {
           name: 'AutoExposure',
           description:
-            "Adapts the exposure to the brightness of the view, like an eye or a camera: the view is metered every frame, centre-weighted, and the exposure moves towards bringing its average to middle grey, within the EV limits around the camera's own exposure",
+            "Adapts the exposure to the brightness of the view, like an eye or a camera: walking from daylight into a dark room, the image darkens at first and then brightens as the exposure catches up. The camera's own exposure settings then only set where the adaptation starts",
           type: 'bool',
           phase: 0,
           default: false,
@@ -389,36 +391,61 @@ export function getCameraClass(): SerializableClass {
           }
         },
         {
-          name: 'AutoExposureMinEV',
+          name: 'AutoExposureMode',
           description:
-            "How far auto exposure may darken, in stops below the camera's own exposure. Raise it to keep bright views from being darkened",
-          type: 'float',
+            'Perceptual keeps dark views darker than bright ones, as eyes see them: a night stays dim but readable and a sunny day looks brighter than an office. Curve brings every view to the same middle grey, then brightens or darkens it by the exposure curve for how bright the view is',
+          type: 'string',
           phase: 0,
-          default: -8,
-          options: { label: 'Min EV', group: 'PostProcessing/ToneMap', minValue: -16, maxValue: 16 },
+          default: 'perceptual',
+          options: {
+            label: 'Mode',
+            group: 'PostProcessing/ToneMap',
+            enum: {
+              labels: ['Perceptual', 'Curve'],
+              values: ['perceptual', 'curve']
+            }
+          },
           get(this: Camera, value) {
-            value.num[0] = this.autoExposureMinEV;
+            value.str[0] = this.autoExposureMode;
           },
           set(this: Camera, value) {
-            this.autoExposureMinEV = value.num[0];
+            this.autoExposureMode = value.str[0] as AutoExposureMode;
           },
           isHidden(this: Camera) {
             return !this.autoExposure;
           }
         },
         {
-          name: 'AutoExposureMaxEV',
+          name: 'AutoExposureMinEV100',
           description:
-            "How far auto exposure may brighten, in stops above the camera's own exposure. Lower it to keep night and dark rooms looking dark",
+            'Darkest view the exposure still adapts to, as the EV100 of its average brightness (-4 is a moonlit night, 3 a dim room). Anything darker is not brightened further and looks darker; raise it to keep nights and caves dark',
           type: 'float',
           phase: 0,
-          default: 8,
-          options: { label: 'Max EV', group: 'PostProcessing/ToneMap', minValue: -16, maxValue: 16 },
+          default: -10,
+          options: { label: 'Min EV100', group: 'PostProcessing/ToneMap', minValue: -16, maxValue: 24 },
           get(this: Camera, value) {
-            value.num[0] = this.autoExposureMaxEV;
+            value.num[0] = this.autoExposureMinEV100;
           },
           set(this: Camera, value) {
-            this.autoExposureMaxEV = value.num[0];
+            this.autoExposureMinEV100 = value.num[0];
+          },
+          isHidden(this: Camera) {
+            return !this.autoExposure;
+          }
+        },
+        {
+          name: 'AutoExposureMaxEV100',
+          description:
+            'Brightest view the exposure still adapts to, as the EV100 of its average brightness (15 is a sunny day). Anything brighter is not darkened further and looks brighter; lower it to let snow and glare burn out',
+          type: 'float',
+          phase: 0,
+          default: 20,
+          options: { label: 'Max EV100', group: 'PostProcessing/ToneMap', minValue: -16, maxValue: 24 },
+          get(this: Camera, value) {
+            value.num[0] = this.autoExposureMaxEV100;
+          },
+          set(this: Camera, value) {
+            this.autoExposureMaxEV100 = value.num[0];
           },
           isHidden(this: Camera) {
             return !this.autoExposure;
@@ -449,21 +476,38 @@ export function getCameraClass(): SerializableClass {
           }
         },
         {
-          name: 'AutoExposureStrength',
+          name: 'AutoExposureCurve',
           description:
-            "How far auto exposure goes towards middle grey: 1 brings every view to it, lower adapts only part of the way, as eyes do, so dark rooms and nights stay darker than daylight by how far they are from the camera's own exposure. Set the camera's own exposure for daylight and lower this to keep a night looking like night",
-          type: 'float',
+            'In Curve mode, how much brighter (positive stops) or darker (negative) a view comes out for how bright it is: the horizontal axis is the EV100 of the view, from -10 (a night) to 20. Pull the left end down to keep dark views dark',
+          type: 'object',
           phase: 0,
-          default: 1,
-          options: { label: 'Strength', group: 'PostProcessing/ToneMap', minValue: 0, maxValue: 1 },
+          default: null,
+          options: {
+            label: 'Curve',
+            group: 'PostProcessing/ToneMap',
+            objectTypes: [Interpolator],
+            edit: 'curve1f'
+          },
+          create() {
+            return new Interpolator(
+              'linear',
+              'number',
+              new Float32Array([-10, 20]),
+              new Float32Array([0, 0])
+            );
+          },
+          isNullable() {
+            return true;
+          },
           get(this: Camera, value) {
-            value.num[0] = this.autoExposureStrength;
+            value.object[0] = this.autoExposureCurve;
           },
           set(this: Camera, value) {
-            this.autoExposureStrength = value.num[0];
+            const curve = value.object[0];
+            this.autoExposureCurve = curve instanceof Interpolator ? curve : null;
           },
           isHidden(this: Camera) {
-            return !this.autoExposure;
+            return !this.autoExposure || this.autoExposureMode !== 'curve';
           }
         },
         {
