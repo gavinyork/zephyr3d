@@ -8,6 +8,16 @@ import type { RGHandle } from '../render/rendergraph/types';
 import { fetchSampler } from '../utility/misc';
 import type { Nullable } from '@zephyr3d/base';
 import { halfToFloat, Interpolator, Vector2, Vector4 } from '@zephyr3d/base';
+import type { LocalExposureLayout, LocalExposureResolution } from './local_exposure';
+import {
+  getLocalExposureGridWidth,
+  getLocalExposureLayout,
+  LOCAL_EXPOSURE_BINS,
+  LOCAL_EXPOSURE_LOG_FLOOR,
+  LOCAL_EXPOSURE_LOG_MAX,
+  LOCAL_EXPOSURE_LOG_MIN,
+  LocalExposureBuilder
+} from './local_exposure';
 
 /** Side of the texture the scene is metered into before it is reduced to one value */
 const METER_SIZE = 64;
@@ -109,6 +119,29 @@ export class Tonemap extends AbstractPostEffect {
   private _autoExposureCurve: Nullable<Interpolator>;
   private _autoExposureSpeedUp: number;
   private _autoExposureSpeedDown: number;
+  private _localExposureHighlightContrast: number;
+  private _localExposureShadowContrast: number;
+  private _localExposureDetailStrength: number;
+  private _localExposureBlurredLuminanceBlend: number;
+  private _localExposureBlurredLuminanceKernelSizePercent: number;
+  private _localExposureMiddleGreyBias: number;
+  private _localExposureHighlightThreshold: number;
+  private _localExposureShadowThreshold: number;
+  private _localExposureHighlightThresholdStrength: number;
+  private _localExposureShadowThresholdStrength: number;
+  private _localExposureResolution: LocalExposureResolution;
+  private readonly _localExposureBuilder: LocalExposureBuilder;
+  /** Local exposure inputs of this frame, between their pass and the tonemap pass */
+  private _localExposureGrid: Nullable<Texture2D>;
+  private _localExposureBlurred: Nullable<Texture2D>;
+  private _localExposureLayout: Nullable<LocalExposureLayout>;
+  /** log2 of what the input is multiplied by before ACES without auto exposure */
+  private _manualExposureLog2: number;
+  private readonly _localExposureParams: Vector4;
+  private readonly _localExposureParams2: Vector4;
+  private readonly _localExposureParams3: Vector4;
+  private readonly _localExposureParams4: Vector4;
+  private readonly _localExposureParams5: Vector4;
   /** Adapted exposure of the last frame, carried over to the next */
   private _adaptHistory: Nullable<Texture2D>;
   /** Adapted exposure of this frame, between the auto exposure pass and the tonemap pass */
@@ -149,6 +182,27 @@ export class Tonemap extends AbstractPostEffect {
     this._autoExposureCurve = Tonemap.createDefaultAutoExposureCurve();
     this._autoExposureSpeedUp = 3;
     this._autoExposureSpeedDown = 1;
+    this._localExposureHighlightContrast = 0.8;
+    this._localExposureShadowContrast = 0.8;
+    this._localExposureDetailStrength = 1;
+    this._localExposureBlurredLuminanceBlend = 0.6;
+    this._localExposureBlurredLuminanceKernelSizePercent = 50;
+    this._localExposureMiddleGreyBias = 0;
+    this._localExposureHighlightThreshold = 0;
+    this._localExposureShadowThreshold = 0;
+    this._localExposureHighlightThresholdStrength = 1;
+    this._localExposureShadowThresholdStrength = 1;
+    this._localExposureResolution = 'quarter';
+    this._localExposureBuilder = new LocalExposureBuilder();
+    this._localExposureGrid = null;
+    this._localExposureBlurred = null;
+    this._localExposureLayout = null;
+    this._manualExposureLog2 = 0;
+    this._localExposureParams = new Vector4();
+    this._localExposureParams2 = new Vector4();
+    this._localExposureParams3 = new Vector4();
+    this._localExposureParams4 = new Vector4();
+    this._localExposureParams5 = new Vector4();
     this._adaptHistory = null;
     this._adaptCurrent = null;
     this._inputPreExposureLog2 = 0;
@@ -258,6 +312,120 @@ export class Tonemap extends AbstractPostEffect {
     this._autoExposureSpeedDown = Math.max(0, val);
   }
   /**
+   * Local exposure, highlights: how much of the brightness of large regions brighter than the
+   * exposure's mid level stays, 1 keeping all of it and 0 bringing them down to the mid level;
+   * detail within a region is kept (see {@link Tonemap.localExposureDetailStrength}).
+   *
+   * @remarks
+   * Local exposure splits each pixel's log luminance into a base, the mean of its neighbourhood
+   * over a bilateral grid (Chen, Paris & Durand 2007; cells of 128x128 or 256x256 pixels, see
+   * {@link Tonemap.localExposureResolution}, and 32 luminance bins, so that an edge between bright
+   * and dark regions stays sharp) blended with a wide blur (see
+   * {@link Tonemap.localExposureBlurredLuminanceBlend}), and the detail on top of it. The base is
+   * scaled towards the mid level the exposure aims the view's average at, the detail added back.
+   * It runs whenever a contrast or the detail strength is not 1. Default 0.8
+   */
+  get localExposureHighlightContrast() {
+    return this._localExposureHighlightContrast;
+  }
+  set localExposureHighlightContrast(val: number) {
+    this._localExposureHighlightContrast = Math.max(0, val);
+  }
+  /**
+   * Local exposure, shadows: how much of the darkness of large regions darker than the mid level
+   * stays, 1 keeping all of it and 0 lifting them to the mid level. Default 0.8
+   */
+  get localExposureShadowContrast() {
+    return this._localExposureShadowContrast;
+  }
+  set localExposureShadowContrast(val: number) {
+    this._localExposureShadowContrast = Math.max(0, val);
+  }
+  /** Local exposure: scale of the detail on top of the base, 1 keeping it as it is. Default 1 */
+  get localExposureDetailStrength() {
+    return this._localExposureDetailStrength;
+  }
+  set localExposureDetailStrength(val: number) {
+    this._localExposureDetailStrength = Math.max(0, val);
+  }
+  /**
+   * Local exposure: share of the wide blur in the base, against the bilateral grid; more blur
+   * gives softer transitions between regions but halos at their edges. Default 0.6
+   */
+  get localExposureBlurredLuminanceBlend() {
+    return this._localExposureBlurredLuminanceBlend;
+  }
+  set localExposureBlurredLuminanceBlend(val: number) {
+    this._localExposureBlurredLuminanceBlend = Math.min(Math.max(val, 0), 1);
+  }
+  /** Local exposure: diameter of the wide blur, in percent of the view's width. Default 50 */
+  get localExposureBlurredLuminanceKernelSizePercent() {
+    return this._localExposureBlurredLuminanceKernelSizePercent;
+  }
+  set localExposureBlurredLuminanceKernelSizePercent(val: number) {
+    this._localExposureBlurredLuminanceKernelSizePercent = Math.min(Math.max(val, 0), 100);
+  }
+  /** Local exposure: stops added to the mid level the base is scaled towards. Default 0 */
+  get localExposureMiddleGreyBias() {
+    return this._localExposureMiddleGreyBias;
+  }
+  set localExposureMiddleGreyBias(val: number) {
+    this._localExposureMiddleGreyBias = val;
+  }
+  /**
+   * Local exposure: stops above the mid level within which highlights are left unscaled.
+   * Default 0
+   */
+  get localExposureHighlightThreshold() {
+    return this._localExposureHighlightThreshold;
+  }
+  set localExposureHighlightThreshold(val: number) {
+    this._localExposureHighlightThreshold = Math.max(0, val);
+  }
+  /** Local exposure: stops below the mid level within which shadows are left unscaled. Default 0 */
+  get localExposureShadowThreshold() {
+    return this._localExposureShadowThreshold;
+  }
+  set localExposureShadowThreshold(val: number) {
+    this._localExposureShadowThreshold = Math.max(0, val);
+  }
+  /**
+   * Local exposure: how hard the highlight threshold cuts in, 1 at once at the threshold, lower
+   * values over 1 / (1 - strength) stops past it. Default 1
+   */
+  get localExposureHighlightThresholdStrength() {
+    return this._localExposureHighlightThresholdStrength;
+  }
+  set localExposureHighlightThresholdStrength(val: number) {
+    this._localExposureHighlightThresholdStrength = Math.min(Math.max(val, 0), 1);
+  }
+  /** Local exposure: as the highlight threshold strength, for the shadows. Default 1 */
+  get localExposureShadowThresholdStrength() {
+    return this._localExposureShadowThresholdStrength;
+  }
+  set localExposureShadowThresholdStrength(val: number) {
+    this._localExposureShadowThresholdStrength = Math.min(Math.max(val, 0), 1);
+  }
+  /**
+   * Local exposure: resolution the scene is read at, see {@link LocalExposureResolution}. A
+   * quarter reads a quarter as much; its grid cells cover 256x256 pixels instead of 128x128, so
+   * the regions it tells apart are coarser. Default 'quarter'
+   */
+  get localExposureResolution(): LocalExposureResolution {
+    return this._localExposureResolution;
+  }
+  set localExposureResolution(val: LocalExposureResolution) {
+    this._localExposureResolution = val === 'half' ? 'half' : 'quarter';
+  }
+  /** Whether local exposure changes the image: a contrast or the detail strength away from 1 */
+  private _localExposureActive() {
+    return (
+      Math.abs(this._localExposureHighlightContrast - 1) > 1e-4 ||
+      Math.abs(this._localExposureShadowContrast - 1) > 1e-4 ||
+      Math.abs(this._localExposureDetailStrength - 1) > 1e-4
+    );
+  }
+  /**
    * Makes auto exposure settle on the next frame's scene at once instead of adapting to it, for a
    * cut to a different view.
    */
@@ -317,24 +485,79 @@ export class Tonemap extends AbstractPostEffect {
   }
   /** {@inheritDoc AbstractPostEffect.setup} */
   setup(s: PostEffectSetupContext): RGHandle {
-    // Metering renders to half float targets; without them the exposure stays where it is set
-    if (!this._autoExposure || !s.ctx.device.getDeviceCaps().textureCaps.supportHalfFloatColorBuffer) {
+    // Metering and local exposure render to half float targets; without them both stay off
+    const halfFloat = s.ctx.device.getDeviceCaps().textureCaps.supportHalfFloatColorBuffer;
+    const lightingMode = s.ctx.scene.lightingMode;
+    const physical = lightingMode === 'physical';
+    // What the input is already multiplied by: the camera's pre-exposure in physical lighting
+    const preExposure = physical ? s.ctx.camera.preExposure : 1;
+    this._inputPreExposureLog2 = Math.log2(preExposure);
+    // Without auto exposure the scene reaches ACES multiplied by this
+    this._manualExposureLog2 = Math.log2(Math.max(preExposure * this._exposure, 1e-30));
+    const dependencies = [...s.dependencies];
+    this._localExposureGrid = null;
+    this._localExposureBlurred = null;
+    this._localExposureLayout = null;
+    if (halfFloat && this._localExposureActive()) {
+      const layout = getLocalExposureLayout(s.width, s.height, this._localExposureResolution);
+      this._localExposureLayout = layout;
+      const handles = s.graph.addPass('Tonemap:LocalExposure', (builder) => {
+        builder.read(s.input);
+        for (const dep of s.dependencies) {
+          builder.read(dep);
+        }
+        const grid = builder.createTexture({
+          format: 'rgba16f',
+          sizeMode: 'absolute',
+          width: getLocalExposureGridWidth(layout),
+          height: layout.cellsY,
+          label: 'Tonemap:localExposureGrid'
+        });
+        const blurred = builder.createTexture({
+          format: 'rgba16f',
+          sizeMode: 'absolute',
+          width: layout.blurWidth,
+          height: layout.blurHeight,
+          label: 'Tonemap:localExposureBlurred'
+        });
+        builder.setExecute((rg) => {
+          const device = s.ctx.device;
+          const gridTexture = rg.getTexture<Texture2D>(grid);
+          const blurredTexture = rg.getTexture<Texture2D>(blurred);
+          device.pushDeviceStates();
+          try {
+            this._localExposureBuilder.build(
+              device,
+              () => this.drawFullscreenQuad(),
+              rg.getTexture<Texture2D>(s.input),
+              gridTexture,
+              blurredTexture,
+              layout,
+              1 / preExposure,
+              this._localExposureBlurredLuminanceKernelSizePercent
+            );
+          } finally {
+            device.popDeviceStates();
+          }
+          this._localExposureGrid = gridTexture;
+          this._localExposureBlurred = blurredTexture;
+        });
+        return [grid, blurred];
+      });
+      dependencies.push(...handles);
+    }
+    if (!this._autoExposure || !halfFloat) {
       this._adaptCurrent = null;
       if (this._adaptedLog2 !== null) {
         this.resetAutoExposure();
       }
-      return this._setupFromApply(s);
+      return this._setupFromApply({ ...s, dependencies });
     }
-    const lightingMode = s.ctx.scene.lightingMode;
     if (lightingMode !== this._adaptLightingMode) {
       // The adapted exposure is in the units of the lighting it metered
       this._adaptLightingMode = lightingMode;
       this.resetAutoExposure();
     }
-    const physical = lightingMode === 'physical';
-    // What the input is already multiplied by: the camera's pre-exposure in physical lighting
-    const preExposure = physical ? s.ctx.camera.preExposure : 1;
-    this._inputPreExposureLog2 = Math.log2(preExposure);
     // Meter the scene and adapt in a pass of its own; the tonemap pass reads its 1x1 result
     const exposure = s.graph.addPass('Tonemap:AutoExposure', (builder) => {
       builder.read(s.input);
@@ -365,7 +588,8 @@ export class Tonemap extends AbstractPostEffect {
       });
       return out;
     });
-    return this._setupFromApply({ ...s, dependencies: [...s.dependencies, exposure] });
+    dependencies.push(exposure);
+    return this._setupFromApply({ ...s, dependencies });
   }
   /** {@inheritDoc AbstractPostEffect.apply} */
   apply(ctx: DrawContext, inputColorTexture: Texture2D, sceneDepthTexture: Texture2D, srgbOutput: boolean) {
@@ -373,6 +597,8 @@ export class Tonemap extends AbstractPostEffect {
     this._prepare(device, inputColorTexture);
     this._tonemap(device, inputColorTexture, srgbOutput);
     this._adaptCurrent = null;
+    this._localExposureGrid = null;
+    this._localExposureBlurred = null;
   }
   /** @internal */
   protected onDispose() {
@@ -380,29 +606,68 @@ export class Tonemap extends AbstractPostEffect {
     this._adaptHistory?.dispose();
     this._adaptHistory = null;
     this._adaptCurrent = null;
+    this._localExposureGrid = null;
+    this._localExposureBlurred = null;
     this.resetAutoExposure();
   }
   /** @internal */
   private _tonemap(device: AbstractDevice, inputColorTexture: Texture2D, sRGBOutput: boolean) {
     // Without auto exposure the adjustment texture is not read; any texture keeps the binding valid
     const adapt = this._adaptCurrent;
-    Tonemap._bindgroupTonemap!.setValue('srgbOut', sRGBOutput ? 1 : 0);
+    const bg = Tonemap._bindgroupTonemap!;
+    bg.setValue('srgbOut', sRGBOutput ? 1 : 0);
     // Only dither when this pass feeds an 8-bit target. Writing into a half-float intermediate
     // (an effect still follows) has ~11 bits of mantissa to spare, so noise there is pure loss.
-    Tonemap._bindgroupTonemap!.setValue('dither', this._dither && sRGBOutput ? 1 : 0);
+    bg.setValue('dither', this._dither && sRGBOutput ? 1 : 0);
     // Auto exposure replaces the authored exposure
-    Tonemap._bindgroupTonemap!.setValue('exposure', (adapt ? 1 : this._exposure) * Tonemap.ACES_INPUT_SCALE);
-    Tonemap._bindgroupTonemap!.setValue('flip', this.needFlip(device) ? 1 : 0);
-    Tonemap._bindgroupTonemap!.setTexture('tex', inputColorTexture, fetchSampler('clamp_nearest_nomip'));
-    Tonemap._bindgroupTonemap!.setValue('autoExposure', adapt ? 1 : 0);
-    Tonemap._bindgroupTonemap!.setValue('adaptOffset', adapt ? -this._inputPreExposureLog2 : 0);
-    Tonemap._bindgroupTonemap!.setTexture(
-      'adaptTex',
-      adapt ?? inputColorTexture,
-      fetchSampler('clamp_nearest_nomip')
+    bg.setValue('exposure', (adapt ? 1 : this._exposure) * Tonemap.ACES_INPUT_SCALE);
+    bg.setValue('flip', this.needFlip(device) ? 1 : 0);
+    bg.setTexture('tex', inputColorTexture, fetchSampler('clamp_nearest_nomip'));
+    bg.setValue('autoExposure', adapt ? 1 : 0);
+    bg.setValue('adaptOffset', adapt ? -this._inputPreExposureLog2 : 0);
+    bg.setTexture('adaptTex', adapt ?? inputColorTexture, fetchSampler('clamp_nearest_nomip'));
+    // Local exposure; without it the textures are not read
+    const grid = this._localExposureGrid;
+    const blurred = this._localExposureBlurred;
+    const layout = this._localExposureLayout;
+    const localExposure = !!grid && !!blurred && !!layout;
+    if (localExposure) {
+      // A threshold strength of 1 cuts in at once: an unreachable end of the smoothstep
+      const width = (strength: number) => (strength >= 1 ? 1e6 : 1 / (1 - strength));
+      this._localExposureParams.setXYZW(
+        this._localExposureHighlightContrast,
+        this._localExposureShadowContrast,
+        this._localExposureDetailStrength,
+        this._localExposureBlurredLuminanceBlend
+      );
+      this._localExposureParams2.setXYZW(
+        this._localExposureHighlightThreshold,
+        this._localExposureShadowThreshold,
+        width(this._localExposureHighlightThresholdStrength),
+        width(this._localExposureShadowThresholdStrength)
+      );
+      this._localExposureParams3.setXYZW(layout.cellsX, layout.cellsY, layout.uvScaleX, layout.uvScaleY);
+      this._localExposureParams5.setXYZW(layout.blurUvScaleX, layout.blurUvScaleY, 0, 0);
+    }
+    this._localExposureParams4.setXYZW(
+      localExposure ? 1 : 0,
+      this._localExposureMiddleGreyBias,
+      this._manualExposureLog2,
+      -this._inputPreExposureLog2
+    );
+    bg.setValue('leParams', this._localExposureParams);
+    bg.setValue('leParams2', this._localExposureParams2);
+    bg.setValue('leParams3', this._localExposureParams3);
+    bg.setValue('leParams4', this._localExposureParams4);
+    bg.setValue('leParams5', this._localExposureParams5);
+    bg.setTexture('leGrid', localExposure ? grid : inputColorTexture, fetchSampler('clamp_linear_nomip'));
+    bg.setTexture(
+      'leBlurred',
+      localExposure ? blurred : inputColorTexture,
+      fetchSampler('clamp_linear_nomip')
     );
     device.setProgram(Tonemap._programTonemap);
-    device.setBindGroup(0, Tonemap._bindgroupTonemap!);
+    device.setBindGroup(0, bg);
     this.drawFullscreenQuad();
   }
   /**
@@ -725,7 +990,13 @@ export class Tonemap extends AbstractPostEffect {
           this.$if(pb.notEqual(this.params2.z, 0), function () {
             this.adapted = this.targetEV;
           });
-          this.$outputs.outColor = pb.vec4(this.adapted, this.targetEV, this.logLum, 1);
+          // Alpha: log2 of the exposed average the target aims at, the mid level of local exposure
+          this.$outputs.outColor = pb.vec4(
+            this.adapted,
+            this.targetEV,
+            this.logLum,
+            pb.add(this.targetEV, this.logLumClamped)
+          );
         });
       }
     })!;
@@ -757,7 +1028,36 @@ export class Tonemap extends AbstractPostEffect {
           this.adaptOffset = pb.float().uniform(0);
           this.tex = pb.tex2D().uniform(0);
           this.adaptTex = pb.tex2D().uniform(0);
+          // Local exposure. x, y: highlight and shadow contrast, z: detail strength, w: blurred blend
+          this.leParams = pb.vec4().uniform(0);
+          // x, y: highlight and shadow threshold, z, w: their smoothstep widths
+          this.leParams2 = pb.vec4().uniform(0);
+          // x, y: grid cells across and down, z, w: fraction of the grid the view covers
+          this.leParams3 = pb.vec4().uniform(0);
+          // x: 1 to apply, y: mid level bias, z: log2 exposure without auto exposure, w: log2 of
+          // what the input is multiplied by for scene units
+          this.leParams4 = pb.vec4().uniform(0);
+          // x, y: fraction of the blurred luminance the view covers
+          this.leParams5 = pb.vec4().uniform(0);
+          this.leGrid = pb.tex2D().uniform(0);
+          this.leBlurred = pb.tex2D().uniform(0);
           this.$outputs.outColor = pb.vec4();
+          // Sums (log luminance times weight, weight) of bin k of the grid at grid position (gx, gy),
+          // bilinear across cells; two bins to a texel, the bins' tiles side by side
+          pb.func('leGridTap', [pb.float('k'), pb.float('gx'), pb.float('gy')], function () {
+            this.$l.pair = pb.floor(pb.mul(this.k, 0.5));
+            this.$l.uvGrid = pb.vec2(
+              pb.div(
+                pb.add(pb.mul(this.pair, this.leParams3.x), this.gx),
+                pb.mul(this.leParams3.x, LOCAL_EXPOSURE_BINS / 2)
+              ),
+              pb.div(this.gy, this.leParams3.y)
+            );
+            this.$l.t = pb.textureSampleLevel(this.leGrid, this.uvGrid, 0);
+            this.$return(
+              this.$choice(pb.equal(pb.sub(this.k, pb.mul(this.pair, 2)), 0), this.t.xy, this.t.zw)
+            );
+          });
           pb.func('RRTAndODTFit', [pb.vec3('v')], function () {
             this.$l.a = pb.sub(pb.mul(this.v, pb.add(this.v, pb.vec3(0.0245786))), pb.vec3(0.000090537));
             this.$l.b = pb.add(
@@ -792,9 +1092,108 @@ export class Tonemap extends AbstractPostEffect {
             );
             this.$l.color = pb.mul(this.vSample.rgb, this.exposure);
             // Adapted exposure in stops, sampled unconditionally to stay in uniform control flow
-            this.$l.adaptEV = pb.textureSampleLevel(this.adaptTex, pb.vec2(0.5), 0).r;
+            this.$l.adapt = pb.textureSampleLevel(this.adaptTex, pb.vec2(0.5), 0);
             this.$if(pb.notEqual(this.autoExposure, 0), function () {
-              this.color = pb.mul(this.color, pb.exp2(pb.add(this.adaptEV, this.adaptOffset)));
+              this.color = pb.mul(this.color, pb.exp2(pb.add(this.adapt.x, this.adaptOffset)));
+            });
+            this.$if(pb.notEqual(this.leParams4.x, 0), function () {
+              // Local exposure: the base scaled towards the mid level, the detail kept.
+              // The pixel's log luminance in scene units, floored as the grid was built
+              this.$l.sceneLog = pb.max(
+                pb.add(
+                  pb.log2(pb.max(pb.dot(this.vSample.rgb, pb.vec3(0.2126, 0.7152, 0.0722)), 1e-30)),
+                  this.leParams4.w
+                ),
+                LOCAL_EXPOSURE_LOG_FLOOR
+              );
+              // From scene units to the input of ACES before its input scale, and the mid level
+              // the exposure aims the view's average at
+              this.$l.exposureLog2 = this.leParams4.z;
+              this.$l.pivot = pb.float(Math.log2(MIDDLE_GREY));
+              this.$if(pb.notEqual(this.autoExposure, 0), function () {
+                this.exposureLog2 = this.adapt.x;
+                this.pivot = this.adapt.w;
+              });
+              this.pivot = pb.add(this.pivot, this.leParams4.y);
+              // Base: the grid at the pixel's own luminance, lerped between the two bins around it,
+              // blended with the wide blur; the blur where the grid has no samples
+              this.$l.fb = pb.mul(
+                pb.clamp(
+                  pb.div(
+                    pb.sub(this.sceneLog, LOCAL_EXPOSURE_LOG_MIN),
+                    LOCAL_EXPOSURE_LOG_MAX - LOCAL_EXPOSURE_LOG_MIN
+                  ),
+                  0,
+                  1
+                ),
+                LOCAL_EXPOSURE_BINS - 1
+              );
+              this.$l.k0 = pb.floor(this.fb);
+              this.$l.k1 = pb.min(pb.add(this.k0, 1), LOCAL_EXPOSURE_BINS - 1);
+              this.$l.gx = pb.clamp(
+                pb.mul(this.$inputs.uv.x, this.leParams3.z, this.leParams3.x),
+                0.5,
+                pb.sub(this.leParams3.x, 0.5)
+              );
+              this.$l.gy = pb.clamp(
+                pb.mul(this.$inputs.uv.y, this.leParams3.w, this.leParams3.y),
+                0.5,
+                pb.sub(this.leParams3.y, 0.5)
+              );
+              this.$l.g = pb.mix(
+                this.leGridTap(this.k0, this.gx, this.gy),
+                this.leGridTap(this.k1, this.gx, this.gy),
+                pb.sub(this.fb, this.k0)
+              );
+              this.$l.blurred = pb.textureSampleLevel(
+                this.leBlurred,
+                pb.mul(this.$inputs.uv, this.leParams5.xy),
+                0
+              ).r;
+              this.$l.bilateral = this.$choice(
+                pb.greaterThan(this.g.y, 1e-6),
+                pb.div(this.g.x, pb.max(this.g.y, 1e-6)),
+                this.blurred
+              );
+              this.$l.baseLog = pb.add(
+                pb.mix(this.bilateral, this.blurred, this.leParams.w),
+                this.exposureLog2
+              );
+              this.$l.lumLog = pb.add(this.sceneLog, this.exposureLog2);
+              this.$l.detail = pb.sub(this.lumLog, this.baseLog);
+              this.$l.centred = pb.sub(this.baseLog, this.pivot);
+              this.$l.contrast = this.$choice(
+                pb.greaterThan(this.centred, 0),
+                this.leParams.x,
+                this.leParams.y
+              );
+              // Within the threshold the base is left unscaled
+              this.$l.m = pb.float(0);
+              this.$l.t = pb.float(0);
+              this.$if(pb.greaterThan(this.centred, 0), function () {
+                this.m = pb.max(pb.sub(this.centred, this.leParams2.x), 0);
+                this.t = pb.smoothStep(
+                  this.leParams2.x,
+                  pb.add(this.leParams2.x, this.leParams2.z),
+                  pb.abs(this.centred)
+                );
+              }).$else(function () {
+                this.m = pb.min(pb.add(this.centred, this.leParams2.y), 0);
+                this.t = pb.smoothStep(
+                  this.leParams2.y,
+                  pb.add(this.leParams2.y, this.leParams2.w),
+                  pb.abs(this.centred)
+                );
+              });
+              this.$l.thresholdOffset = pb.mul(pb.sub(this.centred, this.m), pb.sub(1, this.t));
+              this.centred = pb.sub(this.centred, this.thresholdOffset);
+              this.$l.localLog = pb.add(
+                this.pivot,
+                this.thresholdOffset,
+                pb.mul(this.centred, this.contrast),
+                pb.mul(this.detail, this.leParams.z)
+              );
+              this.color = pb.mul(this.color, pb.exp2(pb.sub(this.localLog, this.lumLog)));
             });
             this.color = pb.mul(this.ACESInputMat, this.color);
             this.color = this.RRTAndODTFit(this.color);

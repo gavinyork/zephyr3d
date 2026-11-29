@@ -33,6 +33,7 @@ import { SSS } from '../posteffect/sss';
 import { PostSSS, type SSSDebugOutput } from '../posteffect/postsss';
 import { Tonemap } from '../posteffect/tonemap';
 import type { AutoExposureMode } from '../posteffect/tonemap';
+import type { LocalExposureResolution } from '../posteffect/local_exposure';
 import { FXAA } from '../posteffect/fxaa';
 import { Bloom } from '../posteffect/bloom';
 import { SAO } from '../posteffect/sao';
@@ -306,6 +307,17 @@ export class Camera extends SceneNode {
   protected _autoExposureCurve: Nullable<Interpolator>;
   protected _autoExposureSpeedUp: number;
   protected _autoExposureSpeedDown: number;
+  protected _localExposureHighlightContrast: number;
+  protected _localExposureShadowContrast: number;
+  protected _localExposureDetailStrength: number;
+  protected _localExposureBlurredLuminanceBlend: number;
+  protected _localExposureBlurredLuminanceKernelSizePercent: number;
+  protected _localExposureMiddleGreyBias: number;
+  protected _localExposureHighlightThreshold: number;
+  protected _localExposureShadowThreshold: number;
+  protected _localExposureHighlightThresholdStrength: number;
+  protected _localExposureShadowThresholdStrength: number;
+  protected _localExposureResolution: LocalExposureResolution;
   /** @internal Pre-exposure latched for the frame it was last read in, and that frame */
   protected _preExposure: number;
   protected _preExposureFrame: number;
@@ -557,6 +569,17 @@ export class Camera extends SceneNode {
     this._autoExposureCurve = Tonemap.createDefaultAutoExposureCurve();
     this._autoExposureSpeedUp = 3;
     this._autoExposureSpeedDown = 1;
+    this._localExposureHighlightContrast = 0.8;
+    this._localExposureShadowContrast = 0.8;
+    this._localExposureDetailStrength = 1;
+    this._localExposureBlurredLuminanceBlend = 0.6;
+    this._localExposureBlurredLuminanceKernelSizePercent = 50;
+    this._localExposureMiddleGreyBias = 0;
+    this._localExposureHighlightThreshold = 0;
+    this._localExposureShadowThreshold = 0;
+    this._localExposureHighlightThresholdStrength = 1;
+    this._localExposureShadowThresholdStrength = 1;
+    this._localExposureResolution = 'quarter';
     this._preExposure = 1;
     this._preExposureFrame = -1;
     this._historyPreExposure = 0;
@@ -1141,6 +1164,110 @@ export class Camera extends SceneNode {
   }
   set autoExposureSpeedDown(val: number) {
     this._autoExposureSpeedDown = Math.max(0, val);
+  }
+  /**
+   * Local exposure, highlights: how much of the brightness of large regions brighter than the
+   * exposure's mid level stays, 1 keeping all of it (off) and 0 bringing them down to it. Local
+   * exposure runs when either contrast or the detail strength is not 1, see
+   * {@link Tonemap.localExposureHighlightContrast}. Default 0.8
+   */
+  get localExposureHighlightContrast() {
+    return this._localExposureHighlightContrast;
+  }
+  set localExposureHighlightContrast(val: number) {
+    this._localExposureHighlightContrast = val;
+  }
+  /**
+   * Local exposure, shadows: how much of the darkness of large regions darker than the mid level
+   * stays, 1 keeping all of it (off) and 0 lifting them to it. Default 0.8
+   */
+  get localExposureShadowContrast() {
+    return this._localExposureShadowContrast;
+  }
+  set localExposureShadowContrast(val: number) {
+    this._localExposureShadowContrast = val;
+  }
+  /**
+   * Local exposure: scale of the detail on top of the regions' brightness. Default 1
+   */
+  get localExposureDetailStrength() {
+    return this._localExposureDetailStrength;
+  }
+  set localExposureDetailStrength(val: number) {
+    this._localExposureDetailStrength = val;
+  }
+  /**
+   * Local exposure: share of the wide blur against the edge-preserving grid. Default 0.6
+   */
+  get localExposureBlurredLuminanceBlend() {
+    return this._localExposureBlurredLuminanceBlend;
+  }
+  set localExposureBlurredLuminanceBlend(val: number) {
+    this._localExposureBlurredLuminanceBlend = val;
+  }
+  /**
+   * Local exposure: diameter of the wide blur, in percent of the view's width. Default 50
+   */
+  get localExposureBlurredLuminanceKernelSizePercent() {
+    return this._localExposureBlurredLuminanceKernelSizePercent;
+  }
+  set localExposureBlurredLuminanceKernelSizePercent(val: number) {
+    this._localExposureBlurredLuminanceKernelSizePercent = val;
+  }
+  /**
+   * Local exposure: stops added to the mid level regions are pulled towards. Default 0
+   */
+  get localExposureMiddleGreyBias() {
+    return this._localExposureMiddleGreyBias;
+  }
+  set localExposureMiddleGreyBias(val: number) {
+    this._localExposureMiddleGreyBias = val;
+  }
+  /**
+   * Local exposure: stops above the mid level left unscaled. Default 0
+   */
+  get localExposureHighlightThreshold() {
+    return this._localExposureHighlightThreshold;
+  }
+  set localExposureHighlightThreshold(val: number) {
+    this._localExposureHighlightThreshold = val;
+  }
+  /**
+   * Local exposure: stops below the mid level left unscaled. Default 0
+   */
+  get localExposureShadowThreshold() {
+    return this._localExposureShadowThreshold;
+  }
+  set localExposureShadowThreshold(val: number) {
+    this._localExposureShadowThreshold = val;
+  }
+  /**
+   * Local exposure: how hard the highlight threshold cuts in, 1 at once. Default 1
+   */
+  get localExposureHighlightThresholdStrength() {
+    return this._localExposureHighlightThresholdStrength;
+  }
+  set localExposureHighlightThresholdStrength(val: number) {
+    this._localExposureHighlightThresholdStrength = val;
+  }
+  /**
+   * Local exposure: how hard the shadow threshold cuts in, 1 at once. Default 1
+   */
+  get localExposureShadowThresholdStrength() {
+    return this._localExposureShadowThresholdStrength;
+  }
+  set localExposureShadowThresholdStrength(val: number) {
+    this._localExposureShadowThresholdStrength = val;
+  }
+  /**
+   * Local exposure: resolution the scene is read at, see {@link LocalExposureResolution}.
+   * Default 'quarter'
+   */
+  get localExposureResolution(): LocalExposureResolution {
+    return this._localExposureResolution;
+  }
+  set localExposureResolution(val: LocalExposureResolution) {
+    this._localExposureResolution = val === 'half' ? 'half' : 'quarter';
   }
   /** Makes auto exposure settle on the next frame at once instead of adapting, after a cut. */
   resetAutoExposure() {
@@ -2304,6 +2431,18 @@ export class Camera extends SceneNode {
     tonemap.autoExposureCurve = this._autoExposureCurve;
     tonemap.autoExposureSpeedUp = this._autoExposureSpeedUp;
     tonemap.autoExposureSpeedDown = this._autoExposureSpeedDown;
+    tonemap.localExposureHighlightContrast = this._localExposureHighlightContrast;
+    tonemap.localExposureShadowContrast = this._localExposureShadowContrast;
+    tonemap.localExposureDetailStrength = this._localExposureDetailStrength;
+    tonemap.localExposureBlurredLuminanceBlend = this._localExposureBlurredLuminanceBlend;
+    tonemap.localExposureBlurredLuminanceKernelSizePercent =
+      this._localExposureBlurredLuminanceKernelSizePercent;
+    tonemap.localExposureMiddleGreyBias = this._localExposureMiddleGreyBias;
+    tonemap.localExposureHighlightThreshold = this._localExposureHighlightThreshold;
+    tonemap.localExposureShadowThreshold = this._localExposureShadowThreshold;
+    tonemap.localExposureHighlightThresholdStrength = this._localExposureHighlightThresholdStrength;
+    tonemap.localExposureShadowThresholdStrength = this._localExposureShadowThresholdStrength;
+    tonemap.localExposureResolution = this._localExposureResolution;
     // The chain order no longer depends on the lighting mode: Bloom always precedes Tonemap, so it
     // always works on scene-linear radiance. Only the SSGI histories still care about the switch.
     if (this._postProcessingLightingMode !== scene.lightingMode) {

@@ -5,6 +5,7 @@ import type { CameraOITMode, SSGIQualityPreset, SSSDebugView, SSSQualityPreset }
 import type { SSSDebugOutput } from '../../../posteffect/postsss';
 import { Tonemap } from '../../../posteffect/tonemap';
 import type { AutoExposureMode } from '../../../posteffect/tonemap';
+import type { LocalExposureResolution } from '../../../posteffect/local_exposure';
 import { SceneNode } from '../../../scene';
 import type { CameraProjectionMode, CameraSensorFit } from '../../physical';
 import {
@@ -540,6 +541,261 @@ export function getCameraClass(): SerializableClass {
           },
           isHidden(this: Camera) {
             return !this.autoExposure;
+          }
+        },
+        {
+          name: 'LocalExposureResolution',
+          description:
+            'Resolution local exposure reads the view at: Quarter costs about a quarter as much, Half follows the outlines of bright and dark regions more closely',
+          type: 'string',
+          phase: 0,
+          default: 'quarter',
+          options: {
+            label: 'Resolution',
+            group: 'PostProcessing/LocalExposure',
+            enum: {
+              labels: ['Half', 'Quarter'],
+              values: ['half', 'quarter']
+            }
+          },
+          get(this: Camera, value) {
+            value.str[0] = this.localExposureResolution;
+          },
+          set(this: Camera, value) {
+            this.localExposureResolution = value.str[0] as LocalExposureResolution;
+          },
+          isHidden(this: Camera) {
+            return !this.toneMap;
+          }
+        },
+        {
+          name: 'LocalExposureHighlightContrast',
+          description:
+            'How much of the brightness of large bright regions, a sky or a sunlit wall seen from the shade, is kept: 1 keeps all of it (local exposure off), lower values bring them down towards the rest of the view so they no longer blow out, while the detail within them stays',
+          type: 'float',
+          phase: 0,
+          default: 1,
+          options: {
+            label: 'Highlight Contrast',
+            group: 'PostProcessing/LocalExposure',
+            minValue: 0,
+            maxValue: 1
+          },
+          get(this: Camera, value) {
+            value.num[0] = this.localExposureHighlightContrast;
+          },
+          set(this: Camera, value) {
+            this.localExposureHighlightContrast = value.num[0];
+          },
+          isHidden(this: Camera) {
+            return !this.toneMap;
+          }
+        },
+        {
+          name: 'LocalExposureShadowContrast',
+          description:
+            'How much of the darkness of large dark regions is kept: 1 keeps all of it, lower values lift shaded areas towards the rest of the view and reveal what is in them. Keep it at 1 to keep nights and caves dark',
+          type: 'float',
+          phase: 0,
+          default: 1,
+          options: {
+            label: 'Shadow Contrast',
+            group: 'PostProcessing/LocalExposure',
+            minValue: 0,
+            maxValue: 1
+          },
+          get(this: Camera, value) {
+            value.num[0] = this.localExposureShadowContrast;
+          },
+          set(this: Camera, value) {
+            this.localExposureShadowContrast = value.num[0];
+          },
+          isHidden(this: Camera) {
+            return !this.toneMap;
+          }
+        },
+        {
+          name: 'LocalExposureDetailStrength',
+          description:
+            'Contrast of the fine detail within each region: above 1 makes textures and edges crisper, below 1 softer',
+          type: 'float',
+          phase: 0,
+          default: 1,
+          options: {
+            label: 'Detail Strength',
+            group: 'PostProcessing/LocalExposure',
+            minValue: 0,
+            maxValue: 4
+          },
+          get(this: Camera, value) {
+            value.num[0] = this.localExposureDetailStrength;
+          },
+          set(this: Camera, value) {
+            this.localExposureDetailStrength = value.num[0];
+          },
+          isHidden(this: Camera) {
+            return !this.toneMap;
+          }
+        },
+        {
+          name: 'LocalExposureBlurredLuminanceBlend',
+          description:
+            'How bright and dark regions are told apart: higher values give softer, wider transitions between them but can leave halos along their edges, lower values follow the edges closely',
+          type: 'float',
+          phase: 0,
+          default: 0.6,
+          options: {
+            label: 'Blurred Blend',
+            group: 'PostProcessing/LocalExposure',
+            minValue: 0,
+            maxValue: 1
+          },
+          get(this: Camera, value) {
+            value.num[0] = this.localExposureBlurredLuminanceBlend;
+          },
+          set(this: Camera, value) {
+            this.localExposureBlurredLuminanceBlend = value.num[0];
+          },
+          isHidden(this: Camera) {
+            return !this.toneMap;
+          }
+        },
+        {
+          name: 'LocalExposureBlurredLuminanceKernelSizePercent',
+          description:
+            'Size of the soft regions, in percent of the width of the view: larger values even out bigger areas',
+          type: 'float',
+          phase: 0,
+          default: 50,
+          options: {
+            label: 'Blur Size %',
+            group: 'PostProcessing/LocalExposure',
+            minValue: 0,
+            maxValue: 100
+          },
+          get(this: Camera, value) {
+            value.num[0] = this.localExposureBlurredLuminanceKernelSizePercent;
+          },
+          set(this: Camera, value) {
+            this.localExposureBlurredLuminanceKernelSizePercent = value.num[0];
+          },
+          isHidden(this: Camera) {
+            return !this.toneMap;
+          }
+        },
+        {
+          name: 'LocalExposureMiddleGreyBias',
+          description:
+            'Shifts, in stops, the brightness that bright and dark regions are pulled towards: positive values brighten the result, negative darken it',
+          type: 'float',
+          phase: 0,
+          default: 0,
+          options: {
+            label: 'Middle Grey Bias',
+            group: 'PostProcessing/LocalExposure',
+            minValue: -15,
+            maxValue: 15
+          },
+          get(this: Camera, value) {
+            value.num[0] = this.localExposureMiddleGreyBias;
+          },
+          set(this: Camera, value) {
+            this.localExposureMiddleGreyBias = value.num[0];
+          },
+          isHidden(this: Camera) {
+            return !this.toneMap;
+          }
+        },
+        {
+          name: 'LocalExposureHighlightThreshold',
+          description:
+            'Stops of brightness above the middle of the view that are left as they are before highlights start being brought down',
+          type: 'float',
+          phase: 0,
+          default: 0,
+          options: {
+            label: 'Highlight Threshold',
+            group: 'PostProcessing/LocalExposure',
+            minValue: 0,
+            maxValue: 4
+          },
+          get(this: Camera, value) {
+            value.num[0] = this.localExposureHighlightThreshold;
+          },
+          set(this: Camera, value) {
+            this.localExposureHighlightThreshold = value.num[0];
+          },
+          isHidden(this: Camera) {
+            return !this.toneMap;
+          }
+        },
+        {
+          name: 'LocalExposureShadowThreshold',
+          description:
+            'Stops of darkness below the middle of the view that are left as they are before shadows start being lifted',
+          type: 'float',
+          phase: 0,
+          default: 0,
+          options: {
+            label: 'Shadow Threshold',
+            group: 'PostProcessing/LocalExposure',
+            minValue: 0,
+            maxValue: 4
+          },
+          get(this: Camera, value) {
+            value.num[0] = this.localExposureShadowThreshold;
+          },
+          set(this: Camera, value) {
+            this.localExposureShadowThreshold = value.num[0];
+          },
+          isHidden(this: Camera) {
+            return !this.toneMap;
+          }
+        },
+        {
+          name: 'LocalExposureHighlightThresholdStrength',
+          description:
+            'How suddenly highlights start being brought down past their threshold: 1 at once, lower values ease in over more stops',
+          type: 'float',
+          phase: 0,
+          default: 1,
+          options: {
+            label: 'Highlight Threshold Strength',
+            group: 'PostProcessing/LocalExposure',
+            minValue: 0,
+            maxValue: 1
+          },
+          get(this: Camera, value) {
+            value.num[0] = this.localExposureHighlightThresholdStrength;
+          },
+          set(this: Camera, value) {
+            this.localExposureHighlightThresholdStrength = value.num[0];
+          },
+          isHidden(this: Camera) {
+            return !this.toneMap;
+          }
+        },
+        {
+          name: 'LocalExposureShadowThresholdStrength',
+          description:
+            'How suddenly shadows start being lifted past their threshold: 1 at once, lower values ease in over more stops',
+          type: 'float',
+          phase: 0,
+          default: 1,
+          options: {
+            label: 'Shadow Threshold Strength',
+            group: 'PostProcessing/LocalExposure',
+            minValue: 0,
+            maxValue: 1
+          },
+          get(this: Camera, value) {
+            value.num[0] = this.localExposureShadowThresholdStrength;
+          },
+          set(this: Camera, value) {
+            this.localExposureShadowThresholdStrength = value.num[0];
+          },
+          isHidden(this: Camera) {
+            return !this.toneMap;
           }
         },
         {
