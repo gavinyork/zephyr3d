@@ -611,6 +611,7 @@ export class SSR extends AbstractPostEffect {
       new Vector2(sceneDepthTexture.width, sceneDepthTexture.height)
     );
     this._temporalBindGroup.setValue('temporalWeight', ctx.camera.ssrTemporalWeight);
+    this._temporalBindGroup.setValue('historyScale', ctx.camera.historyPreExposureCorrection);
     device.setFramebuffer(outFramebuffer);
     device.setProgram(program);
     device.setBindGroup(0, this._temporalBindGroup);
@@ -1147,6 +1148,8 @@ export class SSR extends AbstractPostEffect {
         this.prevMotionVector = pb.tex2D().uniform(0);
         this.texSize = pb.vec2().uniform(0);
         this.temporalWeight = pb.float().uniform(0);
+        // The history is at the last frame's pre-exposure, see Camera.historyPreExposureCorrection
+        this.historyScale = pb.float().uniform(0);
         this.$outputs.outColor = pb.vec4();
         pb.main(function () {
           this.$l.screenUV = pb.div(pb.vec2(this.$builtins.fragCoord.xy), this.texSize);
@@ -1160,7 +1163,8 @@ export class SSR extends AbstractPostEffect {
             this.prevMotionVector,
             this.screenUV,
             this.texSize,
-            0
+            0,
+            this.historyScale
           );
           this.$l.w = pb.clamp(this.temporalWeight, 0, 1);
           this.$outputs.outColor = pb.vec4(pb.mix(this.currentColor, this.resolvedColor, this.w), 1);

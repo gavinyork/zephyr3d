@@ -1274,14 +1274,15 @@ export class ShaderHelper {
    * magnitudes (~1e5 for daylight) neither fit an rgba16f render target nor leave usable headroom
    * for specular highlights. Following Filament, the camera exposure is folded into every light
    * quantity on the CPU so the HDR target stays near 1.0 and downstream passes need no unit
-   * awareness. Legacy returns 1 so its uploads stay byte-identical.
+   * awareness. With auto exposure it follows the adapted exposure, see Camera.preExposure. Legacy
+   * returns 1 so its uploads stay byte-identical.
    */
   static getPreExposure(ctx: DrawContext) {
     // The voxelize pass writes the global illumination's caches, kept at a fixed exposure
     if (ctx.renderPass?.type === RENDER_PASS_TYPE_VOXELIZE) {
       return getGICacheExposure(ctx.scene.lightingMode);
     }
-    return ctx.scene.lightingMode === 'physical' ? ctx.camera.exposure : 1;
+    return ctx.scene.lightingMode === 'physical' ? ctx.camera.preExposure : 1;
   }
   /**
    * @internal

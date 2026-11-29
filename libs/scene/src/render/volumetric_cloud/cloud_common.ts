@@ -651,6 +651,8 @@ export function cloudDistantSkyLight(
     this.$l.pos = pb.vec3(0, pb.add(this.atmo.plantRadius, CLOUD_DISTANT_SKY_LIGHT_ALTITUDE), 0);
     this.$l.sum = pb.vec3(0);
     this.$for(pb.int('i'), 0, 64, function () {
+      // Downward rays stop at the ground, which adds no light of its own. Through the planet
+      // they would reach the multiple scattering of its far side, sunlit long after sunset here
       this.sum = pb.add(
         this.sum,
         getSkyView(
@@ -661,7 +663,7 @@ export function cloudDistantSkyLight(
           pb.float(-1),
           transmittanceLut,
           multiScatteringLut,
-          false
+          true
         ).rgb
       );
     });

@@ -251,6 +251,11 @@ export class EnvShIBL extends EnvironmentLighting {
   public static readonly UNIFORM_NAME_SSGI_VIEW_TO_PREV_CLIP = 'zSSGIViewToPrevClip';
   /** Unprojects a screen-space sample back into current view space. @internal */
   public static readonly UNIFORM_NAME_SSGI_INV_PROJECTION = 'zSSGIInvProjection';
+  /**
+   * Ratio of this frame's pre-exposure to the last frame's, which the irradiance history is at.
+   * @internal
+   */
+  public static readonly UNIFORM_NAME_SSGI_HISTORY_SCALE = 'zSSGIHistoryScale';
   /** Scratch for the view -> previous clip composition. @internal */
   private static readonly _viewToPrevClip = new Matrix4x4();
   /** @internal */
@@ -382,6 +387,7 @@ export class EnvShIBL extends EnvironmentLighting {
         pb.getGlobalScope()[EnvShIBL.UNIFORM_NAME_SSGI_REPROJECTION] = pb.vec4().uniform(0);
         pb.getGlobalScope()[EnvShIBL.UNIFORM_NAME_SSGI_VIEW_TO_PREV_CLIP] = pb.mat4().uniform(0);
         pb.getGlobalScope()[EnvShIBL.UNIFORM_NAME_SSGI_INV_PROJECTION] = pb.mat4().uniform(0);
+        pb.getGlobalScope()[EnvShIBL.UNIFORM_NAME_SSGI_HISTORY_SCALE] = pb.float().uniform(0);
       }
       this.initProbeBindings(pb, ctx);
     }
@@ -447,6 +453,7 @@ export class EnvShIBL extends EnvironmentLighting {
       Matrix4x4.multiply(prevVP as Matrix4x4, ctx!.camera.worldMatrix as Matrix4x4, EnvShIBL._viewToPrevClip);
       bg.setValue(EnvShIBL.UNIFORM_NAME_SSGI_VIEW_TO_PREV_CLIP, EnvShIBL._viewToPrevClip);
       bg.setValue(EnvShIBL.UNIFORM_NAME_SSGI_INV_PROJECTION, ctx!.camera.getInvProjectionMatrix());
+      bg.setValue(EnvShIBL.UNIFORM_NAME_SSGI_HISTORY_SCALE, ctx!.camera.historyPreExposureCorrection);
     }
     this.updateProbeBindGroup(bg, ctx);
   }
@@ -716,6 +723,11 @@ export class EnvShIBL extends EnvironmentLighting {
         this.previousSampleUV,
         0
       );
+      // The history is at the last frame's pre-exposure
+      this.previousIrradiance = pb.vec4(
+        pb.mul(this.previousIrradiance.rgb, this[EnvShIBL.UNIFORM_NAME_SSGI_HISTORY_SCALE]),
+        this.previousIrradiance.a
+      );
       this.$l.previousAlpha = pb.clamp(this.previousIrradiance.a, 0, 1);
       this.$l.exactHistoryValid = pb.and(
         this.previousUVInBounds,
@@ -810,6 +822,10 @@ export class EnvShIBL extends EnvironmentLighting {
           this[EnvShIBL.UNIFORM_NAME_SSGI_IRRADIANCE],
           pb.clamp(this[`repairUV${i}`], this.halfTexel, this.maxUV),
           0
+        );
+        this[`repairIrradiance${i}`] = pb.vec4(
+          pb.mul(this[`repairIrradiance${i}`].rgb, this[EnvShIBL.UNIFORM_NAME_SSGI_HISTORY_SCALE]),
+          this[`repairIrradiance${i}`].a
         );
         // Same widening as the hard gate above.
         this.$l[`repairDepthWeight${i}`] = pb.exp(

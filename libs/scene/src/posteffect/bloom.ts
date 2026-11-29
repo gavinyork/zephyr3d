@@ -354,7 +354,8 @@ export class Bloom extends AbstractPostEffect {
   }
   /** @internal */
   prefilter(device: AbstractDevice, srcTexture: Texture2D, rt: Texture2D, karis = this._karisAverage) {
-    this._thresholdValue.x = this._threshold * this._threshold;
+    // Soft knee curve (threshold - knee, 2 knee, 0.25 / knee), knee = threshold * thresholdKnee
+    this._thresholdValue.x = this._threshold;
     this._thresholdValue.y = this._thresholdValue.x * this._thresholdKnee;
     this._thresholdValue.z = 2 * this._thresholdValue.y;
     this._thresholdValue.w = 0.25 / (this._thresholdValue.y + 0.00001);

@@ -29,7 +29,7 @@ import {
 } from '../../shaders/sdf';
 import { sdfConeShadow } from '../../shaders/gi';
 import { declareGISunShadowUniforms, GISunShadow, sampleGISunShadow } from './gi_sun_shadow';
-import { declareProbeUniforms, sampleProbeIrradiance } from '../../shaders/probes';
+import { declareProbeUniforms, PROBE_FEEDBACK_AXES, sampleProbeIrradiance } from '../../shaders/probes';
 import { getActiveProbeVolume } from './probe_volume';
 import { ShaderHelper } from '../../material/shader/helper';
 import { RenderGraphExecutor } from '../rendergraph/executor';
@@ -70,6 +70,10 @@ const ANISO_DIRS: [number, number, number][] = [
   [0, -1, 0],
   [0, 0, -1]
 ];
+/** Index of each face's direction among the probes' feedback axes. */
+const FEEDBACK_AXIS = ANISO_DIRS.map((d) =>
+  PROBE_FEEDBACK_AXES.findIndex((a) => a[0] === d[0] && a[1] === d[1] && a[2] === d[2])
+);
 
 /**
  * Settings of the voxel lighting, on {@link SceneGI}.
@@ -288,7 +292,7 @@ export class VoxelLighting {
       if (skyIrradiance) {
         envLight.updateBindGroup(bg);
       }
-      probes?.applyBindGroup(bg);
+      probes?.applyBindGroup(bg, true);
       if (cloudShadow) {
         ShaderHelper.bindCloudShadow(
           bg,
@@ -524,7 +528,7 @@ export class VoxelLighting {
           envLight.initShaderBindings(pb);
         }
         if (useProbes) {
-          declareProbeUniforms(this, 0);
+          declareProbeUniforms(this, 0, false, true);
         }
         if (cloudShadow) {
           ShaderHelper.declareCloudShadowUniforms(pb);
@@ -834,12 +838,15 @@ export class VoxelLighting {
                   this.ambient = pb.mul(envLight.getIrradiance(this, this.faceDir).rgb, this.params.y);
                 }
                 if (useProbes) {
+                  // The probes' fast feedback history, so the bounce follows a lighting change
+                  // within a few updates instead of the irradiance's long history
                   this.$l.bounce = sampleProbeIrradiance(
                     this,
                     pb.add(this.p, pb.mul(this.faceDir, this.half)),
                     this.faceDir,
                     this.faceDir,
-                    'feedback'
+                    'feedback',
+                    FEEDBACK_AXIS[k]
                   );
                   this.ambient = pb.mix(this.ambient, this.bounce.rgb, this.bounce.a);
                 }

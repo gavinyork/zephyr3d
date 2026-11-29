@@ -108,14 +108,6 @@ const VOLUMETRIC_CLOUD_CEILING_MARGIN = 500;
 export class SkyRenderer extends Disposable {
   /**
    * @internal
-   *
-   * The atmospheric scattering model predates photometric lighting and was authored around a
-   * sun input of 10. This normalization maps the physical daylight reference (100,000 lux at
-   * Sunny 16, whose camera exposure is 1 / 38,400) onto that model reference: 10 / (100000 / 38400).
-   */
-  static readonly PHYSICAL_ATMOSPHERE_LUMINANCE_SCALE = 3.84;
-  /**
-   * @internal
    * Fixed exposure the physical sky bake is stored at. See {@link PHYSICAL_BAKE_EXPOSURE}.
    */
   static readonly PHYSICAL_BAKE_EXPOSURE = PHYSICAL_BAKE_EXPOSURE;
@@ -252,6 +244,11 @@ export class SkyRenderer extends Disposable {
    * exposure to the live one (1 in legacy).
    */
   private _fogPreExposure: number;
+  /**
+   * What the sky view and aerial perspective LUTs are multiplied by to the bake exposure: they are
+   * drawn at the frame's pre-exposure, see renderAtmosphereLUTs. 1 in legacy.
+   */
+  private _viewLutScale: number;
   /** @internal Cubemap latched in update() for the height fog sky light term. */
   private _fogSkyLightCubemap: Nullable<TextureCube>;
   /**
@@ -329,6 +326,7 @@ export class SkyRenderer extends Disposable {
     this._format = null;
     this._fogLuminanceScale = 1;
     this._fogPreExposure = 1;
+    this._viewLutScale = 1;
     this._fogSkyLightCubemap = null;
   }
   /** @internal */
@@ -1243,11 +1241,14 @@ export class SkyRenderer extends Disposable {
     }
     if (active) {
       this._volumetricCloudResources.update(this._volumetricCloud.noiseSeed);
+      // Traced at the frame's pre-exposure like the sky view LUT: a night stays out of the
+      // denormals of the half float maps
       this._volumetricCloudCache.update(
         this._volumetricCloud,
         this._volumetricCloudResources,
         this._atmosphereParams,
-        ctx.device.frameInfo.elapsedOverall * 0.001
+        ctx.device.frameInfo.elapsedOverall * 0.001,
+        1 / this._viewLutScale
       );
       active = !!this._volumetricCloudCache.toMap;
       if (this._volumetricCloudCache.roundCompleted) {
@@ -1320,17 +1321,34 @@ export class SkyRenderer extends Disposable {
   renderAtmosphereLUTs(ctx: DrawContext, deferViewLUTs = false) {
     this._atmosphereParams.lightDir.set(SkyRenderer._getSunDir(ctx.sunLight));
     this._atmosphereParams.lightColor.set(SkyRenderer._getSunColor(ctx.sunLight));
+    // In physical lighting the model takes the sun's illuminance in lux, the same the sun lights
+    // the surfaces with, and gives luminance in cd/m², stored at the bake exposure
     this._atmosphereParams.lightColor.w *=
       this._atmosphereExposure *
-      (ctx.scene.lightingMode === 'physical'
-        ? SkyRenderer.PHYSICAL_ATMOSPHERE_LUMINANCE_SCALE * SkyRenderer.PHYSICAL_BAKE_EXPOSURE
-        : 1);
+      (ctx.scene.lightingMode === 'physical' ? SkyRenderer.PHYSICAL_BAKE_EXPOSURE : 1);
     this._atmosphereParams.cameraAspect = ctx.camera.getAspect();
     this._atmosphereParams.cameraTanHalfFovy = ctx.camera.isPerspective() ? ctx.camera.getTanHalfFovy() : 1;
     const referential = this._updateObserver(ctx.camera.getWorldPosition());
     Matrix4x4.multiply(referential, ctx.camera.worldMatrix, this._atmosphereParams.cameraWorldMatrix);
     referential.transformVectorAffine(this._atmosphereParams.lightDir, this._atmosphereParams.lightDir);
-    renderAtmosphereLUTs(this._atmosphereParams, deferViewLUTs);
+    // The sky view and aerial perspective LUTs are drawn again whenever their light changes, so
+    // unlike the cached bakes they can hold the frame's pre-exposure: a night keeps as much
+    // precision in their half floats as a day, instead of falling into denormals the night's
+    // exposure would magnify into blocks. Everything else keeps the light at the bake exposure.
+    this._viewLutScale =
+      ctx.scene.lightingMode === 'physical'
+        ? SkyRenderer.PHYSICAL_BAKE_EXPOSURE / ShaderHelper.getPreExposure(ctx)
+        : 1;
+    const light = this._atmosphereParams.lightColor;
+    renderAtmosphereLUTs(
+      this._viewLutScale === 1
+        ? this._atmosphereParams
+        : {
+            ...this._atmosphereParams,
+            lightColor: new Vector4(light.x, light.y, light.z, light.w / this._viewLutScale)
+          },
+      deferViewLUTs
+    );
   }
   /**
    * Places the observer for the camera at `cameraPos` and returns the world to observer-local
@@ -1615,7 +1633,7 @@ export class SkyRenderer extends Disposable {
   getUploadHeightFogParams() {
     const scale = this._fogLuminanceScale;
     const p = this._heightFogParams;
-    if (scale === 1 && this._fogPreExposure === 1) {
+    if (scale === 1 && this._fogPreExposure === 1 && this._viewLutScale === 1) {
       return p;
     }
     const p1 = p.parameter1;
@@ -1624,7 +1642,8 @@ export class SkyRenderer extends Disposable {
       ...p,
       parameter1: new Vector4(p1.x * scale, p1.y * scale, p1.z * scale, p1.w),
       parameter4: new Vector4(p4.x * scale, p4.y * scale, p4.z * scale, p4.w),
-      preExposure: this._fogPreExposure
+      preExposure: this._fogPreExposure,
+      apPreExposure: this._fogPreExposure * this._viewLutScale
     };
   }
   /** @internal */
@@ -2014,6 +2033,7 @@ export class SkyRenderer extends Disposable {
       bindgroup.setTexture('cloudFrom', cache.fromMap!, fetchSampler('clamp_linear_nomip'));
       bindgroup.setTexture('cloudTo', cache.toMap!, fetchSampler('clamp_linear_nomip'));
       bindgroup.setValue('cloudBlend', new Vector4(cache.blend, cache.fromDelta, cache.toDelta, 0));
+      bindgroup.setValue('cloudScale', new Vector2(1 / cache.fromScale, 1 / cache.toScale));
     }
     bindgroup.setValue(
       'flip',
@@ -2027,6 +2047,7 @@ export class SkyRenderer extends Disposable {
     bindgroup.setValue('includeSunDisk', includeSunDisk ? (this._physicalSunDisk ? 2 : 1) : 0);
     bindgroup.setValue('lowerHemisphereBlack', lowerHemisphereBlack ? 1 : 0);
     bindgroup.setValue('luminanceScale', luminanceScale);
+    bindgroup.setValue('skyViewLutScale', this._viewLutScale);
     bindgroup.setTexture('tLut', tLut, fetchSampler('clamp_linear_nomip'));
     bindgroup.setTexture('skyLut', skyLut, fetchSampler('clamp_linear_nomip'));
     bindgroup.setTexture('msLut', getMultiScatteringLut(), fetchSampler('clamp_linear_nomip'));
@@ -2422,6 +2443,8 @@ export class SkyRenderer extends Disposable {
           this.cloudTo = pb.tex2D().uniform(0);
           // (blend, delta of cloudFrom, delta of cloudTo, 0)
           this.cloudBlend = pb.vec4().uniform(0);
+          // Takes the luminance of cloudFrom and cloudTo to the bake exposure of the sky
+          this.cloudScale = pb.vec2().uniform(0);
         }
         if (cloud) {
           this.cloudy = pb.float().uniform(0);
@@ -2431,6 +2454,8 @@ export class SkyRenderer extends Disposable {
         }
         this.srgbOut = pb.int().uniform(0);
         this.luminanceScale = pb.float().uniform(0);
+        // Takes the sky view LUT to the bake exposure the rest of the sky is at
+        this.skyViewLutScale = pb.float().uniform(0);
         // Six-octave fbm. `footprint` is the pixel size in p units: an octave whose features get close
         // to it is faded to its mean (0.5) instead of aliasing into speckles, e.g. seen from space.
         pb.func('noise', [pb.vec3('p'), pb.float('t'), pb.float('footprint')], function () {
@@ -2481,7 +2506,8 @@ export class SkyRenderer extends Disposable {
             pb.div(SKY_OUTPUT_MAX, pb.max(this.luminanceScale, 1e-8)),
             this.tLut,
             this.skyLut,
-            this.msLut
+            this.msLut,
+            this.skyViewLutScale
           ).rgb;
 
           // Procedural cloud layer: a spherical shell 3 km above the ground, so it is seen from
@@ -2566,7 +2592,11 @@ export class SkyRenderer extends Disposable {
                 0
               );
             });
-            this.$l.clouds = pb.mix(this.cFrom, this.cTo, this.cloudBlend.x);
+            this.$l.clouds = pb.mix(
+              pb.vec4(pb.mul(this.cFrom.rgb, this.cloudScale.x), this.cFrom.a),
+              pb.vec4(pb.mul(this.cTo.rgb, this.cloudScale.y), this.cTo.a),
+              this.cloudBlend.x
+            );
             this.color = pb.add(pb.mul(this.color, this.clouds.a), this.clouds.rgb);
           } else {
             this.$l.color = this.skyColor;

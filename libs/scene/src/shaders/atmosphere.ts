@@ -255,11 +255,12 @@ export function transmittanceToSky(
     this.$l.upVector = pb.normalize(this.p);
     // Planet shadow. The LUT only parameterizes zenith..horizon: a direction below the horizon
     // would clamp to the horizon texel and keep the sun lit after it has set. Test the planet
-    // analytically instead, from a point lifted 1m to stay clear of float error on the sphere
+    // analytically instead, from a point lifted 1m to stay clear of float error on the sphere.
+    // Shadowed when either root lies ahead, i.e. the far one does: near the ground the near root
+    // is a few metres, within the float error of the 6000 km radius, and can come out exactly 0
     if (planetShadow) {
-      this.$l.tPlanet = rayIntersectSphere(
+      this.$l.tPlanet = rayIntersectSphereFar(
         this,
-        pb.vec3(0),
         this.bottomRadius,
         pb.add(this.p, this.upVector),
         this.dir
@@ -1011,7 +1012,8 @@ export function skyBox(
   fSunDiskMaxLuminance: PBShaderExp,
   texTransmittanceLut: PBShaderExp,
   texSkyViewLut: PBShaderExp,
-  texMultiScatteringLut: PBShaderExp
+  texMultiScatteringLut: PBShaderExp,
+  fSkyViewLutScale: PBShaderExp
 ) {
   const pb = scope.$builder;
   const funcName = 'v_skybox';
@@ -1025,14 +1027,19 @@ export function skyBox(
       pb.float('sunSolidAngle'),
       pb.int('includeSunDisk'),
       pb.float('pixelAngle'),
-      pb.float('sunDiskMaxLuminance')
+      pb.float('sunDiskMaxLuminance'),
+      pb.float('skyViewLutScale')
     ],
     function () {
       this.$l.viewDir = pb.normalize(this.localDir);
       this.$l.eyePos = pb.vec3(0, pb.add(this.params.plantRadius, this.params.observerAltitude), 0);
       this.$l.rgb = pb.vec3(0);
       this.$if(pb.lessThan(this.params.observerAltitude, this.params.atmosphereHeight), function () {
-        this.rgb = pb.textureSampleLevel(texSkyViewLut, viewDirToUV(this, this.params, this.viewDir), 0).rgb;
+        // The LUT may be drawn at another exposure than the light in params, see skyViewLutScale
+        this.rgb = pb.mul(
+          pb.textureSampleLevel(texSkyViewLut, viewDirToUV(this, this.params, this.viewDir), 0).rgb,
+          this.skyViewLutScale
+        );
       }).$else(function () {
         this.rgb = getSkyView(
           this,
@@ -1109,7 +1116,8 @@ export function skyBox(
     fSunSolidAngle,
     fIncludeSunDisk,
     fPixelAngle,
-    fSunDiskMaxLuminance
+    fSunDiskMaxLuminance,
+    fSkyViewLutScale
   ) as PBShaderExp;
 }
 

@@ -32,6 +32,12 @@ export type HeightFogParams = {
    */
   preExposure: number;
   /**
+   * Converts aerial perspective LUT samples to pre-exposed radiance. The LUT is drawn at the frame's
+   * pre-exposure, so this is 1 but for a frame whose camera exposure differs from the one the LUT
+   * was last drawn for. 1 in legacy.
+   */
+  apPreExposure: number;
+  /**
    * How much the in-scattering color is replaced by the environment radiance map sampled along the
    * view ray. 0 disables it.
    */
@@ -57,6 +63,7 @@ export function getDefaultHeightFogParams() {
     lightDir: new Vector3(0, 1, 0),
     lightColor: new Vector3(0, 0, 0),
     preExposure: 1,
+    apPreExposure: 1,
     skyLightStrength: 0,
     skyLightRoughness: 0.15,
     skyLightScale: 0,
@@ -74,6 +81,7 @@ export function getHeightFogParamsStruct(pb: ProgramBuilder) {
     pb.vec3('lightDir'),
     pb.vec3('lightColor'),
     pb.float('preExposure'),
+    pb.float('apPreExposure'),
     pb.float('skyLightStrength'),
     pb.float('skyLightRoughness'),
     pb.float('skyLightScale'),
@@ -172,10 +180,10 @@ export function calculateFog(
           pb.vec3(AP_LUT_SLICE_SIZE, AP_LUT_SLICE_SIZE, AP_LUT_DEPTH_SLICES),
           apLut
         );
-        // rgb is inscattered radiance from the exposure-independent AP LUT, so it takes the camera
-        // pre-exposure; alpha is transmittance and must stay unscaled.
+        // rgb is inscattered radiance from the AP LUT, taken to the camera pre-exposure; alpha is
+        // transmittance and must stay unscaled.
         this.atmosphericFogging = pb.vec4(
-          pb.mul(this.atmosphericFogging.rgb, this.heightFogParams.preExposure),
+          pb.mul(this.atmosphericFogging.rgb, this.heightFogParams.apPreExposure),
           this.atmosphericFogging.a
         );
         this.$if(pb.notEqual(this.fogType, Fog.FOG_TYPE_NONE), function () {

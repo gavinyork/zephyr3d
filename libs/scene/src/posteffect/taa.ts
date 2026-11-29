@@ -101,6 +101,7 @@ export class TAA extends AbstractPostEffect {
     this._bindGroup.setTexture('prevMotionVector', prevMotionVectorTex, fetchSampler('clamp_nearest_nomip'));
     this._bindGroup.setValue('flip', this.needFlip(ctx.device) ? 1 : 0);
     this._bindGroup.setValue('srgbOut', srgbOutput ? 1 : 0);
+    this._bindGroup.setValue('historyScale', ctx.camera.historyPreExposureCorrection);
     TAA._texSize.setXY(sceneDepthTexture.width, sceneDepthTexture.height);
     this._bindGroup.setValue('texSize', TAA._texSize);
     ctx.device.setProgram(program);
@@ -307,6 +308,8 @@ export class TAA extends AbstractPostEffect {
         this.prevMotionVector = pb.tex2D().uniform(0);
         this.texSize = pb.vec2().uniform(0);
         this.srgbOut = pb.int().uniform(0);
+        // The history is at the last frame's pre-exposure, see Camera.historyPreExposureCorrection
+        this.historyScale = pb.float().uniform(0);
         this.$outputs.outColor = pb.vec4();
         pb.main(function () {
           this.$l.screenUV = pb.div(pb.vec2(this.$builtins.fragCoord.xy), this.texSize);
@@ -319,7 +322,8 @@ export class TAA extends AbstractPostEffect {
             this.prevMotionVector,
             this.screenUV,
             this.texSize,
-            debug
+            debug,
+            this.historyScale
           );
           this.$if(pb.equal(this.srgbOut, 0), function () {
             this.$outputs.outColor = pb.vec4(this.resolvedColor, 1);

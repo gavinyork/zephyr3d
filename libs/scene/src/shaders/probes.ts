@@ -1,3 +1,4 @@
+import type { Nullable } from '@zephyr3d/base';
 import type { PBGlobalScope, PBInsideFunctionScope, PBShaderExp } from '@zephyr3d/device';
 import { getSamplerOptions } from '../utility/misc';
 
@@ -12,6 +13,23 @@ export const PROBE_VISIBILITY = 'zProbeVisibility';
 export const PROBE_DATA = 'zProbeData';
 /** @internal */
 export const PROBE_PARAMS = 'zProbeParams';
+/** @internal */
+export const PROBE_READABLE = 'zProbeReadable';
+/** @internal */
+export const PROBE_FEEDBACK = 'zProbeFeedback';
+/**
+ * Axes of the fast feedback irradiance of a probe, see {@link declareProbeUniforms}, in the
+ * order of the voxel scene's aniso faces.
+ * @internal
+ */
+export const PROBE_FEEDBACK_AXES: readonly (readonly [number, number, number])[] = [
+  [1, 0, 0],
+  [0, 1, 0],
+  [0, 0, 1],
+  [-1, 0, 0],
+  [0, -1, 0],
+  [0, 0, -1]
+];
 /** Most clipmap levels of a probe volume. @internal */
 export const PROBE_MAX_LEVELS = 4;
 /** vec4s of {@link PROBE_PARAMS}. @internal */
@@ -24,6 +42,13 @@ export const PROBE_PARAM_VEC4S = 4 + 2 * PROBE_MAX_LEVELS;
  *   rgb E/π at the fixed cache exposure (getGICacheExposure), a = cosine-weighted sky visibility.
  * - visibility: rgba16f atlas of `visTexels`² tiles, (mean distance, mean squared distance).
  * - data: storage buffer, one vec4 per probe (relocation offset, state); writable when `writable`.
+ * - readable: storage buffer, one bit per probe by tile index (bit `i & 31` of word `i >> 5`), set
+ *   for a probe with geometry within its reach, or not classified yet. The others are kept
+ *   current only by an occasional update, so reads skip them as they skip buried ones and the
+ *   level above answers there (Majercik et al. 2021, probe classification).
+ * - feedback, when `feedback`: storage buffer, six vec4 per probe along {@link PROBE_FEEDBACK_AXES},
+ *   (E/π rgb at the cache exposure, updates accumulated): the irradiance of the last couple of
+ *   updates the next voxel bounce reads, see ProbeVolume.
  * - params[0]: (levels, tiles per atlas row, irrTexels, visTexels),
  *   params[1]: (irradiance atlas size, visibility atlas size),
  *   params[2]: (read scale = GI intensity, normal bias, view bias, max ray distance),
@@ -36,7 +61,12 @@ export const PROBE_PARAM_VEC4S = 4 + 2 * PROBE_MAX_LEVELS;
  * spacing at a time with its centre within half a spacing of the anchor on each axis.
  * @internal
  */
-export function declareProbeUniforms(scope: PBGlobalScope, group: number, writable = false) {
+export function declareProbeUniforms(
+  scope: PBGlobalScope,
+  group: number,
+  writable = false,
+  feedback = false
+) {
   const pb = scope.$builder;
   // Static sampler so both share one sampler binding on WebGPU (texture-heavy materials
   // such as water are near the 16-sampler limit)
@@ -45,7 +75,25 @@ export function declareProbeUniforms(scope: PBGlobalScope, group: number, writab
   scope[PROBE_DATA] = writable
     ? pb.vec4[0]().storageBuffer(group)
     : pb.vec4[0]().storageBufferReadonly(group);
+  scope[PROBE_READABLE] = pb.uint[0]().storageBufferReadonly(group);
   scope[PROBE_PARAMS] = pb.vec4[PROBE_PARAM_VEC4S]().uniform(group);
+  if (feedback) {
+    scope[PROBE_FEEDBACK] = pb.vec4[0]().storageBufferReadonly(group);
+  }
+}
+
+/** True for a probe a read may use, see {@link PROBE_READABLE}. @internal */
+export function probeReadable(scope: PBInsideFunctionScope, index: PBShaderExp) {
+  const pb = scope.$builder;
+  const funcName = 'Z_probeReadable';
+  pb.func(funcName, [pb.int('i')], function () {
+    this.$l.u = pb.uint(this.i);
+    this.$l.word = this[PROBE_READABLE].at(pb.sar(this.u, pb.uint(5)));
+    this.$return(
+      pb.notEqual(pb.compAnd(pb.sar(this.word, pb.compAnd(this.u, pb.uint(31))), pb.uint(1)), pb.uint(0))
+    );
+  });
+  return scope[funcName](index) as PBShaderExp;
 }
 
 /** (world index of the level's first probe, spacing). @internal */
@@ -264,7 +312,8 @@ export function probeMaturity(scope: PBInsideFunctionScope, data: PBShaderExp) {
  * Irradiance from one volume level: the eight surrounding probes weighted by trilinear,
  * wrap-facing and Chebyshev visibility (DDGI), and by their maturity, see {@link probeMaturity}.
  * Returns (irradiance, maturity): the maturity is the weighted mean of the probes', 0 when outside
- * the window or no probe is active.
+ * the window or no probe is active. With `axis` the probes' fast feedback irradiance along that
+ * axis of {@link PROBE_FEEDBACK_AXES} is read instead of their maps.
  * @internal
  */
 function sampleProbeLevel(
@@ -273,11 +322,21 @@ function sampleProbeLevel(
   p: PBShaderExp,
   biased: PBShaderExp,
   n: PBShaderExp,
-  sky: boolean
+  sky: boolean,
+  axis: Nullable<PBShaderExp> = null
 ) {
   const pb = scope.$builder;
-  const funcName = sky ? 'Z_sampleProbeLevelSky' : 'Z_sampleProbeLevel';
-  pb.func(funcName, [pb.int('level'), pb.vec3('p'), pb.vec3('biased'), pb.vec3('n')], function () {
+  const feedback = !!axis;
+  const funcName = feedback
+    ? 'Z_sampleProbeLevelFeedback'
+    : sky
+      ? 'Z_sampleProbeLevelSky'
+      : 'Z_sampleProbeLevel';
+  const params = [pb.int('level'), pb.vec3('p'), pb.vec3('biased'), pb.vec3('n')];
+  if (feedback) {
+    params.push(pb.int('axis'));
+  }
+  pb.func(funcName, params, function () {
     this.$l.p0 = this[PROBE_PARAMS].at(0);
     this.$l.p1 = this[PROBE_PARAMS].at(1);
     this.$l.lo = probeLevelOrigin(this, this.level);
@@ -302,8 +361,9 @@ function sampleProbeLevel(
         this.$l[`t${i}`] = probeTexelFromWorld(this, this.level, this[`w${i}`]);
         this.$l[`i${i}`] = probeTileIndex(this, this.level, this[`t${i}`]);
         this.$l[`d${i}`] = this[PROBE_DATA].at(this[`i${i}`]);
-        // Skip inactive (buried) probes (Majercik et al. 2021, probe classification)
-        this.$if(probeActive(this, this[`d${i}`]), function () {
+        // Skip inactive (buried) probes and those with no geometry within reach (Majercik et al.
+        // 2021, probe classification): the latter are barely kept current
+        this.$if(pb.and(probeActive(this, this[`d${i}`]), probeReadable(this, this[`i${i}`])), function () {
           this.$l.pp = probePosition(this, this.level, this[`w${i}`], this[`d${i}`]);
           this.$l.tri = pb.mul(
             off[0] ? this.alpha.x : pb.sub(1, this.alpha.x),
@@ -337,14 +397,9 @@ function sampleProbeLevel(
             this.w = pb.mul(this.w, pb.div(pb.mul(this.w, this.w), 0.04));
           });
           this.w = pb.mul(this.w, this.tri);
-          this.$l.irr = sampleProbeTile(
-            this,
-            this[PROBE_IRRADIANCE],
-            this[`i${i}`],
-            this.p0.z,
-            this.p1.xy,
-            this.n
-          );
+          this.$l.irr = feedback
+            ? this[PROBE_FEEDBACK].at(pb.add(pb.mul(this[`i${i}`], 6), this.axis))
+            : sampleProbeTile(this, this[PROBE_IRRADIANCE], this[`i${i}`], this.p0.z, this.p1.xy, this.n);
           this.wfull = pb.add(this.wfull, this.w);
           this.w = pb.mul(this.w, probeMaturity(this, this[`d${i}`]));
           this.sum = pb.add(this.sum, pb.mul(sky ? pb.vec3(this.irr.a) : this.irr.rgb, this.w));
@@ -359,7 +414,9 @@ function sampleProbeLevel(
       )
     );
   });
-  return scope[funcName](level, p, biased, n) as PBShaderExp;
+  return (
+    feedback ? scope[funcName](level, p, biased, n, axis) : scope[funcName](level, p, biased, n)
+  ) as PBShaderExp;
 }
 
 /**
@@ -377,8 +434,10 @@ function sampleProbeLevel(
  * out within one spacing of the viewer. `toViewer` runs from point to viewer; feedback mode
  * applies the full view bias.
  *
- * Modes: `surface` applies the read scale; `feedback` returns the stored value for the next
- * voxel bounce; `sky` interpolates sky visibility (0..1) with the same weights.
+ * Modes: `surface` applies the read scale; `feedback` returns, for the next voxel bounce, the fast
+ * feedback irradiance (see {@link declareProbeUniforms}) along `axis`, an index into
+ * {@link PROBE_FEEDBACK_AXES}, with `normal` that axis; `sky` interpolates sky visibility (0..1)
+ * with the same weights.
  * @internal
  */
 export function sampleProbeIrradiance(
@@ -386,16 +445,25 @@ export function sampleProbeIrradiance(
   worldPos: PBShaderExp,
   normal: PBShaderExp,
   toViewer: PBShaderExp,
-  mode: 'surface' | 'feedback' | 'sky' = 'surface'
+  mode: 'surface' | 'feedback' | 'sky' = 'surface',
+  axis?: number
 ) {
   const pb = scope.$builder;
+  const feedback = mode === 'feedback';
+  if (feedback && (axis === undefined || axis < 0 || axis >= PROBE_FEEDBACK_AXES.length)) {
+    throw new Error('sampleProbeIrradiance(): feedback mode needs an axis');
+  }
   const funcName =
     mode === 'surface'
       ? 'Z_sampleProbeIrradiance'
-      : mode === 'feedback'
+      : feedback
         ? 'Z_sampleProbeIrradianceFeedback'
         : 'Z_sampleProbeSkyVisibility';
-  pb.func(funcName, [pb.vec3('p'), pb.vec3('n'), pb.vec3('toViewer')], function () {
+  const params = [pb.vec3('p'), pb.vec3('n'), pb.vec3('toViewer')];
+  if (feedback) {
+    params.push(pb.int('axis'));
+  }
+  pb.func(funcName, params, function () {
     this.$l.p0 = this[PROBE_PARAMS].at(0);
     this.$l.p2 = this[PROBE_PARAMS].at(2);
     this.$l.anchor = this[PROBE_PARAMS].at(3).xyz;
@@ -417,7 +485,15 @@ export function sampleProbeIrradiance(
         this.p,
         pb.mul(pb.add(pb.mul(this.n, this.p2.y), pb.mul(this.v, this.p2.z, this.viewFade)), this.lo.w)
       );
-      this.$l.s = sampleProbeLevel(this, this.l, this.p, this.biased, this.n, mode === 'sky');
+      this.$l.s = sampleProbeLevel(
+        this,
+        this.l,
+        this.p,
+        this.biased,
+        this.n,
+        mode === 'sky',
+        feedback ? this.axis : null
+      );
       this.$if(pb.greaterThan(this.s.a, 1e-5), function () {
         // Distance in probes to the edge of the window centred on the anchor, (n - 1) / 2 - 0.5
         // probes each way, bounded by the actual window's
@@ -442,5 +518,7 @@ export function sampleProbeIrradiance(
     this.$l.e = pb.div(this.acc, pb.max(this.accW, 1e-4));
     this.$return(pb.vec4(mode === 'surface' ? pb.mul(this.e, this.p2.x) : this.e, this.accW));
   });
-  return scope[funcName](worldPos, normal, toViewer) as PBShaderExp;
+  return (
+    feedback ? scope[funcName](worldPos, normal, toViewer, axis) : scope[funcName](worldPos, normal, toViewer)
+  ) as PBShaderExp;
 }

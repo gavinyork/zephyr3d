@@ -1,4 +1,4 @@
-import type { CubeFace, Immutable, Nullable, Plane } from '@zephyr3d/base';
+import type { CubeFace, Immutable, Interpolator, Nullable, Plane } from '@zephyr3d/base';
 import {
   DEBUG_VIEWS,
   DEPTH_CLEAR_VALUE,
@@ -32,6 +32,7 @@ import { SSR } from '../posteffect/ssr';
 import { SSS } from '../posteffect/sss';
 import { PostSSS, type SSSDebugOutput } from '../posteffect/postsss';
 import { Tonemap } from '../posteffect/tonemap';
+import type { AutoExposureMode } from '../posteffect/tonemap';
 import { FXAA } from '../posteffect/fxaa';
 import { Bloom } from '../posteffect/bloom';
 import { SAO } from '../posteffect/sao';
@@ -298,12 +299,21 @@ export class Camera extends SceneNode {
   protected _exposureCompensation: number;
   /** @internal Auto exposure settings, synced to the tonemap effect every frame. */
   protected _autoExposure: boolean;
-  protected _autoExposureMinEV: number;
-  protected _autoExposureMaxEV: number;
+  protected _autoExposureMode: AutoExposureMode;
+  protected _autoExposureMinEV100: number;
+  protected _autoExposureMaxEV100: number;
   protected _autoExposureBias: number;
+  protected _autoExposureCurve: Nullable<Interpolator>;
   protected _autoExposureSpeedUp: number;
   protected _autoExposureSpeedDown: number;
-  protected _autoExposureStrength: number;
+  /** @internal Pre-exposure latched for the frame it was last read in, and that frame */
+  protected _preExposure: number;
+  protected _preExposureFrame: number;
+  /** @internal Pre-exposure of the last frame this camera rendered, which its histories are at; 0 for none */
+  protected _historyPreExposure: number;
+  /** @internal {@link Camera.historyPreExposureCorrection} of the frame being rendered, and that frame */
+  protected _historyPreExposureCorrection: number;
+  protected _historyPreExposureCorrectionFrame: number;
   /** @internal Lighting mode currently reflected by the post effect ordering. */
   protected _postProcessingLightingMode: Nullable<LightingMode>;
   /** @internal Motion blur enable flag (via post effect). */
@@ -540,12 +550,18 @@ export class Camera extends SceneNode {
     this._ISO = 100;
     this._exposureCompensation = 0;
     this._autoExposure = false;
-    this._autoExposureMinEV = -8;
-    this._autoExposureMaxEV = 8;
+    this._autoExposureMode = 'perceptual';
+    this._autoExposureMinEV100 = -10;
+    this._autoExposureMaxEV100 = 20;
     this._autoExposureBias = 0;
+    this._autoExposureCurve = Tonemap.createDefaultAutoExposureCurve();
     this._autoExposureSpeedUp = 3;
     this._autoExposureSpeedDown = 1;
-    this._autoExposureStrength = 1;
+    this._preExposure = 1;
+    this._preExposureFrame = -1;
+    this._historyPreExposure = 0;
+    this._historyPreExposureCorrection = 1;
+    this._historyPreExposureCorrectionFrame = -1;
     this._postProcessingLightingMode = null;
     this._motionBlur = false;
     this._postEffectMotionBlur = new DRef();
@@ -1050,10 +1066,11 @@ export class Camera extends SceneNode {
    *
    * @remarks
    * Meters the view every frame (centre-weighted average of the log luminance) and moves the
-   * exposure towards bringing it to middle grey, within {@link Camera.autoExposureMinEV} and
-   * {@link Camera.autoExposureMaxEV} stops of the camera's own exposure ({@link Camera.toneMapExposure}
-   * in legacy lighting, aperture, shutter and ISO in physical lighting), then offset by
-   * {@link Camera.autoExposureBias}. Needs tone mapping. Default false.
+   * exposure towards the one {@link Camera.autoExposureMode} picks for that luminance, clamped to
+   * {@link Camera.autoExposureMinEV100} and {@link Camera.autoExposureMaxEV100}, then offset by
+   * {@link Camera.autoExposureBias}. The camera's own exposure (aperture, shutter, ISO and
+   * compensation in physical lighting, {@link Camera.toneMapExposure} in legacy) then no longer
+   * changes the image; it only starts the adaptation. Needs tone mapping. Default false.
    */
   get autoExposure() {
     return this._autoExposure;
@@ -1061,19 +1078,35 @@ export class Camera extends SceneNode {
   set autoExposure(val: boolean) {
     this._autoExposure = !!val;
   }
-  /** Lowest auto exposure adjustment, in stops below the camera's own exposure. Default -8 */
-  get autoExposureMinEV() {
-    return this._autoExposureMinEV;
+  /**
+   * How auto exposure decides how bright a view looks, see {@link AutoExposureMode}. Default
+   * `'perceptual'`
+   */
+  get autoExposureMode(): AutoExposureMode {
+    return this._autoExposureMode;
   }
-  set autoExposureMinEV(val: number) {
-    this._autoExposureMinEV = val;
+  set autoExposureMode(val: AutoExposureMode) {
+    this._autoExposureMode = val === 'curve' ? 'curve' : 'perceptual';
   }
-  /** Highest auto exposure adjustment, in stops above the camera's own exposure. Default 8 */
-  get autoExposureMaxEV() {
-    return this._autoExposureMaxEV;
+  /**
+   * Darkest view auto exposure still adapts to, as the EV100 of its average luminance: darker
+   * views are exposed as this one and look darker. Default -10
+   */
+  get autoExposureMinEV100() {
+    return this._autoExposureMinEV100;
   }
-  set autoExposureMaxEV(val: number) {
-    this._autoExposureMaxEV = val;
+  set autoExposureMinEV100(val: number) {
+    this._autoExposureMinEV100 = val;
+  }
+  /**
+   * Brightest view auto exposure still adapts to, as the EV100 of its average luminance: brighter
+   * views are exposed as this one and look brighter. Default 20
+   */
+  get autoExposureMaxEV100() {
+    return this._autoExposureMaxEV100;
+  }
+  set autoExposureMaxEV100(val: number) {
+    this._autoExposureMaxEV100 = val;
   }
   /** Stops added to the exposure auto exposure settles on; positive brightens. Default 0 */
   get autoExposureBias() {
@@ -1081,6 +1114,19 @@ export class Camera extends SceneNode {
   }
   set autoExposureBias(val: number) {
     this._autoExposureBias = val;
+  }
+  /**
+   * Stops added to the exposure for the brightness of the view, in both
+   * {@link Camera.autoExposureMode}s: the curve's input is the EV100 of the view's average
+   * luminance, its output the stops. Null adds none. Defaults to
+   * {@link Tonemap.createDefaultAutoExposureCurve}, which leaves views from EV100 8 up as they are
+   * and darkens dimmer ones progressively
+   */
+  get autoExposureCurve(): Nullable<Interpolator> {
+    return this._autoExposureCurve;
+  }
+  set autoExposureCurve(val: Nullable<Interpolator>) {
+    this._autoExposureCurve = val ?? null;
   }
   /** How fast auto exposure adapts to a brighter view, as an exponential rate per second. Default 3 */
   get autoExposureSpeedUp() {
@@ -1096,20 +1142,37 @@ export class Camera extends SceneNode {
   set autoExposureSpeedDown(val: number) {
     this._autoExposureSpeedDown = Math.max(0, val);
   }
-  /**
-   * Share of the way to middle grey auto exposure goes, 0 to 1. At 1 every view comes out middle
-   * grey; lower adapts only part of the way, as eyes do, so dark rooms and nights stay darker than
-   * daylight by how far they are from the camera's own exposure. Default 1
-   */
-  get autoExposureStrength() {
-    return this._autoExposureStrength;
-  }
-  set autoExposureStrength(val: number) {
-    this._autoExposureStrength = Math.max(0, Math.min(1, val));
-  }
   /** Makes auto exposure settle on the next frame at once instead of adapting, after a cut. */
   resetAutoExposure() {
     this._postEffectTonemap.get()?.resetAutoExposure();
+  }
+  /**
+   * Exposure the lighting of this frame is multiplied by before it is rendered in physical
+   * lighting (legacy lighting uses 1): {@link Camera.exposure}, or with auto exposure the exposure
+   * it has adapted to, read back from the GPU a few frames late. Following the adaptation keeps a
+   * night as close to 1 in the half float targets as a day; the tone mapping makes up the
+   * difference to the exposure of the moment. Fixed for a frame on its first read.
+   * @internal
+   */
+  get preExposure(): number {
+    const frame = getDevice().frameInfo.frameCounter;
+    if (frame !== this._preExposureFrame) {
+      this._preExposureFrame = frame;
+      const tonemap = this._autoExposure ? this._postEffectTonemap.get() : null;
+      this._preExposure = (tonemap?.enabled ? tonemap.adaptedExposure : null) ?? this.exposure;
+    }
+    return this._preExposure;
+  }
+  /**
+   * Ratio of the pre-exposure of the frame being rendered to the one of the last frame this camera
+   * rendered, which temporal histories multiply what they kept by so it blends at this frame's
+   * exposure. 1 outside {@link Camera.render}.
+   * @internal
+   */
+  get historyPreExposureCorrection(): number {
+    return this._historyPreExposureCorrectionFrame === getDevice().frameInfo.frameCounter
+      ? this._historyPreExposureCorrection
+      : 1;
   }
   /** Photographic EV100 calculated from aperture, shutter time and ISO. */
   get EV100() {
@@ -2234,12 +2297,13 @@ export class Camera extends SceneNode {
     const usePhysicalExposure = scene.lightingMode === 'physical';
     tonemap.exposure = usePhysicalExposure ? 1 : this._tonemapExposure;
     tonemap.autoExposure = this._autoExposure;
-    tonemap.autoExposureMinEV = this._autoExposureMinEV;
-    tonemap.autoExposureMaxEV = this._autoExposureMaxEV;
+    tonemap.autoExposureMode = this._autoExposureMode;
+    tonemap.autoExposureMinEV100 = this._autoExposureMinEV100;
+    tonemap.autoExposureMaxEV100 = this._autoExposureMaxEV100;
     tonemap.autoExposureBias = this._autoExposureBias;
+    tonemap.autoExposureCurve = this._autoExposureCurve;
     tonemap.autoExposureSpeedUp = this._autoExposureSpeedUp;
     tonemap.autoExposureSpeedDown = this._autoExposureSpeedDown;
-    tonemap.autoExposureStrength = this._autoExposureStrength;
     // The chain order no longer depends on the lighting mode: Bloom always precedes Tonemap, so it
     // always works on scene-linear radiance. Only the SSGI histories still care about the switch.
     if (this._postProcessingLightingMode !== scene.lightingMode) {
@@ -2313,11 +2377,17 @@ export class Camera extends SceneNode {
   render(scene: Scene) {
     const device = getDevice();
     this.syncPostProcessingMode(scene);
+    // The histories the last render wrote are at its pre-exposure
+    const preExposure = scene.lightingMode === 'physical' ? this.preExposure : 1;
+    this._historyPreExposureCorrection =
+      this._historyPreExposure > 0 ? preExposure / this._historyPreExposure : 1;
+    this._historyPreExposureCorrectionFrame = device.frameInfo.frameCounter;
     scene.dispatchEvent('startrender', scene, this, this._compositor);
     device.pushDeviceStates();
     device.reverseVertexWindingOrder(false);
     scene.getRenderer().renderScene(scene, this);
     device.popDeviceStates();
+    this._historyPreExposure = preExposure;
     scene.dispatchEvent('endrender', scene, this, this._compositor);
   }
   /** Prepare current/previous camera transforms used by a motion-vector pass. @internal */
