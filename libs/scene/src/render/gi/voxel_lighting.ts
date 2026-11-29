@@ -425,12 +425,17 @@ export class VoxelLighting {
       }
       return false;
     });
-    const sunLight: Nullable<PunctualLight> = found.sun;
+    const sunLight: Nullable<DirectionalLight> = found.sun;
     if (sunLight) {
       const dir = sunLight.directionAndCutoff;
       const c = sunLight.diffuseAndIntensity;
+      // The frame's rendering dims the sky's sun light by the atmosphere only between its sky
+      // update and its end, after this runs; without the same factor the voxels stay lit by the
+      // full sun at sunset and after it has set
+      const t = sunLight.sunLight ? scene.env.sky.sunLightTransmittance(sunLight) : Vector3.one();
+      const s = c.w * exposure;
       this._sunDir.setXYZW(dir.x, dir.y, dir.z, 1);
-      this._sunColor.setXYZW(c.x * c.w * exposure, c.y * c.w * exposure, c.z * c.w * exposure, 0);
+      this._sunColor.setXYZW(c.x * t.x * s, c.y * t.y * s, c.z * t.z * s, 0);
     } else {
       this._sunDir.setXYZW(0, -1, 0, 0);
       this._sunColor.setXYZW(0, 0, 0, 0);

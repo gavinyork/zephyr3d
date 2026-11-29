@@ -1193,15 +1193,8 @@ export class SkyRenderer extends Disposable {
     } else {
       this._advanceSlicedBake(ctx);
     }
-    // Atmosphere extinction times cloud occlusion. The cloud term intentionally applies only to
-    // the scene's directional light, not to the sky bake: the clouds in the cubemap are lit by
-    // the unoccluded sun above the layer, and the bake is where their scattered share of the
-    // energy re-enters as ambient.
     const newSunLight = oldSunLight
-      ? Vector3.mul(
-          Vector3.mul(ctx.sunLight!.color.xyz(), this.sunTransmittance(ctx.sunLight!)),
-          this.cloudSunTransmittance(sunDir)
-        )
+      ? Vector3.mul(ctx.sunLight!.color.xyz(), this.sunLightTransmittance(ctx.sunLight!))
       : Vector3.zero();
     if (oldSunLight) {
       ctx.sunLight!.setColor(newSunLight);
@@ -1919,6 +1912,25 @@ export class SkyRenderer extends Disposable {
     const t = 1 - coverage * coverage * (1 - SkyRenderer.CLOUD_SUN_MIN_TRANSMITTANCE);
     return new Vector3(t, t, t);
   }
+  /**
+   * @internal What reaches the ground of the sun light's color: atmosphere extinction times cloud
+   * occlusion for the scattering sky (zero once the sun is below the horizon), one for any other
+   * sky. The frame's rendering applies it to the light's color for its duration; anything lighting
+   * with the sun outside that span, such as the GI voxel lighting, multiplies it in itself.
+   *
+   * The cloud term intentionally applies only to the scene's directional light, not to the sky
+   * bake: the clouds in the cubemap are lit by the unoccluded sun above the layer, and the bake is
+   * where their scattered share of the energy re-enters as ambient.
+   */
+  sunLightTransmittance(sunLight: DirectionalLight): Vector3 {
+    if (this._skyType !== 'scatter') {
+      return Vector3.one();
+    }
+    return Vector3.mul(
+      this.sunTransmittance(sunLight),
+      this.cloudSunTransmittance(SkyRenderer._getSunDir(sunLight))
+    );
+  }
   /** @internal */
   sunTransmittance(sunLight: DirectionalLight) {
     const TRANSMITTANCE_SAMPLES = 32;
@@ -1956,6 +1968,11 @@ export class SkyRenderer extends Disposable {
     }
     const eyePos = new Vector3(0, this._atmosphereParams.plantRadius + MIN_OBSERVER_ALTITUDE, 0);
     const lightDir = SkyRenderer._getSunDir(sunLight);
+    // Planet shadow, as transmittanceToSky tests it: the march below would otherwise run through
+    // the planet at ground density and leave a set sun a few percent of red light
+    if (this._rayIntersectSphere(this._atmosphereParams.plantRadius, eyePos, lightDir) > 0) {
+      return new Vector3(0, 0, 0);
+    }
     const d = this._rayIntersectSphere(
       this._atmosphereParams.plantRadius + this._atmosphereParams.atmosphereHeight,
       eyePos,
