@@ -6,8 +6,8 @@ import type { AbstractDevice, BindGroup, GPUProgram, Texture2D } from '@zephyr3d
 import type { DrawContext } from '../render';
 import type { RGHandle } from '../render/rendergraph/types';
 import { fetchSampler } from '../utility/misc';
-import type { Interpolator, Nullable } from '@zephyr3d/base';
-import { halfToFloat, Vector2, Vector4 } from '@zephyr3d/base';
+import type { Nullable } from '@zephyr3d/base';
+import { halfToFloat, Interpolator, Vector2, Vector4 } from '@zephyr3d/base';
 
 /** Side of the texture the scene is metered into before it is reduced to one value */
 const METER_SIZE = 64;
@@ -31,6 +31,18 @@ const LUMINANCE_PER_EV100 = 1.2;
 const CURVE_SAMPLES = 64;
 const CURVE_MIN_EV100 = -10;
 const CURVE_MAX_EV100 = 20;
+/**
+ * Points (EV100 of the view, stops) of the default exposure compensation curve, linear between:
+ * views from EV100 8 up (bright interiors to daylight) come out as the mode picks them, dimmer
+ * ones progressively darker, 2 stops at deep dusk (-5) and 5 at a starlit night (-10), so that a
+ * night reads as a night. A starting point to adjust per scene.
+ */
+const DEFAULT_CURVE_POINTS: readonly (readonly [number, number])[] = [
+  [-10, -5],
+  [-5, -2],
+  [8, 0],
+  [20, 0]
+];
 /** Longest frame the adaptation steps over, so a stall does not snap the exposure */
 const MAX_ADAPT_DT = 0.25;
 /** Codes of the adaptation pass for how the target exposure is picked */
@@ -39,15 +51,15 @@ const TARGET_PERCEPTUAL = 1;
 const TARGET_CURVE = 2;
 
 /**
- * How auto exposure decides how bright a view looks.
+ * How auto exposure decides how bright a view looks, before the exposure compensation curve
+ * (see {@link Tonemap.autoExposureCurve}) darkens or brightens it further for its brightness.
  *
  * - `'perceptual'`: as eyes see it, after Krawczyk et al. 2005, "Perceptual Effects in Real-time
- *   Tone Mapping": the darker the view in absolute terms, the darker it stays, so a night looks
- *   like a night (dim but readable) and a sunny day brighter than an office. Needs physical
- *   lighting; in legacy lighting, whose units are not luminance, every view is brought to middle
- *   grey instead.
- * - `'curve'`: every view is brought to middle grey, then offset by the stops the exposure
- *   compensation curve gives for its brightness; without a curve every view looks equally bright.
+ *   Tone Mapping": the darker the view in absolute terms, the darker it stays, and a sunny day
+ *   looks brighter than an office. Needs physical lighting; in legacy lighting, whose units are
+ *   not luminance, every view is brought to middle grey instead, without the curve.
+ * - `'curve'`: every view is brought to middle grey, then offset by the curve; without a curve
+ *   every view looks equally bright.
  *
  * @public
  */
@@ -65,6 +77,20 @@ export class Tonemap extends AbstractPostEffect {
    * by `1 / 0.6` before the RRT+ODT fit. Applied in every lighting mode, independent of exposure.
    */
   static readonly ACES_INPUT_SCALE = 1 / 0.6;
+  /**
+   * Creates the default exposure compensation curve: views from EV100 8 up (bright interiors to
+   * daylight) as the mode picks them, dimmer ones progressively darker, 2 stops at deep dusk
+   * (EV100 -5) and 5 at a starlit night (EV100 -10), linear between.
+   * @returns A new curve, for the caller to own and edit
+   */
+  static createDefaultAutoExposureCurve(): Interpolator {
+    return new Interpolator(
+      'linear',
+      'number',
+      new Float32Array(DEFAULT_CURVE_POINTS.map((p) => p[0])),
+      new Float32Array(DEFAULT_CURVE_POINTS.map((p) => p[1]))
+    );
+  }
   private static _programTonemap: Nullable<GPUProgram> = null;
   private static _bindgroupTonemap: Nullable<BindGroup> = null;
   private static _programMeter: Nullable<GPUProgram> = null;
@@ -120,7 +146,7 @@ export class Tonemap extends AbstractPostEffect {
     this._autoExposureMinEV100 = -10;
     this._autoExposureMaxEV100 = 20;
     this._autoExposureBias = 0;
-    this._autoExposureCurve = null;
+    this._autoExposureCurve = Tonemap.createDefaultAutoExposureCurve();
     this._autoExposureSpeedUp = 3;
     this._autoExposureSpeedDown = 1;
     this._adaptHistory = null;
@@ -148,7 +174,7 @@ export class Tonemap extends AbstractPostEffect {
    * and the exposure moves towards the one {@link Tonemap.autoExposureMode} picks for it at
    * {@link Tonemap.autoExposureSpeedUp} or {@link Tonemap.autoExposureSpeedDown}. The average is
    * clamped to {@link Tonemap.autoExposureMinEV100}..{@link Tonemap.autoExposureMaxEV100} first,
-   * and the result offset by {@link Tonemap.autoExposureBias}. {@link Tonemap.exposure} no longer
+   * and the result offset by {@link Tonemap.autoExposureCurve} and {@link Tonemap.autoExposureBias}. {@link Tonemap.exposure} no longer
    * applies. The adaptation stays on the GPU; its result is read back a few frames late only for
    * the camera to pre-expose the lighting with it.
    */
@@ -200,9 +226,10 @@ export class Tonemap extends AbstractPostEffect {
     this._autoExposureBias = val;
   }
   /**
-   * Exposure compensation curve of the `'curve'` {@link Tonemap.autoExposureMode}: stops added
-   * for the EV100 of the view's average luminance, evaluated between EV100 -10 and 20. Null adds
-   * none. Default null
+   * Exposure compensation curve: stops added, in both {@link Tonemap.autoExposureMode}s, for the
+   * EV100 of the view's average luminance, evaluated between EV100 -10 and 20. Not applied when
+   * the perceptual mode falls back to middle grey in legacy lighting. Null adds none. Defaults to
+   * {@link Tonemap.createDefaultAutoExposureCurve}
    */
   get autoExposureCurve(): Nullable<Interpolator> {
     return this._autoExposureCurve;
@@ -452,7 +479,7 @@ export class Tonemap extends AbstractPostEffect {
       greyLog2,
       0
     );
-    this._bakeCurve(target === TARGET_CURVE ? this._autoExposureCurve : null);
+    this._bakeCurve(target === TARGET_MIDDLE_GREY ? null : this._autoExposureCurve);
     const bgAdapt = Tonemap._bindgroupAdapt!;
     bgAdapt.setTexture('avgTex', src, fetchSampler('clamp_nearest_nomip'));
     bgAdapt.setTexture('historyTex', this._adaptHistory, fetchSampler('clamp_nearest_nomip'));
@@ -670,21 +697,21 @@ export class Tonemap extends AbstractPostEffect {
             this.$l.display = pb.div(this.key, pb.add(this.key, 1));
             this.$l.exposed = pb.div(this.acesFitInverse(this.display), Tonemap.ACES_INPUT_SCALE);
             this.targetEV = pb.sub(pb.log2(pb.max(this.exposed, 1e-8)), this.logLumClamped);
-          }).$elseif(pb.equal(this.params.w, TARGET_CURVE), function () {
-            // The curve is looked up with the view's own EV100, not the clamped one
-            this.$l.u = pb.clamp(
-              pb.mul(pb.sub(pb.sub(this.logLum, this.params3.z), this.params3.x), this.params3.y),
-              0,
-              CURVE_SAMPLES - 1
-            );
-            this.$l.i0 = pb.int(pb.floor(this.u));
-            this.$l.i1 = pb.min(pb.add(this.i0, pb.int(1)), pb.int(CURVE_SAMPLES - 1));
-            this.$l.f = pb.sub(this.u, pb.float(this.i0));
-            this.targetEV = pb.add(
-              this.targetEV,
-              pb.mix(this.curveSample(this.i0), this.curveSample(this.i1), this.f)
-            );
           });
+          // The compensation curve, all zero where it does not apply, is looked up with the view's
+          // own EV100, not the clamped one
+          this.$l.u = pb.clamp(
+            pb.mul(pb.sub(pb.sub(this.logLum, this.params3.z), this.params3.x), this.params3.y),
+            0,
+            CURVE_SAMPLES - 1
+          );
+          this.$l.i0 = pb.int(pb.floor(this.u));
+          this.$l.i1 = pb.min(pb.add(this.i0, pb.int(1)), pb.int(CURVE_SAMPLES - 1));
+          this.$l.f = pb.sub(this.u, pb.float(this.i0));
+          this.targetEV = pb.add(
+            this.targetEV,
+            pb.mix(this.curveSample(this.i0), this.curveSample(this.i1), this.f)
+          );
           this.targetEV = pb.add(this.targetEV, this.params.z);
           this.$l.previous = pb.textureLoad(this.historyTex, pb.ivec2(0, 0), 0).x;
           // A lower target exposure means the scene got brighter

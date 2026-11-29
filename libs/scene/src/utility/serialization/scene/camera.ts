@@ -3,6 +3,7 @@ import { defineProps, type SerializableClass } from '../types';
 import { Camera, OrthoCamera, PerspectiveCamera } from '../../../camera';
 import type { CameraOITMode, SSGIQualityPreset, SSSDebugView, SSSQualityPreset } from '../../../camera';
 import type { SSSDebugOutput } from '../../../posteffect/postsss';
+import { Tonemap } from '../../../posteffect/tonemap';
 import type { AutoExposureMode } from '../../../posteffect/tonemap';
 import { SceneNode } from '../../../scene';
 import type { CameraProjectionMode, CameraSensorFit } from '../../physical';
@@ -393,7 +394,7 @@ export function getCameraClass(): SerializableClass {
         {
           name: 'AutoExposureMode',
           description:
-            'Perceptual keeps dark views darker than bright ones, as eyes see them: a night stays dim but readable and a sunny day looks brighter than an office. Curve brings every view to the same middle grey, then brightens or darkens it by the exposure curve for how bright the view is',
+            'Perceptual keeps dark views darker than bright ones, as eyes see them, and a sunny day looks brighter than an office. Curve brings every view to the same middle grey. Either way the exposure curve then brightens or darkens the view for how bright it is',
           type: 'string',
           phase: 0,
           default: 'perceptual',
@@ -478,7 +479,7 @@ export function getCameraClass(): SerializableClass {
         {
           name: 'AutoExposureCurve',
           description:
-            'In Curve mode, how much brighter (positive stops) or darker (negative) a view comes out for how bright it is: the horizontal axis is the EV100 of the view, from -10 (a night) to 20. Pull the left end down to keep dark views dark',
+            'How much brighter (positive stops) or darker (negative) a view comes out for how bright it is: the horizontal axis is the EV100 of the view, from -10 (a starlit night) to 20 (bright sun). The default leaves daylight and bright rooms (8 and up) as they are and darkens dimmer views more and more, 2 stops at deep dusk (-5) and 5 at a starlit night, so nights look like nights. Pull points down to darken, up to see more',
           type: 'object',
           phase: 0,
           default: null,
@@ -489,12 +490,7 @@ export function getCameraClass(): SerializableClass {
             edit: 'curve1f'
           },
           create() {
-            return new Interpolator(
-              'linear',
-              'number',
-              new Float32Array([-10, 20]),
-              new Float32Array([0, 0])
-            );
+            return Tonemap.createDefaultAutoExposureCurve();
           },
           isNullable() {
             return true;
@@ -507,7 +503,7 @@ export function getCameraClass(): SerializableClass {
             this.autoExposureCurve = curve instanceof Interpolator ? curve : null;
           },
           isHidden(this: Camera) {
-            return !this.autoExposure || this.autoExposureMode !== 'curve';
+            return !this.autoExposure;
           }
         },
         {

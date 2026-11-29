@@ -554,7 +554,7 @@ export class Camera extends SceneNode {
     this._autoExposureMinEV100 = -10;
     this._autoExposureMaxEV100 = 20;
     this._autoExposureBias = 0;
-    this._autoExposureCurve = null;
+    this._autoExposureCurve = Tonemap.createDefaultAutoExposureCurve();
     this._autoExposureSpeedUp = 3;
     this._autoExposureSpeedDown = 1;
     this._preExposure = 1;
@@ -1116,9 +1116,11 @@ export class Camera extends SceneNode {
     this._autoExposureBias = val;
   }
   /**
-   * Stops added to the exposure for the brightness of the view in the `'curve'`
-   * {@link Camera.autoExposureMode}: the curve's input is the EV100 of the view's average
-   * luminance, its output the stops. Null adds none. Default null
+   * Stops added to the exposure for the brightness of the view, in both
+   * {@link Camera.autoExposureMode}s: the curve's input is the EV100 of the view's average
+   * luminance, its output the stops. Null adds none. Defaults to
+   * {@link Tonemap.createDefaultAutoExposureCurve}, which leaves views from EV100 8 up as they are
+   * and darkens dimmer ones progressively
    */
   get autoExposureCurve(): Nullable<Interpolator> {
     return this._autoExposureCurve;
