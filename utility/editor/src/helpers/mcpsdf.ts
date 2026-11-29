@@ -311,11 +311,13 @@ export async function queryGIVoxels(controller: SceneController | null, params: 
     (p: unknown) => new Vector3(...((p as number[]).map(Number) as [number, number, number]))
   );
   const r = (v: number) => Math.round(v * 10000) / 10000;
+  // Lighting to significant digits: at night it is orders of magnitude below a fixed rounding
+  const sig = (v: number) => (v === 0 || !Number.isFinite(v) ? v : Number(v.toPrecision(4)));
   const samples = (await voxels.queryVoxels(global, points)).map((s) => ({
     level: s.level,
     albedo: s.albedo.map(r),
-    emissive: s.emissive.map(r),
-    radiance: s.radiance.map(r)
+    emissive: s.emissive.map(sig),
+    radiance: s.radiance.map(sig)
   }));
   return { samples, err: null };
 }

@@ -49,10 +49,13 @@ import {
 import {
   octDecode,
   PROBE_DATA,
+  PROBE_FEEDBACK,
+  PROBE_FEEDBACK_AXES,
   PROBE_IRRADIANCE,
   PROBE_MAX_LEVELS,
   PROBE_PARAM_VEC4S,
   PROBE_PARAMS,
+  PROBE_READABLE,
   PROBE_AGE_SCALE,
   PROBE_STATE_INACTIVE,
   PROBE_VISIBILITY,
@@ -124,6 +127,36 @@ const STATE_MAGIC = 0x50494a5a; // 'ZJIP'
 const STATE_VERSION = 5;
 /** Hit distance written by a sky-escaping ray: beyond any trace length, within half float range. */
 const SKY_ESCAPE_DISTANCE = 16384;
+/**
+ * Fast feedback irradiance. The voxel bounce reads probe irradiance, and the probes trace that
+ * bounce, so with the bounce reading the irradiance itself a lighting change crosses the loop
+ * once per update at the full hysteresis, and an enclosed space with bright walls takes minutes
+ * to go dark. The bounce reads instead six axis irradiances per probe averaged over at most this
+ * many updates, with weight 1 / (1 + N), N counting updates: the short history a radiosity cache
+ * that feeds back into itself keeps. Over two updates this volume's rays add up to some 600
+ * samples, as many as a cache of 16 rays and a 4-probe spatial filter gathers over four.
+ */
+const FEEDBACK_MAX_UPDATES = 2;
+/**
+ * A lighting change, in stops between the fast feedback irradiance and the irradiance a probe
+ * holds, lowers the hysteresis of that update by {@link CHANGE_HYSTERESIS_DROP}. The change is
+ * measured as a ratio, not as an absolute difference: this cache spans the ten stops from day to
+ * night at one exposure, where an absolute threshold stops firing a few stops before night. It is
+ * measured against the fast history, whose couple of updates' rays keep noise from firing it. A lower
+ * threshold feeds on itself: a probe lit through a small bright opening fires on noise now and
+ * then, the update it fires takes in that update's noise at 1 - 0.22, and the noisier held value
+ * fires again. Both directions count.
+ */
+const CHANGE_THRESHOLD_STOPS = 2;
+/** Hysteresis taken off an update that sees a lighting change (0.97 becomes 0.22). */
+const CHANGE_HYSTERESIS_DROP = 0.75;
+/**
+ * Illuminance under which differences are not taken for changes, in lux under physical lighting:
+ * ten stops below a lantern-lit night, which auto exposure leaves black.
+ */
+const CHANGE_FLOOR_LUX = 0.01;
+/** Lux a unit of legacy light intensity stands for, a legacy sun of 10 being a 100 000 lux one. */
+const LEGACY_LUX_PER_INTENSITY = 10000;
 /**
  * Ray guiding (structured importance sampling, after Lumen's screen probes): each probe keeps an
  * {@link GUIDE_RES}² equal-area map of the luminance its rays brought in. Every cell gets one ray
@@ -315,6 +348,14 @@ export class ProbeVolume {
   /** (guided layout on, jitter u, jitter v, refined cells) of the current update. */
   private readonly _guideInfo: Vector4;
   private _data: Nullable<GPUDataBuffer>;
+  /** One bit per probe some surface may read, see {@link PROBE_READABLE}, and its CPU copies */
+  private _readable: Nullable<GPUDataBuffer>;
+  private readonly _readableBits: Uint32Array<ArrayBuffer>;
+  private readonly _readableUploaded: Uint32Array<ArrayBuffer>;
+  /** Per probe six vec4 along PROBE_FEEDBACK_AXES: the fast feedback irradiance, see {@link FEEDBACK_MAX_UPDATES}. */
+  private _feedback: Nullable<GPUDataBuffer>;
+  /** (floor of a lighting change in cache units, 0, 0, 0) of the irradiance blend. */
+  private readonly _changeInfo: Vector4;
   private _selected: Nullable<GPUDataBuffer>;
   private readonly _selection: Uint32Array<ArrayBuffer>;
   private readonly _dataReset: Float32Array<ArrayBuffer>;
@@ -419,6 +460,11 @@ export class ProbeVolume {
     this._guideBindGroup = null;
     this._guideInfo = new Vector4(0, 0, 0, 0);
     this._data = null;
+    this._readable = null;
+    this._readableBits = new Uint32Array(new ArrayBuffer(Math.ceil(this._count / 32) * 4));
+    this._readableUploaded = new Uint32Array(new ArrayBuffer(Math.ceil(this._count / 32) * 4));
+    this._feedback = null;
+    this._changeInfo = new Vector4(0, 0, 0, 0);
     this._selected = null;
     this._selection = new Uint32Array(new ArrayBuffer(this._budget * 4));
     this._dataReset = new Float32Array(new ArrayBuffer(16));
@@ -504,15 +550,22 @@ export class ProbeVolume {
       }))
     };
   }
-  /** Binds the volume for {@link sampleProbeIrradiance} in a program that declared it. */
-  applyBindGroup(bg: BindGroup) {
-    if (!this._irradiance || !this._visibility || !this._data) {
+  /**
+   * Binds the volume for {@link sampleProbeIrradiance} in a program that declared it, with the
+   * fast feedback irradiance when declared with `feedback`.
+   */
+  applyBindGroup(bg: BindGroup, feedback = false) {
+    if (!this._irradiance || !this._visibility || !this._data || !this._feedback) {
       return;
     }
     bg.setTexture(PROBE_IRRADIANCE, this._irradiance, fetchSampler('clamp_linear_nomip'));
     bg.setTexture(PROBE_VISIBILITY, this._visibility, fetchSampler('clamp_linear_nomip'));
     bg.setBuffer(PROBE_DATA, this._data);
+    bg.setBuffer(PROBE_READABLE, this._readable!);
     bg.setValue(PROBE_PARAMS, this._params);
+    if (feedback) {
+      bg.setBuffer(PROBE_FEEDBACK, this._feedback);
+    }
   }
   /**
    * Rescales probe reads from the fixed cache exposure to the camera's. Call
@@ -705,10 +758,12 @@ export class ProbeVolume {
         m++;
       });
       const r = (v: number) => Math.round(v * 1000) / 1000;
+      // Lighting to significant digits: at night it is orders of magnitude below a fixed rounding
+      const sig = (v: number) => (v === 0 || !Number.isFinite(v) ? v : Number(v.toPrecision(4)));
       // Irradiance towards each axis (+x, -x, +y, -y, +z, -z), filtered as surfaces sample it
       const irradianceAxes = AXIS_DIRECTIONS.map((dir) =>
         sampleTileBilinear(IRRADIANCE_TEXELS, this._irradiance!.width, irr, this._tileCols, tile, dir).map(
-          (v) => Math.round(v * 1e5) / 1e5
+          sig
         )
       );
       return {
@@ -717,11 +772,14 @@ export class ProbeVolume {
         offset: [d[0], d[1], d[2]].map(r),
         updated: d[3] > 0.5,
         inactive: d[3] > PROBE_STATE_INACTIVE - 0.5,
-        irradiance: irrSum.slice(0, 3).map((v) => r(v / n)),
+        irradiance: irrSum.slice(0, 3).map((v) => sig(v / n)),
         irradianceAxes,
         sky: r(irrSum[3] / n),
         hitMin: r(visMin),
-        hitMean: r(visSum / m)
+        hitMean: r(visSum / m),
+        // Whether a surface may read it this frame, and frames since its last update (-1 never)
+        wanted: l.wanted[index] === 1,
+        framesSinceUpdate: l.lastSelected[index] < 0 ? -1 : this._frame - l.lastSelected[index]
       };
     });
     return { level, spacing: s, origin: [...l.origin], grid: [...l.grid], probes };
@@ -764,6 +822,26 @@ export class ProbeVolume {
       this._visibility!.height
     );
     this._data!.bufferSubData(0, data);
+    // The fast feedback irradiance is not saved: it is the irradiance along its axes once settled
+    const feedback = new Float32Array(new ArrayBuffer(this._count * 6 * 16));
+    for (let i = 0; i < this._count; i++) {
+      if (data[i * 4 + 3] <= 0.5) {
+        // Never updated: its first update writes it
+        continue;
+      }
+      for (let a = 0; a < 6; a++) {
+        const rgb = sampleTileBilinear(
+          IRRADIANCE_TEXELS,
+          this._irradiance!.width,
+          irr,
+          this._tileCols,
+          i,
+          PROBE_FEEDBACK_AXES[a]
+        );
+        feedback.set([rgb[0], rgb[1], rgb[2], FEEDBACK_MAX_UPDATES], (i * 6 + a) * 4);
+      }
+    }
+    this._feedback!.bufferSubData(0, feedback);
     this._levels.forEach((level, l) => {
       level.origin = header.origins[l];
       for (let i = 0; i < level.count; i++) {
@@ -801,10 +879,12 @@ export class ProbeVolume {
     this._rayFramebuffer?.dispose();
     this._rayFramebuffer = null;
     this._data?.dispose();
+    this._readable?.dispose();
+    this._feedback?.dispose();
     this._selected?.dispose();
     this._hits?.dispose();
     this._guide?.dispose();
-    this._data = this._selected = this._hits = this._guide = null;
+    this._data = this._readable = this._feedback = this._selected = this._hits = this._guide = null;
     this._hitsPending = false;
     this._listenedSDF?.off('dirty', this.onFieldDirty, this);
     this._listenedSDF = null;
@@ -896,6 +976,13 @@ export class ProbeVolume {
     this._guide.bufferSubData(0, new Float32Array(new ArrayBuffer(this._count * GUIDE_CELLS * 4)));
     this._data = device.createBuffer(this._count * 16, { usage: 'uniform', storage: true })!;
     this._data.bufferSubData(0, new Float32Array(new ArrayBuffer(this._count * 16)));
+    // Every probe readable until the first update classifies them
+    this._readable = device.createBuffer(this._readableBits.byteLength, { usage: 'uniform', storage: true })!;
+    this._readableUploaded.fill(0xffffffff);
+    this._readable.bufferSubData(0, this._readableUploaded);
+    // Written by each probe's first update, before any surface or bounce reads it
+    this._feedback = device.createBuffer(this._count * 6 * 16, { usage: 'uniform', storage: true })!;
+    this._feedback.bufferSubData(0, new Float32Array(new ArrayBuffer(this._count * 6 * 16)));
     this._selected = device.createBuffer(this._budget * 4, { usage: 'uniform', storage: true })!;
     this._hits = device.createBuffer(this._count * 8, { usage: 'uniform', storage: true })!;
     this._hitsPending = false;
@@ -1079,6 +1166,7 @@ export class ProbeVolume {
       const near = level.near;
       const drawn = level.drawn;
       const wanted = level.wanted;
+      const bits = this._readableBits;
       let count = 0;
       for (let kz = 0; kz < n[2]; kz++) {
         const sz = az.slot[kz];
@@ -1087,16 +1175,41 @@ export class ProbeVolume {
           const inner = ay.inner[ky] & az.inner[kz];
           for (let kx = 0; kx < n[0]; kx++) {
             const i = base + ax.slot[kx];
-            const want = (inner & ax.inner[kx]) === 0 && (near[i] === 1 || drawn[i] >= drawnFrom) ? 1 : 0;
+            const readable = near[i] === 1 || drawn[i] >= drawnFrom;
+            const want = (inner & ax.inner[kx]) === 0 && readable ? 1 : 0;
             wanted[i] = want;
             count += want;
+            // Probes no surface reads go unread too, see PROBE_READABLE: the level above answers
+            const tile = level.tileBase + i;
+            if (readable) {
+              bits[tile >> 5] |= 1 << (tile & 31);
+            } else {
+              bits[tile >> 5] &= ~(1 << (tile & 31));
+            }
           }
         }
       }
       level.wantedCount = count;
       total += count;
     }
+    this.uploadReadable();
     return total;
+  }
+  /** Uploads the readable bits of {@link ProbeVolume.computeWanted} when they changed. @internal */
+  private uploadReadable() {
+    const bits = this._readableBits;
+    const uploaded = this._readableUploaded;
+    let changed = false;
+    for (let w = 0; w < bits.length; w++) {
+      if (bits[w] !== uploaded[w]) {
+        changed = true;
+        break;
+      }
+    }
+    if (changed && this._readable) {
+      uploaded.set(bits);
+      this._readable.bufferSubData(0, uploaded);
+    }
   }
   /** Every probe unclassified, so wanted, until the scene field has settled and updates classify it. @internal */
   private resetClassification() {
@@ -2182,6 +2295,12 @@ export class ProbeVolume {
         bg.setBuffer('hits', this._hits!);
         bg.setBuffer('guide', this._guide!);
         bg.setValue('guideInfo', this._guideInfo);
+        bg.setBuffer(PROBE_FEEDBACK, this._feedback!);
+        // The floor of a change, summed over the six axes as the blend compares them
+        const mode = this._scene.lightingMode;
+        const floorLux = mode === 'physical' ? CHANGE_FLOOR_LUX : CHANGE_FLOOR_LUX / LEGACY_LUX_PER_INTENSITY;
+        this._changeInfo.x = ((6 * floorLux) / Math.PI) * getGICacheExposure(mode);
+        bg.setValue('changeInfo', this._changeInfo);
       }
       bg.setTexture('rayDirs', this._rayDirs!, fetchSampler('clamp_nearest_nomip'));
       bg.setBuffer(PROBE_DATA, this._data!);
@@ -2190,7 +2309,8 @@ export class ProbeVolume {
       bg.setValue('rotation', this._rotation);
       bg.setValue('rayInfo', new Vector4(this._rays, this._budget, this._frame, this._options.hysteresis));
       bg.setTexture('rays', this._rayTexture!, fetchSampler('clamp_nearest_nomip'));
-      bg.setTexture('current', current, fetchSampler('clamp_nearest_nomip'));
+      // Irradiance is also sampled bilinearly along the feedback axes
+      bg.setTexture('current', current, fetchSampler(seed ? 'clamp_linear_nomip' : 'clamp_nearest_nomip'));
       bg.setTexture('next', next);
       RenderGraphExecutor.profileScope(scope, () => {
         device.setProgram(program);
@@ -2276,7 +2396,10 @@ export class ProbeVolume {
         this.rays = pb.tex2D().sampleType('unfilterable-float').uniform(0);
         // Direction and cell code of each ray, laid out by runGuide
         this.rayDirs = pb.tex2D().sampleType('unfilterable-float').uniform(0);
-        this.current = pb.tex2D().sampleType('unfilterable-float').uniform(0);
+        // Filterable for irradiance, which is also sampled bilinearly along the feedback axes
+        this.current = visibility
+          ? pb.tex2D().sampleType('unfilterable-float').uniform(0)
+          : pb.tex2D().uniform(0);
         if (!visibility) {
           // Seeds of the probes starting over, by selection slot (runSeed)
           this.seedTex = pb.tex2D().sampleType('unfilterable-float').uniform(0);
@@ -2285,6 +2408,12 @@ export class ProbeVolume {
           // The luminance maps rays are steered by, and (guided layout on, ...) of runGuide
           this.guide = pb.float[0]().storageBuffer(0);
           this.guideInfo = pb.vec4().uniform(0);
+          // The fast feedback irradiance, see FEEDBACK_MAX_UPDATES, and (floor of a change, ...)
+          this[PROBE_FEEDBACK] = pb.vec4[0]().storageBuffer(0);
+          this.changeInfo = pb.vec4().uniform(0);
+          // Along each feedback axis: the new fast feedback irradiance and the irradiance held
+          this.axisFast = pb.vec4[6]().workgroup();
+          this.axisHeld = pb.vec4[6]().workgroup();
         }
         this.next =
           visibility && twoChannel
@@ -2370,6 +2499,15 @@ export class ProbeVolume {
             // The workgroup's 8x8 threads double as the cells of the probe's luminance map: each
             // sums the luminance of its cell's rays, weighted, which averages them
             this.$l.cellLum = pb.float(0);
+            // Threads 0-5 also sum the irradiance along the feedback axes, weighted as the texels
+            this.$l.isAxis = pb.lessThan(this.thread, 6);
+            let axisDir = pb.vec3(...PROBE_FEEDBACK_AXES[5]);
+            for (let a = 4; a >= 0; a--) {
+              axisDir = this.$choice(pb.equal(this.thread, a), pb.vec3(...PROBE_FEEDBACK_AXES[a]), axisDir);
+            }
+            this.$l.axisDir = axisDir;
+            this.$l.axisSum = pb.vec3(0);
+            this.$l.axisW = pb.float(0);
           }
           for (let b = 0; b < rays; b += BLEND_BATCH) {
             const count = Math.min(BLEND_BATCH, rays - b);
@@ -2418,10 +2556,74 @@ export class ProbeVolume {
                     this.cellLum = pb.add(this.cellLum, pb.mul(this.rayLum, this.wk));
                   }
                 );
+                this.$if(pb.and(this.isAxis, pb.greaterThanEqual(this.ray.a, 0)), function () {
+                  this.$l.cwAxis = pb.mul(pb.max(pb.dot(this.axisDir, this.rd.xyz), 0), this.wk);
+                  this.axisSum = pb.add(this.axisSum, pb.mul(this.ray.rgb, this.cwAxis));
+                  this.axisW = pb.add(this.axisW, this.cwAxis);
+                });
               }
             });
             // The next batch overwrites the one still being read
             pb.workgroupBarrier();
+          }
+          if (!visibility) {
+            // The fast feedback irradiance: this update's along each axis blended into the last
+            // couple of updates' (see FEEDBACK_MAX_UPDATES); and the irradiance
+            // the probe holds along the same axes, to tell a lighting change by
+            this.$if(this.isAxis, function () {
+              this.$l.fbIndex = pb.add(pb.mul(this.index, 6), this.thread);
+              this.$l.fbOld = this[PROBE_FEEDBACK].at(this.fbIndex);
+              this.$l.axisNew = this.$choice(
+                pb.greaterThan(this.axisW, 1e-5),
+                pb.div(this.axisSum, this.axisW),
+                pb.vec3(0)
+              );
+              // A probe starting over, or whose feedback was never written, takes this update's
+              this.$l.fbFirst = pb.or(this.first, pb.lessThan(this.fbOld.w, 0.5));
+              this.$l.fbCount = this.$choice(
+                this.fbFirst,
+                pb.float(1),
+                pb.min(pb.add(this.fbOld.w, 1), FEEDBACK_MAX_UPDATES)
+              );
+              this.$l.fbValue = this.$choice(
+                this.fbFirst,
+                this.axisNew,
+                pb.mix(this.fbOld.rgb, this.axisNew, pb.div(1, pb.add(this.fbCount, 1)))
+              );
+              this[PROBE_FEEDBACK].setAt(this.fbIndex, pb.vec4(this.fbValue, this.fbCount));
+              this.axisFast.setAt(this.thread, pb.vec4(this.fbValue, 0));
+              this.axisHeld.setAt(
+                this.thread,
+                sampleProbeTile(
+                  this,
+                  this.current,
+                  this.index,
+                  pb.float(s),
+                  this[PROBE_PARAMS].at(1).xy,
+                  this.axisDir
+                )
+              );
+            });
+            pb.workgroupBarrier();
+            // Every thread reaches the same verdict
+            this.$l.fastSum = pb.vec3(0);
+            this.$l.heldSum = pb.vec3(0);
+            for (let a = 0; a < 6; a++) {
+              this.fastSum = pb.add(this.fastSum, this.axisFast.at(a).rgb);
+              this.heldSum = pb.add(this.heldSum, this.axisHeld.at(a).rgb);
+            }
+            this.$l.lumFast = pb.add(
+              pb.dot(this.fastSum, pb.vec3(0.2126, 0.7152, 0.0722)),
+              this.changeInfo.x
+            );
+            this.$l.lumHeld = pb.add(
+              pb.dot(this.heldSum, pb.vec3(0.2126, 0.7152, 0.0722)),
+              this.changeInfo.x
+            );
+            this.$l.changed = pb.and(
+              pb.not(this.first),
+              pb.greaterThan(pb.abs(pb.log2(pb.div(this.lumFast, this.lumHeld))), CHANGE_THRESHOLD_STOPS)
+            );
           }
           this.$l.result = this.$choice(
             pb.greaterThan(this.wsum, 1e-5),
@@ -2457,6 +2659,10 @@ export class ProbeVolume {
               });
             });
             this.h = pb.min(this.rayInfo.w, pb.div(this.count, pb.add(this.count, 1)));
+            // A lighting change: this update counts for more, see CHANGE_THRESHOLD_STOPS
+            this.$if(this.changed, function () {
+              this.h = pb.min(this.h, pb.max(pb.sub(this.rayInfo.w, CHANGE_HYSTERESIS_DROP), 0));
+            });
           }
           this.$l.value = pb.mix(this.result, this.old, this.h);
           // Staged by selection slot; runCommit copies the tile into the map
@@ -2575,7 +2781,7 @@ function sampleTileBilinear(
   raw: Uint16Array,
   cols: number,
   tile: number,
-  dir: number[]
+  dir: readonly number[]
 ) {
   const l1 = Math.max(Math.abs(dir[0]) + Math.abs(dir[1]) + Math.abs(dir[2]), 1e-6);
   let px = dir[0] / l1;
