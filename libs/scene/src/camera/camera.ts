@@ -93,6 +93,11 @@ export type RenderPath = 'forward';
  */
 export type CameraOITMode = 'none' | 'weighted' | 'abuffer' | 'dual-depth';
 /**
+ * How SSR intersects its rays with the depth buffer, see Camera.ssrTraceMethod.
+ * @internal
+ */
+export type SSRTraceMethod = 'hierarchical' | 'march';
+/**
  * Subsurface Scattering debug visualization modes (implementation-defined).
  * @public
  */
@@ -409,6 +414,9 @@ export class Camera extends SceneNode {
   protected _ssrTemporal: boolean;
   /** @internal SSR temporal blending weight in [0, 1]. */
   protected _ssrTemporalWeight: number;
+  protected _ssrHalfResolution: boolean;
+  protected _ssrBRDFBias: number;
+  protected _ssrTraceMethod: SSRTraceMethod;
   /** @internal SSGI enable flag (via post effect). */
   protected _SSGI: boolean;
   /** @internal SSGI post effect reference. */
@@ -624,7 +632,10 @@ export class Camera extends SceneNode {
     this._ssrBlurKernelSize = 5;
     this._ssrBlurStdDev = 4;
     this._ssrTemporal = true;
-    this._ssrTemporalWeight = 0.85;
+    this._ssrTemporalWeight = 0.95;
+    this._ssrHalfResolution = true;
+    this._ssrBRDFBias = 0.3;
+    this._ssrTraceMethod = 'march';
     this._SSGI = false;
     this._postEffectSSGI = new DRef();
     this._ssgiQualityPreset = 'quality';
@@ -1694,14 +1705,67 @@ export class Camera extends SceneNode {
     this._ssrTemporal = !!val;
   }
   /**
-   * Gets SSR temporal blending weight in [0, 1].
-   * Higher values rely more on reprojected history.
+   * Upper bound, in [0, 1], of the share of the reprojected history in SSR's temporal
+   * accumulation. Default 0.95.
+   *
+   * @remarks
+   * The accumulation is a running average over the frames the history holds, so a
+   * pixel converges quickly at first and is capped here; higher values rely more on
+   * history, smoothing the noise of the stochastic rays at the cost of slower response.
    */
   get ssrTemporalWeight() {
     return this._ssrTemporalWeight;
   }
   set ssrTemporalWeight(val) {
     this._ssrTemporalWeight = Math.max(0, Math.min(1, val ?? 0));
+  }
+  /**
+   * Whether SSR traces its rays at half resolution, one per 2x2 pixel quad.
+   *
+   * @remarks
+   * A quarter of the rays. The pixel of each quad that traces changes every frame,
+   * so with temporal accumulation a still view gathers a ray from every pixel.
+   * Default true.
+   */
+  get ssrHalfResolution() {
+    return this._ssrHalfResolution;
+  }
+  set ssrHalfResolution(val) {
+    this._ssrHalfResolution = !!val;
+  }
+  /**
+   * Share, in [0, 0.95], of the tail of the GGX lobe SSR leaves unsampled (Stachowiak's
+   * BRDF bias). Default 0.3.
+   *
+   * @remarks
+   * Rays are drawn only from the visible microfacet normals nearest the mirror
+   * direction. The rare rays of the tail are what make the reflection noisy, as their
+   * low density gives them large weights; leaving them out trades a little blur,
+   * rough reflections reading slightly sharper than the BRDF, for less noise.
+   */
+  get ssrBRDFBias() {
+    return this._ssrBRDFBias;
+  }
+  set ssrBRDFBias(val) {
+    this._ssrBRDFBias = Math.max(0, Math.min(0.95, val ?? 0));
+  }
+  /**
+   * How SSR intersects its rays with the depth buffer. Default `'march'`.
+   *
+   * @remarks
+   * `'march'` steps the ray a fixed number of times through the depth pyramid, the level
+   * rising with roughness (UE's screen-space ray cast). `'hierarchical'` traverses the
+   * nearest-depth pyramid (min-Z, as AMD FidelityFX SSSR): finer on sharp reflections,
+   * at about three times the trace cost in fragment shaders, where each of its steps
+   * waits on the last one's depth fetch.
+   *
+   * @internal
+   */
+  get ssrTraceMethod(): SSRTraceMethod {
+    return this._ssrTraceMethod;
+  }
+  set ssrTraceMethod(val: SSRTraceMethod) {
+    this._ssrTraceMethod = val === 'hierarchical' ? 'hierarchical' : 'march';
   }
   /**
    * Gets whether Screen Space Subsurface Scattering (SSS) is enabled.

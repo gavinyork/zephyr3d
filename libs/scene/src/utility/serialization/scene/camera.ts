@@ -1,7 +1,13 @@
 import { Interpolator } from '@zephyr3d/base';
 import { defineProps, type SerializableClass } from '../types';
 import { Camera, OrthoCamera, PerspectiveCamera } from '../../../camera';
-import type { CameraOITMode, SSGIQualityPreset, SSSDebugView, SSSQualityPreset } from '../../../camera';
+import type {
+  CameraOITMode,
+  SSGIQualityPreset,
+  SSRTraceMethod,
+  SSSDebugView,
+  SSSQualityPreset
+} from '../../../camera';
 import type { SSSDebugOutput } from '../../../posteffect/postsss';
 import { Tonemap } from '../../../posteffect/tonemap';
 import type { AutoExposureMode } from '../../../posteffect/tonemap';
@@ -1778,6 +1784,66 @@ export function getCameraClass(): SerializableClass {
           }
         },
         {
+          name: 'SSRHalfResolution',
+          type: 'bool',
+          phase: 1,
+          default: true,
+          options: {
+            label: 'HalfResolution',
+            group: 'PostProcessing/SSR'
+          },
+          get(this: Camera, value) {
+            value.bool[0] = this.ssrHalfResolution;
+          },
+          set(this: Camera, value) {
+            this.ssrHalfResolution = value.bool[0];
+          },
+          isValid(this: Camera) {
+            return this.SSR;
+          }
+        },
+        {
+          name: 'SSRTraceMethod',
+          type: 'string',
+          phase: 1,
+          default: 'march',
+          options: {
+            label: 'TraceMethod',
+            group: 'PostProcessing/SSR',
+            enum: { labels: ['Hierarchical', 'Fixed step'], values: ['hierarchical', 'march'] }
+          },
+          get(this: Camera, value) {
+            value.str[0] = this.ssrTraceMethod;
+          },
+          set(this: Camera, value) {
+            this.ssrTraceMethod = value.str[0] as SSRTraceMethod;
+          },
+          isValid(this: Camera) {
+            return this.SSR;
+          }
+        },
+        {
+          name: 'SSRBRDFBias',
+          type: 'float',
+          phase: 1,
+          default: 0.3,
+          options: {
+            label: 'BRDFBias',
+            group: 'PostProcessing/SSR',
+            minValue: 0,
+            maxValue: 0.95
+          },
+          get(this: Camera, value) {
+            value.num[0] = this.ssrBRDFBias;
+          },
+          set(this: Camera, value) {
+            this.ssrBRDFBias = value.num[0];
+          },
+          isValid(this: Camera) {
+            return this.SSR;
+          }
+        },
+        {
           name: 'SSRTemporal',
           type: 'bool',
           phase: 1,
@@ -1800,7 +1866,7 @@ export function getCameraClass(): SerializableClass {
           name: 'SSRTemporalWeight',
           type: 'float',
           phase: 1,
-          default: 0.85,
+          default: 0.95,
           options: {
             label: 'TemporalWeight',
             group: 'PostProcessing/SSR',
