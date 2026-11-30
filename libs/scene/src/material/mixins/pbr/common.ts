@@ -53,6 +53,7 @@ export type IMixinPBRCommon = {
   iridescenceThicknessMax: number;
   foliageTransmission: boolean;
   foliageTransmissionColor: Vector3;
+  specularAntiAliasing: boolean;
   getCommonData(
     scope: PBInsideFunctionScope,
     albedo: PBShaderExp,
@@ -175,6 +176,7 @@ export function mixinPBRCommon<T extends typeof MeshMaterial>(BaseCls: T) {
   let FEATURE_TRANSMISSION = 0;
   let FEATURE_IRIDESCENCE = 0;
   let FEATURE_FOLIAGE_TRANSMISSION = 0;
+  let FEATURE_SPECULAR_AA = 0;
 
   const EMISSIVE_COLOR_UNIFORM = S.defineInstanceUniform('emissiveColor', 'rgb', 'EmissiveColor');
   const EMISSIVE_STRENGTH_UNIFORM = S.defineInstanceUniform('emissiveStrength', 'float', 'EmissiveStrength');
@@ -235,6 +237,9 @@ export function mixinPBRCommon<T extends typeof MeshMaterial>(BaseCls: T) {
       this._attenuationDistance = 99999;
       this._iridescenceFactor = new Vector4(0, 1.3, 100, 400);
       this._foliageTransmissionColor = new Vector3(0.4, 0.6, 0.1);
+      // On for new materials; deserialization defaults it off, so materials saved before it
+      // existed keep their look.
+      this.specularAntiAliasing = true;
     }
     copyFrom(other: this) {
       super.copyFrom(other);
@@ -263,6 +268,18 @@ export function mixinPBRCommon<T extends typeof MeshMaterial>(BaseCls: T) {
       this.sheenRoughnessFactor = other.sheenRoughnessFactor;
       this.foliageTransmission = other.foliageTransmission;
       this.foliageTransmissionColor = other.foliageTransmissionColor;
+      this.specularAntiAliasing = other.specularAntiAliasing;
+    }
+    /**
+     * Whether the roughness is raised where the geometric normal changes quickly between
+     * neighbouring pixels, so that highlights on thin or tightly curved parts do not sparkle
+     * and flicker under jitter (geometric specular antialiasing)
+     */
+    get specularAntiAliasing() {
+      return this.featureUsed<boolean>(FEATURE_SPECULAR_AA);
+    }
+    set specularAntiAliasing(val) {
+      this.useFeature(FEATURE_SPECULAR_AA, !!val);
     }
     /**
      * Whether light passes through the surface from behind, as through leaves (two-sided
@@ -740,6 +757,23 @@ export function mixinPBRCommon<T extends typeof MeshMaterial>(BaseCls: T) {
         function () {
           this.$l.data = that.getCommonDatasStruct(this)();
           that.calculateCommonData(this, this.albedo, this.normal, this.viewVec, this.TBN, this.data);
+          if (that.specularAntiAliasing) {
+            // Roughness floor from the screen-space curvature of the geometric normal, the
+            // interpolated vertex normal without normal mapping. Applied after the whole
+            // calculateCommonData chain, since some light models set the roughness only after
+            // calling up to here.
+            this.$l.dNdx = pb.dpdx(this.TBN[2]);
+            this.$l.dNdy = pb.dpdy(this.TBN[2]);
+            this.$l.geometricAARoughness = pb.clamp(
+              pb.pow(pb.max(pb.dot(this.dNdx, this.dNdx), pb.dot(this.dNdy, this.dNdy)), 0.333),
+              0,
+              1
+            );
+            this.data.roughness = pb.max(this.data.roughness, this.geometricAARoughness);
+            if (that.clearcoat) {
+              this.data.ccFactor.y = pb.max(this.data.ccFactor.y, this.geometricAARoughness);
+            }
+          }
           this.$return(this.data);
         }
       );
@@ -1970,5 +2004,6 @@ export function mixinPBRCommon<T extends typeof MeshMaterial>(BaseCls: T) {
   FEATURE_TRANSMISSION = cls.defineFeature();
   FEATURE_IRIDESCENCE = cls.defineFeature();
   FEATURE_FOLIAGE_TRANSMISSION = cls.defineFeature();
+  FEATURE_SPECULAR_AA = cls.defineFeature();
   return cls;
 }
