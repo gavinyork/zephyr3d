@@ -833,7 +833,6 @@ export function mixinPBRMetallicRoughness<T extends typeof MeshMaterial>(BaseCls
         data.metallic = metallic;
         data.roughness = roughness;
       }
-      data.roughness = pb.mul(data.roughness, ShaderHelper.getCameraRoughnessFactor(scope));
       if (this.hasSpecularColorTexture()) {
         scope.$l.specularColor = pb.mul(specularFactor.rgb, this.sampleSpecularColorTexture(scope).rgb);
       } else {

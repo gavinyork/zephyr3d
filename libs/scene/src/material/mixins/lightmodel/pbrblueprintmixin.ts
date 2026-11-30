@@ -395,12 +395,7 @@ export function mixinPBRBluePrint<T extends typeof MeshMaterial>(BaseCls: T) {
           (that.getOutput(outputs, 'Opacity') as number | PBShaderExp) ?? 1
         );
         this.zCommonData.metallic = that.getOutput(outputs, 'Metallic') ?? 0;
-        this.zCommonData.roughness = that.getOutput(outputs, 'Roughness')
-          ? pb.mul(
-              that.getOutput(outputs, 'Roughness') as number | PBShaderExp,
-              ShaderHelper.getCameraRoughnessFactor(scope)
-            )
-          : ShaderHelper.getCameraRoughnessFactor(scope);
+        this.zCommonData.roughness = that.getOutput(outputs, 'Roughness') ?? 1;
         this.zCommonData.specular = that.getOutput(outputs, 'Specular') ?? pb.vec3(1);
         // A blueprint-authored emitter is a material quantity, so unlike lights it is not
         // pre-exposed on the CPU. Physical scenes expose it here (blueprints have no per-material

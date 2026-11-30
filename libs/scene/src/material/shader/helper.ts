@@ -285,7 +285,6 @@ export class ShaderHelper {
         : []),
       pb.vec2('renderSize'),
       pb.vec2('jitterValue'),
-      pb.float('roughnessFactor'),
       pb.float('shadowDebugCascades'),
       pb.float('frameDeltaTime'),
       pb.float('elapsedTime'),
@@ -1190,7 +1189,6 @@ export class ShaderHelper {
       viewMatrix: camera.viewMatrix,
       worldMatrix: camera.worldMatrix,
       params: new Vector4(camera.getNearPlane(), camera.getFarPlane(), ctx.flip ? -1 : 1, linear ? 0 : 1),
-      roughnessFactor: camera.SSR ? camera.ssrRoughnessFactor : 1,
       shadowDebugCascades: camera.shadowDebugCascades ? 1 : 0,
       frameDeltaTime: ctx.device.frameInfo.elapsedFrame * 0.001,
       elapsedTime: ctx.device.frameInfo.elapsedOverall * 0.001,
@@ -2198,12 +2196,13 @@ export class ShaderHelper {
     return scope.camera.position.xyz;
   }
   /**
-   * Gets the uniform variable of type float which holds the roughness factor
+   * Formerly the camera's factor on material roughness while SSR was on.
    * @param scope - Current shader scope
-   * @returns The roughness factor
+   * @returns Always 1
+   * @deprecated Material roughness is no longer scaled by the camera; this returns 1.
    */
   static getCameraRoughnessFactor(scope: PBInsideFunctionScope): PBShaderExp {
-    return scope.camera.roughnessFactor;
+    return scope.$builder.float(1);
   }
   /**
    * Gets framebuffer size for rendering

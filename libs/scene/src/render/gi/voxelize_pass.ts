@@ -213,7 +213,6 @@ export class Voxelizer {
       SSGIIrradianceHistoryTexture: null,
       SSGISurfaceHistoryTexture: null,
       SSS: false,
-      SSRCalcThickness: false,
       SceneRoughnessTexture: null,
       SceneNormalTexture: null,
       SSSProfileTexture: null,

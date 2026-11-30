@@ -1589,8 +1589,6 @@ export class MeshMaterial extends Material implements Clonable<MeshMaterial> {
           this.$l.depth = ShaderHelper.nonLinearDepthToLinearNormalized(this, this.$builtins.fragCoord.z);
           if (depthPass.encodeDepth) {
             this.$outputs.zFragmentOutput = encodeNormalizedFloatToRGBA(this, this.depth);
-          } else if (depthPass.renderBackface) {
-            this.$outputs.zFragmentOutput = pb.vec4(0, this.depth, 0, 1);
           } else {
             this.$outputs.zFragmentOutput = pb.vec4(this.depth, 0, 0, 1);
           }

@@ -96,8 +96,6 @@ export class SceneRenderer {
           SSGIIrradianceHistoryTexture: null,
           SSGISurfaceHistoryTexture: null,
           SSS,
-          // The min-Z SSR traversal has no use for back-face depth
-          SSRCalcThickness: false,
           // Surface roughness/normal MRT textures are render graph resources
           // created by the LightPass; resolved into these fields at execution.
           SceneRoughnessTexture: null,

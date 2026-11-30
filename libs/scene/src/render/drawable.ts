@@ -211,8 +211,6 @@ export interface DrawContext {
   SSGISurfaceHistoryTexture: Nullable<Texture2D>;
   /** Screen-space subsurface scattering is active this frame/pass. */
   SSS: boolean;
-  /** Whether SSR thickness should be computed dynamically in this pass. */
-  SSRCalcThickness: boolean;
   /** Per-pixel perceptual roughness and reflection data for opaque scene surfaces. */
   SceneRoughnessTexture: Nullable<Texture2D>;
   /** Encoded world-space normal for opaque scene surfaces. */

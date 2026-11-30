@@ -1576,27 +1576,6 @@ export function getCameraClass(): SerializableClass {
           }
         },
         {
-          name: 'SSRRoughnessFactor',
-          type: 'float',
-          phase: 1,
-          default: 1.0,
-          options: {
-            label: 'RoughnessFactor',
-            group: 'PostProcessing/SSR',
-            minValue: 0,
-            maxValue: 1
-          },
-          get(this: Camera, value) {
-            value.num[0] = this.ssrRoughnessFactor;
-          },
-          set(this: Camera, value) {
-            this.ssrRoughnessFactor = value.num[0];
-          },
-          isValid(this: Camera) {
-            return this.SSR;
-          }
-        },
-        {
           name: 'SSRMaxDistance',
           type: 'float',
           phase: 1,

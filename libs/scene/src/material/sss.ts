@@ -459,7 +459,7 @@ export class SSSMaterial
         ) {
           scope.$l.outRoughness = pb.vec4(
             pb.mul(scope.albedo.rgb, pb.sub(1, scope.roughness)),
-            pb.mul(scope.roughness, ShaderHelper.getCameraRoughnessFactor(scope))
+            scope.roughness
           );
           this.outputFragmentColor(
             scope,

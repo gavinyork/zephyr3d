@@ -13,7 +13,6 @@ import type { Camera } from '../camera';
  * @public
  */
 export class DepthPass extends RenderPass {
-  private _renderBackface: boolean;
   private _encodeDepth: boolean;
   private _transmission: boolean;
   private _motionVectorOnly: boolean;
@@ -22,7 +21,6 @@ export class DepthPass extends RenderPass {
    */
   constructor() {
     super(RENDER_PASS_TYPE_DEPTH);
-    this._renderBackface = false;
     this._encodeDepth = false;
     this._transmission = false;
     this._motionVectorOnly = false;
@@ -57,12 +55,6 @@ export class DepthPass extends RenderPass {
   set transmission(val: boolean) {
     this._transmission = val;
   }
-  get renderBackface() {
-    return this._renderBackface;
-  }
-  set renderBackface(val) {
-    this._renderBackface = !!val;
-  }
   get encodeDepth() {
     return this._encodeDepth;
   }
@@ -75,7 +67,7 @@ export class DepthPass extends RenderPass {
     // the note in renderItems: a hash collision hands this pass another pass's
     // program, and the failure mode is an output count mismatch rather than
     // anything that points at the cache.
-    return `${Number(this._renderBackface)}:${Number(this._encodeDepth)}:${Number(
+    return `${Number(this._encodeDepth)}:${Number(
       ctx.motionVectors
     )}:${Number(this._motionVectorOnly)}:${Number(ctx.sssProfileId)}`;
   }

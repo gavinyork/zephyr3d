@@ -390,7 +390,6 @@ class SceneRenderContextImpl implements SceneRenderContext {
     const encodeDepth = colorAttachment?.format === 'rgba8unorm';
     const savedTransmission = _sceneDepthPass.transmission;
     const savedEncodeDepth = _sceneDepthPass.encodeDepth;
-    const savedRenderBackface = _sceneDepthPass.renderBackface;
     const savedClearColor = _sceneDepthPass.clearColor;
     const savedClearDepth = _sceneDepthPass.clearDepth;
     const savedClearStencil = _sceneDepthPass.clearStencil;
@@ -405,7 +404,6 @@ class SceneRenderContextImpl implements SceneRenderContext {
       ctx.primaryDirectionalLight = queue.primaryDirectionalLight;
       ctx.primaryTransmissionLight = queue.primaryTransmissionLight;
       _sceneDepthPass.transmission = false;
-      _sceneDepthPass.renderBackface = false;
       _sceneDepthPass.encodeDepth = encodeDepth;
       _sceneDepthPass.clearColor =
         opts && 'clearColor' in opts
@@ -420,7 +418,6 @@ class SceneRenderContextImpl implements SceneRenderContext {
     } finally {
       _sceneDepthPass.transmission = savedTransmission;
       _sceneDepthPass.encodeDepth = savedEncodeDepth;
-      _sceneDepthPass.renderBackface = savedRenderBackface;
       _sceneDepthPass.clearColor = savedClearColor ?? null;
       _sceneDepthPass.clearDepth = savedClearDepth;
       _sceneDepthPass.clearStencil = savedClearStencil;

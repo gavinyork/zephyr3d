@@ -2,7 +2,6 @@ import type { Nullable } from '@zephyr3d/base';
 import { Vector4 } from '@zephyr3d/base';
 import type { BindGroup, PBFunctionScope, PBInsideFunctionScope, PBShaderExp } from '@zephyr3d/device';
 import { PBRMetallicRoughnessMaterial } from '../../material/pbrmr';
-import { ShaderHelper } from '../../material/shader/helper';
 import { RENDER_PASS_TYPE_LIGHT } from '../../values';
 import { fetchSampler } from '../../utility/misc';
 import type { DrawContext } from '../../render';
@@ -162,11 +161,7 @@ export class RoadShoulderMaterial extends PBRMetallicRoughnessMaterial {
     if (this.terrainBlendActive()) {
       // The surface roughness has its texture applied by now; the terrain's came in as albedo.a
       const pb = scope.$builder;
-      data.roughness = pb.mix(
-        data.roughness,
-        pb.mul(albedo.a, ShaderHelper.getCameraRoughnessFactor(scope)),
-        this.terrainWeight(scope)
-      );
+      data.roughness = pb.mix(data.roughness, albedo.a, this.terrainWeight(scope));
     }
   }
   applyUniformValues(bindGroup: BindGroup, ctx: DrawContext, pass: number) {

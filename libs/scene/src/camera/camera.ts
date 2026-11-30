@@ -1596,8 +1596,9 @@ export class Camera extends SceneNode {
     this._ssrMaxRoughness = val;
   }
   /**
-   * Gets the roughness factor for SSR calculations.
-   * Affects how surface roughness influences reflection clarity.
+   * Formerly a factor on every material's roughness while SSR was on.
+   *
+   * @deprecated SSR no longer alters material shading; this has no effect.
    */
   get ssrRoughnessFactor() {
     return this._ssrRoughnessFactor;

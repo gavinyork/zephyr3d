@@ -4,7 +4,6 @@ import { applyMaterialMixins } from '../../meshmaterial';
 import type { IMixinLight } from '../lit';
 import { mixinLight } from '../lit';
 import type { DrawContext } from '../../../render';
-import { ShaderHelper } from '../../shader/helper';
 import { LIGHT_TYPE_POINT, MaterialVaryingFlags } from '../../../values';
 import type { Immutable } from '@zephyr3d/base';
 import { Vector4 } from '@zephyr3d/base';
@@ -252,10 +251,7 @@ export function mixinBlinnPhong<T extends typeof MeshMaterial>(BaseCls: T) {
             this.$l.litColor = pb.add(pb.mul(this.albedo.rgb, this.diffuseColor), this.specularColor);
             if (outRoughness) {
               this.$l.roughness = pb.sqrt(pb.div(2, pb.add(shininess, 2)));
-              this.outRoughness = pb.vec4(
-                pb.mul(this.albedo.rgb, pb.sub(1, this.roughness)),
-                pb.mul(this.roughness, ShaderHelper.getCameraRoughnessFactor(this))
-              );
+              this.outRoughness = pb.vec4(pb.mul(this.albedo.rgb, pb.sub(1, this.roughness)), this.roughness);
             }
             this.$return(this.litColor);
           }

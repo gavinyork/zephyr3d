@@ -266,7 +266,6 @@ export function mixinPBRSpecularGlossness<T extends typeof MeshMaterial>(BaseCls
         data.roughness = pb.sub(1, glossinessFactor);
         data.f0 = pb.vec4(specularFactor, this.getF0(scope).a);
       }
-      data.roughness = pb.mul(data.roughness, ShaderHelper.getCameraRoughnessFactor(scope));
       data.metallic = pb.max(pb.max(data.f0.r, data.f0.g), data.f0.b);
       data.diffuse = pb.vec4(pb.mul(albedo.rgb, pb.sub(1, data.metallic)), albedo.a);
       data.specularWeight = 1;

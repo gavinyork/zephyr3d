@@ -3,7 +3,6 @@ import { DEPTH_CLEAR_VALUE, DEPTH_COMPARE_DEFAULT, Vector4 } from '@zephyr3d/bas
 import type {
   AbstractDevice,
   BindGroup,
-  ColorState,
   FrameBuffer,
   GPUProgram,
   Texture2D,
@@ -97,8 +96,6 @@ export function _getScenePassForTest(): LightPass {
   return _scenePass;
 }
 
-let _backDepthColorState: Nullable<ColorState> = null;
-let _frontDepthColorState: Nullable<ColorState> = null;
 const SURFACE_MRT_FLAGS =
   MaterialVaryingFlags.SCENE_STORE_ROUGHNESS |
   MaterialVaryingFlags.SSS_STORE_PROFILE |
@@ -394,8 +391,6 @@ export interface ForwardPlusOptions {
   ssr: boolean;
   /** Enable screen-space diffuse global illumination. */
   ssgi: boolean;
-  /** Whether to compute SSR thickness. */
-  ssrCalcThickness: boolean;
   /** Whether GPU picking is requested this frame. */
   gpuPicking: boolean;
   /** Whether transmission/refraction materials are present. */
@@ -450,8 +445,6 @@ export function deriveForwardPlusOptions(
     shadowMask: false,
     ssr: !!ssr,
     ssgi: !!ssgi,
-    // The min-Z SSR traversal has no use for back-face depth
-    ssrCalcThickness: false,
     gpuPicking: !!camera.getPickResultResolveFunc(),
     needSceneColor,
     needSceneColorWithDepth,
@@ -856,7 +849,7 @@ const DepthPrepassModule: RenderModule<FrameGraphContext> = {
     const { graph, ctx, frame, ordering, blackboard, options } = fg;
     const result = graph.addPass('DepthPrepass', (builder) => {
       ordering.chainInto(builder);
-      const format: TextureFormat = ctx.SSRCalcThickness ? 'rg32f' : 'r32f';
+      const format: TextureFormat = 'r32f';
       const mvFormat: TextureFormat = 'rgba16f';
 
       const depthHandle = builder.createTexture({
@@ -2318,7 +2311,7 @@ function renderSceneDepth(
         ignoreDepthStencil: false
       });
     } else {
-      const format: TextureFormat = ctx.SSRCalcThickness ? 'rg32f' : 'r32f';
+      const format: TextureFormat = 'r32f';
       const mvFormat: TextureFormat = 'rgba16f';
       if (!ctx.finalFramebuffer) {
         depthFramebuffer = rgCtx.createFramebuffer({
@@ -2391,28 +2384,10 @@ function renderSceneDepth(
     _depthPass.clearStencil = transmission ? null : 0;
     _depthPass.transmission = transmission;
 
-    if (ctx.SSRCalcThickness && !transmission) {
-      if (!_backDepthColorState) {
-        _backDepthColorState = ctx.device.createColorState().setColorMask(false, true, false, false);
-      }
-      if (!_frontDepthColorState) {
-        _frontDepthColorState = ctx.device.createColorState().setColorMask(true, false, false, false);
-      }
-      ctx.forceColorState = _backDepthColorState;
-      ctx.forceCullMode = 'front';
-      _depthPass.renderBackface = true;
-      _depthPass.transmission = false;
-      _depthPass.render(ctx, null, null, renderQueue);
-      _depthPass.clearColor = null;
-      _depthPass.renderBackface = false;
-      ctx.forceColorState = _frontDepthColorState;
-      ctx.forceCullMode = null;
-    }
     _depthPass.render(ctx, null, null, renderQueue);
   } finally {
     ctx.forceColorState = null;
     ctx.forceCullMode = null;
-    _depthPass.renderBackface = false;
     ctx.device.popDeviceStates();
   }
 
@@ -2465,7 +2440,6 @@ function renderTransparentMotionVectors(
     _depthPass.motionVectorOnly = true;
     _depthPass.encodeDepth = false;
     _depthPass.transmission = false;
-    _depthPass.renderBackface = false;
     // Nothing is cleared: this pass only replaces the pixels its own geometry
     // covers, and everything else in the target is already correct.
     _depthPass.clearColor = null;
