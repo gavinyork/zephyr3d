@@ -6,9 +6,9 @@ import { linearToGamma } from '../shaders/misc';
 import { ShaderHelper } from '../material/shader/helper';
 import { fetchSampler } from '../utility/misc';
 import { BoxShape } from '../shapes';
-import { temporalResolve } from '../shaders/temporal';
+import { computeTemporalFilterWeights, temporalResolve } from '../shaders/temporal';
 import type { Nullable } from '@zephyr3d/base';
-import { DEPTH_COMPARE_DEFAULT, DEPTH_FARTHEST, Vector2 } from '@zephyr3d/base';
+import { DEPTH_COMPARE_DEFAULT, DEPTH_FARTHEST, Vector2, Vector4 } from '@zephyr3d/base';
 import { RGHistoryResources } from '../render/rendergraph/history_resources';
 import { FrameResources } from '../render/rendergraph/blackboard';
 import type { RGHandle, RGTextureDesc } from '../render/rendergraph/types';
@@ -19,6 +19,7 @@ export class TAA extends AbstractPostEffect {
   private static _skyMotionVectorProgram: Nullable<GPUProgram> = null;
   private static _box: Primitive;
   private static readonly _texSize = new Vector2();
+  private static readonly _filterWeights = new Vector4();
   private _bindGroup: Nullable<BindGroup>;
   private _skyMotionVectorBindGroup: Nullable<BindGroup>;
   constructor() {
@@ -104,6 +105,15 @@ export class TAA extends AbstractPostEffect {
     this._bindGroup.setValue('historyScale', ctx.camera.historyPreExposureCorrection);
     TAA._texSize.setXY(sceneDepthTexture.width, sceneDepthTexture.height);
     this._bindGroup.setValue('texSize', TAA._texSize);
+    this._bindGroup.setValue(
+      'filterWeights',
+      computeTemporalFilterWeights(
+        ctx.camera.jitterValue,
+        sceneDepthTexture.width,
+        sceneDepthTexture.height,
+        TAA._filterWeights
+      )
+    );
     ctx.device.setProgram(program);
     ctx.device.setBindGroup(0, this._bindGroup);
     this.drawFullscreenQuad();
@@ -310,6 +320,8 @@ export class TAA extends AbstractPostEffect {
         this.srgbOut = pb.int().uniform(0);
         // The history is at the last frame's pre-exposure, see Camera.historyPreExposureCorrection
         this.historyScale = pb.float().uniform(0);
+        // Current frame reconstruction weights, see computeTemporalFilterWeights
+        this.filterWeights = pb.vec4().uniform(0);
         this.$outputs.outColor = pb.vec4();
         pb.main(function () {
           this.$l.screenUV = pb.div(pb.vec2(this.$builtins.fragCoord.xy), this.texSize);
@@ -323,7 +335,8 @@ export class TAA extends AbstractPostEffect {
             this.screenUV,
             this.texSize,
             debug,
-            this.historyScale
+            this.historyScale,
+            this.filterWeights
           );
           this.$if(pb.equal(this.srgbOut, 0), function () {
             this.$outputs.outColor = pb.vec4(this.resolvedColor, 1);
