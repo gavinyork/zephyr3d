@@ -4,6 +4,11 @@ export const RGHistoryResources = {
   TAA_MOTION_VECTOR: 'taaMotionVector',
   SSR_REFLECT: 'ssrReflect',
   SSR_MOTION_VECTOR: 'ssrMotionVector',
+  /**
+   * Fog-free scene color with the frame's reflections composited, mip-mapped: the
+   * radiance SSR rays read where they land on the next frame.
+   */
+  SSR_SCENE_COLOR: 'ssrSceneColor',
   /** Opaque linear-HDR scene color sampled by SSGI rays on the next frame. */
   SSGI_SCENE_COLOR: 'ssgiSceneColor',
   /** Denoised diffuse irradiance reprojected into the next frame's lighting pass. */
