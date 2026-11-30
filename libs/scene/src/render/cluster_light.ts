@@ -52,6 +52,8 @@ const INDEX_GROUP_SIZE = 64;
 const LIST_LIGHTS_PER_CLUSTER = 64;
 /** Bound on the entries of the WebGPU light list: 64 MB. */
 const MAX_LIST_ENTRIES = 1 << 24;
+/** Idle pooled instances, one per target size, kept before a new size reuses one */
+const MAX_POOLED_INSTANCES = 4;
 /**
  * Buckets of the per-cluster histogram of light scores that picks which lights a
  * cluster keeps when its list is cut. Each spans a factor of 4 in score.
@@ -465,7 +467,15 @@ export class ClusteredLight {
     if (index >= 0) {
       return this._pool.splice(index, 1)[0];
     }
-    return this._pool.pop() ?? new ClusteredLight();
+    // None sized for it: a new one rather than resizing a pooled one. Targets rendered one
+    // after another (a viewport and a preview) never hold two instances at once, so
+    // resizing would hand the only instance back and forth, rebuilding its buffers for
+    // every render and leaving the bind groups built on them behind. Past the cap the
+    // instance idle the longest is resized.
+    if (this._pool.length < MAX_POOLED_INSTANCES) {
+      return new ClusteredLight();
+    }
+    return this._pool.shift()!;
   }
   /** Tile count along a screen axis of `size` pixels. */
   private static tileCount(size: number) {

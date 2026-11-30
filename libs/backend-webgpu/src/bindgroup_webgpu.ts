@@ -20,11 +20,16 @@ import type { Immutable, Nullable, TypedArray } from '@zephyr3d/base';
 import type { WebGPUDevice } from './device';
 import type { WebGPUBuffer } from './buffer_webgpu';
 
+/** GPU bind groups a bind group keeps for the resource sets it was last bound with */
+const BIND_GROUP_CACHE_SIZE = 8;
+
 export class WebGPUBindGroup extends WebGPUObject<GPUObjectBase> implements BindGroup {
   private readonly _layout: Immutable<BindGroupLayout>;
   private _entries: Nullable<GPUBindGroupEntry[]>;
   private _bindGroup: Nullable<GPUBindGroup>;
   private _buffers: WebGPUBuffer[];
+  /** GPU buffer each of _buffers had when the GPU bind group was built, see _checkStale */
+  private _boundBufferObjects: Nullable<GPUBuffer>[];
   private _textures: WebGPUBaseTexture[];
   private _createdBuffers: WebGPUBuffer[];
   private _videoTextures: Nullable<WebGPUTextureVideo[]>;
@@ -37,7 +42,7 @@ export class WebGPUBindGroup extends WebGPUObject<GPUObjectBase> implements Bind
       | GPUSampler;
   };
   private _version: number;
-  private _bindGroupCache: Record<string, GPUBindGroup>;
+  private _bindGroupCache: Map<string, GPUBindGroup>;
   constructor(device: WebGPUDevice, layout: Immutable<BindGroupLayout>) {
     super(device);
     this._device = device;
@@ -47,10 +52,11 @@ export class WebGPUBindGroup extends WebGPUObject<GPUObjectBase> implements Bind
     this._dynamicOffsets = null;
     this._resources = {};
     this._buffers = [];
+    this._boundBufferObjects = [];
     this._textures = [];
     this._createdBuffers = [];
     this._videoTextures = null;
-    this._bindGroupCache = {};
+    this._bindGroupCache = new Map();
     this._version = 0;
     for (const entry of this._layout.entries) {
       if (entry.buffer && entry.buffer.hasDynamicOffset) {
@@ -62,12 +68,14 @@ export class WebGPUBindGroup extends WebGPUObject<GPUObjectBase> implements Bind
     }
   }
   get bindGroup() {
+    this._checkStale();
     if (!this._bindGroup) {
       this._bindGroup = this._create();
     }
     return this._bindGroup;
   }
   get entries() {
+    this._checkStale();
     if (!this._bindGroup) {
       this._bindGroup = this._create();
     }
@@ -83,11 +91,27 @@ export class WebGPUBindGroup extends WebGPUObject<GPUObjectBase> implements Bind
     return this._textures;
   }
   getVersion() {
+    this._checkStale();
     return `${this.uid}:${this._version}`;
   }
   invalidate() {
     this._bindGroup = null;
     this._version++;
+  }
+  /**
+   * Drops the GPU bind group if a bound buffer got a new GPU buffer since it was built: a
+   * reload() recreates it under the same wrapper, which setBuffer() does not see as a change,
+   * and the old one is destroyed.
+   */
+  private _checkStale() {
+    if (this._bindGroup) {
+      for (let i = 0; i < this._buffers.length; i++) {
+        if (this._buffers[i].object !== this._boundBufferObjects[i]) {
+          this.invalidate();
+          return;
+        }
+      }
+    }
   }
   getLayout(): Immutable<BindGroupLayout> {
     return this._layout;
@@ -377,8 +401,10 @@ export class WebGPUBindGroup extends WebGPUObject<GPUObjectBase> implements Bind
   destroy() {
     this._device.gpuRemoveObjectHash(this._object!);
     this.invalidate();
+    this._bindGroupCache.clear();
     this._resources = {};
     this._buffers = [];
+    this._boundBufferObjects = [];
     this._textures = [];
     this._videoTextures = null;
     this._object = null;
@@ -389,6 +415,7 @@ export class WebGPUBindGroup extends WebGPUObject<GPUObjectBase> implements Bind
   }
   restore() {
     this.invalidate();
+    this._bindGroupCache.clear();
     this._object = { label: '' };
   }
   isBindGroup(): this is BindGroup {
@@ -467,6 +494,7 @@ export class WebGPUBindGroup extends WebGPUObject<GPUObjectBase> implements Bind
     this._entries = null;
     this._textures = [];
     this._buffers = [];
+    this._boundBufferObjects = [];
     const entries = [] as GPUBindGroupEntry[];
     const entryHashes = [] as string[];
     let resourceOk = true;
@@ -488,13 +516,16 @@ export class WebGPUBindGroup extends WebGPUObject<GPUObjectBase> implements Bind
         }
         if (this._buffers.indexOf(buffer[0]) < 0) {
           this._buffers.push(buffer[0]);
+          this._boundBufferObjects.push(buffer[0].object);
         }
         ge.resource = {
           buffer: buffer[0].object!,
           offset: buffer[1],
           size: buffer[2]
         };
-        hash = `(${buffer[0].uid}:${buffer[1]}:${buffer[2]})`;
+        // The GPU buffer's identity, not the wrapper's: reload() recreates the GPU buffer of
+        // the same wrapper, and a cached bind group built on the old one must not match.
+        hash = `(${this._device.gpuGetObjectHash(buffer[0].object!)}:${buffer[1]}:${buffer[2]})`;
         resourceOk = resourceOk && !!buffer[0].object;
       } else if (entry.texture || entry.storageTexture) {
         const t = this._resources[entry.name] as [WebGPUBaseTexture, GPUTextureView];
@@ -533,8 +564,12 @@ export class WebGPUBindGroup extends WebGPUObject<GPUObjectBase> implements Bind
       return null;
     }
     const bindGroupHash = entryHashes.join(':');
-    bindGroup = this._bindGroupCache[bindGroupHash];
-    if (!bindGroup) {
+    bindGroup = this._bindGroupCache.get(bindGroupHash) ?? null;
+    if (bindGroup) {
+      // Most recently used last
+      this._bindGroupCache.delete(bindGroupHash);
+      this._bindGroupCache.set(bindGroupHash, bindGroup);
+    } else {
       const layout = this._device.fetchBindGroupLayout(this._layout)[1];
       const descriptor: GPUBindGroupDescriptor = {
         layout: layout,
@@ -544,7 +579,12 @@ export class WebGPUBindGroup extends WebGPUObject<GPUObjectBase> implements Bind
         descriptor.label = `${layout.label}.bindgroup`;
       }
       bindGroup = this._device.gpuCreateBindGroup(descriptor);
-      this._bindGroupCache[bindGroupHash] = bindGroup;
+      this._bindGroupCache.set(bindGroupHash, bindGroup);
+      // Bounded: a resource replaced by a new one every frame would otherwise add an
+      // entry per frame that is never hit again, each holding a GPU bind group.
+      if (this._bindGroupCache.size > BIND_GROUP_CACHE_SIZE) {
+        this._bindGroupCache.delete(this._bindGroupCache.keys().next().value!);
+      }
     }
     if (!bindGroup) {
       console.error('Create bindgroup failed');
