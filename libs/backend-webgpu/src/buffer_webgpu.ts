@@ -233,22 +233,30 @@ export class WebGPUBuffer extends WebGPUObject<GPUBuffer> implements GPUDataBuff
           this._gpuUsage |= GPUBufferUsage.COPY_SRC | GPUBufferUsage.MAP_WRITE;
           label += '[mapWrite]';
         }
+        // Read-back staging (GPU picking, texture reads) counted apart in the debug stats
+        const category = this._gpuUsage & GPUBufferUsage.MAP_READ ? 'WrappedReadback' : 'WrappedBuffer';
         if (data) {
-          this._object = this._device.gpuCreateBuffer({
-            label: label,
-            size: (data.byteLength + 15) & ~15,
-            usage: this._gpuUsage,
-            mappedAtCreation: true
-          });
+          this._object = this._device.gpuCreateBuffer(
+            {
+              label: label,
+              size: (data.byteLength + 15) & ~15,
+              usage: this._gpuUsage,
+              mappedAtCreation: true
+            },
+            category
+          );
           const range = this._object.getMappedRange();
           new (data.constructor as TypedArrayConstructor)(range).set(data);
           this._object.unmap();
         } else {
-          this._object = this._device.gpuCreateBuffer({
-            label: label,
-            size: (this.byteLength + 15) & ~15,
-            usage: this._gpuUsage
-          });
+          this._object = this._device.gpuCreateBuffer(
+            {
+              label: label,
+              size: (this.byteLength + 15) & ~15,
+              usage: this._gpuUsage
+            },
+            category
+          );
         }
         const memCost = this.byteLength;
         this._device.updateVideoMemoryCost(memCost - this._memCost);

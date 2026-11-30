@@ -206,6 +206,52 @@ editorApp.ready().then(async () => {
   if (editorMode === 'editor') {
     await initLeakDetector();
     const device = getDevice();
+    // With ?gpustats in the URL: counts the GPU objects the WebGPU backend creates, the
+    // staging/readback/query buffers that bypass the resource wrappers included, and logs
+    // them every 10 s (bind groups by label and by creating caller too).
+    const gpuDebug = device as unknown as {
+      enableResourceDebugStats?: () => void;
+      getResourceDebugStats?: () => {
+        buffers: Record<string, { alive: number; bytes: number; created: number; collected: number }>;
+        textures: { alive: number; created: number; collected: number };
+        bindGroups: { alive: number; created: number; collected: number };
+        topBindGroupLabels: { label: string; alive: number; created: number }[];
+        topBindGroupCallers: { callers: string; samples: number }[];
+        pendingMaps: Record<string, number>;
+        framesInFlight: number;
+        maxFramesInFlight: number;
+      } | null;
+    };
+    if (searchParams.has('gpustats') && gpuDebug.enableResourceDebugStats && gpuDebug.getResourceDebugStats) {
+      gpuDebug.enableResourceDebugStats();
+      setInterval(() => {
+        const s = gpuDebug.getResourceDebugStats!();
+        if (!s) {
+          return;
+        }
+        const mb = (n: number) => (n / (1024 * 1024)).toFixed(1);
+        const buffers = Object.entries(s.buffers)
+          .map(([k, v]) => `${k} ${v.alive}/${mb(v.bytes)}MB(+${v.created},gc${v.collected})`)
+          .join(' ');
+        const maps = Object.entries(s.pendingMaps)
+          .filter(([, v]) => v !== 0)
+          .map(([k, v]) => `${k} ${v}`)
+          .join(' ');
+        const heap = (performance as unknown as { memory?: { usedJSHeapSize: number } }).memory;
+        console.info(
+          `[gpustats] frame ${device.frameInfo.frameCounter} inflight ${s.framesInFlight} (max ${s.maxFramesInFlight})` +
+            ` | ${buffers} | maps ${maps || '-'}` +
+            ` | tex ${s.textures.alive}(gc${s.textures.collected}) bindgroups ${s.bindGroups.alive}(+${s.bindGroups.created},gc${s.bindGroups.collected})` +
+            (heap ? ` | heap ${mb(heap.usedJSHeapSize)}MB` : '')
+        );
+        console.info(
+          `[gpustats] bindgroup labels: ${s.topBindGroupLabels.map((l) => `${l.label} ${l.alive}(+${l.created})`).join(', ')}`
+        );
+        for (const c of s.topBindGroupCallers) {
+          console.info(`[gpustats] bindgroup caller x${c.samples}: ${c.callers}`);
+        }
+      }, 10000);
+    }
     let fontSize: number;
     if (device.getScaleY() > 1) {
       fontSize = 24;

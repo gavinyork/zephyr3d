@@ -98,11 +98,14 @@ export class UploadStaging {
   private createChunk(minSize: number): UploadChunk {
     const size = Math.max(DEFAULT_CHUNK_SIZE, (minSize + ALIGNMENT - 1) & ~(ALIGNMENT - 1));
     return {
-      buffer: this._device.gpuCreateBuffer({
-        label: `UploadStaging:${size}`,
-        size,
-        usage: GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST
-      }),
+      buffer: this._device.gpuCreateBuffer(
+        {
+          label: `UploadStaging:${size}`,
+          size,
+          usage: GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST
+        },
+        'UploadStaging'
+      ),
       data: new Uint8Array(size),
       used: 0,
       lastUsedSubmit: this._submits

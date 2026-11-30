@@ -593,10 +593,14 @@ export abstract class WebGPUBaseTexture<
       );
       return;
     }
-    const tmpBuffer = device.gpuCreateBuffer({
-      size: sizeAligned,
-      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC
-    });
+    const tmpBuffer = device.gpuCreateBuffer(
+      {
+        label: 'ReadbackTemp',
+        size: sizeAligned,
+        usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC
+      },
+      'ReadbackTemp'
+    );
     // Encode the copy into the frame's command stream instead of submitting a standalone
     // command buffer. This keeps the copy ordered after any preceding render (same stream)
     // and avoids a mid-frame `queue.submit()` that would otherwise pollute GPU timings of

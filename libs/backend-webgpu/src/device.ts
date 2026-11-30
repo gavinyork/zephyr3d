@@ -68,6 +68,8 @@ import { textureFormatInvMap } from './constants_webgpu';
 import { WebGPUBaseTexture } from './basetexture_webgpu';
 import { WebGPUTimestampQueryManager } from './timestamp_query';
 import { UploadStaging } from './upload_staging';
+import { GPUResourceDebugStats } from './debug_stats';
+import type { GPUResourceDebugSnapshot } from './debug_stats';
 import type {
   TimestampQueryFilter,
   TimestampQueryHandle,
@@ -169,6 +171,7 @@ export class WebGPUDevice extends BaseDevice {
   private _adapterInfo: any;
   private _timestampQueries!: WebGPUTimestampQueryManager;
   private _latestGPUFrameId: number;
+  private _debugStats: Nullable<GPUResourceDebugStats>;
   constructor(backend: DeviceBackend, cvs: HTMLCanvasElement, options?: DeviceOptions) {
     super(cvs, backend, options?.dpr);
     this._reverseWindingOrder = false;
@@ -192,6 +195,23 @@ export class WebGPUDevice extends BaseDevice {
     this._backbufferTexture = null;
     this._presentProxy = null;
     this._deferredPresent = false;
+    this._debugStats = null;
+  }
+  /**
+   * Starts counting the GPU objects created from now on, including the staging, readback and
+   * query buffers that bypass the resource wrappers, the mapAsync() calls pending on them and the
+   * frames the GPU has not finished. Debug only: it patches the tracked objects.
+   * @internal
+   */
+  enableResourceDebugStats() {
+    this._debugStats ??= new GPUResourceDebugStats();
+  }
+  /**
+   * Counters started by {@link WebGPUDevice.enableResourceDebugStats}, null when not enabled.
+   * @internal
+   */
+  getResourceDebugStats(): Nullable<GPUResourceDebugSnapshot> {
+    return this._debugStats?.snapshot() ?? null;
   }
   get context() {
     return this._context;
@@ -846,6 +866,7 @@ export class WebGPUDevice extends BaseDevice {
     const tex = this._device!.createTexture(desc);
     if (tex) {
       this.gpuSetObjectHash(tex, ++this._gpuObjectHashCounter);
+      this._debugStats?.trackTexture(tex);
     }
     return tex;
   }
@@ -870,14 +891,19 @@ export class WebGPUDevice extends BaseDevice {
     const bindGroup = this._device!.createBindGroup(desc);
     if (bindGroup) {
       this.gpuSetObjectHash(bindGroup, ++this._gpuObjectHashCounter);
+      this._debugStats?.trackBindGroup(bindGroup, desc.label ?? '(no label)');
     }
     return bindGroup;
   }
-  /** @internal */
-  gpuCreateBuffer(desc: GPUBufferDescriptor) {
+  /**
+   * @internal
+   * @param category - Name the buffer is counted under by the resource debug stats
+   */
+  gpuCreateBuffer(desc: GPUBufferDescriptor, category = 'WrappedBuffer') {
     const buffer = this._device!.createBuffer(desc);
     if (buffer) {
       this.gpuSetObjectHash(buffer, ++this._gpuObjectHashCounter);
+      this._debugStats?.trackBuffer(buffer, desc.size, category);
     }
     return buffer;
   }
@@ -1080,6 +1106,7 @@ export class WebGPUDevice extends BaseDevice {
     const frameTime = this._timestampQueries.endFrame();
     this._timestampQueries.autoCloseOpenScopes();
     this._commandQueue.endFrame();
+    this._debugStats?.frameSubmitted(this._device.queue);
     if (this._deferredPresent) {
       // When the held frame was done, for auto pacing.
       const vsyncTime = this.deferredFrameVsync;

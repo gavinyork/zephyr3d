@@ -156,12 +156,15 @@ export class UploadRingBuffer {
       }
     }
     const bufferSize = (Math.max(size, this._defaultSize) + 3) & ~3;
-    const buf = this._device.gpuCreateBuffer({
-      label: `StagingRingBuffer${this._bufferList.length}:${bufferSize}`,
-      size: bufferSize,
-      usage: GPUBufferUsage.MAP_WRITE | GPUBufferUsage.COPY_SRC,
-      mappedAtCreation: true
-    });
+    const buf = this._device.gpuCreateBuffer(
+      {
+        label: `StagingRingBuffer${this._bufferList.length}:${bufferSize}`,
+        size: bufferSize,
+        usage: GPUBufferUsage.MAP_WRITE | GPUBufferUsage.COPY_SRC,
+        mappedAtCreation: true
+      },
+      'TextureUploadRing'
+    );
     const buffer: MappedBuffer = {
       buffer: buf,
       size: bufferSize,

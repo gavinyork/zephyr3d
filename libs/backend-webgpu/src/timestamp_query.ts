@@ -399,11 +399,14 @@ export class WebGPUTimestampQueryManager {
       // Command buffers already submitted keep the old one alive until they complete
       this._resolveBuffer?.destroy();
       this._resolveBufferSize = Math.max(byteLength, this._resolveBufferSize * 2);
-      this._resolveBuffer = this._device.gpuCreateBuffer({
-        label: 'timestamp-query-resolve',
-        size: this._resolveBufferSize,
-        usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC
-      });
+      this._resolveBuffer = this._device.gpuCreateBuffer(
+        {
+          label: 'timestamp-query-resolve',
+          size: this._resolveBufferSize,
+          usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC
+        },
+        'TimestampResolve'
+      );
     }
     return this._resolveBuffer;
   }
@@ -419,11 +422,14 @@ export class WebGPUTimestampQueryManager {
       size *= 2;
     }
     return {
-      buffer: this._device.gpuCreateBuffer({
-        label: 'timestamp-query-readback',
-        size,
-        usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ
-      }),
+      buffer: this._device.gpuCreateBuffer(
+        {
+          label: 'timestamp-query-readback',
+          size,
+          usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ
+        },
+        'TimestampReadback'
+      ),
       size
     };
   }
