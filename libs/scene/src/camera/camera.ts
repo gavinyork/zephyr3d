@@ -1606,8 +1606,9 @@ export class Camera extends SceneNode {
     this._ssrRoughnessFactor = val;
   }
   /**
-   * Gets the stride value for SSR ray marching.
-   * Controls the step size during ray marching. Larger values improve performance but may miss details.
+   * Formerly the pixel stride of SSR's linear ray march.
+   *
+   * @deprecated SSR no longer marches its rays linearly; this has no effect.
    */
   get ssrStride() {
     return this._ssrStride;
@@ -1646,8 +1647,9 @@ export class Camera extends SceneNode {
     this._ssrParams.z = val;
   }
   /**
-   * Gets whether SSR should calculate thickness automatically.
-   * When enabled, the system will dynamically compute surface thickness for reflections.
+   * Formerly whether SSR rendered back-face depth to estimate surface thickness.
+   *
+   * @deprecated The SSR trace no longer reads back-face depth; this has no effect.
    */
   get ssrCalcThickness() {
     return this._ssrCalcThickness;
@@ -1656,8 +1658,9 @@ export class Camera extends SceneNode {
     this._ssrCalcThickness = !!val;
   }
   /**
-   * Gets the blur scale factor for SSR.
-   * Controls the overall intensity of the blur effect applied to reflections.
+   * Formerly the scale of SSR's roughness blur.
+   *
+   * @deprecated SSR resolves its reflections from reused rays and a temporal filter rather than a blur; this has no effect.
    */
   get ssrBlurScale() {
     return this._ssrBlurriness;
@@ -1666,8 +1669,9 @@ export class Camera extends SceneNode {
     this._ssrBlurriness = val;
   }
   /**
-   * Gets the depth cutoff value for SSR blur.
-   * Determines at what depth difference the blur effect should be reduced or eliminated.
+   * Formerly the depth cutoff of SSR's roughness blur.
+   *
+   * @deprecated SSR resolves its reflections from reused rays and a temporal filter rather than a blur; this has no effect.
    */
   get ssrBlurDepthCutoff() {
     return this._ssrBlurDepthCutoff;
@@ -1676,8 +1680,9 @@ export class Camera extends SceneNode {
     this._ssrBlurDepthCutoff = val;
   }
   /**
-   * Gets the kernel size for the SSR blur effect.
-   * Defines the size of the blur kernel. Larger values create softer, more spread-out blur.
+   * Formerly the kernel size of SSR's roughness blur.
+   *
+   * @deprecated SSR resolves its reflections from reused rays and a temporal filter rather than a blur; this has no effect.
    */
   get ssrBlurKernelSize() {
     return this._ssrBlurKernelSize;
@@ -1686,8 +1691,9 @@ export class Camera extends SceneNode {
     this._ssrBlurKernelSize = val;
   }
   /**
-   * Gets the standard deviation for the SSR Gaussian blur.
-   * Controls the distribution of the blur effect. Higher values create more pronounced blur.
+   * Formerly the standard deviation of SSR's roughness blur.
+   *
+   * @deprecated SSR resolves its reflections from reused rays and a temporal filter rather than a blur; this has no effect.
    */
   get ssrBlurStdDev() {
     return this._ssrBlurStdDev;

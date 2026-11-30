@@ -1597,27 +1597,6 @@ export function getCameraClass(): SerializableClass {
           }
         },
         {
-          name: 'SSRStride',
-          type: 'int',
-          phase: 1,
-          default: 2,
-          options: {
-            label: 'Stride',
-            group: 'PostProcessing/SSR',
-            minValue: 1,
-            maxValue: 32
-          },
-          get(this: Camera, value) {
-            value.num[0] = this.ssrStride;
-          },
-          set(this: Camera, value) {
-            this.ssrStride = value.num[0];
-          },
-          isValid(this: Camera) {
-            return this.SSR && !this.HiZ;
-          }
-        },
-        {
           name: 'SSRMaxDistance',
           type: 'float',
           phase: 1,
@@ -1675,109 +1654,6 @@ export function getCameraClass(): SerializableClass {
           },
           set(this: Camera, value) {
             this.ssrThickness = value.num[0];
-          },
-          isValid(this: Camera) {
-            return this.SSR;
-          }
-        },
-        {
-          name: 'SSRBlurScale',
-          phase: 1,
-          type: 'float',
-          default: 0.01,
-          options: {
-            label: 'BlurScale',
-            group: 'PostProcessing/SSR',
-            minValue: 0,
-            maxValue: 1
-          },
-          get(this: Camera, value) {
-            value.num[0] = this.ssrBlurScale;
-          },
-          set(this: Camera, value) {
-            this.ssrBlurScale = value.num[0];
-          },
-          isValid(this: Camera) {
-            return this.SSR;
-          }
-        },
-        {
-          name: 'SSRBlurDepthCutoff',
-          phase: 1,
-          type: 'float',
-          default: 2,
-          options: {
-            label: 'BlurDepthCutoff',
-            group: 'PostProcessing/SSR',
-            minValue: 0,
-            maxValue: 8
-          },
-          get(this: Camera, value) {
-            value.num[0] = this.ssrBlurDepthCutoff;
-          },
-          set(this: Camera, value) {
-            this.ssrBlurDepthCutoff = value.num[0];
-          },
-          isValid(this: Camera) {
-            return this.SSR;
-          }
-        },
-        {
-          name: 'SSRBlurKernelSize',
-          type: 'int',
-          phase: 1,
-          default: 10,
-          options: {
-            label: 'BlurKernelSize',
-            group: 'PostProcessing/SSR',
-            minValue: 1,
-            maxValue: 65
-          },
-          get(this: Camera, value) {
-            value.num[0] = this.ssrBlurKernelSize;
-          },
-          set(this: Camera, value) {
-            this.ssrBlurKernelSize = value.num[0];
-          },
-          isValid(this: Camera) {
-            return this.SSR;
-          }
-        },
-        {
-          name: 'SSRBlurStdDev',
-          type: 'float',
-          phase: 1,
-          default: 10,
-          options: {
-            label: 'BlurStdDev',
-            group: 'PostProcessing/SSR',
-            minValue: 0,
-            maxValue: 100
-          },
-          get(this: Camera, value) {
-            value.num[0] = this.ssrBlurStdDev;
-          },
-          set(this: Camera, value) {
-            this.ssrBlurStdDev = value.num[0];
-          },
-          isValid(this: Camera) {
-            return this.SSR;
-          }
-        },
-        {
-          name: 'SSRCalcThickness',
-          type: 'bool',
-          phase: 1,
-          default: false,
-          options: {
-            label: 'CalcThickness',
-            group: 'PostProcessing/SSR'
-          },
-          get(this: Camera, value) {
-            value.bool[0] = this.ssrCalcThickness;
-          },
-          set(this: Camera, value) {
-            this.ssrCalcThickness = value.bool[0];
           },
           isValid(this: Camera) {
             return this.SSR;
