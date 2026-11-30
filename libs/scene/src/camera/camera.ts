@@ -93,6 +93,11 @@ export type RenderPath = 'forward';
  */
 export type CameraOITMode = 'none' | 'weighted' | 'abuffer' | 'dual-depth';
 /**
+ * How SSR intersects its rays with the depth buffer, see Camera.ssrTraceMethod.
+ * @internal
+ */
+export type SSRTraceMethod = 'hierarchical' | 'march';
+/**
  * Subsurface Scattering debug visualization modes (implementation-defined).
  * @public
  */
@@ -411,6 +416,7 @@ export class Camera extends SceneNode {
   protected _ssrTemporalWeight: number;
   protected _ssrHalfResolution: boolean;
   protected _ssrBRDFBias: number;
+  protected _ssrTraceMethod: SSRTraceMethod;
   /** @internal SSGI enable flag (via post effect). */
   protected _SSGI: boolean;
   /** @internal SSGI post effect reference. */
@@ -629,6 +635,7 @@ export class Camera extends SceneNode {
     this._ssrTemporalWeight = 0.95;
     this._ssrHalfResolution = true;
     this._ssrBRDFBias = 0.3;
+    this._ssrTraceMethod = 'march';
     this._SSGI = false;
     this._postEffectSSGI = new DRef();
     this._ssgiQualityPreset = 'quality';
@@ -1741,6 +1748,24 @@ export class Camera extends SceneNode {
   }
   set ssrBRDFBias(val) {
     this._ssrBRDFBias = Math.max(0, Math.min(0.95, val ?? 0));
+  }
+  /**
+   * How SSR intersects its rays with the depth buffer. Default `'march'`.
+   *
+   * @remarks
+   * `'march'` steps the ray a fixed number of times through the depth pyramid, the level
+   * rising with roughness (UE's screen-space ray cast). `'hierarchical'` traverses the
+   * nearest-depth pyramid (min-Z, as AMD FidelityFX SSSR): finer on sharp reflections,
+   * at about three times the trace cost in fragment shaders, where each of its steps
+   * waits on the last one's depth fetch.
+   *
+   * @internal
+   */
+  get ssrTraceMethod(): SSRTraceMethod {
+    return this._ssrTraceMethod;
+  }
+  set ssrTraceMethod(val: SSRTraceMethod) {
+    this._ssrTraceMethod = val === 'hierarchical' ? 'hierarchical' : 'march';
   }
   /**
    * Gets whether Screen Space Subsurface Scattering (SSS) is enabled.

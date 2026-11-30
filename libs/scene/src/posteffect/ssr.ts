@@ -12,7 +12,9 @@ import type {
   Texture2D
 } from '@zephyr3d/device';
 import type { DrawContext } from '../render';
+import type { SSRTraceMethod } from '../camera/camera';
 import {
+  screenSpaceRayTracing_HiZ,
   screenSpaceRayTracing_MinZ,
   SSR_interleavedGradientNoise,
   SSR_sampleGGXReflection,
@@ -224,6 +226,13 @@ const SSR_RESOLVE_SAMPLES = 8;
  * neighbours' rings overlap less, so their estimates are less alike.
  */
 const SSR_REUSE_RADIUS = [1.5, 4] as const;
+
+/**
+ * Roughness from which the hierarchical traversal stops at pyramid level 1, and from
+ * which at level 2: a rough reflection is blurred over many pixels, so a hit found to a
+ * cell of two or four pixels is as good as one found to a pixel, at fewer steps.
+ */
+const SSR_COARSE_HIT_ROUGHNESS = [0.2, 0.4] as const;
 
 /** The golden angle, which spaces the points of a Vogel disc. */
 const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
@@ -811,10 +820,11 @@ export class SSR extends AbstractPostEffect {
   trace(ctx: DrawContext, sceneDepthTexture: Texture2D, halfRes: boolean, halfFloatHit: boolean) {
     const device = ctx.device;
     const hiZ = ctx.HiZTexture!;
-    const key = `${halfRes ? 1 : 0}:${halfFloatHit ? 1 : 0}`;
+    const traceMethod = ctx.camera.ssrTraceMethod;
+    const key = `${halfRes ? 1 : 0}:${halfFloatHit ? 1 : 0}:${traceMethod}`;
     let program = SSR._traceProgram[key];
     if (program === undefined) {
-      program = this._createTraceProgram(ctx, halfRes, halfFloatHit);
+      program = this._createTraceProgram(ctx, halfRes, halfFloatHit, traceMethod);
       SSR._traceProgram[key] = program;
     }
     let bindGroup = this._traceBindGroup[key];
@@ -1444,7 +1454,12 @@ export class SSR extends AbstractPostEffect {
     return program;
   }
   /** @internal */
-  private _createTraceProgram(ctx: DrawContext, halfRes: boolean, halfFloatHit: boolean) {
+  private _createTraceProgram(
+    ctx: DrawContext,
+    halfRes: boolean,
+    halfFloatHit: boolean,
+    traceMethod: SSRTraceMethod
+  ) {
     const program = ctx.device.buildRenderProgram({
       vertex(pb) {
         this.flip = pb.int().uniform(0);
@@ -1547,23 +1562,55 @@ export class SSR extends AbstractPostEffect {
                 this.viewPos,
                 pb.mul(this.N, pb.max(0.01, pb.mul(pb.neg(this.viewPos.z), 0.002)))
               );
-              this.$l.hit = screenSpaceRayTracing_MinZ(
-                this,
-                this.origin,
-                this.ray.xyz,
-                this.viewMatrix,
-                this.projMatrix,
-                this.invProjMatrix,
-                this.ssrParams.x,
-                this.ssrParams.y,
-                this.ssrParams.z,
-                this.targetSize,
-                this.hizTex,
-                this.hizMaxMip,
-                this.normalTex,
-                this.depthTex,
-                this.cameraNearFar
-              );
+              this.$l.hit =
+                traceMethod === 'march'
+                  ? // The fixed-step HZB march (UE's screen-space ray cast), with the
+                    // mip rising with roughness and a per-pixel, per-frame step offset
+                    screenSpaceRayTracing_HiZ(
+                      this,
+                      this.origin,
+                      this.ray.xyz,
+                      this.viewMatrix,
+                      this.projMatrix,
+                      this.invProjMatrix,
+                      this.cameraNearFar,
+                      pb.add(this.hizMaxMip, 1),
+                      this.ssrParams.y,
+                      this.ssrParams.x,
+                      this.ssrParams.z,
+                      this.targetSize,
+                      this.hizTex,
+                      this.normalTex,
+                      undefined,
+                      this.roughness,
+                      pb.sub(SSR_interleavedGradientNoise(this, this.texel, this.frameIndex), 0.5)
+                    )
+                  : screenSpaceRayTracing_MinZ(
+                      this,
+                      this.origin,
+                      this.ray.xyz,
+                      this.viewMatrix,
+                      this.projMatrix,
+                      this.invProjMatrix,
+                      this.ssrParams.x,
+                      this.ssrParams.y,
+                      this.ssrParams.z,
+                      this.targetSize,
+                      this.hizTex,
+                      this.hizMaxMip,
+                      this.normalTex,
+                      this.depthTex,
+                      this.cameraNearFar,
+                      this.$choice(
+                        pb.lessThan(this.roughness, SSR_COARSE_HIT_ROUGHNESS[0]),
+                        pb.int(0),
+                        this.$choice(
+                          pb.lessThan(this.roughness, SSR_COARSE_HIT_ROUGHNESS[1]),
+                          pb.int(1),
+                          pb.int(2)
+                        )
+                      )
+                    );
               // A mirror's density exceeds half float's range
               this.$l.pdf = halfFloatHit ? pb.min(this.ray.w, 65000) : this.ray.w;
               // A hit keeps its uv, the resolve finds the direction from it; a miss

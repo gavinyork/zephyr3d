@@ -1,7 +1,13 @@
 import { Interpolator } from '@zephyr3d/base';
 import { defineProps, type SerializableClass } from '../types';
 import { Camera, OrthoCamera, PerspectiveCamera } from '../../../camera';
-import type { CameraOITMode, SSGIQualityPreset, SSSDebugView, SSSQualityPreset } from '../../../camera';
+import type {
+  CameraOITMode,
+  SSGIQualityPreset,
+  SSRTraceMethod,
+  SSSDebugView,
+  SSSQualityPreset
+} from '../../../camera';
 import type { SSSDebugOutput } from '../../../posteffect/postsss';
 import { Tonemap } from '../../../posteffect/tonemap';
 import type { AutoExposureMode } from '../../../posteffect/tonemap';
@@ -1791,6 +1797,26 @@ export function getCameraClass(): SerializableClass {
           },
           set(this: Camera, value) {
             this.ssrHalfResolution = value.bool[0];
+          },
+          isValid(this: Camera) {
+            return this.SSR;
+          }
+        },
+        {
+          name: 'SSRTraceMethod',
+          type: 'string',
+          phase: 1,
+          default: 'march',
+          options: {
+            label: 'TraceMethod',
+            group: 'PostProcessing/SSR',
+            enum: { labels: ['Hierarchical', 'Fixed step'], values: ['hierarchical', 'march'] }
+          },
+          get(this: Camera, value) {
+            value.str[0] = this.ssrTraceMethod;
+          },
+          set(this: Camera, value) {
+            this.ssrTraceMethod = value.str[0] as SSRTraceMethod;
           },
           isValid(this: Camera) {
             return this.SSR;
