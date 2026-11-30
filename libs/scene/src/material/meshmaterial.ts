@@ -16,7 +16,8 @@ import {
   RENDER_PASS_TYPE_OBJECT_COLOR,
   RENDER_PASS_TYPE_SHADOWMAP,
   RENDER_PASS_TYPE_VOXELIZE,
-  RENDER_PASS_TYPE_CAPTURE
+  RENDER_PASS_TYPE_CAPTURE,
+  STENCIL_BIT_SSR_RECEIVER
 } from '../values';
 import { Material } from './material';
 import type { DepthPass } from '../render';
@@ -84,6 +85,7 @@ let FEATURE_ALPHATOCOVERAGE = 0;
 let FEATURE_ALPHADITHER = 0;
 let FEATURE_DISABLE_TAA = 0;
 let FEATURE_TRANSPARENT_MOTION_VECTOR = 0;
+let FEATURE_RECEIVE_SSR = 0;
 
 /**
  * Instance uniform data type
@@ -168,6 +170,8 @@ export class MeshMaterial extends Material implements Clonable<MeshMaterial> {
   private _cullMode: FaceMode;
   /** @internal Opacity in [0, 1]. */
   private _opacity: number;
+  /** @internal Whether screen-space reflections resolve this surface's reflection. */
+  private _receiveSSR: boolean;
   /**
    * @internal TAA strength in [0, 1], where higher value typically means stronger accumulation
    * (here used inversely when mapping to motion vector output).
@@ -199,6 +203,7 @@ export class MeshMaterial extends Material implements Clonable<MeshMaterial> {
     this._shadowAlphaCutoff = 0.5;
     this._cullMode = 'back';
     this._opacity = 1;
+    this._receiveSSR = true;
     this._taaStrength = 1 - 1 / 16;
     this._objectColor = Vector4.one();
     this._ctx = null;
@@ -206,6 +211,7 @@ export class MeshMaterial extends Material implements Clonable<MeshMaterial> {
     this.useFeature(FEATURE_ALPHABLEND, this._blendMode);
     this.useFeature(FEATURE_ALPHADITHER, this._alphaDither);
     this.useFeature(FEATURE_CULLMODE, this._cullMode);
+    this.useFeature(FEATURE_RECEIVE_SSR, this._receiveSSR);
   }
   /**
    * Create a shallow clone of this material.
@@ -230,6 +236,7 @@ export class MeshMaterial extends Material implements Clonable<MeshMaterial> {
     this.transparentShadowCaster = other.transparentShadowCaster;
     this.shadowAlphaCutoff = other.shadowAlphaCutoff;
     this.cullMode = other.cullMode;
+    this.receiveSSR = other.receiveSSR;
     this.opacity = other.opacity;
     this.objectColor = other.objectColor;
   }
@@ -691,6 +698,62 @@ export class MeshMaterial extends Material implements Clonable<MeshMaterial> {
     }
   }
   /**
+   * Whether screen-space reflections resolve this surface's reflection of its
+   * surroundings, when the camera has SSR on. Default `true`.
+   *
+   * @remarks
+   * Only opaque materials whose shading has a split-sum environment specular term
+   * (the PBR materials) can receive SSR; elsewhere this has no effect. Turning it off
+   * keeps the surface's own environment reflection, and a frame in which no visible
+   * surface receives SSR skips the effect altogether.
+   */
+  get receiveSSR() {
+    return this._receiveSSR;
+  }
+  set receiveSSR(val) {
+    if (this._receiveSSR !== !!val) {
+      this._receiveSSR = !!val;
+      this.useFeature(FEATURE_RECEIVE_SSR, this._receiveSSR);
+    }
+  }
+  /**
+   * Whether the shading of this material has a split-sum environment specular term
+   * that screen-space reflections can stand in for. Overridden by the lighting
+   * models that do.
+   * @internal
+   */
+  supportsSSR(): boolean {
+    return false;
+  }
+  /**
+   * Whether this material receives screen-space reflections wherever SSR runs,
+   * independent of the pass: what the render queue asks to decide whether a frame
+   * needs the effect at all.
+   * @internal
+   */
+  isSSRReceiver(): boolean {
+    return this._receiveSSR && this.supportsSSR() && !this.needSceneColor() && !this.isTransparentPass(0);
+  }
+  /**
+   * Whether screen-space reflections resolve this surface's reflection in the given
+   * pass. When they do, the surface leaves its environment specular out of the
+   * scene colour, writes its BRDF term to the roughness target and sets
+   * {@link STENCIL_BIT_SSR_RECEIVER}; the reflection effect adds the reflection back.
+   * All three follow from this one answer so they cannot disagree.
+   * @internal
+   */
+  receivesSSR(ctx: DrawContext, pass: number): boolean {
+    return (
+      !!(ctx.materialFlags & MaterialVaryingFlags.SCENE_STORE_ROUGHNESS) &&
+      ctx.renderPass?.type === RENDER_PASS_TYPE_LIGHT &&
+      !ctx.lightBlending &&
+      this._receiveSSR &&
+      this.supportsSSR() &&
+      !this.needSceneColor() &&
+      !this.isTransparentPass(pass, ctx)
+    );
+  }
+  /**
    * Material opacity in [0, 1].
    * - Used in transparent passes. Changing marks uniforms dirty only.
    */
@@ -892,7 +955,29 @@ export class MeshMaterial extends Material implements Clonable<MeshMaterial> {
     } else {
       stateSet.defaultColorState();
     }
-    stateSet.defaultStencilState();
+    if (
+      ctx.renderPass!.type === RENDER_PASS_TYPE_LIGHT &&
+      ctx.materialFlags & MaterialVaryingFlags.SCENE_STORE_ROUGHNESS &&
+      !ctx.lightBlending &&
+      !this.isTransparentPass(pass, ctx)
+    ) {
+      // Every opaque surface writes the receiver bit, set or clear, so the mask is
+      // exact whatever the draw order; depth-tested, only the visible surface's stays.
+      // Set or clear is the pipeline's pass op, not the reference: render bundles
+      // replay with one reference for all their draws, see the WebGPU device
+      const receives = this.receivesSSR(ctx, pass);
+      const stencil = stateSet.useStencilState();
+      stencil.enable(true);
+      stencil.setFrontCompareFunc('always');
+      stencil.setBackCompareFunc('always');
+      stencil.setFrontOp('keep', 'keep', receives ? 'replace' : 'zero');
+      stencil.setBackOp('keep', 'keep', receives ? 'replace' : 'zero');
+      stencil.setReference(STENCIL_BIT_SSR_RECEIVER);
+      stencil.setWriteMask(STENCIL_BIT_SSR_RECEIVER);
+      stencil.setReadMask(STENCIL_BIT_SSR_RECEIVER);
+    } else {
+      stateSet.defaultStencilState();
+    }
     if (ctx.oit) {
       ctx.oit.setRenderStates(stateSet);
     }
@@ -1623,7 +1708,15 @@ export class MeshMaterial extends Material implements Clonable<MeshMaterial> {
         }
       } else {
         if (writeSceneRoughness) {
-          scope.$outputs.zSSRRoughness = ssrRoughness ?? pb.vec4(1, 1, 0, 1);
+          // The BRDF term only where SSR resolves this surface's reflection: the
+          // effect adds term x reflection to every pixel, and anywhere else the
+          // surface kept its own environment specular or has none. The roughness
+          // stays for the other readers of the target (screen-space SSS)
+          scope.$outputs.zSSRRoughness = !ssrRoughness
+            ? pb.vec4(0, 0, 0, 1)
+            : that.receivesSSR(that.drawContext, that.pass)
+              ? ssrRoughness
+              : pb.vec4(0, 0, 0, ssrRoughness.a);
         }
         if (writeSceneNormal) {
           scope.$outputs.zSSRNormal = ssrNormal
@@ -1671,5 +1764,6 @@ FEATURE_ALPHABLEND = MeshMaterial.defineFeature();
 FEATURE_CULLMODE = MeshMaterial.defineFeature();
 FEATURE_ALPHATOCOVERAGE = MeshMaterial.defineFeature();
 FEATURE_ALPHADITHER = MeshMaterial.defineFeature();
+FEATURE_RECEIVE_SSR = MeshMaterial.defineFeature();
 FEATURE_DISABLE_TAA = MeshMaterial.defineFeature();
 FEATURE_TRANSPARENT_MOTION_VECTOR = MeshMaterial.defineFeature();

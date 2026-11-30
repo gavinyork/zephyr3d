@@ -231,9 +231,13 @@ export class WebGPURenderPass {
   getScissor() {
     return Object.assign({}, this._currentScissor);
   }
-  executeRenderBundle(renderBundle: GPURenderBundle) {
+  executeRenderBundle(renderBundle: GPURenderBundle, stencilRef?: number) {
     if (!this.active) {
       this.begin();
+    }
+    // Bundles inherit the pass's stencil reference and cannot set their own
+    if (stencilRef !== undefined) {
+      this._renderPassEncoder!.setStencilReference(stencilRef);
     }
     this._renderPassEncoder!.executeBundles([renderBundle]);
   }

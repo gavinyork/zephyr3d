@@ -8,6 +8,7 @@ import type {
   PBGlobalScope,
   PBInsideFunctionScope,
   PBShaderExp,
+  RenderStateSet,
   Texture2D
 } from '@zephyr3d/device';
 import type { DrawContext } from '../render';
@@ -30,8 +31,44 @@ import type { RGExecuteContext, RGHandle, RGPassBuilder, RGTextureDesc } from '.
 import { getActiveProbeVolume } from '../render/gi/probe_volume';
 import { declareProbeUniforms } from '../shaders/probes';
 import { probeSkySpecularOcclusion } from '../render/envlight';
+import { STENCIL_BIT_SSR_RECEIVER } from '../values';
 
 const DEBUG_HIZ_INTERSECT = false;
+
+/**
+ * What the receiver-only passes leave in the pixels the stencil keeps them from:
+ * neighbours (blur, temporal clamp) and later frames (history) still read them.
+ */
+const SSR_CLEAR_COLOR = new Vector4(0, 0, 0, 0);
+
+let receiverRenderState: Nullable<RenderStateSet> = null;
+
+/**
+ * Full-screen state of the passes only receivers need: the sky rejected by depth,
+ * every surface without {@link STENCIL_BIT_SSR_RECEIVER} by the stencil test.
+ */
+function getReceiverRenderState(ctx: DrawContext): RenderStateSet {
+  if (!receiverRenderState) {
+    receiverRenderState = ctx.device.createRenderStateSet();
+    receiverRenderState.useRasterizerState().setCullMode('none');
+    receiverRenderState
+      .useDepthState()
+      .enableTest(true)
+      .enableWrite(false)
+      .setCompareFunc(DEPTH_COMPARE_FARTHER);
+    receiverRenderState
+      .useStencilState()
+      .enable(true)
+      .setFrontCompareFunc('eq')
+      .setBackCompareFunc('eq')
+      .setFrontOp('keep', 'keep', 'keep')
+      .setBackOp('keep', 'keep', 'keep')
+      .setReference(STENCIL_BIT_SSR_RECEIVER)
+      .setReadMask(STENCIL_BIT_SSR_RECEIVER)
+      .setWriteMask(0);
+  }
+  return receiverRenderState;
+}
 
 /**
  * Width of the roughness band below {@link Camera.ssrMaxRoughness} over which the
@@ -346,7 +383,7 @@ export class SSR extends AbstractPostEffect {
             const stdDev = ctx.camera.ssrBlurStdDev;
             const depthCutoff = ctx.camera.ssrBlurDepthCutoff;
             const blitterH = (SSR._blurBlitterH = SSR._blurBlitterH ?? new BilateralBlurBlitter(false));
-            blitterH.renderStates = AbstractPostEffect.getDefaultRenderState(ctx, DEPTH_COMPARE_FARTHER);
+            blitterH.renderStates = getReceiverRenderState(ctx);
             this.blurPass(
               ctx,
               blitterH,
@@ -360,7 +397,7 @@ export class SSR extends AbstractPostEffect {
               rg.getFramebuffer(middleFB)
             );
             const blitterV = (SSR._blurBlitterV = SSR._blurBlitterV ?? new BilateralBlurBlitter(true));
-            blitterV.renderStates = AbstractPostEffect.getDefaultRenderState(ctx, DEPTH_COMPARE_FARTHER);
+            blitterV.renderStates = getReceiverRenderState(ctx);
             this.blurPass(
               ctx,
               blitterV,
@@ -517,6 +554,8 @@ export class SSR extends AbstractPostEffect {
     blitter.sampler = fetchSampler('clamp_nearest_nomip');
     blitter.cameraNearFar.setXY(ctx.camera.getNearPlane(), ctx.camera.getFarPlane());
     blitter.srgbOut = false;
+    ctx.device.setFramebuffer(fbTo);
+    ctx.device.clearFrameBuffer(SSR_CLEAR_COLOR, null, null);
     blitter.blit(srcTex, fbTo, fetchSampler('clamp_linear_nomip'));
   }
   /**
@@ -609,9 +648,10 @@ export class SSR extends AbstractPostEffect {
     bindGroup.setValue('invViewMatrix', ctx.camera.worldMatrix);
     bindEnvFallback(bindGroup, ctx, probes);
     bindGroup.setValue('flip', this.needFlip(device) ? 1 : 0);
+    device.clearFrameBuffer(SSR_CLEAR_COLOR, null, null);
     device.setProgram(program);
     device.setBindGroup(0, bindGroup);
-    this.drawFullscreenQuad(AbstractPostEffect.getDefaultRenderState(ctx, DEPTH_COMPARE_FARTHER));
+    this.drawFullscreenQuad(getReceiverRenderState(ctx));
   }
   /** @internal */
   intersect(
@@ -694,9 +734,10 @@ export class SSR extends AbstractPostEffect {
     }
     bindGroup.setValue('flip', this.needFlip(device) ? 1 : 0);
     bindGroup.setValue('srgbOut', srgbOut ? 1 : 0);
+    device.clearFrameBuffer(SSR_CLEAR_COLOR, null, null);
     device.setProgram(program);
     device.setBindGroup(0, bindGroup);
-    this.drawFullscreenQuad(AbstractPostEffect.getDefaultRenderState(ctx, DEPTH_COMPARE_FARTHER));
+    this.drawFullscreenQuad(getReceiverRenderState(ctx));
   }
   /** @internal */
   temporal(
@@ -745,9 +786,10 @@ export class SSR extends AbstractPostEffect {
     this._temporalBindGroup.setValue('temporalWeight', ctx.camera.ssrTemporalWeight);
     this._temporalBindGroup.setValue('historyScale', ctx.camera.historyPreExposureCorrection);
     device.setFramebuffer(outFramebuffer);
+    device.clearFrameBuffer(SSR_CLEAR_COLOR, null, null);
     device.setProgram(program);
     device.setBindGroup(0, this._temporalBindGroup);
-    this.drawFullscreenQuad(AbstractPostEffect.getDefaultRenderState(ctx, DEPTH_COMPARE_FARTHER));
+    this.drawFullscreenQuad(getReceiverRenderState(ctx));
   }
   /** {@inheritDoc AbstractPostEffect.apply} */
   apply(ctx: DrawContext, inputColorTexture: Texture2D, sceneDepthTexture: Texture2D, srgbOutput: boolean) {
@@ -798,7 +840,7 @@ export class SSR extends AbstractPostEffect {
       const stdDev = ctx.camera.ssrBlurStdDev;
       const depthCutoff = ctx.camera.ssrBlurDepthCutoff;
       const blitterH = (SSR._blurBlitterH = SSR._blurBlitterH ?? new BilateralBlurBlitter(false));
-      blitterH.renderStates = AbstractPostEffect.getDefaultRenderState(ctx, DEPTH_COMPARE_FARTHER);
+      blitterH.renderStates = getReceiverRenderState(ctx);
       this.blurPass(
         ctx,
         blitterH,
@@ -812,7 +854,7 @@ export class SSR extends AbstractPostEffect {
         pingpongFramebuffer[1]
       );
       const blitterV = (SSR._blurBlitterV = SSR._blurBlitterV ?? new BilateralBlurBlitter(true));
-      blitterV.renderStates = AbstractPostEffect.getDefaultRenderState(ctx, DEPTH_COMPARE_FARTHER);
+      blitterV.renderStates = getReceiverRenderState(ctx);
       this.blurPass(
         ctx,
         blitterV,
@@ -931,13 +973,21 @@ export class SSR extends AbstractPostEffect {
           this.$if(pb.greaterThan(ssrMax3(this, this.specular), 0), function () {
             this.$l.reflection = ssrEnvFallback(this, ctx, probes, this.screenUV, this.roughnessInfo);
             this.$l.traced = ssrRoughnessFade(this, this.roughnessInfo.a, this.ssrMaxRoughness);
-            this.$if(pb.greaterThan(this.traced, 0), function () {
-              this.reflection = pb.mix(
-                this.reflection,
-                pb.textureSampleLevel(this.reflectanceTex, this.screenUV, 0).rgb,
-                this.traced
-              );
-            });
+            // Alpha is the share of the filtered value that resolved pixels made up;
+            // a pixel the receiver passes never reached reads zero and keeps the
+            // environment, so a stencil that disagrees with the term above costs the
+            // trace, never the reflection
+            this.$l.resolved = pb.textureSampleLevel(this.reflectanceTex, this.screenUV, 0);
+            this.$if(
+              pb.and(pb.greaterThan(this.traced, 0), pb.greaterThan(this.resolved.a, 1e-3)),
+              function () {
+                this.reflection = pb.mix(
+                  this.reflection,
+                  pb.div(this.resolved.rgb, this.resolved.a),
+                  this.traced
+                );
+              }
+            );
             this.combined = pb.add(this.sceneColor, pb.mul(this.specular, this.reflection));
           });
           this.$if(pb.equal(this.srgbOut, 0), function () {
@@ -1034,7 +1084,8 @@ export class SSR extends AbstractPostEffect {
               });
             });
           });
-          this.$outputs.outColor = pb.vec4(this.reflectance, this.intersectSample.z);
+          // Alpha 1 marks a resolved pixel against the zero the pass cleared to
+          this.$outputs.outColor = pb.vec4(this.reflectance, 1);
         });
       }
     })!;
@@ -1069,7 +1120,8 @@ export class SSR extends AbstractPostEffect {
         this.$outputs.outColor = pb.vec4();
         pb.main(function () {
           this.$l.screenUV = pb.div(pb.vec2(this.$builtins.fragCoord.xy), this.texSize);
-          this.$l.currentColor = pb.textureSampleLevel(this.currentColorTex, this.screenUV, 0).rgb;
+          this.$l.current = pb.textureSampleLevel(this.currentColorTex, this.screenUV, 0);
+          this.$l.currentColor = this.current.rgb;
           this.$l.resolvedColor = temporalResolve(
             this,
             this.currentColorTex,
@@ -1083,7 +1135,11 @@ export class SSR extends AbstractPostEffect {
             this.historyScale
           );
           this.$l.w = pb.clamp(this.temporalWeight, 0, 1);
-          this.$outputs.outColor = pb.vec4(pb.mix(this.currentColor, this.resolvedColor, this.w), 1);
+          // The current frame's coverage passes through for the combine
+          this.$outputs.outColor = pb.vec4(
+            pb.mix(this.currentColor, this.resolvedColor, this.w),
+            this.current.a
+          );
         });
       }
     })!;

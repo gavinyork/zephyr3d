@@ -23,6 +23,14 @@ export class GrassMaterial
   /** @internal */
   private readonly _textureSize: Vector2;
   /**
+   * Grass blades store no surface data for SSR, so they keep their own environment
+   * specular and do not count towards a frame needing the effect.
+   * @internal
+   */
+  supportsSSR() {
+    return false;
+  }
+  /**
    * Creates an instance of GrassMaterial class
    * @param terrainSize - terrain size
    * @param normalMap - normal map

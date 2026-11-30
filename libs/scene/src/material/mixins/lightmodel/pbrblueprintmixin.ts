@@ -8,7 +8,7 @@ import type { IMixinPBRBRDF } from '../pbr/brdf';
 import { mixinPBRBRDF } from '../pbr/brdf';
 import type { MaterialBlueprintIR } from '../../../utility/blueprint/material/ir';
 import { ShaderHelper } from '../../shader/helper';
-import { LIGHT_TYPE_POINT, LIGHT_TYPE_RECT, MaterialVaryingFlags } from '../../../values';
+import { LIGHT_TYPE_POINT, LIGHT_TYPE_RECT } from '../../../values';
 import type { DrawContext } from '../../../render';
 import { getGGXLUT } from '../../../utility/textures/ggxlut';
 import { getLTCAmpLUT, getLTCMatLUT } from '../../../utility/textures/ltclut';
@@ -98,6 +98,10 @@ export function mixinPBRBluePrint<T extends typeof MeshMaterial>(BaseCls: T) {
     static readonly pbrBluePrint = true;
     constructor() {
       super();
+    }
+    /** The split-sum environment specular can be resolved by SSR. @internal */
+    supportsSSR() {
+      return true;
     }
     copyFrom(other: this) {
       super.copyFrom(other);
@@ -652,14 +656,11 @@ export function mixinPBRBluePrint<T extends typeof MeshMaterial>(BaseCls: T) {
             if (outRoughness) {
               this.outRoughness = pb.vec4(this.specularBRDF, this.data.roughness);
             }
-            // Skip specular IBL only when the roughness target exists, since SSR
-            // is its only requester and resolves the reflection from it; adding
-            // it here too would count it twice. `outRoughness` alone is not that
-            // signal: SSGI requests the scene normal target and materials raise
-            // the roughness and normal flags together, so an SSGI-only frame
-            // wrote outRoughness with nobody to resolve the reflection, which
-            // silently dropped specular highlights.
-            const ssrResolvesSpecular = !!(ctx.materialFlags & MaterialVaryingFlags.SCENE_STORE_ROUGHNESS);
+            // Skip specular IBL exactly where SSR resolves it from the BRDF term this
+            // writes, see MeshMaterial.receivesSSR; adding it here too would count it
+            // twice. That also needs the term to be written at all: a caller passing
+            // no `outRoughness` stores none, so its surface keeps the reflection.
+            const ssrResolvesSpecular = !!outRoughness && that.receivesSSR(ctx, that.pass);
             if (!ssrResolvesSpecular && ctx.env!.light.envLight.hasRadiance()) {
               this.$l.radiance = ctx.env!.light.envLight.getRadiance(
                 this,
