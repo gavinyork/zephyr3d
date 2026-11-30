@@ -1197,6 +1197,25 @@ function getPBRCommonProps(manager: ResourceManager): PropertyAccessor<PBRMateri
     ...getTextureProps<PBRMaterial>(manager, 'foliageTransmissionTexture', '2D', true, 1, function () {
       return this.foliageTransmission;
     }),
+    {
+      name: 'SpecularAntiAliasing',
+      description:
+        'Keeps highlights on thin or tightly curved shiny parts, such as poles, wires, rims and rounded edges, from sparkling and flickering in the distance by softening them where the surface curves faster than a pixel can show. Flat and gently curved surfaces look the same either way',
+      type: 'bool',
+      phase: 0,
+      // Off when absent so materials saved before this option existed keep their look; new
+      // materials turn it on in the constructor.
+      default: false,
+      get(this: PBRMaterial, value) {
+        value.bool[0] = this.specularAntiAliasing;
+      },
+      set(this: PBRMaterial, value) {
+        this.specularAntiAliasing = value.bool[0];
+      },
+      isValid() {
+        return !this.$isInstance;
+      }
+    },
     ...getLitMaterialProps(manager)
   ]);
 }
