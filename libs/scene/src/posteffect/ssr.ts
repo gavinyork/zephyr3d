@@ -12,8 +12,12 @@ import type {
   Texture2D
 } from '@zephyr3d/device';
 import type { DrawContext } from '../render';
-import { screenSpaceRayTracing_MinZ, SSR_sampleGGXReflection, SSR_sampleRandom } from '../shaders/ssr';
-import { temporalResolve } from '../shaders/temporal';
+import {
+  screenSpaceRayTracing_MinZ,
+  SSR_interleavedGradientNoise,
+  SSR_sampleGGXReflection,
+  SSR_sampleRandom
+} from '../shaders/ssr';
 import type { Nullable } from '@zephyr3d/base';
 import { DEPTH_COMPARE_FARTHER, DEPTH_FARTHEST, Matrix4x4, Vector2, Vector4 } from '@zephyr3d/base';
 import { copyTexture, fetchSampler } from '../utility/misc';
@@ -42,12 +46,6 @@ const SSR_QUAD_ORDER: readonly (readonly [number, number])[] = [
  * density no longer fits a float. The square of the 0.045 roughness floor of shading.
  */
 const SSR_MIN_ALPHA = 0.002;
-
-/**
- * Share of the GGX lobe's visible-normal tail left unsampled, see
- * SSR_sampleGGXReflection. Zero samples the whole lobe.
- */
-const SSR_BRDF_BIAS = 0;
 
 /**
  * What the receiver-only passes leave in the pixels the stencil keeps them from:
@@ -213,8 +211,37 @@ function ssrMax3(scope: PBInsideFunctionScope, v: PBShaderExp) {
   return pb.max(pb.max(v.r, v.g), v.b);
 }
 
-/** Rays the resolve reuses per pixel: those of the 2x2 trace texels around it. */
-const SSR_RESOLVE_SAMPLES = 4;
+/** Rays the resolve reuses per pixel, from trace texels on a disc around it. */
+const SSR_RESOLVE_SAMPLES = 8;
+
+/**
+ * Radius, in trace texels, of the disc the resolve reuses rays from, for a mirror and
+ * for a surface at the roughness cutoff. A mirror's lobe singles out the nearest rays
+ * anyway; a rough one gathers more independent rays the wider the disc, and the
+ * neighbours' discs overlap less, so their estimates are less alike.
+ */
+const SSR_REUSE_RADIUS = [1, 4] as const;
+
+/** The golden angle, which spaces the points of a Vogel disc. */
+const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
+
+/**
+ * Hit distance of a pixel whose rays all missed: the environment, far enough that
+ * reprojecting it follows the camera's rotation alone. Within half float's range.
+ */
+const SSR_MISS_DISTANCE = 1e4;
+
+/**
+ * Roughness range over which the temporal pass hands over from reprojecting the
+ * reflected image (by its parallax) to reprojecting the surface.
+ */
+const SSR_PARALLAX_ROUGHNESS = [0.1, 0.4] as const;
+
+/** Standard deviations around the mean the temporal history is clipped to. */
+const SSR_VARIANCE_CLIP_GAMMA = 1.25;
+
+/** Frames the temporal running average counts up to before its share is capped. */
+const SSR_MAX_HISTORY_LENGTH = 64;
 
 /** Levels of a full mip chain for a size. */
 function fullMipLevelCount(width: number, height: number) {
@@ -256,22 +283,29 @@ function ssrOctDecode(scope: PBInsideFunctionScope, e: PBShaderExp): PBShaderExp
 }
 
 /**
- * GGX specular BRDF times the cosine, `D Vis NoL` with height-correlated Smith
- * visibility. Without Fresnel: the Fresnel and the lobe's integral are the split-sum
- * term the light pass stored, by which the resolved radiance is weighted later.
+ * Weight of a reused ray in the ratio estimator: this pixel's GGX specular BRDF times
+ * the cosine, `D Vis NoL` with height-correlated Smith visibility, over the density
+ * the ray was drawn with. Without Fresnel: the Fresnel and the lobe's integral are the
+ * split-sum term the light pass stored, by which the resolved radiance is weighted later.
+ *
+ * Capped at the weight the ray would have had if this pixel had drawn it, the density
+ * being the larger of the two (a defensive mixture): a neighbour's rare ray, from the
+ * tail of its own lobe, that lands in the peak of this pixel's would otherwise outweigh
+ * all the others. The cap `f / pdfOwn` reduces to `2 Vis NoL (NoV + sqrt(a2 + (1 - a2) NoV^2))`.
  */
-function ssrBRDFCosine(
+function ssrReuseWeight(
   scope: PBInsideFunctionScope,
   N: PBShaderExp,
   V: PBShaderExp,
   L: PBShaderExp,
   alpha: PBShaderExp,
-  NoV: PBShaderExp
+  NoV: PBShaderExp,
+  pdf: PBShaderExp
 ): PBShaderExp {
   const pb = scope.$builder;
   pb.func(
-    'SSR_brdfCosine',
-    [pb.vec3('N'), pb.vec3('V'), pb.vec3('L'), pb.float('alpha'), pb.float('NoV')],
+    'SSR_reuseWeight',
+    [pb.vec3('N'), pb.vec3('V'), pb.vec3('L'), pb.float('alpha'), pb.float('NoV'), pb.float('pdf')],
     function () {
       this.$l.NoL = pb.dot(this.N, this.L);
       this.$if(pb.lessThanEqual(this.NoL, 0), function () {
@@ -292,10 +326,16 @@ function ssrBRDFCosine(
           1e-8
         )
       );
-      this.$return(pb.mul(this.D, this.vis, this.NoL));
+      this.$l.visNoL = pb.mul(this.vis, this.NoL);
+      this.$l.ownCap = pb.mul(
+        2,
+        this.visNoL,
+        pb.add(this.NoV, pb.sqrt(pb.add(this.a2, pb.mul(pb.sub(1, this.a2), this.NoV, this.NoV))))
+      );
+      this.$return(pb.min(pb.div(pb.mul(this.D, this.visNoL), this.pdf), this.ownCap));
     }
   );
-  return scope.SSR_brdfCosine(N, V, L, alpha, NoV) as PBShaderExp;
+  return scope.SSR_reuseWeight(N, V, L, alpha, NoV, pdf) as PBShaderExp;
 }
 
 /**
@@ -310,11 +350,11 @@ export class SSR extends AbstractPostEffect {
   private static _traceProgram: Record<string, GPUProgram> = {};
   private static _resolveProgram: Record<string, GPUProgram> = {};
   private static _combineProgram: Record<string, GPUProgram> = {};
-  private static _temporalProgram?: GPUProgram;
+  private static _temporalProgram: Record<number, GPUProgram> = {};
   private _traceBindGroup: Record<string, BindGroup>;
   private _resolveBindGroup: Record<string, BindGroup>;
   private _combineBindGroup: Record<string, BindGroup>;
-  private _temporalBindGroup: Nullable<BindGroup>;
+  private _temporalBindGroup: Record<number, BindGroup>;
   /**
    * Creates an instance of SSR post effect
    */
@@ -324,7 +364,7 @@ export class SSR extends AbstractPostEffect {
     this._traceBindGroup = {};
     this._resolveBindGroup = {};
     this._combineBindGroup = {};
-    this._temporalBindGroup = null;
+    this._temporalBindGroup = {};
   }
   /** {@inheritDoc AbstractPostEffect.requireLinearDepthTexture} */
   requireLinearDepthTexture() {
@@ -489,35 +529,37 @@ export class SSR extends AbstractPostEffect {
     });
     let reflectHandle = resolveHandle;
 
-    // 4. Optional temporal resolve against last frame's reflection.
-    const wantTemporal = !!ctx.camera.ssrTemporal;
+    // 3. Optional temporal accumulation against last frame's reflection and moments;
+    // without history it passes the resolve through and seeds the moments.
+    const wantTemporal = !!ctx.camera.ssrTemporal && !!motionVectorHandle;
     const prevReflectHandle =
-      wantTemporal && history && motionVectorHandle
+      wantTemporal && history
         ? history.importPreviousIfCompatible(graph, RGHistoryResources.SSR_REFLECT, texDesc, historySize)
         : null;
-    const prevMotionVectorHandle =
-      wantTemporal && history && motionVectorHandle
-        ? history.importPreviousIfCompatible(
-            graph,
-            RGHistoryResources.SSR_MOTION_VECTOR,
-            texDesc,
-            historySize
-          )
+    const prevMomentsHandle =
+      wantTemporal && history
+        ? history.importPreviousIfCompatible(graph, RGHistoryResources.SSR_MOMENTS, texDesc, historySize)
         : null;
-    if (motionVectorHandle && prevReflectHandle && prevMotionVectorHandle) {
+    let momentsHandle: Nullable<RGHandle> = null;
+    if (wantTemporal && motionVectorHandle) {
       const resolvedHandle = reflectHandle;
-      reflectHandle = graph.addPass('SSR:Temporal', (builder) => {
+      const prevReflect = prevMomentsHandle ? prevReflectHandle : null;
+      const prevMoments = prevReflectHandle ? prevMomentsHandle : null;
+      const temporalResult = graph.addPass('SSR:Temporal', (builder) => {
         builder.read(resolvedHandle);
-        builder.read(prevReflectHandle);
-        builder.read(prevMotionVectorHandle);
+        if (prevReflect && prevMoments) {
+          builder.read(prevReflect);
+          builder.read(prevMoments);
+        }
         builder.read(motionVectorHandle);
         readCommon(builder);
         const out = builder.createTexture({ ...texDesc, label: 'SSR:temporal' });
+        const moments = builder.createTexture({ ...texDesc, label: 'SSR:moments' });
         const fb = builder.createFramebuffer({
           label: 'SSR:temporalFB',
           width: s.width,
           height: s.height,
-          colorAttachments: out,
+          colorAttachments: [out, moments],
           depthAttachment: s.sceneDepthAttachment,
           ignoreDepthStencil: false
         });
@@ -529,19 +571,21 @@ export class SSR extends AbstractPostEffect {
               ctx,
               rg.getTexture<Texture2D>(resolvedHandle),
               getLinearDepth(rg),
-              rg.getTexture<Texture2D>(prevReflectHandle),
-              rg.getTexture<Texture2D>(prevMotionVectorHandle),
+              prevReflect ? rg.getTexture<Texture2D>(prevReflect) : null,
+              prevMoments ? rg.getTexture<Texture2D>(prevMoments) : null,
               rg.getFramebuffer(fb)
             );
           } finally {
             device.popDeviceStates();
           }
         });
-        return out;
+        return { out, moments };
       });
+      reflectHandle = temporalResult.out;
+      momentsHandle = temporalResult.moments;
     }
 
-    // 5. Combine reflections with the scene color and queue history commits.
+    // 4. Combine reflections with the scene color and queue history commits.
     const finalReflectHandle = reflectHandle;
     return graph.addPass('PostEffect:SSR', (builder) => {
       builder.read(s.input);
@@ -549,6 +593,9 @@ export class SSR extends AbstractPostEffect {
         builder.read(noFogHandle);
       }
       builder.read(finalReflectHandle);
+      if (momentsHandle) {
+        builder.read(momentsHandle);
+      }
       if (motionVectorHandle) {
         builder.read(motionVectorHandle);
       }
@@ -608,17 +655,12 @@ export class SSR extends AbstractPostEffect {
               { width: reflectanceTex.width, height: reflectanceTex.height },
               reflectanceTex
             );
-            if (ctx.motionVectorTexture) {
+            if (momentsHandle) {
               history.queueRetainedCommit(
-                RGHistoryResources.SSR_MOTION_VECTOR,
-                {
-                  format: ctx.motionVectorTexture.format,
-                  sizeMode: 'absolute',
-                  width: ctx.motionVectorTexture.width,
-                  height: ctx.motionVectorTexture.height
-                },
-                { width: ctx.motionVectorTexture.width, height: ctx.motionVectorTexture.height },
-                ctx.motionVectorTexture
+                RGHistoryResources.SSR_MOMENTS,
+                texDesc,
+                historySize,
+                rg.getTexture<Texture2D>(momentsHandle)
               );
             }
           }
@@ -717,13 +759,8 @@ export class SSR extends AbstractPostEffect {
       bindGroup.setValue('historyScale', ctx.camera.historyPreExposureCorrection);
       bindGroup.setValue('historyMaxMip', sceneHistoryTexture.mipLevelCount - 1);
     }
-    // At full resolution the 2x2 footprint is the pixel and three neighbours, the
-    // quadrant cycling per frame so no direction is favoured
-    const frame = device.frameInfo.frameCounter;
-    bindGroup.setValue(
-      'footprintJitter',
-      traceScale > 1 ? new Vector2(0, 0) : new Vector2(frame & 1 ? 0.5 : -0.5, frame & 2 ? 0.5 : -0.5)
-    );
+    // Rotates each pixel's reuse disc per frame
+    bindGroup.setValue('frameIndex', device.frameInfo.frameCounter % SSR_SEQUENCE_LENGTH);
     const nearestSampler = fetchSampler('clamp_nearest');
     bindGroup.setTexture('colorTex', inputColorTexture, fetchSampler('clamp_linear'));
     bindGroup.setTexture('traceTex', traceTexture, fetchSampler('clamp_nearest_nomip'));
@@ -783,6 +820,7 @@ export class SSR extends AbstractPostEffect {
       new Vector4(sceneDepthTexture.width, sceneDepthTexture.height, hiZ.width, hiZ.height)
     );
     bindGroup.setValue('hizMaxMip', hiZ.mipLevelCount - 1);
+    bindGroup.setValue('brdfBias', ctx.camera.ssrBRDFBias);
     const frame = device.frameInfo.frameCounter;
     bindGroup.setValue('frameIndex', frame % SSR_SEQUENCE_LENGTH);
     if (halfRes) {
@@ -808,51 +846,47 @@ export class SSR extends AbstractPostEffect {
     ctx: DrawContext,
     currentReflectTex: Texture2D,
     sceneDepthTexture: Texture2D,
-    prevReflectTex: Texture2D,
-    prevMotionVectorTex: Texture2D,
+    prevReflectTex: Nullable<Texture2D>,
+    prevMomentsTex: Nullable<Texture2D>,
     outFramebuffer: FrameBuffer
   ) {
     const device = ctx.device;
-    let program = SSR._temporalProgram;
+    const hasHistory = !!prevReflectTex && !!prevMomentsTex;
+    const key = hasHistory ? 1 : 0;
+    let program = SSR._temporalProgram[key];
     if (!program) {
-      program = this._createTemporalProgram(ctx);
-      SSR._temporalProgram = program;
+      program = this._createTemporalProgram(ctx, hasHistory);
+      SSR._temporalProgram[key] = program;
     }
-    if (!this._temporalBindGroup) {
-      this._temporalBindGroup = device.createBindGroup(program.bindGroupLayouts[0]);
+    let bindGroup = this._temporalBindGroup[key];
+    if (!bindGroup) {
+      bindGroup = device.createBindGroup(program.bindGroupLayouts[0]);
+      this._temporalBindGroup[key] = bindGroup;
     }
-    this._temporalBindGroup.setTexture('historyColorTex', prevReflectTex, fetchSampler('clamp_linear_nomip'));
-    this._temporalBindGroup.setTexture(
-      'currentColorTex',
-      currentReflectTex,
-      fetchSampler('clamp_nearest_nomip')
-    );
-    this._temporalBindGroup.setTexture(
-      'currentDepthTex',
-      sceneDepthTexture,
-      fetchSampler('clamp_nearest_nomip')
-    );
-    this._temporalBindGroup.setTexture(
-      'motionVector',
-      ctx.motionVectorTexture!,
-      fetchSampler('clamp_nearest_nomip')
-    );
-    this._temporalBindGroup.setTexture(
-      'prevMotionVector',
-      prevMotionVectorTex,
-      fetchSampler('clamp_nearest_nomip')
-    );
-    this._temporalBindGroup.setValue('flip', this.needFlip(device) ? 1 : 0);
-    this._temporalBindGroup.setValue(
-      'texSize',
-      new Vector2(sceneDepthTexture.width, sceneDepthTexture.height)
-    );
-    this._temporalBindGroup.setValue('temporalWeight', ctx.camera.ssrTemporalWeight);
-    this._temporalBindGroup.setValue('historyScale', ctx.camera.historyPreExposureCorrection);
+    const nearestSampler = fetchSampler('clamp_nearest_nomip');
+    bindGroup.setTexture('currentTex', currentReflectTex, nearestSampler);
+    bindGroup.setValue('texSize', new Vector2(currentReflectTex.width, currentReflectTex.height));
+    if (hasHistory) {
+      const linearSampler = fetchSampler('clamp_linear_nomip');
+      bindGroup.setTexture('historyTex', prevReflectTex, linearSampler);
+      bindGroup.setTexture('prevMomentsTex', prevMomentsTex, linearSampler);
+      bindGroup.setTexture('motionTex', ctx.motionVectorTexture!, nearestSampler);
+      bindGroup.setTexture('depthTex', sceneDepthTexture, nearestSampler);
+      bindGroup.setTexture('roughnessTex', ctx.SceneRoughnessTexture!, nearestSampler);
+      bindGroup.setValue('cameraNearFar', new Vector2(ctx.camera.getNearPlane(), ctx.camera.getFarPlane()));
+      bindGroup.setValue('invProjMatrix', Matrix4x4.invert(ctx.camera.getProjectionMatrix()));
+      bindGroup.setValue('invViewMatrix', ctx.camera.worldMatrix);
+      // Unjittered, as the motion vectors are
+      bindGroup.setValue('currVPMatrix', ctx.camera.viewProjectionMatrix);
+      bindGroup.setValue('prevVPMatrix', ctx.camera.prevVPMatrix ?? ctx.camera.viewProjectionMatrix);
+      bindGroup.setValue('temporalWeight', ctx.camera.ssrTemporalWeight);
+      bindGroup.setValue('historyScale', ctx.camera.historyPreExposureCorrection);
+    }
+    bindGroup.setValue('flip', this.needFlip(device) ? 1 : 0);
     device.setFramebuffer(outFramebuffer);
     device.clearFrameBuffer(SSR_CLEAR_COLOR, null, null);
     device.setProgram(program);
-    device.setBindGroup(0, this._temporalBindGroup);
+    device.setBindGroup(0, bindGroup);
     this.drawFullscreenQuad(getReceiverRenderState(ctx));
   }
   /** @internal */
@@ -901,21 +935,14 @@ export class SSR extends AbstractPostEffect {
           this.$if(pb.greaterThan(ssrMax3(this, this.specular), 0), function () {
             this.$l.reflection = ssrEnvFallback(this, ctx, probes, this.screenUV, this.roughnessInfo);
             this.$l.traced = ssrRoughnessFade(this, this.roughnessInfo.a, this.ssrMaxRoughness);
-            // Alpha is the share of the filtered value that resolved pixels made up;
-            // a pixel the receiver passes never reached reads zero and keeps the
+            // Alpha is non-zero where the resolve ran (one plus the hit distance); a
+            // pixel the receiver passes never reached reads zero and keeps the
             // environment, so a stencil that disagrees with the term above costs the
             // trace, never the reflection
             this.$l.resolved = pb.textureSampleLevel(this.reflectanceTex, this.screenUV, 0);
-            this.$if(
-              pb.and(pb.greaterThan(this.traced, 0), pb.greaterThan(this.resolved.a, 1e-3)),
-              function () {
-                this.reflection = pb.mix(
-                  this.reflection,
-                  pb.div(this.resolved.rgb, this.resolved.a),
-                  this.traced
-                );
-              }
-            );
+            this.$if(pb.and(pb.greaterThan(this.traced, 0), pb.greaterThan(this.resolved.a, 0)), function () {
+              this.reflection = pb.mix(this.reflection, this.resolved.rgb, this.traced);
+            });
             this.combined = pb.add(this.sceneColor, pb.mul(this.specular, this.reflection));
           });
           this.$if(pb.equal(this.srgbOut, 0), function () {
@@ -959,7 +986,7 @@ export class SSR extends AbstractPostEffect {
         // rgba32f hit data, read with textureLoad
         this.traceTex = pb.tex2D().sampleType('unfilterable-float').uniform(0);
         this.traceScale = pb.float().uniform(0);
-        this.footprintJitter = pb.vec2().uniform(0);
+        this.frameIndex = pb.float().uniform(0);
         this.roughnessTex = pb.tex2D().uniform(0);
         this.normalTex = pb.tex2D().uniform(0);
         this.depthTex = pb.tex2D().sampleType('unfilterable-float').uniform(0);
@@ -1013,6 +1040,7 @@ export class SSR extends AbstractPostEffect {
           this.$l.screenUV = pb.div(pb.vec2(this.$builtins.fragCoord.xy), this.targetSize.xy);
           this.$l.roughnessInfo = pb.textureSampleLevel(this.roughnessTex, this.screenUV, 0);
           this.$l.reflectance = pb.vec3(0);
+          this.$l.hitDistance = pb.float(SSR_MISS_DISTANCE);
           this.$if(pb.greaterThan(ssrMax3(this, this.roughnessInfo.rgb), 0), function () {
             this.$l.env = ssrEnvFallback(this, ctx, probes, this.screenUV, this.roughnessInfo);
             this.reflectance = this.env;
@@ -1026,24 +1054,52 @@ export class SSR extends AbstractPostEffect {
               this.$l.V = pb.normalize(pb.neg(this.pos));
               this.$l.NoV = pb.clamp(pb.dot(this.N, this.V), 1e-4, 1);
               this.$l.alpha = pb.max(pb.mul(this.roughnessInfo.a, this.roughnessInfo.a), SSR_MIN_ALPHA);
-              this.$l.base = pb.floor(
-                pb.add(
-                  pb.sub(pb.div(this.$builtins.fragCoord.xy, this.traceScale), pb.vec2(0.5)),
-                  this.footprintJitter
-                )
+              // A Vogel disc of trace texels around the pixel, its radius growing with
+              // the roughness and its rotation random per pixel and frame, so neither
+              // neighbours nor successive frames reuse the same rays
+              this.$l.tracePos = pb.div(this.$builtins.fragCoord.xy, this.traceScale);
+              this.$l.reuseRadius = pb.mix(
+                SSR_REUSE_RADIUS[0],
+                SSR_REUSE_RADIUS[1],
+                pb.clamp(pb.div(this.roughnessInfo.a, pb.max(this.ssrMaxRoughness, 1e-4)), 0, 1)
+              );
+              this.$l.discRotation = pb.mul(
+                SSR_interleavedGradientNoise(this, this.$builtins.fragCoord.xy, this.frameIndex),
+                2 * Math.PI
               );
               this.$l.sum = pb.vec3(0);
               this.$l.sumW = pb.float(0);
+              this.$l.distanceSum = pb.float(0);
+              this.$l.distanceW = pb.float(0);
               for (let k = 0; k < SSR_RESOLVE_SAMPLES; k++) {
-                this.$l[`ray${k}`] = this.SSR_loadTrace(pb.add(this.base, pb.vec2(k & 1, k >> 1)));
+                const ringRadius = Math.sqrt((k + 0.5) / SSR_RESOLVE_SAMPLES);
+                this.$l[`angle${k}`] = pb.add(this.discRotation, k * GOLDEN_ANGLE);
+                this.$l[`ray${k}`] = this.SSR_loadTrace(
+                  pb.floor(
+                    pb.add(
+                      this.tracePos,
+                      pb.mul(
+                        pb.vec2(pb.cos(this[`angle${k}`]), pb.sin(this[`angle${k}`])),
+                        pb.mul(this.reuseRadius, ringRadius)
+                      )
+                    )
+                  )
+                );
                 this.$l[`pdf${k}`] = pb.abs(this[`ray${k}`].z);
                 this.$if(pb.greaterThan(this[`pdf${k}`], 0), function () {
                   const ray = this[`ray${k}`];
                   this.$l[`L${k}`] = pb.vec3(0);
                   this.$l[`S${k}`] = this.env;
+                  this.$l[`hitDistance${k}`] = pb.float(0);
+                  this.$l[`confidence${k}`] = pb.float(0);
                   this.$if(pb.greaterThan(ray.z, 0), function () {
                     this.$l[`hitPos${k}`] = ssrViewPosition(this, ray.xy).xyz;
-                    this[`L${k}`] = pb.normalize(pb.sub(this[`hitPos${k}`], this.pos));
+                    this[`hitDistance${k}`] = pb.length(pb.sub(this[`hitPos${k}`], this.pos));
+                    this[`L${k}`] = pb.div(
+                      pb.sub(this[`hitPos${k}`], this.pos),
+                      pb.max(this[`hitDistance${k}`], 1e-6)
+                    );
+                    this[`confidence${k}`] = pb.clamp(ray.w, 0, 1);
                     // Cone of the sample's solid angle 1 / (n pdf), across the screen
                     // distance the ray travelled
                     this.$l[`footprint${k}`] = pb.mul(
@@ -1060,23 +1116,38 @@ export class SSR extends AbstractPostEffect {
                     this[`L${k}`] = ssrOctDecode(this, ray.xy);
                   });
                   this.$l[`w${k}`] = pb.div(
-                    pb.div(
-                      ssrBRDFCosine(this, this.N, this.V, this[`L${k}`], this.alpha, this.NoV),
+                    ssrReuseWeight(
+                      this,
+                      this.N,
+                      this.V,
+                      this[`L${k}`],
+                      this.alpha,
+                      this.NoV,
                       this[`pdf${k}`]
                     ),
                     pb.add(1, pb.dot(this[`S${k}`], pb.vec3(0.2126, 0.7152, 0.0722)))
                   );
                   this.sum = pb.add(this.sum, pb.mul(this[`S${k}`], this[`w${k}`]));
                   this.sumW = pb.add(this.sumW, this[`w${k}`]);
+                  this.$l[`hitWeight${k}`] = pb.mul(this[`w${k}`], this[`confidence${k}`]);
+                  this.distanceSum = pb.add(
+                    this.distanceSum,
+                    pb.mul(this[`hitDistance${k}`], this[`hitWeight${k}`])
+                  );
+                  this.distanceW = pb.add(this.distanceW, this[`hitWeight${k}`]);
                 });
               }
               this.$if(pb.greaterThan(this.sumW, 0), function () {
                 this.reflectance = pb.div(this.sum, this.sumW);
               });
+              this.$if(pb.greaterThan(this.distanceW, 0), function () {
+                this.hitDistance = pb.min(pb.div(this.distanceSum, this.distanceW), SSR_MISS_DISTANCE);
+              });
             });
           });
-          // Alpha 1 marks a resolved pixel against the zero the pass cleared to
-          this.$outputs.outColor = pb.vec4(this.reflectance, 1);
+          // Alpha marks a resolved pixel against the zero the pass cleared to, and
+          // carries the average distance to the hits for the temporal reprojection
+          this.$outputs.outColor = pb.vec4(this.reflectance, pb.add(this.hitDistance, 1));
         });
       }
     })!;
@@ -1084,7 +1155,7 @@ export class SSR extends AbstractPostEffect {
     return program;
   }
   /** @internal */
-  private _createTemporalProgram(ctx: DrawContext) {
+  private _createTemporalProgram(ctx: DrawContext, hasHistory: boolean) {
     const program = ctx.device.buildRenderProgram({
       vertex(pb) {
         this.flip = pb.int().uniform(0);
@@ -1099,42 +1170,204 @@ export class SSR extends AbstractPostEffect {
         });
       },
       fragment(pb) {
-        this.historyColorTex = pb.tex2D().uniform(0);
-        this.currentColorTex = pb.tex2D().uniform(0);
-        this.currentDepthTex = pb.tex2D().uniform(0);
-        this.motionVector = pb.tex2D().uniform(0);
-        this.prevMotionVector = pb.tex2D().uniform(0);
+        this.currentTex = pb.tex2D().uniform(0);
+        if (hasHistory) {
+          this.historyTex = pb.tex2D().uniform(0);
+          this.prevMomentsTex = pb.tex2D().uniform(0);
+          this.motionTex = pb.tex2D().uniform(0);
+          this.depthTex = pb.tex2D().sampleType('unfilterable-float').uniform(0);
+          this.roughnessTex = pb.tex2D().uniform(0);
+          this.cameraNearFar = pb.vec2().uniform(0);
+          this.invProjMatrix = pb.mat4().uniform(0);
+          this.invViewMatrix = pb.mat4().uniform(0);
+          this.currVPMatrix = pb.mat4().uniform(0);
+          this.prevVPMatrix = pb.mat4().uniform(0);
+          this.temporalWeight = pb.float().uniform(0);
+          // The history is at the last frame's pre-exposure, see Camera.historyPreExposureCorrection
+          this.historyScale = pb.float().uniform(0);
+        }
         this.texSize = pb.vec2().uniform(0);
-        this.temporalWeight = pb.float().uniform(0);
-        // The history is at the last frame's pre-exposure, see Camera.historyPreExposureCorrection
-        this.historyScale = pb.float().uniform(0);
         this.$outputs.outColor = pb.vec4();
+        this.$outputs.outMoments = pb.vec4();
+        // Luminance-compressed YCoCg: compressed so a firefly cannot dominate the
+        // statistics, YCoCg so the box hugs the colours' spread. Its Y is the
+        // luminance the moments track
+        pb.func('SSR_toClipSpace', [pb.vec3('c')], function () {
+          this.$l.k = pb.div(this.c, pb.add(1, pb.dot(this.c, pb.vec3(0.2126, 0.7152, 0.0722))));
+          this.$return(
+            pb.vec3(
+              pb.add(pb.mul(this.k.g, 0.5), pb.mul(pb.add(this.k.r, this.k.b), 0.25)),
+              pb.mul(pb.sub(this.k.r, this.k.b), 0.5),
+              pb.sub(pb.mul(this.k.g, 0.5), pb.mul(pb.add(this.k.r, this.k.b), 0.25))
+            )
+          );
+        });
+        pb.func('SSR_fromClipSpace', [pb.vec3('y')], function () {
+          this.$l.k = pb.vec3(
+            pb.add(this.y.x, pb.sub(this.y.y, this.y.z)),
+            pb.add(this.y.x, this.y.z),
+            pb.sub(pb.sub(this.y.x, this.y.y), this.y.z)
+          );
+          this.$return(
+            pb.div(this.k, pb.max(pb.sub(1, pb.dot(this.k, pb.vec3(0.2126, 0.7152, 0.0722))), 1e-4))
+          );
+        });
+        pb.func('SSR_onScreen', [pb.vec2('uv')], function () {
+          this.$return(
+            pb.and(
+              pb.all(pb.greaterThanEqual(this.uv, pb.vec2(0))),
+              pb.all(pb.lessThanEqual(this.uv, pb.vec2(1)))
+            )
+          );
+        });
         pb.main(function () {
-          this.$l.screenUV = pb.div(pb.vec2(this.$builtins.fragCoord.xy), this.texSize);
-          this.$l.current = pb.textureSampleLevel(this.currentColorTex, this.screenUV, 0);
-          this.$l.currentColor = this.current.rgb;
-          this.$l.resolvedColor = temporalResolve(
-            this,
-            this.currentColorTex,
-            this.historyColorTex,
-            this.currentDepthTex,
-            this.motionVector,
-            this.prevMotionVector,
-            this.screenUV,
-            this.texSize,
-            0,
-            this.historyScale
-          );
-          this.$l.w = pb.clamp(this.temporalWeight, 0, 1);
-          // The current frame's coverage passes through for the combine
-          this.$outputs.outColor = pb.vec4(
-            pb.mix(this.currentColor, this.resolvedColor, this.w),
-            this.current.a
-          );
+          this.$l.uv = pb.div(pb.vec2(this.$builtins.fragCoord.xy), this.texSize);
+          this.$l.pixel = pb.ivec2(this.$builtins.fragCoord.xy);
+          this.$l.current = pb.textureLoad(this.currentTex, this.pixel, 0);
+          this.$l.result = this.current.rgb;
+          this.$l.moments = pb.vec4(0);
+          this.$if(pb.greaterThan(this.current.a, 0), function () {
+            this.$l.currentClip = this.SSR_toClipSpace(this.current.rgb);
+            this.$l.currentMoment = pb.vec2(
+              this.currentClip.x,
+              pb.mul(this.currentClip.x, this.currentClip.x)
+            );
+            // A pixel without history starts its moments from itself
+            this.moments = pb.vec4(this.currentMoment, 1, 0);
+            if (hasHistory) {
+              // Spatial statistics of the resolved pixels of the 3x3 neighbourhood
+              this.$l.maxPixel = pb.sub(pb.ivec2(this.texSize), pb.ivec2(1));
+              this.$l.m1 = pb.vec3(0);
+              this.$l.m2 = pb.vec3(0);
+              this.$l.n = pb.float(0);
+              for (let dy = -1; dy <= 1; dy++) {
+                for (let dx = -1; dx <= 1; dx++) {
+                  const s = `s${dx + 1}${dy + 1}`;
+                  this.$l[s] = pb.textureLoad(
+                    this.currentTex,
+                    pb.clamp(pb.add(this.pixel, pb.ivec2(dx, dy)), pb.ivec2(0), this.maxPixel),
+                    0
+                  );
+                  this.$if(pb.greaterThan(this[s].a, 0), function () {
+                    this.$l.c = this.SSR_toClipSpace(this[s].rgb);
+                    this.m1 = pb.add(this.m1, this.c);
+                    this.m2 = pb.add(this.m2, pb.mul(this.c, this.c));
+                    this.n = pb.add(this.n, 1);
+                  });
+                }
+              }
+              this.$l.mean = pb.div(this.m1, this.n);
+              this.$l.sigma = pb.sqrt(
+                pb.max(pb.sub(pb.div(this.m2, this.n), pb.mul(this.mean, this.mean)), pb.vec3(0))
+              );
+              // Where the surface was last frame
+              this.$l.motion = pb.textureSampleLevel(this.motionTex, this.uv, 0).xy;
+              this.$l.surfacePrev = pb.sub(this.uv, this.motion);
+              this.$l.surfaceValid = pb.and(
+                this.SSR_onScreen(this.surfacePrev),
+                pb.all(pb.lessThan(pb.abs(this.motion), pb.vec2(5e4)))
+              );
+              // Where the reflected image was last frame: the virtual point behind the
+              // reflector, the hit distance further along the view ray, which is where
+              // a mirror shows it and so moves as the reflection does under parallax
+              this.$l.viewPos = ssrViewPosition(this, this.uv).xyz;
+              this.$l.worldPos = pb.mul(this.invViewMatrix, pb.vec4(this.viewPos, 1)).xyz;
+              this.$l.eyePos = pb.mul(this.invViewMatrix, pb.vec4(0, 0, 0, 1)).xyz;
+              this.$l.toSurface = pb.sub(this.worldPos, this.eyePos);
+              this.$l.surfaceDistance = pb.max(pb.length(this.toSurface), 1e-4);
+              this.$l.virtualPos = pb.add(
+                this.eyePos,
+                pb.mul(
+                  this.toSurface,
+                  pb.div(pb.add(this.surfaceDistance, pb.sub(this.current.a, 1)), this.surfaceDistance)
+                )
+              );
+              this.$l.virtualCurr = pb.mul(this.currVPMatrix, pb.vec4(this.virtualPos, 1));
+              this.$l.virtualPrevH = pb.mul(this.prevVPMatrix, pb.vec4(this.virtualPos, 1));
+              this.$l.virtualValid = pb.and(
+                pb.greaterThan(this.virtualCurr.w, 0),
+                pb.greaterThan(this.virtualPrevH.w, 0)
+              );
+              this.$l.virtualPrev = pb.sub(
+                this.uv,
+                pb.mul(
+                  pb.sub(
+                    pb.div(this.virtualCurr.xy, pb.max(this.virtualCurr.w, 1e-6)),
+                    pb.div(this.virtualPrevH.xy, pb.max(this.virtualPrevH.w, 1e-6))
+                  ),
+                  0.5
+                )
+              );
+              this.virtualValid = pb.and(this.virtualValid, this.SSR_onScreen(this.virtualPrev));
+              // A sharp reflection follows its image, a blurred one the surface it is
+              // on, whose own motion (a moving reflector) the virtual point misses
+              this.$l.surfaceShare = pb.smoothStep(
+                SSR_PARALLAX_ROUGHNESS[0],
+                SSR_PARALLAX_ROUGHNESS[1],
+                pb.textureSampleLevel(this.roughnessTex, this.uv, 0).a
+              );
+              this.$l.virtualWeight = this.$choice(
+                this.virtualValid,
+                this.$choice(this.surfaceValid, pb.sub(1, this.surfaceShare), pb.float(1)),
+                pb.float(0)
+              );
+              this.$l.surfaceWeight = this.$choice(
+                this.surfaceValid,
+                this.$choice(this.virtualValid, this.surfaceShare, pb.float(1)),
+                pb.float(0)
+              );
+              this.$if(pb.greaterThan(pb.add(this.virtualWeight, this.surfaceWeight), 0), function () {
+                this.$l.virtualUV = pb.clamp(this.virtualPrev, pb.vec2(0), pb.vec2(1));
+                this.$l.surfaceUV = pb.clamp(this.surfacePrev, pb.vec2(0), pb.vec2(1));
+                this.$l.history = pb.mul(
+                  pb.add(
+                    pb.mul(pb.textureSampleLevel(this.historyTex, this.virtualUV, 0).rgb, this.virtualWeight),
+                    pb.mul(pb.textureSampleLevel(this.historyTex, this.surfaceUV, 0).rgb, this.surfaceWeight)
+                  ),
+                  this.historyScale
+                );
+                this.$l.prevMoments = pb.add(
+                  pb.mul(pb.textureSampleLevel(this.prevMomentsTex, this.virtualUV, 0), this.virtualWeight),
+                  pb.mul(pb.textureSampleLevel(this.prevMomentsTex, this.surfaceUV, 0), this.surfaceWeight)
+                );
+                // The window the history may lie in, from the neighbourhood's spread. The
+                // resolve reuses rays from a disc rotated per pixel, so neighbours' estimates
+                // are nearly independent and their spread is the noise of one. Not the
+                // pixel's spread over time: a change raises it, which would widen the window
+                // and let the stale history through, the more so the larger the change
+                this.$l.halfSize = pb.add(pb.mul(this.sigma, SSR_VARIANCE_CLIP_GAMMA), pb.vec3(1e-5));
+                // Variance clipping (Salvi, "An Excursion in Temporal Supersampling", GDC
+                // 2016): the history pulled towards the mean onto the window
+                this.$l.historyClip = this.SSR_toClipSpace(this.history);
+                this.$l.offset = pb.sub(this.historyClip, this.mean);
+                this.$l.unit = pb.div(pb.abs(this.offset), this.halfSize);
+                this.$l.outside = pb.max(pb.max(pb.max(this.unit.x, this.unit.y), this.unit.z), 1);
+                this.$l.clipped = pb.add(this.mean, pb.div(this.offset, this.outside));
+                // A running average over the frames the history holds, up to the
+                // configured share. The clip alone answers a change: discounting the
+                // history for lying outside the window would also discount it for the
+                // noise of each frame's estimate, which keeps it outside half the time
+                this.$l.historyLength = this.prevMoments.z;
+                this.$l.weight = pb.min(
+                  pb.clamp(this.temporalWeight, 0, 1),
+                  pb.div(this.historyLength, pb.add(this.historyLength, 1))
+                );
+                this.result = this.SSR_fromClipSpace(pb.mix(this.currentClip, this.clipped, this.weight));
+                this.moments = pb.vec4(
+                  pb.mix(this.currentMoment, this.prevMoments.xy, this.weight),
+                  pb.min(pb.add(this.historyLength, 1), SSR_MAX_HISTORY_LENGTH),
+                  0
+                );
+              });
+            }
+          });
+          // Coverage and hit distance pass through for the combine
+          this.$outputs.outColor = pb.vec4(this.result, this.current.a);
+          this.$outputs.outMoments = this.moments;
         });
       }
     })!;
-    program.name = '@SSR_Temporal';
+    program.name = `@SSR_Temporal${hasHistory ? '' : '_Seed'}`;
     return program;
   }
   /** @internal */
@@ -1167,6 +1400,7 @@ export class SSR extends AbstractPostEffect {
         this.targetSize = pb.vec4().uniform(0);
         this.hizMaxMip = pb.int().uniform(0);
         this.frameIndex = pb.float().uniform(0);
+        this.brdfBias = pb.float().uniform(0);
         if (halfRes) {
           this.quadOffsets0 = pb.vec4().uniform(0);
           this.quadOffsets1 = pb.vec4().uniform(0);
@@ -1228,7 +1462,7 @@ export class SSR extends AbstractPostEffect {
             this.$l.V = pb.normalize(pb.neg(this.viewPos));
             this.$l.alpha = pb.max(pb.mul(this.roughness, this.roughness), SSR_MIN_ALPHA);
             this.$l.u = SSR_sampleRandom(this, this.pixel, this.frameIndex);
-            this.$l.ray = SSR_sampleGGXReflection(this, this.N, this.V, this.alpha, this.u, SSR_BRDF_BIAS);
+            this.$l.ray = SSR_sampleGGXReflection(this, this.N, this.V, this.alpha, this.u, this.brdfBias);
             this.$if(pb.greaterThan(this.ray.w, 0), function () {
               this.$l.origin = pb.add(
                 this.viewPos,

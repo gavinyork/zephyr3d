@@ -1797,6 +1797,27 @@ export function getCameraClass(): SerializableClass {
           }
         },
         {
+          name: 'SSRBRDFBias',
+          type: 'float',
+          phase: 1,
+          default: 0.3,
+          options: {
+            label: 'BRDFBias',
+            group: 'PostProcessing/SSR',
+            minValue: 0,
+            maxValue: 0.95
+          },
+          get(this: Camera, value) {
+            value.num[0] = this.ssrBRDFBias;
+          },
+          set(this: Camera, value) {
+            this.ssrBRDFBias = value.num[0];
+          },
+          isValid(this: Camera) {
+            return this.SSR;
+          }
+        },
+        {
           name: 'SSRTemporal',
           type: 'bool',
           phase: 1,
@@ -1819,7 +1840,7 @@ export function getCameraClass(): SerializableClass {
           name: 'SSRTemporalWeight',
           type: 'float',
           phase: 1,
-          default: 0.85,
+          default: 0.95,
           options: {
             label: 'TemporalWeight',
             group: 'PostProcessing/SSR',

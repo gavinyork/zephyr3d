@@ -1405,39 +1405,7 @@ const LightPassModule: RenderModule<FrameGraphContext> = {
     const renderDepthAttachment = fg.state.renderDepthAttachment;
     const historyManager = fg.history;
 
-    // Keep SSR history scoped while the light pass executes.
     const lightHistoryReadBindings = fg.state.lightHistoryReadBindings;
-    const historySize = { width: ctx.renderWidth, height: ctx.renderHeight };
-    if (historyManager && options.ssr && ctx.camera?.ssrTemporal && options.motionVectors) {
-      const reflectHistoryHandle = historyManager.importPreviousIfCompatible(
-        graph,
-        RGHistoryResources.SSR_REFLECT,
-        {
-          format: 'rgba16f',
-          sizeMode: 'absolute',
-          width: ctx.renderWidth,
-          height: ctx.renderHeight
-        },
-        historySize
-      );
-      const motionVectorHistoryHandle = historyManager.importPreviousIfCompatible(
-        graph,
-        RGHistoryResources.SSR_MOTION_VECTOR,
-        {
-          format: 'rgba16f',
-          sizeMode: 'absolute',
-          width: ctx.renderWidth,
-          height: ctx.renderHeight
-        },
-        historySize
-      );
-      if (reflectHistoryHandle && motionVectorHistoryHandle) {
-        lightHistoryReadBindings.push(
-          { name: RGHistoryResources.SSR_REFLECT, handle: reflectHistoryHandle },
-          { name: RGHistoryResources.SSR_MOTION_VECTOR, handle: motionVectorHistoryHandle }
-        );
-      }
-    }
     if (historyManager && options.ssgi) {
       const ssgiHistorySize = { width: ctx.renderWidth, height: ctx.renderHeight };
       const irradianceHistoryHandle = historyManager.importPreviousIfCompatible(

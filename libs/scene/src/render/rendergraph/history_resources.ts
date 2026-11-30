@@ -9,6 +9,8 @@ export const RGHistoryResources = {
    * radiance SSR rays read where they land on the next frame.
    */
   SSR_SCENE_COLOR: 'ssrSceneColor',
+  /** Luminance moments and history length of the SSR temporal accumulation. */
+  SSR_MOMENTS: 'ssrMoments',
   /** Opaque linear-HDR scene color sampled by SSGI rays on the next frame. */
   SSGI_SCENE_COLOR: 'ssgiSceneColor',
   /** Denoised diffuse irradiance reprojected into the next frame's lighting pass. */
