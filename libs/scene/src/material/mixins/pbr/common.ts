@@ -1761,20 +1761,24 @@ export function mixinPBRCommon<T extends typeof MeshMaterial>(BaseCls: T) {
           }
           if (outRoughness || ctx.env!.light.envLight.hasRadiance()) {
             this.$l.FssEss = pb.add(pb.mul(this.k_S, this.f_ab.x), pb.vec3(this.f_ab.y));
-            this.$l.specularFactor = pb.mul(this.FssEss, this.data.specularWeight, this.occlusion);
+            // The split-sum BRDF term with its occlusion and layering, but without the
+            // environment strength: SSR weights reflected radiance by this, and the
+            // environment strength scales the environment, not radiance read off the screen
+            this.$l.specularBRDF = pb.mul(this.FssEss, this.data.specularWeight, this.ambientOcclusion);
             if (that.clearcoat) {
               this.$if(pb.greaterThan(this.data.ccFactor.x, 0), function () {
-                this.specularFactor = pb.mul(
-                  this.specularFactor,
+                this.specularBRDF = pb.mul(
+                  this.specularBRDF,
                   pb.clamp(pb.sub(1, pb.mul(this.data.ccFresnel, this.data.ccFactor.x)), 0, 1)
                 );
               });
             }
             if (that.sheen) {
-              this.specularFactor = pb.mul(this.specularFactor, this.sheenAlbedoScaling);
+              this.specularBRDF = pb.mul(this.specularBRDF, this.sheenAlbedoScaling);
             }
+            this.$l.specularFactor = pb.mul(this.specularBRDF, envLightStrength);
             if (outRoughness) {
-              this.outRoughness = pb.vec4(this.specularFactor /*this.data.f0.rgb*/, this.data.roughness);
+              this.outRoughness = pb.vec4(this.specularBRDF, this.data.roughness);
             }
             // Skip specular IBL only when the roughness target exists, since SSR
             // is its only requester and resolves the reflection from it; adding

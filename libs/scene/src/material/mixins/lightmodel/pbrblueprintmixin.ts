@@ -642,13 +642,15 @@ export function mixinPBRBluePrint<T extends typeof MeshMaterial>(BaseCls: T) {
           this.$l.k_S = pb.add(this.data.f0.rgb, pb.mul(this.Fr, pb.pow(pb.sub(1, this.NoV), 5)));
           if (outRoughness || ctx.env!.light.envLight.hasRadiance()) {
             this.$l.FssEss = pb.add(pb.mul(this.k_S, this.f_ab.x), pb.vec3(this.f_ab.y));
-            this.$l.specularFactor = pb.mul(this.FssEss, this.occlusion);
-            this.specularFactor = pb.mul(
-              this.specularFactor,
+            // The split-sum BRDF term alone is what SSR weights reflected radiance by: the
+            // environment strength scales the environment, not radiance read off the screen
+            this.$l.specularBRDF = pb.mul(
+              this.FssEss,
               pb.float(pb.notEqual(this.reflectionMode, PBR_REFLECTION_MODE.none))
             );
+            this.$l.specularFactor = pb.mul(this.specularBRDF, this.occlusion);
             if (outRoughness) {
-              this.outRoughness = pb.vec4(this.specularFactor /*this.data.f0.rgb*/, this.data.roughness);
+              this.outRoughness = pb.vec4(this.specularBRDF, this.data.roughness);
             }
             // Skip specular IBL only when the roughness target exists, since SSR
             // is its only requester and resolves the reflection from it; adding

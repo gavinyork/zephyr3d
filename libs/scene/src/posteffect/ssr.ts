@@ -1,7 +1,15 @@
 import { AbstractPostEffect, PostEffectLayer } from './posteffect';
 import type { PostEffectSetupContext } from './posteffect';
 import { linearToGamma } from '../shaders/misc';
-import type { BindGroup, FrameBuffer, GPUProgram, Texture2D } from '@zephyr3d/device';
+import type {
+  BindGroup,
+  FrameBuffer,
+  GPUProgram,
+  PBGlobalScope,
+  PBInsideFunctionScope,
+  PBShaderExp,
+  Texture2D
+} from '@zephyr3d/device';
 import type { DrawContext } from '../render';
 import {
   screenSpaceRayTracing_HiZ,
@@ -19,8 +27,140 @@ import { ShaderHelper } from '../material';
 import { RGHistoryResources } from '../render/rendergraph/history_resources';
 import { FrameResources } from '../render/rendergraph/blackboard';
 import type { RGExecuteContext, RGHandle, RGPassBuilder, RGTextureDesc } from '../render/rendergraph/types';
+import { getActiveProbeVolume } from '../render/gi/probe_volume';
+import { declareProbeUniforms } from '../shaders/probes';
+import { probeSkySpecularOcclusion } from '../render/envlight';
 
 const DEBUG_HIZ_INTERSECT = false;
+
+/**
+ * Width of the roughness band below {@link Camera.ssrMaxRoughness} over which the
+ * traced reflection hands over to the environment, so the cutoff leaves no edge.
+ */
+const SSR_ROUGHNESS_FADE = 0.1;
+
+/**
+ * Whether the light pass darkens the sky's reflection with probe visibility, which
+ * the reflection fallback must then do too.
+ */
+function ssrFallbackUsesProbes(ctx: DrawContext) {
+  return !!getActiveProbeVolume(ctx.scene);
+}
+
+/**
+ * Declares what {@link ssrEnvFallback} reads beyond the uniforms every SSR resolve
+ * program has (`depthTex`, `normalTex`, `cameraNearFar`, `invProjMatrix`,
+ * `invViewMatrix`).
+ */
+function declareEnvFallback(scope: PBGlobalScope, ctx: DrawContext, probes: boolean) {
+  const pb = scope.$builder;
+  const envLight = ctx.env!.light.envLight;
+  if (envLight?.hasRadiance()) {
+    scope.envLightStrength = pb.float().uniform(0);
+    scope.envLightSpecularStrength = pb.float().uniform(0);
+    envLight.initShaderBindings(pb);
+    if (probes) {
+      declareProbeUniforms(scope, 0);
+    }
+  }
+}
+
+/** Binds what {@link declareEnvFallback} declared. */
+function bindEnvFallback(bindGroup: BindGroup, ctx: DrawContext, probes: boolean) {
+  const envLight = ctx.env!.light.envLight;
+  if (envLight?.hasRadiance()) {
+    bindGroup.setValue('envLightStrength', ShaderHelper.getEnvLightLuminance(ctx));
+    bindGroup.setValue('envLightSpecularStrength', ctx.env!.light.specularStrength ?? 1);
+    envLight.updateBindGroup(bindGroup);
+    if (probes) {
+      getActiveProbeVolume(ctx.scene)?.applyBindGroup(bindGroup);
+    }
+  }
+}
+
+/** View-space position (xyz) and normalized linear depth (w) of the pixel at `uv`. */
+function ssrViewPosition(scope: PBInsideFunctionScope, uv: PBShaderExp): PBShaderExp {
+  const pb = scope.$builder;
+  pb.func('SSR_viewPosition', [pb.vec2('uv')], function () {
+    this.$l.linearDepth = ShaderHelper.sampleLinearDepth(this, this.depthTex, this.uv, 0);
+    this.$l.nonLinearDepth = ShaderHelper.linearNormalizedToNonLinearDepth(
+      this,
+      this.linearDepth,
+      this.cameraNearFar
+    );
+    this.$l.clipSpacePos = pb.vec4(
+      pb.sub(pb.mul(this.uv, 2), pb.vec2(1)),
+      ShaderHelper.deviceDepthToClipZ(this, pb.clamp(this.nonLinearDepth, 0, 1)),
+      1
+    );
+    this.$l.viewPos4 = pb.mul(this.invProjMatrix, this.clipSpacePos);
+    this.$return(pb.vec4(pb.div(this.viewPos4.xyz, this.viewPos4.w), this.linearDepth));
+  });
+  return scope.SSR_viewPosition(uv);
+}
+
+/**
+ * Radiance the surface at `uv` reflects where no ray hit: the environment along the
+ * mirror direction at its roughness, scaled and occluded exactly as the light pass
+ * would have added it, so a miss looks as it does with SSR off.
+ */
+function ssrEnvFallback(
+  scope: PBInsideFunctionScope,
+  ctx: DrawContext,
+  probes: boolean,
+  uv: PBShaderExp,
+  roughnessInfo: PBShaderExp
+): PBShaderExp {
+  const pb = scope.$builder;
+  const envLight = ctx.env!.light.envLight;
+  pb.func('SSR_envFallback', [pb.vec2('uv'), pb.vec4('roughnessInfo')], function () {
+    if (!envLight?.hasRadiance()) {
+      this.$return(pb.vec3(0));
+      return;
+    }
+    this.$l.pos = ssrViewPosition(this, this.uv);
+    this.$if(pb.greaterThanEqual(this.pos.w, 1), function () {
+      this.$return(pb.vec3(0));
+    });
+    this.$l.N = pb.normalize(
+      pb.sub(pb.mul(pb.textureSampleLevel(this.normalTex, this.uv, 0).rgb, 2), pb.vec3(1))
+    );
+    this.$l.worldPos = pb.mul(this.invViewMatrix, pb.vec4(this.pos.xyz, 1)).xyz;
+    this.$l.eyePos = pb.mul(this.invViewMatrix, pb.vec4(0, 0, 0, 1)).xyz;
+    this.$l.V = pb.normalize(pb.sub(this.eyePos, this.worldPos));
+    this.$l.roughness = pb.clamp(this.roughnessInfo.a, 0, 1);
+    this.$l.env = pb.mul(
+      envLight.getRadiance(this, pb.reflect(pb.neg(this.V), this.N), this.roughness)!,
+      this.envLightStrength,
+      this.envLightSpecularStrength
+    );
+    if (probes) {
+      this.$l.NoV = pb.clamp(pb.dot(this.N, this.V), 0.0001, 1);
+      this.env = pb.mul(
+        this.env,
+        probeSkySpecularOcclusion(this, this.N, this.worldPos, this.eyePos, this.NoV, this.roughness)
+      );
+    }
+    this.$return(this.env);
+  });
+  return scope.SSR_envFallback(uv, roughnessInfo);
+}
+
+/** Share of the traced reflection at `roughness`: 1 well below the cutoff, 0 at it. */
+function ssrRoughnessFade(scope: PBInsideFunctionScope, roughness: PBShaderExp, maxRoughness: PBShaderExp) {
+  const pb = scope.$builder;
+  return pb.clamp(
+    pb.div(pb.sub(maxRoughness, roughness), pb.max(pb.min(maxRoughness, SSR_ROUGHNESS_FADE), 1e-4)),
+    0,
+    1
+  );
+}
+
+/** Largest component, to tell a surface with any specular response from one with none. */
+function ssrMax3(scope: PBInsideFunctionScope, v: PBShaderExp) {
+  const pb = scope.$builder;
+  return pb.max(pb.max(v.r, v.g), v.b);
+}
 
 /**
  * SSR post effect
@@ -33,13 +173,13 @@ const DEBUG_HIZ_INTERSECT = false;
 export class SSR extends AbstractPostEffect {
   private static _programs: Record<string, GPUProgram> = {};
   private static _resolveProgram: Record<string, GPUProgram> = {};
-  private static _combineProgram?: GPUProgram;
+  private static _combineProgram: Record<string, GPUProgram> = {};
   private static _temporalProgram?: GPUProgram;
   private static _blurBlitterH: Nullable<BilateralBlurBlitter> = null;
   private static _blurBlitterV: Nullable<BilateralBlurBlitter> = null;
   private _bindgroups: Record<string, BindGroup>;
   private _resolveBindGroup: Record<string, BindGroup>;
-  private _combineBindGroup: Nullable<BindGroup>;
+  private _combineBindGroup: Record<string, BindGroup>;
   private _temporalBindGroup: Nullable<BindGroup>;
   /**
    * Creates an instance of SSR post effect
@@ -49,7 +189,7 @@ export class SSR extends AbstractPostEffect {
     this._layer = PostEffectLayer.opaque;
     this._bindgroups = {};
     this._resolveBindGroup = {};
-    this._combineBindGroup = null;
+    this._combineBindGroup = {};
     this._temporalBindGroup = null;
   }
   /** {@inheritDoc AbstractPostEffect.requireLinearDepthTexture} */
@@ -379,37 +519,40 @@ export class SSR extends AbstractPostEffect {
     blitter.srgbOut = false;
     blitter.blit(srcTex, fbTo, fetchSampler('clamp_linear_nomip'));
   }
+  /**
+   * Program cache key of the resolve and combine programs, which embed the
+   * environment fallback.
+   */
+  private fallbackHash(ctx: DrawContext, probes: boolean) {
+    const hasEnvRadiance = !!ctx.env!.light.envLight?.hasRadiance();
+    return `${hasEnvRadiance ? ctx.env!.light.getHash() : ''}:${probes ? 1 : 0}`;
+  }
   /** @internal */
   combine(ctx: DrawContext, inputColorTexture: Texture2D, reflectanceTex: Texture2D, srgbOut: boolean) {
     const device = ctx.device;
-    let program = SSR._combineProgram;
+    const probes = ssrFallbackUsesProbes(ctx);
+    const hash = this.fallbackHash(ctx, probes);
+    let program = SSR._combineProgram[hash];
     if (program === undefined) {
-      program = this._createCombineProgrm(ctx);
-      SSR._combineProgram = program;
+      program = this._createCombineProgrm(ctx, probes);
+      SSR._combineProgram[hash] = program;
     }
-    const roughnessTexture = ctx.SceneRoughnessTexture!;
-    if (!this._combineBindGroup) {
-      this._combineBindGroup = device.createBindGroup(program!.bindGroupLayouts[0]);
+    let bindGroup = this._combineBindGroup[hash];
+    if (!bindGroup) {
+      bindGroup = device.createBindGroup(program.bindGroupLayouts[0]);
+      this._combineBindGroup[hash] = bindGroup;
     }
-    const linearSampler = fetchSampler('clamp_linear');
     const nearestSampler = fetchSampler('clamp_nearest');
-    this._combineBindGroup.setTexture('colorTex', inputColorTexture, linearSampler);
-    this._combineBindGroup.setTexture('reflectanceTex', reflectanceTex, linearSampler);
-    this._combineBindGroup.setTexture('roughnessTex', roughnessTexture, linearSampler);
-    this._combineBindGroup.setTexture('albedoTex', inputColorTexture, linearSampler);
-    this._combineBindGroup.setTexture('extraTex', inputColorTexture, nearestSampler);
-    this._combineBindGroup.setTexture('normalTex', ctx.SceneNormalTexture!, nearestSampler);
-    this._combineBindGroup.setTexture('depthTex', ctx.linearDepthTexture!, nearestSampler);
-    this._combineBindGroup.setTexture('zGGXLut', getGGXLUT(1024), fetchSampler('clamp_nearest_nomip'));
-    this._combineBindGroup.setValue('ssrMaxRoughness', ctx.camera.ssrMaxRoughness);
-    this._combineBindGroup.setValue('ssrStrengthMode', 0);
-    this._combineBindGroup.setValue(
-      'cameraNearFar',
-      new Vector2(ctx.camera.getNearPlane(), ctx.camera.getFarPlane())
-    );
-    this._combineBindGroup.setValue('viewMatrix', ctx.camera.viewMatrix);
-    this._combineBindGroup.setValue('invProjMatrix', Matrix4x4.invert(ctx.camera.getProjectionMatrix()));
-    this._combineBindGroup.setValue(
+    bindGroup.setTexture('colorTex', inputColorTexture, fetchSampler('clamp_linear'));
+    bindGroup.setTexture('reflectanceTex', reflectanceTex, fetchSampler('clamp_linear'));
+    bindGroup.setTexture('roughnessTex', ctx.SceneRoughnessTexture!, nearestSampler);
+    bindGroup.setTexture('normalTex', ctx.SceneNormalTexture!, nearestSampler);
+    bindGroup.setTexture('depthTex', ctx.linearDepthTexture!, nearestSampler);
+    bindGroup.setValue('ssrMaxRoughness', ctx.camera.ssrMaxRoughness);
+    bindGroup.setValue('cameraNearFar', new Vector2(ctx.camera.getNearPlane(), ctx.camera.getFarPlane()));
+    bindGroup.setValue('invViewMatrix', ctx.camera.worldMatrix);
+    bindGroup.setValue('invProjMatrix', Matrix4x4.invert(ctx.camera.getProjectionMatrix()));
+    bindGroup.setValue(
       'targetSize',
       new Vector4(
         inputColorTexture.width,
@@ -418,10 +561,11 @@ export class SSR extends AbstractPostEffect {
         inputColorTexture.height
       )
     );
-    this._combineBindGroup.setValue('flip', this.needFlip(device) ? 1 : 0);
-    this._combineBindGroup.setValue('srgbOut', srgbOut ? 1 : 0);
+    bindEnvFallback(bindGroup, ctx, probes);
+    bindGroup.setValue('flip', this.needFlip(device) ? 1 : 0);
+    bindGroup.setValue('srgbOut', srgbOut ? 1 : 0);
     device.setProgram(program);
-    device.setBindGroup(0, this._combineBindGroup);
+    device.setBindGroup(0, bindGroup);
     this.drawFullscreenQuad(AbstractPostEffect.getDefaultRenderState(ctx, DEPTH_COMPARE_FARTHER));
   }
   /** @internal */
@@ -432,11 +576,11 @@ export class SSR extends AbstractPostEffect {
     intersectTexture: Texture2D
   ) {
     const device = ctx.device;
-    const hasEnvRadiance = !!ctx.env!.light.envLight?.hasRadiance();
-    const hash = hasEnvRadiance ? ctx.env!.light.getHash() : '';
+    const probes = ssrFallbackUsesProbes(ctx);
+    const hash = this.fallbackHash(ctx, probes);
     let program = SSR._resolveProgram[hash];
     if (program === undefined) {
-      program = this._createResolveProgram(ctx);
+      program = this._createResolveProgram(ctx, probes);
       SSR._resolveProgram[hash] = program;
     }
     let bindGroup = this._resolveBindGroup[hash];
@@ -445,19 +589,12 @@ export class SSR extends AbstractPostEffect {
       this._resolveBindGroup[hash] = bindGroup;
     }
     const nearestSampler = fetchSampler('clamp_nearest');
-    const linearSampler = fetchSampler('clamp_linear');
-    const roughnessTexture = ctx.SceneRoughnessTexture!;
-    const normalTexture = ctx.SceneNormalTexture!;
-    bindGroup.setTexture('colorTex', inputColorTexture, linearSampler);
+    bindGroup.setTexture('colorTex', inputColorTexture, fetchSampler('clamp_linear'));
     bindGroup.setTexture('intersectTex', intersectTexture, nearestSampler);
-    bindGroup.setTexture('roughnessTex', roughnessTexture, nearestSampler);
-    bindGroup.setTexture('normalTex', normalTexture, nearestSampler);
-    bindGroup.setTexture('albedoTex', inputColorTexture, linearSampler);
-    bindGroup.setTexture('extraTex', inputColorTexture, nearestSampler);
+    bindGroup.setTexture('roughnessTex', ctx.SceneRoughnessTexture!, nearestSampler);
+    bindGroup.setTexture('normalTex', ctx.SceneNormalTexture!, nearestSampler);
     bindGroup.setTexture('depthTex', sceneDepthTexture, nearestSampler);
-    bindGroup.setTexture('zGGXLut', getGGXLUT(1024), fetchSampler('clamp_nearest_nomip'));
     bindGroup.setValue('ssrMaxRoughness', ctx.camera.ssrMaxRoughness);
-    bindGroup.setValue('ssrStrengthMode', 0);
     bindGroup.setValue('cameraNearFar', new Vector2(ctx.camera.getNearPlane(), ctx.camera.getFarPlane()));
     bindGroup.setValue(
       'targetSize',
@@ -469,13 +606,8 @@ export class SSR extends AbstractPostEffect {
       )
     );
     bindGroup.setValue('invProjMatrix', Matrix4x4.invert(ctx.camera.getProjectionMatrix()));
-    bindGroup.setValue('viewMatrix', ctx.camera.viewMatrix);
     bindGroup.setValue('invViewMatrix', ctx.camera.worldMatrix);
-    if (hasEnvRadiance) {
-      bindGroup.setValue('envLightStrength', ShaderHelper.getEnvLightLuminance(ctx));
-      bindGroup.setValue('envLightSpecularStrength', ctx.env!.light.specularStrength ?? 1);
-      ctx.env!.light.envLight.updateBindGroup(bindGroup);
-    }
+    bindEnvFallback(bindGroup, ctx, probes);
     bindGroup.setValue('flip', this.needFlip(device) ? 1 : 0);
     device.setProgram(program);
     device.setBindGroup(0, bindGroup);
@@ -754,12 +886,15 @@ export class SSR extends AbstractPostEffect {
     device.pool.releaseFrameBuffer(pingpongFramebuffer[1]);
   }
   /** @internal */
-  private _createCombineProgrm(ctx: DrawContext) {
+  private _createCombineProgrm(ctx: DrawContext, probes: boolean) {
     const program = ctx.device.buildRenderProgram({
       vertex(pb) {
         this.flip = pb.int().uniform(0);
         this.$inputs.pos = pb.vec2().attrib('position');
         this.$outputs.uv = pb.vec2();
+        if (ctx.env!.light.envLight?.hasRadiance()) {
+          ctx.env!.light.envLight.initShaderBindings(pb);
+        }
         pb.main(function () {
           this.$builtins.position = pb.vec4(this.$inputs.pos, DEPTH_FARTHEST, 1);
           this.$outputs.uv = pb.add(pb.mul(this.$inputs.pos.xy, 0.5), pb.vec2(0.5));
@@ -772,127 +907,38 @@ export class SSR extends AbstractPostEffect {
         this.colorTex = pb.tex2D().uniform(0);
         this.reflectanceTex = pb.tex2D().uniform(0);
         this.roughnessTex = pb.tex2D().uniform(0);
-        this.albedoTex = pb.tex2D().uniform(0);
-        this.extraTex = pb.tex2D().uniform(0);
         this.normalTex = pb.tex2D().uniform(0);
         // Linear depth is r32f/rg32f and is only sampled with nearest
         // filtering, so it must use the non-filtering float sample type on
         // adapters without float32-filterable.
         this.depthTex = pb.tex2D().sampleType('unfilterable-float').uniform(0);
-        this.zGGXLut = pb.tex2D().uniform(0);
         this.targetSize = pb.vec4().uniform(0);
         this.cameraNearFar = pb.vec2().uniform(0);
-        this.viewMatrix = pb.mat4().uniform(0);
+        this.invViewMatrix = pb.mat4().uniform(0);
         this.invProjMatrix = pb.mat4().uniform(0);
         this.ssrMaxRoughness = pb.float().uniform(0);
-        this.ssrStrengthMode = pb.int().uniform(0);
         this.srgbOut = pb.int().uniform(0);
+        declareEnvFallback(this, ctx, probes);
         this.$outputs.outColor = pb.vec4();
-        pb.func('getPosition', [pb.vec2('uv')], function () {
-          this.$l.linearDepth = ShaderHelper.sampleLinearDepth(this, this.depthTex, this.uv, 0);
-          this.$l.nonLinearDepth = ShaderHelper.linearNormalizedToNonLinearDepth(
-            this,
-            this.linearDepth,
-            this.cameraNearFar
-          );
-          this.$l.clipSpacePos = pb.vec4(
-            pb.sub(pb.mul(this.uv, 2), pb.vec2(1)),
-            ShaderHelper.deviceDepthToClipZ(this, pb.clamp(this.nonLinearDepth, 0, 1)),
-            1
-          );
-          this.$l.viewPos4 = pb.mul(this.invProjMatrix, this.clipSpacePos);
-          this.$return(pb.vec4(pb.div(this.viewPos4.xyz, this.viewPos4.w), this.linearDepth));
-        });
-        pb.func('resolveDeferredStrength', [pb.vec2('uv'), pb.vec4('roughnessValue')], function () {
-          this.$l.roughness = pb.clamp(this.roughnessValue.a, 0.045, 1);
-          this.$l.base = pb.textureSampleLevel(this.albedoTex, this.uv, 0);
-          // Hybrid may merge forward-only SSR surface data into the roughness MRT while the
-          // deferred GBuffer remains empty at those pixels. Fall back to forward SSR semantics
-          // there instead of decoding the mixed texture as deferred metallic/occlusion/F0 data.
-          this.$if(pb.lessThanEqual(this.base.a, 1e-5), function () {
-            this.$return(pb.clamp(this.roughnessValue.rgb, pb.vec3(0), pb.vec3(1)));
-          });
-          this.$l.pos = this.getPosition(this.uv);
-          this.$if(pb.greaterThanEqual(this.pos.w, 1), function () {
-            this.$return(pb.vec3(0));
-          });
-          this.$l.viewPos = this.pos.xyz;
-          this.$l.viewVec = pb.neg(pb.normalize(this.viewPos));
-          this.$l.worldNormal = pb.sub(
-            pb.mul(pb.textureSampleLevel(this.normalTex, this.uv, 0).rgb, 2),
-            pb.vec3(1)
-          );
-          this.$l.viewNormal = pb.normalize(pb.mul(this.viewMatrix, pb.vec4(this.worldNormal, 0)).xyz);
-          this.$l.NoV = pb.clamp(pb.dot(this.viewNormal, this.viewVec), 0.0001, 1);
-          this.$l.baseColor = this.base.rgb;
-          this.$l.extra = pb.textureSampleLevel(this.extraTex, this.uv, 0);
-          this.$l.metallic = pb.clamp(this.roughnessValue.r, 0, 1);
-          this.$l.occlusion = pb.clamp(this.roughnessValue.g, 0, 1);
-          this.$l.specStrength = pb.clamp(this.roughnessValue.b, 0, 1);
-          this.$l.specularWeight = pb.clamp(this.extra.a, 0, 1);
-          this.$l.f0 = pb.mix(pb.mul(pb.vec3(0.04), this.specStrength), this.baseColor, this.metallic);
-          this.$l.Fr = pb.sub(pb.max(pb.vec3(pb.sub(1, this.roughness)), this.f0), this.f0);
-          this.$l.kS = pb.add(this.f0, pb.mul(this.Fr, pb.pow(pb.sub(1, this.NoV), 5)));
-          this.$l.fab = pb.clamp(
-            pb.textureSampleLevel(
-              this.zGGXLut,
-              pb.clamp(pb.vec2(this.NoV, this.roughness), pb.vec2(0), pb.vec2(1)),
-              0
-            ).rg,
-            pb.vec2(0),
-            pb.vec2(1)
-          );
-          this.$l.FssEss = pb.add(pb.mul(this.kS, this.fab.x), pb.vec3(this.fab.y));
-          this.$return(
-            pb.clamp(pb.mul(this.FssEss, this.occlusion, this.specularWeight), pb.vec3(0), pb.vec3(1))
-          );
-        });
-        pb.func(
-          'resolveSample',
-          [pb.vec2('uv'), pb.vec3('sceneColor'), pb.vec3('reflectance'), pb.vec4('roughnessValue')],
-          function () {
-            this.$l.r = pb.div(this.reflectance, pb.add(this.reflectance, pb.vec3(1)));
-            this.$l.strength = pb.vec3();
-            this.$if(pb.equal(this.ssrStrengthMode, 0), function () {
-              this.strength = pb.clamp(this.roughnessValue.rgb, pb.vec3(0), pb.vec3(1));
-            })
-              .$elseif(pb.equal(this.ssrStrengthMode, 1), function () {
-                this.$l.roughAtten = pb.clamp(
-                  pb.sub(1, pb.div(this.roughnessValue.a, pb.max(this.ssrMaxRoughness, 1e-4))),
-                  0,
-                  1
-                );
-                this.$l.metallic = pb.clamp(this.roughnessValue.r, 0, 1);
-                this.$l.specStrength = pb.clamp(this.roughnessValue.b, 0, 1);
-                this.$l.f0 = pb.mix(pb.mul(0.04, this.specStrength), 1, this.metallic);
-                this.$l.s = pb.mul(this.roughAtten, this.roughAtten, this.f0);
-                this.strength = pb.vec3(this.s);
-              })
-              .$else(function () {
-                this.strength = this.resolveDeferredStrength(this.uv, this.roughnessValue);
-              });
-            this.color = pb.add(
-              pb.mul(this.r, this.strength),
-              pb.mul(this.sceneColor, pb.sub(pb.vec3(1), this.strength))
-            );
-            this.$return(this.color);
-          }
-        );
         pb.main(function () {
           this.$l.screenUV = pb.div(pb.vec2(this.$builtins.fragCoord.xy), this.targetSize.xy);
           this.$l.sceneColor = pb.textureSampleLevel(this.colorTex, this.screenUV, 0).rgb;
           this.$l.roughnessInfo = pb.textureSampleLevel(this.roughnessTex, this.screenUV, 0);
-          this.$l.combined = pb.vec3();
-          this.$if(pb.greaterThanEqual(this.roughnessInfo.a, this.ssrMaxRoughness), function () {
-            this.combined = this.sceneColor;
-          }).$else(function () {
-            this.$l.reflectance = pb.textureSampleLevel(this.reflectanceTex, this.screenUV, 0).rgb;
-            this.combined = this.resolveSample(
-              this.screenUV,
-              this.sceneColor,
-              this.reflectance,
-              this.roughnessInfo
-            );
+          // The split-sum BRDF term the light pass stored; it left the surface's
+          // whole specular reflection of its surroundings out of the scene colour
+          this.$l.specular = pb.clamp(this.roughnessInfo.rgb, pb.vec3(0), pb.vec3(1));
+          this.$l.combined = this.sceneColor;
+          this.$if(pb.greaterThan(ssrMax3(this, this.specular), 0), function () {
+            this.$l.reflection = ssrEnvFallback(this, ctx, probes, this.screenUV, this.roughnessInfo);
+            this.$l.traced = ssrRoughnessFade(this, this.roughnessInfo.a, this.ssrMaxRoughness);
+            this.$if(pb.greaterThan(this.traced, 0), function () {
+              this.reflection = pb.mix(
+                this.reflection,
+                pb.textureSampleLevel(this.reflectanceTex, this.screenUV, 0).rgb,
+                this.traced
+              );
+            });
+            this.combined = pb.add(this.sceneColor, pb.mul(this.specular, this.reflection));
           });
           this.$if(pb.equal(this.srgbOut, 0), function () {
             this.$outputs.outColor = pb.vec4(this.combined, 1);
@@ -906,7 +952,7 @@ export class SSR extends AbstractPostEffect {
     return program;
   }
   /** @internal */
-  private _createResolveProgram(ctx: DrawContext) {
+  private _createResolveProgram(ctx: DrawContext, probes: boolean) {
     const program = ctx.device.buildRenderProgram({
       vertex(pb) {
         this.flip = pb.int().uniform(0);
@@ -928,194 +974,64 @@ export class SSR extends AbstractPostEffect {
         this.intersectTex = pb.tex2D().uniform(0);
         this.roughnessTex = pb.tex2D().uniform(0);
         this.normalTex = pb.tex2D().uniform(0);
-        this.albedoTex = pb.tex2D().uniform(0);
-        this.extraTex = pb.tex2D().uniform(0);
         this.depthTex = pb.tex2D().sampleType('unfilterable-float').uniform(0);
-        this.zGGXLut = pb.tex2D().uniform(0);
         this.cameraNearFar = pb.vec2().uniform(0);
         this.targetSize = pb.vec4().uniform(0);
-        this.viewMatrix = pb.mat4().uniform(0);
         this.invViewMatrix = pb.mat4().uniform(0);
         this.invProjMatrix = pb.mat4().uniform(0);
         this.ssrMaxRoughness = pb.float().uniform(0);
-        this.ssrStrengthMode = pb.int().uniform(0);
-        if (ctx.env!.light.envLight?.hasRadiance()) {
-          this.envLightStrength = pb.float().uniform(0);
-          this.envLightSpecularStrength = pb.float().uniform(0);
-          ctx.env!.light.envLight.initShaderBindings(pb);
-        }
+        declareEnvFallback(this, ctx, probes);
         this.$outputs.outColor = pb.vec4();
-        pb.func('getPosition', [pb.vec2('uv'), pb.mat4('mat')], function () {
-          this.$l.linearDepth = ShaderHelper.sampleLinearDepth(this, this.depthTex, this.uv, 0);
-          this.$l.nonLinearDepth = ShaderHelper.linearNormalizedToNonLinearDepth(
-            this,
-            this.linearDepth,
-            this.cameraNearFar
-          );
-          this.$l.clipSpacePos = pb.vec4(
-            pb.sub(pb.mul(this.uv, 2), pb.vec2(1)),
-            ShaderHelper.deviceDepthToClipZ(this, pb.clamp(this.nonLinearDepth, 0, 1)),
-            1
-          );
-          this.$l.wPos = pb.mul(this.mat, this.clipSpacePos);
-          this.$return(pb.vec4(pb.div(this.wPos.xyz, this.wPos.w), this.linearDepth));
-        });
-        pb.func('resolveDeferredStrength', [pb.vec2('uv'), pb.vec4('roughnessValue')], function () {
-          this.$l.roughness = pb.clamp(this.roughnessValue.a, 0.045, 1);
-          this.$l.base = pb.textureSampleLevel(this.albedoTex, this.uv, 0);
-          this.$if(pb.lessThanEqual(this.base.a, 1e-5), function () {
-            this.$return(pb.clamp(this.roughnessValue.rgb, pb.vec3(0), pb.vec3(1)));
-          });
-          this.$l.pos = this.getPosition(this.uv, this.invProjMatrix);
-          this.$if(pb.greaterThanEqual(this.pos.w, 1), function () {
-            this.$return(pb.vec3(0));
-          });
-          this.$l.viewPos = this.pos.xyz;
-          this.$l.viewVec = pb.neg(pb.normalize(this.viewPos));
-          this.$l.worldNormal = pb.sub(
-            pb.mul(pb.textureSampleLevel(this.normalTex, this.uv, 0).rgb, 2),
-            pb.vec3(1)
-          );
-          this.$l.viewNormal = pb.normalize(pb.mul(this.viewMatrix, pb.vec4(this.worldNormal, 0)).xyz);
-          this.$l.NoV = pb.clamp(pb.dot(this.viewNormal, this.viewVec), 0.0001, 1);
-          this.$l.baseColor = this.base.rgb;
-          this.$l.extra = pb.textureSampleLevel(this.extraTex, this.uv, 0);
-          this.$l.metallic = pb.clamp(this.roughnessValue.r, 0, 1);
-          this.$l.occlusion = pb.clamp(this.roughnessValue.g, 0, 1);
-          this.$l.specStrength = pb.clamp(this.roughnessValue.b, 0, 1);
-          this.$l.specularWeight = pb.clamp(this.extra.a, 0, 1);
-          this.$l.f0 = pb.mix(pb.mul(pb.vec3(0.04), this.specStrength), this.baseColor, this.metallic);
-          this.$l.Fr = pb.sub(pb.max(pb.vec3(pb.sub(1, this.roughness)), this.f0), this.f0);
-          this.$l.kS = pb.add(this.f0, pb.mul(this.Fr, pb.pow(pb.sub(1, this.NoV), 5)));
-          this.$l.fab = pb.clamp(
-            pb.textureSampleLevel(
-              this.zGGXLut,
-              pb.clamp(pb.vec2(this.NoV, this.roughness), pb.vec2(0), pb.vec2(1)),
-              0
-            ).rg,
-            pb.vec2(0),
-            pb.vec2(1)
-          );
-          this.$l.FssEss = pb.add(pb.mul(this.kS, this.fab.x), pb.vec3(this.fab.y));
-          this.$return(
-            pb.clamp(pb.mul(this.FssEss, this.occlusion, this.specularWeight), pb.vec3(0), pb.vec3(1))
-          );
-        });
-        pb.func(
-          'resolveSample',
-          [pb.vec2('uv'), pb.vec3('sceneColor'), pb.vec3('reflectance'), pb.vec4('roughnessValue')],
-          function () {
-            this.$l.r = pb.div(this.reflectance, pb.add(this.reflectance, pb.vec3(1)));
-            this.$l.strength = pb.vec3();
-            this.$if(pb.equal(this.ssrStrengthMode, 0), function () {
-              this.strength = pb.clamp(this.roughnessValue.rgb, pb.vec3(0), pb.vec3(1));
-            })
-              .$elseif(pb.equal(this.ssrStrengthMode, 1), function () {
-                this.$l.roughAtten = pb.clamp(
-                  pb.sub(1, pb.div(this.roughnessValue.a, pb.max(this.ssrMaxRoughness, 1e-4))),
-                  0,
-                  1
-                );
-                this.$l.metallic = pb.clamp(this.roughnessValue.r, 0, 1);
-                this.$l.specStrength = pb.clamp(this.roughnessValue.b, 0, 1);
-                this.$l.f0 = pb.mix(pb.mul(0.04, this.specStrength), 1, this.metallic);
-                this.$l.s = pb.mul(this.roughAtten, this.roughAtten, this.f0);
-                this.strength = pb.vec3(this.s);
-              })
-              .$else(function () {
-                this.strength = this.resolveDeferredStrength(this.uv, this.roughnessValue);
-              });
-            this.color = pb.add(
-              pb.mul(this.r, this.strength),
-              pb.mul(this.sceneColor, pb.sub(pb.vec3(1), this.strength))
-            );
-            this.$return(this.color);
-          }
-        );
-        pb.func('resolveEnvRadiance', [pb.vec2('uv'), pb.vec4('roughnessInfo')], function () {
-          if (!ctx.env!.light.envLight?.hasRadiance()) {
-            this.$return(pb.vec3(0));
-            return;
-          }
-          this.$l.pos = this.getPosition(this.uv, this.invProjMatrix);
-          this.$if(pb.greaterThanEqual(this.pos.w, 1), function () {
-            this.$return(pb.vec3(0));
-          });
-          this.$l.roughness = this.roughnessInfo.a;
-          this.$l.viewPos = this.pos.xyz;
-          this.$l.worldNormal = pb.sub(
-            pb.mul(pb.textureSampleLevel(this.normalTex, this.uv, 0).rgb, 2),
-            pb.vec3(1)
-          );
-          this.$l.viewVec = pb.normalize(this.viewPos);
-          this.$l.viewNormal = pb.mul(this.viewMatrix, pb.vec4(this.worldNormal, 0)).xyz;
-          this.$l.reflectVec = pb.add(
-            pb.reflect(this.viewVec, this.viewNormal),
-            SSR_calcJitter(this, this.viewPos, this.roughness)
-          );
-          this.$l.reflectVecW = pb.mul(this.invViewMatrix, pb.vec4(this.reflectVec, 0)).xyz;
-          this.$l.roughness2 = pb.clamp(this.roughness, 0, 1);
-          this.$l.env = pb.mul(
-            ctx.env!.light.envLight.getRadiance(this, this.reflectVecW, this.roughness2)!,
-            this.envLightStrength,
-            this.envLightSpecularStrength
-          );
-          this.$return(pb.min(this.env, pb.vec3(1)));
-        });
-        pb.func(
-          'resolveReflectance',
-          [pb.vec2('uv'), pb.vec3('reflectSceneColor'), pb.vec4('roughnessInfo'), pb.float('alpha')],
-          function () {
-            this.$l.env = this.resolveEnvRadiance(this.uv, this.roughnessInfo);
-            this.$l.reflectance = pb.mix(this.env, this.reflectSceneColor, pb.clamp(this.alpha, 0, 1));
-            this.$return(this.reflectance);
-          }
-        );
+        // Radiance reflected towards the camera by the surface at each pixel, before
+        // its BRDF term: what the ray hit where it hit, else the environment
         pb.main(function () {
           this.$l.screenUV = pb.div(pb.vec2(this.$builtins.fragCoord.xy), this.targetSize.xy);
           this.$l.roughnessInfo = pb.textureSampleLevel(this.roughnessTex, this.screenUV, 0);
           this.$l.intersectSample = pb.vec4(0);
           this.$l.reflectance = pb.vec3(0);
-          this.$if(pb.lessThan(this.roughnessInfo.a, this.ssrMaxRoughness), function () {
-            this.intersectSample = pb.textureSampleLevel(this.intersectTex, this.screenUV, 0);
-            this.$l.hitAlpha = pb.clamp(this.intersectSample.w, 0, 1);
-            this.$l.hitUV = pb.clamp(this.intersectSample.xy, pb.vec2(0), pb.vec2(1));
-            this.$if(pb.greaterThan(this.hitAlpha, 0), function () {
-              this.$l.indirectIntersectSample = pb.textureSampleLevel(this.intersectTex, this.hitUV, 0);
-              this.$l.indirectAlpha = pb.clamp(this.indirectIntersectSample.w, 0, 1);
-              this.$l.indirectUV = pb.clamp(this.indirectIntersectSample.xy, pb.vec2(0), pb.vec2(1));
-              this.$l.indirectRoughnessInfo = pb.textureSampleLevel(this.roughnessTex, this.hitUV, 0);
-              this.$l.indirectReflectance = pb.vec3();
-              this.$if(pb.greaterThan(this.indirectAlpha, 0), function () {
-                this.$l.indirectReflectSceneColor = pb.textureSampleLevel(
-                  this.colorTex,
-                  this.indirectUV,
-                  0
-                ).rgb;
-                this.indirectReflectance = this.resolveReflectance(
-                  this.hitUV,
-                  this.indirectReflectSceneColor,
-                  this.indirectRoughnessInfo,
-                  this.indirectAlpha
-                );
-              }).$else(function () {
-                this.indirectReflectance = this.resolveEnvRadiance(this.hitUV, this.indirectRoughnessInfo);
+          this.$if(pb.greaterThan(ssrMax3(this, this.roughnessInfo.rgb), 0), function () {
+            this.reflectance = ssrEnvFallback(this, ctx, probes, this.screenUV, this.roughnessInfo);
+            this.$if(pb.lessThan(this.roughnessInfo.a, this.ssrMaxRoughness), function () {
+              this.intersectSample = pb.textureSampleLevel(this.intersectTex, this.screenUV, 0);
+              this.$l.hitAlpha = pb.clamp(this.intersectSample.w, 0, 1);
+              this.$if(pb.greaterThan(this.hitAlpha, 0), function () {
+                this.$l.hitUV = pb.clamp(this.intersectSample.xy, pb.vec2(0), pb.vec2(1));
+                this.$l.hitRadiance = pb.textureSampleLevel(this.colorTex, this.hitUV, 0).rgb;
+                this.$l.hitRoughnessInfo = pb.textureSampleLevel(this.roughnessTex, this.hitUV, 0);
+                this.$l.hitSpecular = pb.clamp(this.hitRoughnessInfo.rgb, pb.vec3(0), pb.vec3(1));
+                // The scene colour left the hit surface's own specular reflection out
+                // as it did everywhere: its environment, and where its own ray hit
+                // something, what that ray found, one bounce deep
+                this.$if(pb.greaterThan(ssrMax3(this, this.hitSpecular), 0), function () {
+                  this.$l.hitReflection = ssrEnvFallback(
+                    this,
+                    ctx,
+                    probes,
+                    this.hitUV,
+                    this.hitRoughnessInfo
+                  );
+                  this.$if(pb.lessThan(this.hitRoughnessInfo.a, this.ssrMaxRoughness), function () {
+                    this.$l.indirectSample = pb.textureSampleLevel(this.intersectTex, this.hitUV, 0);
+                    this.$l.indirectAlpha = pb.mul(
+                      pb.clamp(this.indirectSample.w, 0, 1),
+                      ssrRoughnessFade(this, this.hitRoughnessInfo.a, this.ssrMaxRoughness)
+                    );
+                    this.$if(pb.greaterThan(this.indirectAlpha, 0), function () {
+                      this.hitReflection = pb.mix(
+                        this.hitReflection,
+                        pb.textureSampleLevel(
+                          this.colorTex,
+                          pb.clamp(this.indirectSample.xy, pb.vec2(0), pb.vec2(1)),
+                          0
+                        ).rgb,
+                        this.indirectAlpha
+                      );
+                    });
+                  });
+                  this.hitRadiance = pb.add(this.hitRadiance, pb.mul(this.hitSpecular, this.hitReflection));
+                });
+                this.reflectance = pb.mix(this.reflectance, this.hitRadiance, this.hitAlpha);
               });
-              this.$l.reflectSceneColor = pb.textureSampleLevel(this.colorTex, this.hitUV, 0).rgb;
-              this.$l.reflectSceneColor = this.resolveSample(
-                this.hitUV,
-                this.reflectSceneColor,
-                this.indirectReflectance,
-                this.indirectRoughnessInfo
-              );
-              this.reflectance = this.resolveReflectance(
-                this.screenUV,
-                this.reflectSceneColor,
-                this.roughnessInfo,
-                this.hitAlpha
-              );
-            }).$else(function () {
-              this.reflectance = this.resolveEnvRadiance(this.screenUV, this.roughnessInfo);
             });
           });
           this.$outputs.outColor = pb.vec4(this.reflectance, this.intersectSample.z);

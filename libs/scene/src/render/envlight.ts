@@ -54,6 +54,40 @@ const SSGI_REPAIR_MIN_RADIUS_TEXELS = 1;
 const SSGI_REPAIR_MAX_RADIUS_TEXELS = 16;
 
 /**
+ * Specular occlusion of the sky's reflection at a world position, from the probe
+ * volume's sky visibility. The probe uniforms must be declared in the program.
+ *
+ * @remarks
+ * The one definition both the light pass and the screen-space reflection resolve
+ * use, so a reflection ray that misses falls back to exactly what the surface
+ * reflects with SSR off.
+ *
+ * @internal
+ */
+export function probeSkySpecularOcclusion(
+  scope: PBInsideFunctionScope,
+  normal: PBShaderExp,
+  worldPos: PBShaderExp,
+  eyePos: PBShaderExp,
+  NoV: PBShaderExp,
+  roughness: PBShaderExp
+): PBShaderExp {
+  const pb = scope.$builder;
+  const funcName = 'Z_envSkySpecularOcclusion';
+  pb.func(
+    funcName,
+    [pb.vec3('n'), pb.vec3('p'), pb.vec3('eye'), pb.float('NoV'), pb.float('roughness')],
+    function () {
+      this.$l.sky = sampleProbeIrradiance(this, this.p, this.n, pb.sub(this.eye, this.p), 'sky');
+      this.$l.vis = pb.mix(pb.float(1), this.sky.r, this.sky.a);
+      this.$l.r2 = pb.mul(this.roughness, this.roughness);
+      this.$return(pb.clamp(pb.add(pb.sub(pb.pow(pb.add(this.NoV, this.vis), this.r2), 1), this.vis), 0, 1));
+    }
+  );
+  return pb.getGlobalScope()[funcName](normal, worldPos, eyePos, NoV, roughness) as PBShaderExp;
+}
+
+/**
  * Environment light type
  * @public
  */
@@ -168,20 +202,7 @@ export abstract class EnvironmentLighting extends Disposable {
     if (!worldPos) {
       return pb.float(1);
     }
-    const funcName = 'Z_envSkySpecularOcclusion';
-    pb.func(funcName, [pb.vec3('n'), pb.vec3('p'), pb.float('NoV'), pb.float('roughness')], function () {
-      this.$l.sky = sampleProbeIrradiance(
-        this,
-        this.p,
-        this.n,
-        pb.sub(this.camera.position.xyz, this.p),
-        'sky'
-      );
-      this.$l.vis = pb.mix(pb.float(1), this.sky.r, this.sky.a);
-      this.$l.r2 = pb.mul(this.roughness, this.roughness);
-      this.$return(pb.clamp(pb.add(pb.sub(pb.pow(pb.add(this.NoV, this.vis), this.r2), 1), this.vis), 0, 1));
-    });
-    return global[funcName](normal, worldPos, NoV, roughness) as PBShaderExp;
+    return probeSkySpecularOcclusion(scope, normal, worldPos, global.camera.position.xyz, NoV, roughness);
   }
   /**
    * Turns raw sky irradiance into material shading irradiance: scaled by the environment
