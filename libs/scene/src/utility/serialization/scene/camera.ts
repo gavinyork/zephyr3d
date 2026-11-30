@@ -1778,6 +1778,25 @@ export function getCameraClass(): SerializableClass {
           }
         },
         {
+          name: 'SSRHalfResolution',
+          type: 'bool',
+          phase: 1,
+          default: true,
+          options: {
+            label: 'HalfResolution',
+            group: 'PostProcessing/SSR'
+          },
+          get(this: Camera, value) {
+            value.bool[0] = this.ssrHalfResolution;
+          },
+          set(this: Camera, value) {
+            this.ssrHalfResolution = value.bool[0];
+          },
+          isValid(this: Camera) {
+            return this.SSR;
+          }
+        },
+        {
           name: 'SSRTemporal',
           type: 'bool',
           phase: 1,

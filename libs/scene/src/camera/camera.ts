@@ -409,6 +409,7 @@ export class Camera extends SceneNode {
   protected _ssrTemporal: boolean;
   /** @internal SSR temporal blending weight in [0, 1]. */
   protected _ssrTemporalWeight: number;
+  protected _ssrHalfResolution: boolean;
   /** @internal SSGI enable flag (via post effect). */
   protected _SSGI: boolean;
   /** @internal SSGI post effect reference. */
@@ -625,6 +626,7 @@ export class Camera extends SceneNode {
     this._ssrBlurStdDev = 4;
     this._ssrTemporal = true;
     this._ssrTemporalWeight = 0.85;
+    this._ssrHalfResolution = true;
     this._SSGI = false;
     this._postEffectSSGI = new DRef();
     this._ssgiQualityPreset = 'quality';
@@ -1702,6 +1704,20 @@ export class Camera extends SceneNode {
   }
   set ssrTemporalWeight(val) {
     this._ssrTemporalWeight = Math.max(0, Math.min(1, val ?? 0));
+  }
+  /**
+   * Whether SSR traces its rays at half resolution, one per 2x2 pixel quad.
+   *
+   * @remarks
+   * A quarter of the rays. The pixel of each quad that traces changes every frame,
+   * so with temporal accumulation a still view gathers a ray from every pixel.
+   * Default true.
+   */
+  get ssrHalfResolution() {
+    return this._ssrHalfResolution;
+  }
+  set ssrHalfResolution(val) {
+    this._ssrHalfResolution = !!val;
   }
   /**
    * Gets whether Screen Space Subsurface Scattering (SSS) is enabled.

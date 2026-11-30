@@ -12,17 +12,11 @@ import type {
   Texture2D
 } from '@zephyr3d/device';
 import type { DrawContext } from '../render';
-import {
-  screenSpaceRayTracing_HiZ,
-  screenSpaceRayTracing_Linear2D,
-  SSR_calcJitter,
-  SSR_interleavedGradientNoise
-} from '../shaders/ssr';
+import { screenSpaceRayTracing_MinZ, SSR_sampleGGXReflection, SSR_sampleRandom } from '../shaders/ssr';
 import { temporalResolve } from '../shaders/temporal';
 import type { Nullable } from '@zephyr3d/base';
 import { DEPTH_COMPARE_FARTHER, DEPTH_FARTHEST, Matrix4x4, Vector2, Vector4 } from '@zephyr3d/base';
 import { copyTexture, fetchSampler } from '../utility/misc';
-import { getGGXLUT } from '../utility/textures/ggxlut';
 import { BilateralBlurBlitter } from '../blitter/bilateralblur';
 import { ShaderHelper } from '../material';
 import { RGHistoryResources } from '../render/rendergraph/history_resources';
@@ -33,7 +27,28 @@ import { declareProbeUniforms } from '../shaders/probes';
 import { probeSkySpecularOcclusion } from '../render/envlight';
 import { STENCIL_BIT_SSR_RECEIVER } from '../values';
 
-const DEBUG_HIZ_INTERSECT = false;
+/** Frames before the per-pixel sample sequence repeats, small enough to stay exact in a float. */
+const SSR_SEQUENCE_LENGTH = 1024;
+
+/** Order in which the pixels of a 2x2 quad take the half-resolution ray, diagonal first. */
+const SSR_QUAD_ORDER: readonly (readonly [number, number])[] = [
+  [0, 0],
+  [1, 1],
+  [1, 0],
+  [0, 1]
+];
+
+/**
+ * Lowest GGX alpha a ray is sampled with; below it the lobe is a mirror whose
+ * density no longer fits a float. The square of the 0.045 roughness floor of shading.
+ */
+const SSR_MIN_ALPHA = 0.002;
+
+/**
+ * Share of the GGX lobe's visible-normal tail left unsampled, see
+ * SSR_sampleGGXReflection. Zero samples the whole lobe.
+ */
+const SSR_BRDF_BIAS = 0;
 
 /**
  * What the receiver-only passes leave in the pixels the stencil keeps them from:
@@ -208,13 +223,13 @@ function ssrMax3(scope: PBInsideFunctionScope, v: PBShaderExp) {
  * @internal
  */
 export class SSR extends AbstractPostEffect {
-  private static _programs: Record<string, GPUProgram> = {};
+  private static _traceProgram: Record<string, GPUProgram> = {};
   private static _resolveProgram: Record<string, GPUProgram> = {};
   private static _combineProgram: Record<string, GPUProgram> = {};
   private static _temporalProgram?: GPUProgram;
   private static _blurBlitterH: Nullable<BilateralBlurBlitter> = null;
   private static _blurBlitterV: Nullable<BilateralBlurBlitter> = null;
-  private _bindgroups: Record<string, BindGroup>;
+  private _traceBindGroup: Record<string, BindGroup>;
   private _resolveBindGroup: Record<string, BindGroup>;
   private _combineBindGroup: Record<string, BindGroup>;
   private _temporalBindGroup: Nullable<BindGroup>;
@@ -224,7 +239,7 @@ export class SSR extends AbstractPostEffect {
   constructor() {
     super();
     this._layer = PostEffectLayer.opaque;
-    this._bindgroups = {};
+    this._traceBindGroup = {};
     this._resolveBindGroup = {};
     this._combineBindGroup = {};
     this._temporalBindGroup = null;
@@ -242,8 +257,12 @@ export class SSR extends AbstractPostEffect {
     return !!ctx.camera.ssrTemporal;
   }
   /** {@inheritDoc AbstractPostEffect.requireHiZTexture} */
-  requireHiZTexture(ctx: DrawContext) {
-    return !!ctx.camera.HiZ;
+  requireHiZTexture() {
+    return true;
+  }
+  /** {@inheritDoc AbstractPostEffect.requireHiZNearest} */
+  requireHiZNearest() {
+    return true;
   }
   /** {@inheritDoc AbstractPostEffect.requireSceneNormalTexture} */
   requireSceneNormalTexture() {
@@ -254,9 +273,8 @@ export class SSR extends AbstractPostEffect {
     return true;
   }
   /**
-   * Declares SSR's internal steps (intersect, resolve, optional bilateral
-   * blur, optional temporal resolve, combine) as individual render graph
-   * passes, mirroring the sequence of {@link SSR.apply}.
+   * Declares SSR's internal steps (trace, resolve, optional bilateral blur,
+   * optional temporal resolve, combine) as individual render graph passes.
    */
   setup(s: PostEffectSetupContext): RGHandle {
     const { graph, ctx, history } = s;
@@ -285,39 +303,51 @@ export class SSR extends AbstractPostEffect {
     const getLinearDepth = (rg: RGExecuteContext) =>
       linearDepthHandle ? rg.getTexture<Texture2D>(linearDepthHandle) : ctx.linearDepthTexture!;
 
-    // 1. Ray march the scene (HiZ or linear 2D) into the intersect texture.
-    const intersectHandle = graph.addPass('SSR:Intersect', (builder) => {
-      builder.read(s.input);
+    // 1. Trace one GGX-sampled ray per trace texel through the nearest-depth
+    // pyramid: hit uv, density and confidence, and the lobe footprint for the blur.
+    const halfRes = !!ctx.camera.ssrHalfResolution;
+    const traceWidth = halfRes ? Math.max(1, Math.ceil(s.width / 2)) : s.width;
+    const traceHeight = halfRes ? Math.max(1, Math.ceil(s.height / 2)) : s.height;
+    // Hit uv must resolve a pixel at full resolution, past half float's precision
+    const halfFloatHit = !ctx.device.getDeviceCaps().textureCaps.supportFloatColorBuffer;
+    const traceDesc: RGTextureDesc = {
+      format: halfFloatHit ? 'rgba16f' : 'rgba32f',
+      sizeMode: 'absolute',
+      width: traceWidth,
+      height: traceHeight
+    };
+    const traceResult = graph.addPass('SSR:Trace', (builder) => {
       readCommon(builder);
-      const out = builder.createTexture({ ...texDesc, label: 'SSR:intersect' });
+      const hit = builder.createTexture({ ...traceDesc, label: 'SSR:hit' });
+      const blur = builder.createTexture({ ...traceDesc, format: 'r16f', label: 'SSR:blurRadius' });
       const fb = builder.createFramebuffer({
-        label: 'SSR:intersectFB',
-        width: s.width,
-        height: s.height,
-        colorAttachments: out,
-        depthAttachment: s.sceneDepthAttachment,
-        ignoreDepthStencil: false
+        label: 'SSR:traceFB',
+        width: traceWidth,
+        height: traceHeight,
+        colorAttachments: [hit, blur],
+        depthAttachment: halfRes ? null : s.sceneDepthAttachment,
+        ignoreDepthStencil: halfRes
       });
       builder.setExecute((rg) => {
         const device = ctx.device;
         device.pushDeviceStates();
         try {
           device.setFramebuffer(rg.getFramebuffer(fb));
-          this.intersect(ctx, rg.getTexture<Texture2D>(s.input), getLinearDepth(rg), true, false);
+          this.trace(ctx, getLinearDepth(rg), halfRes, halfFloatHit);
         } finally {
           device.popDeviceStates();
         }
       });
-      return out;
+      return { hit, blur };
     });
 
-    // 2. Resolve reflection color from the intersect result.
+    // 2. Resolve reflection color from the trace result.
     const resolveHandle = graph.addPass('SSR:Resolve', (builder) => {
       builder.read(s.input);
       if (noFogHandle) {
         builder.read(noFogHandle);
       }
-      builder.read(intersectHandle);
+      builder.read(traceResult.hit);
       readCommon(builder);
       const out = builder.createTexture({ ...texDesc, label: 'SSR:resolve' });
       const fb = builder.createFramebuffer({
@@ -338,7 +368,8 @@ export class SSR extends AbstractPostEffect {
             ctx,
             noFogHandle ? rg.getTexture<Texture2D>(noFogHandle) : (ctx.sceneColorTexture ?? inputTex),
             getLinearDepth(rg),
-            rg.getTexture<Texture2D>(intersectHandle)
+            rg.getTexture<Texture2D>(traceResult.hit),
+            halfRes ? 2 : 1
           );
         } finally {
           device.popDeviceStates();
@@ -348,12 +379,12 @@ export class SSR extends AbstractPostEffect {
     });
 
     // 3. Optional bilateral blur (horizontal + vertical), guided by the
-    // per-pixel blur size stored in the intersect texture.
+    // per-pixel blur size the trace stored.
     let reflectHandle = resolveHandle;
     if (ctx.camera.ssrBlurScale > 0 && ctx.camera.ssrBlurKernelSize > 0) {
       reflectHandle = graph.addPass('SSR:Blur', (builder) => {
         builder.read(resolveHandle);
-        builder.read(intersectHandle);
+        builder.read(traceResult.blur);
         readCommon(builder);
         const middle = builder.createTexture({ ...texDesc, label: 'SSR:blurH' });
         const out = builder.createTexture({ ...texDesc, label: 'SSR:blur' });
@@ -377,7 +408,7 @@ export class SSR extends AbstractPostEffect {
           const device = ctx.device;
           device.pushDeviceStates();
           try {
-            const intersectTex = rg.getTexture<Texture2D>(intersectHandle);
+            const blurSizeTex = rg.getTexture<Texture2D>(traceResult.blur);
             const blurSizeScale = 255 * ctx.camera.ssrBlurScale;
             const kernelRadius = (Math.max(1, ctx.camera.ssrBlurKernelSize >> 0) - 1) >> 1;
             const stdDev = ctx.camera.ssrBlurStdDev;
@@ -387,8 +418,8 @@ export class SSR extends AbstractPostEffect {
             this.blurPass(
               ctx,
               blitterH,
-              intersectTex,
-              2,
+              blurSizeTex,
+              0,
               blurSizeScale,
               kernelRadius,
               stdDev,
@@ -401,8 +432,8 @@ export class SSR extends AbstractPostEffect {
             this.blurPass(
               ctx,
               blitterV,
-              intersectTex,
-              2,
+              blurSizeTex,
+              0,
               blurSizeScale,
               kernelRadius,
               stdDev,
@@ -612,7 +643,8 @@ export class SSR extends AbstractPostEffect {
     ctx: DrawContext,
     inputColorTexture: Texture2D,
     sceneDepthTexture: Texture2D,
-    intersectTexture: Texture2D
+    traceTexture: Texture2D,
+    traceScale: number
   ) {
     const device = ctx.device;
     const probes = ssrFallbackUsesProbes(ctx);
@@ -629,7 +661,8 @@ export class SSR extends AbstractPostEffect {
     }
     const nearestSampler = fetchSampler('clamp_nearest');
     bindGroup.setTexture('colorTex', inputColorTexture, fetchSampler('clamp_linear'));
-    bindGroup.setTexture('intersectTex', intersectTexture, nearestSampler);
+    bindGroup.setTexture('traceTex', traceTexture, fetchSampler('clamp_nearest_nomip'));
+    bindGroup.setValue('traceScale', traceScale);
     bindGroup.setTexture('roughnessTex', ctx.SceneRoughnessTexture!, nearestSampler);
     bindGroup.setTexture('normalTex', ctx.SceneNormalTexture!, nearestSampler);
     bindGroup.setTexture('depthTex', sceneDepthTexture, nearestSampler);
@@ -654,90 +687,55 @@ export class SSR extends AbstractPostEffect {
     this.drawFullscreenQuad(getReceiverRenderState(ctx));
   }
   /** @internal */
-  intersect(
-    ctx: DrawContext,
-    inputColorTexture: Texture2D,
-    sceneDepthTexture: Texture2D,
-    blur: boolean,
-    srgbOut: boolean
-  ) {
+  trace(ctx: DrawContext, sceneDepthTexture: Texture2D, halfRes: boolean, halfFloatHit: boolean) {
     const device = ctx.device;
-    const hasEnvRadiance = !!ctx.env!.light.envLight?.hasRadiance();
-    const hash = `${Number(blur)}:${
-      hasEnvRadiance ? ctx.env!.light.getHash() : ''
-    }:${!!ctx.HiZTexture}:${!!ctx.camera.ssrCalcThickness}`;
-    let program = SSR._programs[hash];
+    const hiZ = ctx.HiZTexture!;
+    const key = `${halfRes ? 1 : 0}:${halfFloatHit ? 1 : 0}`;
+    let program = SSR._traceProgram[key];
     if (program === undefined) {
-      const created = this._createIntersectProgram(ctx, blur);
-      if (!created) {
-        return;
-      }
-      program = created;
-      SSR._programs[hash] = program;
+      program = this._createTraceProgram(ctx, halfRes, halfFloatHit);
+      SSR._traceProgram[key] = program;
     }
-    let bindGroup = this._bindgroups[hash];
+    let bindGroup = this._traceBindGroup[key];
     if (!bindGroup) {
       bindGroup = device.createBindGroup(program.bindGroupLayouts[0]);
-      this._bindgroups[hash] = bindGroup;
+      this._traceBindGroup[key] = bindGroup;
     }
     const nearestSampler = fetchSampler('clamp_nearest');
-    const linearSampler = fetchSampler('clamp_linear');
-    const roughnessTexture = ctx.SceneRoughnessTexture!;
-    const normalTexture = ctx.SceneNormalTexture!;
-    if (!blur) {
-      bindGroup.setTexture('colorTex', inputColorTexture, linearSampler);
-      if (hasEnvRadiance) {
-        bindGroup.setValue('envLightStrength', ShaderHelper.getEnvLightLuminance(ctx));
-        bindGroup.setValue('envLightSpecularStrength', ctx.env!.light.specularStrength ?? 1);
-        ctx.env!.light.envLight.updateBindGroup(bindGroup);
-      }
-    }
-    bindGroup.setTexture('albedoTex', inputColorTexture, linearSampler);
-    bindGroup.setTexture('roughnessTex', roughnessTexture, nearestSampler);
-    bindGroup.setTexture('normalTex', normalTexture, nearestSampler);
-    bindGroup.setTexture('extraTex', inputColorTexture, nearestSampler);
     bindGroup.setTexture('depthTex', sceneDepthTexture, nearestSampler);
-    bindGroup.setTexture('zGGXLut', getGGXLUT(1024), fetchSampler('clamp_nearest_nomip'));
+    bindGroup.setTexture('roughnessTex', ctx.SceneRoughnessTexture!, nearestSampler);
+    bindGroup.setTexture('normalTex', ctx.SceneNormalTexture!, nearestSampler);
+    bindGroup.setTexture('hizTex', hiZ, nearestSampler);
     bindGroup.setValue('cameraNearFar', new Vector2(ctx.camera.getNearPlane(), ctx.camera.getFarPlane()));
-    bindGroup.setValue('cameraPos', ctx.camera.getWorldPosition());
-    bindGroup.setValue('invProjMatrix', Matrix4x4.invert(ctx.camera.getProjectionMatrix()));
     bindGroup.setValue('projMatrix', ctx.camera.getProjectionMatrix());
+    bindGroup.setValue('invProjMatrix', Matrix4x4.invert(ctx.camera.getProjectionMatrix()));
     bindGroup.setValue('viewMatrix', ctx.camera.viewMatrix);
-    bindGroup.setValue('invViewMatrix', ctx.camera.worldMatrix);
     bindGroup.setValue('ssrParams', ctx.camera.ssrParams);
     bindGroup.setValue('ssrMaxRoughness', ctx.camera.ssrMaxRoughness);
-    bindGroup.setValue('ssrStrengthMode', 0);
-    if (ctx.HiZTexture) {
-      bindGroup.setTexture('hizTex', ctx.HiZTexture, nearestSampler);
-      bindGroup.setValue('depthMipLevels', ctx.HiZTexture.mipLevelCount);
-      bindGroup.setValue('ssrFrameIndex', device.frameInfo.frameCounter % 8);
-      bindGroup.setValue(
-        'targetSize',
-        new Vector4(
-          sceneDepthTexture.width,
-          sceneDepthTexture.height,
-          ctx.HiZTexture.width,
-          ctx.HiZTexture.height
-        )
-      );
-    } else {
-      bindGroup.setValue('ssrStride', ctx.camera.ssrStride);
-      bindGroup.setValue(
-        'targetSize',
-        new Vector4(
-          sceneDepthTexture.width,
-          sceneDepthTexture.height,
-          sceneDepthTexture.width,
-          sceneDepthTexture.height
-        )
-      );
+    bindGroup.setValue(
+      'targetSize',
+      new Vector4(sceneDepthTexture.width, sceneDepthTexture.height, hiZ.width, hiZ.height)
+    );
+    bindGroup.setValue('hizMaxMip', hiZ.mipLevelCount - 1);
+    const frame = device.frameInfo.frameCounter;
+    bindGroup.setValue('frameIndex', frame % SSR_SEQUENCE_LENGTH);
+    if (halfRes) {
+      // The pixel of each 2x2 quad that traces cycles over four frames, the
+      // diagonal first, so a still view gathers a ray from every pixel
+      const start = frame % 4;
+      const o = (k: number) => SSR_QUAD_ORDER[(start + k) % 4];
+      bindGroup.setValue('quadOffsets0', new Vector4(o(0)[0], o(0)[1], o(1)[0], o(1)[1]));
+      bindGroup.setValue('quadOffsets1', new Vector4(o(2)[0], o(2)[1], o(3)[0], o(3)[1]));
     }
     bindGroup.setValue('flip', this.needFlip(device) ? 1 : 0);
-    bindGroup.setValue('srgbOut', srgbOut ? 1 : 0);
     device.clearFrameBuffer(SSR_CLEAR_COLOR, null, null);
     device.setProgram(program);
     device.setBindGroup(0, bindGroup);
-    this.drawFullscreenQuad(getReceiverRenderState(ctx));
+    // At full resolution the scene depth and receiver stencil cull the pixels; the
+    // half-resolution target cannot use them, and its shader tests the quad instead
+    this.drawFullscreenQuad(
+      halfRes ? AbstractPostEffect.getDefaultRenderState(ctx, 'always') : getReceiverRenderState(ctx)
+    );
   }
   /** @internal */
   temporal(
@@ -790,142 +788,6 @@ export class SSR extends AbstractPostEffect {
     device.setProgram(program);
     device.setBindGroup(0, this._temporalBindGroup);
     this.drawFullscreenQuad(getReceiverRenderState(ctx));
-  }
-  /** {@inheritDoc AbstractPostEffect.apply} */
-  apply(ctx: DrawContext, inputColorTexture: Texture2D, sceneDepthTexture: Texture2D, srgbOutput: boolean) {
-    const device = ctx.device;
-    device.pushDeviceStates();
-    copyTexture(
-      inputColorTexture,
-      device.getFramebuffer()!,
-      fetchSampler('clamp_nearest_nomip'),
-      AbstractPostEffect.getDefaultRenderState(ctx, 'eq')
-    );
-
-    const intersectFramebuffer = device.pool.fetchTemporalFramebuffer(
-      false,
-      inputColorTexture.width,
-      inputColorTexture.height,
-      'rgba16f',
-      ctx.depthTexture,
-      false
-    );
-    const pingpongFramebuffer = [
-      device.pool.fetchTemporalFramebuffer(
-        false,
-        inputColorTexture.width,
-        inputColorTexture.height,
-        'rgba16f',
-        ctx.depthTexture,
-        false
-      ),
-      device.pool.fetchTemporalFramebuffer(
-        false,
-        inputColorTexture.width,
-        inputColorTexture.height,
-        'rgba16f',
-        ctx.depthTexture,
-        false
-      )
-    ];
-    device.setFramebuffer(intersectFramebuffer);
-    this.intersect(ctx, inputColorTexture, sceneDepthTexture, true, false);
-    const intersectTex = intersectFramebuffer.getColorAttachments()[0] as Texture2D;
-    device.setFramebuffer(pingpongFramebuffer[0]);
-    const ssrSceneColorTexture = ctx.sceneColorTexture ?? inputColorTexture;
-    this.resolve(ctx, ssrSceneColorTexture, sceneDepthTexture, intersectTex);
-    if (ctx.camera.ssrBlurScale > 0 && ctx.camera.ssrBlurKernelSize > 0) {
-      const blurSizeScale = 255 * ctx.camera.ssrBlurScale;
-      const kernelRadius = (Math.max(1, ctx.camera.ssrBlurKernelSize >> 0) - 1) >> 1;
-      const stdDev = ctx.camera.ssrBlurStdDev;
-      const depthCutoff = ctx.camera.ssrBlurDepthCutoff;
-      const blitterH = (SSR._blurBlitterH = SSR._blurBlitterH ?? new BilateralBlurBlitter(false));
-      blitterH.renderStates = getReceiverRenderState(ctx);
-      this.blurPass(
-        ctx,
-        blitterH,
-        intersectTex,
-        2,
-        blurSizeScale,
-        kernelRadius,
-        stdDev,
-        depthCutoff,
-        pingpongFramebuffer[0].getColorAttachments()[0] as Texture2D,
-        pingpongFramebuffer[1]
-      );
-      const blitterV = (SSR._blurBlitterV = SSR._blurBlitterV ?? new BilateralBlurBlitter(true));
-      blitterV.renderStates = getReceiverRenderState(ctx);
-      this.blurPass(
-        ctx,
-        blitterV,
-        intersectTex,
-        2,
-        blurSizeScale,
-        kernelRadius,
-        stdDev,
-        depthCutoff,
-        pingpongFramebuffer[1].getColorAttachments()[0] as Texture2D,
-        pingpongFramebuffer[0]
-      );
-    }
-    const historyManager = ctx.camera.getHistoryResourceManager();
-    let reflectanceTex = pingpongFramebuffer[0].getColorAttachments()[0] as Texture2D;
-    const prevSSRReflectTex = historyManager!.tryGetPrevious(RGHistoryResources.SSR_REFLECT);
-    const prevSSRMotionVectorTex = historyManager!.tryGetPrevious(RGHistoryResources.SSR_MOTION_VECTOR);
-    const canTemporal =
-      ctx.camera.ssrTemporal &&
-      !!ctx.motionVectorTexture &&
-      !!prevSSRReflectTex &&
-      !!prevSSRMotionVectorTex &&
-      prevSSRReflectTex.width === reflectanceTex.width &&
-      prevSSRReflectTex.height === reflectanceTex.height;
-    if (canTemporal) {
-      this.temporal(
-        ctx,
-        reflectanceTex,
-        sceneDepthTexture,
-        prevSSRReflectTex as Texture2D,
-        prevSSRMotionVectorTex as Texture2D,
-        pingpongFramebuffer[1]
-      );
-      reflectanceTex = pingpongFramebuffer[1].getColorAttachments()[0] as Texture2D;
-    }
-    device.popDeviceStates();
-    this.combine(ctx, inputColorTexture, reflectanceTex, srgbOutput);
-    if (ctx.camera.ssrTemporal) {
-      const reflectanceSize = { width: reflectanceTex.width, height: reflectanceTex.height };
-      historyManager!.queueRetainedCommit(
-        RGHistoryResources.SSR_REFLECT,
-        {
-          format: reflectanceTex.format,
-          sizeMode: 'absolute',
-          width: reflectanceTex.width,
-          height: reflectanceTex.height
-        },
-        reflectanceSize,
-        reflectanceTex
-      );
-    }
-    if (ctx.camera.ssrTemporal && ctx.motionVectorTexture) {
-      const motionVectorSize = {
-        width: ctx.motionVectorTexture.width,
-        height: ctx.motionVectorTexture.height
-      };
-      historyManager!.queueRetainedCommit(
-        RGHistoryResources.SSR_MOTION_VECTOR,
-        {
-          format: ctx.motionVectorTexture.format,
-          sizeMode: 'absolute',
-          width: ctx.motionVectorTexture.width,
-          height: ctx.motionVectorTexture.height
-        },
-        motionVectorSize,
-        ctx.motionVectorTexture
-      );
-    }
-    device.pool.releaseFrameBuffer(intersectFramebuffer);
-    device.pool.releaseFrameBuffer(pingpongFramebuffer[0]);
-    device.pool.releaseFrameBuffer(pingpongFramebuffer[1]);
   }
   /** @internal */
   private _createCombineProgrm(ctx: DrawContext, probes: boolean) {
@@ -1021,7 +883,9 @@ export class SSR extends AbstractPostEffect {
       },
       fragment(pb) {
         this.colorTex = pb.tex2D().uniform(0);
-        this.intersectTex = pb.tex2D().uniform(0);
+        // rgba32f hit data, read with textureLoad
+        this.traceTex = pb.tex2D().sampleType('unfilterable-float').uniform(0);
+        this.traceScale = pb.float().uniform(0);
         this.roughnessTex = pb.tex2D().uniform(0);
         this.normalTex = pb.tex2D().uniform(0);
         this.depthTex = pb.tex2D().sampleType('unfilterable-float').uniform(0);
@@ -1032,6 +896,16 @@ export class SSR extends AbstractPostEffect {
         this.ssrMaxRoughness = pb.float().uniform(0);
         declareEnvFallback(this, ctx, probes);
         this.$outputs.outColor = pb.vec4();
+        // The trace texel covering a full-resolution pixel
+        pb.func('SSR_loadTrace', [pb.vec2('pixel')], function () {
+          this.$l.dims = pb.ivec2(pb.textureDimensions(this.traceTex, 0));
+          this.$l.coord = pb.clamp(
+            pb.ivec2(pb.floor(pb.div(this.pixel, this.traceScale))),
+            pb.ivec2(0),
+            pb.sub(this.dims, pb.ivec2(1))
+          );
+          this.$return(pb.textureLoad(this.traceTex, this.coord, 0));
+        });
         // Radiance reflected towards the camera by the surface at each pixel, before
         // its BRDF term: what the ray hit where it hit, else the environment
         pb.main(function () {
@@ -1042,7 +916,7 @@ export class SSR extends AbstractPostEffect {
           this.$if(pb.greaterThan(ssrMax3(this, this.roughnessInfo.rgb), 0), function () {
             this.reflectance = ssrEnvFallback(this, ctx, probes, this.screenUV, this.roughnessInfo);
             this.$if(pb.lessThan(this.roughnessInfo.a, this.ssrMaxRoughness), function () {
-              this.intersectSample = pb.textureSampleLevel(this.intersectTex, this.screenUV, 0);
+              this.intersectSample = this.SSR_loadTrace(this.$builtins.fragCoord.xy);
               this.$l.hitAlpha = pb.clamp(this.intersectSample.w, 0, 1);
               this.$if(pb.greaterThan(this.hitAlpha, 0), function () {
                 this.$l.hitUV = pb.clamp(this.intersectSample.xy, pb.vec2(0), pb.vec2(1));
@@ -1061,7 +935,7 @@ export class SSR extends AbstractPostEffect {
                     this.hitRoughnessInfo
                   );
                   this.$if(pb.lessThan(this.hitRoughnessInfo.a, this.ssrMaxRoughness), function () {
-                    this.$l.indirectSample = pb.textureSampleLevel(this.intersectTex, this.hitUV, 0);
+                    this.$l.indirectSample = this.SSR_loadTrace(pb.mul(this.hitUV, this.targetSize.xy));
                     this.$l.indirectAlpha = pb.mul(
                       pb.clamp(this.indirectSample.w, 0, 1),
                       ssrRoughnessFade(this, this.hitRoughnessInfo.a, this.ssrMaxRoughness)
@@ -1147,15 +1021,12 @@ export class SSR extends AbstractPostEffect {
     return program;
   }
   /** @internal */
-  private _createIntersectProgram(ctx: DrawContext, blur: boolean): Nullable<GPUProgram> {
+  private _createTraceProgram(ctx: DrawContext, halfRes: boolean, halfFloatHit: boolean) {
     const program = ctx.device.buildRenderProgram({
       vertex(pb) {
         this.flip = pb.int().uniform(0);
         this.$inputs.pos = pb.vec2().attrib('position');
         this.$outputs.uv = pb.vec2();
-        if (!blur && ctx.env!.light.envLight?.hasRadiance()) {
-          ctx.env!.light.envLight.initShaderBindings(pb);
-        }
         pb.main(function () {
           this.$builtins.position = pb.vec4(this.$inputs.pos, DEPTH_FARTHEST, 1);
           this.$outputs.uv = pb.add(pb.mul(this.$inputs.pos.xy, 0.5), pb.vec2(0.5));
@@ -1165,259 +1036,131 @@ export class SSR extends AbstractPostEffect {
         });
       },
       fragment(pb) {
-        if (!blur) {
-          this.colorTex = pb.tex2D().uniform(0);
-          if (ctx.env!.light.envLight?.hasRadiance()) {
-            this.envLightStrength = pb.float().uniform(0);
-            this.envLightSpecularStrength = pb.float().uniform(0);
-            ctx.env!.light.envLight.initShaderBindings(pb);
-          }
-        }
-        this.albedoTex = pb.tex2D().uniform(0);
+        this.depthTex = pb.tex2D().sampleType('unfilterable-float').uniform(0);
         this.roughnessTex = pb.tex2D().uniform(0);
         this.normalTex = pb.tex2D().uniform(0);
-        this.extraTex = pb.tex2D().uniform(0);
-        this.depthTex = pb.tex2D().sampleType('unfilterable-float').uniform(0);
-        this.zGGXLut = pb.tex2D().uniform(0);
+        // Hi-Z is read with textureLoad, so it needs no float filtering
+        this.hizTex = pb.tex2D().sampleType('unfilterable-float').uniform(0);
         this.cameraNearFar = pb.vec2().uniform(0);
-        this.cameraPos = pb.vec3().uniform(0);
-        this.invProjMatrix = pb.mat4().uniform(0);
         this.projMatrix = pb.mat4().uniform(0);
+        this.invProjMatrix = pb.mat4().uniform(0);
         this.viewMatrix = pb.mat4().uniform(0);
-        this.invViewMatrix = pb.mat4().uniform(0);
         this.ssrParams = pb.vec4().uniform(0);
         this.ssrMaxRoughness = pb.float().uniform(0);
-        this.ssrStrengthMode = pb.int().uniform(0);
         this.targetSize = pb.vec4().uniform(0);
-        if (ctx.HiZTexture) {
-          // Hi-Z is r32f and is sampled with a nearest sampler. Do not
-          // require the optional float32-filterable feature just to bind it.
-          this.hizTex = pb.tex2D().sampleType('unfilterable-float').uniform(0);
-          this.depthMipLevels = pb.int().uniform(0);
-          this.ssrFrameIndex = pb.float().uniform(0);
-        } else {
-          this.ssrStride = pb.float().uniform(0);
+        this.hizMaxMip = pb.int().uniform(0);
+        this.frameIndex = pb.float().uniform(0);
+        if (halfRes) {
+          this.quadOffsets0 = pb.vec4().uniform(0);
+          this.quadOffsets1 = pb.vec4().uniform(0);
         }
-        this.srgbOut = pb.int().uniform(0);
-        this.$outputs.outColor = pb.vec4();
-        pb.func('getPosition', [pb.vec2('uv'), pb.mat4('mat')], function () {
-          this.$l.linearDepth = ShaderHelper.sampleLinearDepth(this, this.depthTex, this.uv, 0);
-          this.$l.nonLinearDepth = ShaderHelper.linearNormalizedToNonLinearDepth(
-            this,
-            this.linearDepth,
-            this.cameraNearFar
+        this.$outputs.outHit = pb.vec4();
+        this.$outputs.outBlur = pb.vec4();
+        // Whether the pixel holds a surface SSR traces: a receiver (non-zero BRDF
+        // term), below the roughness cutoff, not the sky
+        pb.func('SSR_traceCandidate', [pb.vec2('pixel')], function () {
+          this.$if(pb.any(pb.greaterThanEqual(this.pixel, this.targetSize.xy)), function () {
+            this.$return(false);
+          });
+          this.$l.uv = pb.div(pb.add(this.pixel, pb.vec2(0.5)), this.targetSize.xy);
+          this.$l.info = pb.textureSampleLevel(this.roughnessTex, this.uv, 0);
+          this.$return(
+            pb.and(
+              pb.and(
+                pb.greaterThan(ssrMax3(this, this.info.rgb), 0),
+                pb.lessThan(this.info.a, this.ssrMaxRoughness)
+              ),
+              pb.lessThan(ShaderHelper.sampleLinearDepth(this, this.depthTex, this.uv, 0), 1)
+            )
           );
-          this.$l.clipSpacePos = pb.vec4(
-            pb.sub(pb.mul(this.uv, 2), pb.vec2(1)),
-            ShaderHelper.deviceDepthToClipZ(this, pb.clamp(this.nonLinearDepth, 0, 1)),
-            1
-          );
-          this.$l.wPos = pb.mul(this.mat, this.clipSpacePos);
-          this.$return(pb.vec4(pb.div(this.wPos.xyz, this.wPos.w), this.linearDepth));
         });
-        pb.func(
-          'resolveDeferredStrength',
-          [pb.vec2('uv'), pb.vec4('roughnessValue'), pb.vec4('viewPosInfo')],
-          function () {
-            this.$l.roughness = pb.clamp(this.roughnessValue.a, 0.045, 1);
-            this.$l.base = pb.textureSampleLevel(this.albedoTex, this.uv, 0);
-            this.$if(pb.lessThanEqual(this.base.a, 1e-5), function () {
-              this.$return(pb.clamp(this.roughnessValue.rgb, pb.vec3(0), pb.vec3(1)));
+        pb.main(function () {
+          this.$outputs.outHit = pb.vec4(0);
+          this.$outputs.outBlur = pb.vec4(0);
+          this.$l.texel = pb.floor(this.$builtins.fragCoord.xy);
+          this.$l.pixel = pb.vec2(-1);
+          if (halfRes) {
+            // The first pixel of the quad, in this frame's order, that has a surface
+            // to trace from, so a quad only partly covered by receivers still traces
+            const offsets = [
+              this.quadOffsets0.xy,
+              this.quadOffsets0.zw,
+              this.quadOffsets1.xy,
+              this.quadOffsets1.zw
+            ];
+            for (let k = 0; k < 4; k++) {
+              this.$if(pb.lessThan(this.pixel.x, 0), function () {
+                this.$l[`candidate${k}`] = pb.add(pb.mul(this.texel, 2), offsets[k]);
+                this.$if(this.SSR_traceCandidate(this[`candidate${k}`]), function () {
+                  this.pixel = this[`candidate${k}`];
+                });
+              });
+            }
+          } else {
+            this.$if(this.SSR_traceCandidate(this.texel), function () {
+              this.pixel = this.texel;
             });
-            this.$l.viewPos = this.viewPosInfo.xyz;
-            this.$l.viewVec = pb.neg(pb.normalize(this.viewPos));
+          }
+          this.$if(pb.greaterThanEqual(this.pixel.x, 0), function () {
+            this.$l.uv = pb.div(pb.add(this.pixel, pb.vec2(0.5)), this.targetSize.xy);
+            this.$l.roughness = pb.textureSampleLevel(this.roughnessTex, this.uv, 0).a;
+            this.$l.viewPos = ssrViewPosition(this, this.uv).xyz;
             this.$l.worldNormal = pb.sub(
               pb.mul(pb.textureSampleLevel(this.normalTex, this.uv, 0).rgb, 2),
               pb.vec3(1)
             );
-            this.$l.viewNormal = pb.normalize(pb.mul(this.viewMatrix, pb.vec4(this.worldNormal, 0)).xyz);
-            this.$l.NoV = pb.clamp(pb.dot(this.viewNormal, this.viewVec), 0.0001, 1);
-            this.$l.baseColor = this.base.rgb;
-            this.$l.extra = pb.textureSampleLevel(this.extraTex, this.uv, 0);
-            this.$l.metallic = pb.clamp(this.roughnessValue.r, 0, 1);
-            this.$l.occlusion = pb.clamp(this.roughnessValue.g, 0, 1);
-            this.$l.specStrength = pb.clamp(this.roughnessValue.b, 0, 1);
-            this.$l.specularWeight = pb.clamp(this.extra.a, 0, 1);
-            this.$l.f0 = pb.mix(pb.mul(pb.vec3(0.04), this.specStrength), this.baseColor, this.metallic);
-            this.$l.Fr = pb.sub(pb.max(pb.vec3(pb.sub(1, this.roughness)), this.f0), this.f0);
-            this.$l.kS = pb.add(this.f0, pb.mul(this.Fr, pb.pow(pb.sub(1, this.NoV), 5)));
-            this.$l.fab = pb.clamp(
-              pb.textureSampleLevel(
-                this.zGGXLut,
-                pb.clamp(pb.vec2(this.NoV, this.roughness), pb.vec2(0), pb.vec2(1)),
-                0
-              ).rg,
-              pb.vec2(0),
-              pb.vec2(1)
-            );
-            this.$l.FssEss = pb.add(pb.mul(this.kS, this.fab.x), pb.vec3(this.fab.y));
-            this.$return(
-              pb.clamp(pb.mul(this.FssEss, this.occlusion, this.specularWeight), pb.vec3(0), pb.vec3(1))
-            );
-          }
-        );
-        pb.main(function () {
-          this.$l.screenUV = pb.div(pb.vec2(this.$builtins.fragCoord.xy), this.targetSize.xy);
-          this.$l.roughnessValue = pb.textureSampleLevel(this.roughnessTex, this.screenUV, 0);
-          this.$l.roughness = this.roughnessValue.a;
-          if (!blur) {
-            this.$l.sceneColor = pb.textureSampleLevel(this.colorTex, this.screenUV, 0).rgb;
-          }
-          this.$l.color = pb.vec3(0);
-          this.$l.a = pb.float(0);
-          this.$if(pb.lessThan(this.roughness, this.ssrMaxRoughness), function () {
-            this.$l.pos = this.getPosition(this.screenUV, this.invProjMatrix);
-            this.$l.linearDepth = this.pos.w;
-            this.$if(pb.greaterThanEqual(this.linearDepth, 1), function () {
-              if (!blur) {
-                this.color = this.sceneColor;
-                this.a = 1;
-              }
-            }).$else(function () {
-              this.$l.viewPos = this.pos.xyz;
-              this.$l.worldNormal = pb.sub(
-                pb.mul(pb.textureSampleLevel(this.normalTex, this.screenUV, 0).rgb, 2),
-                pb.vec3(1)
+            this.$l.N = pb.normalize(pb.mul(this.viewMatrix, pb.vec4(this.worldNormal, 0)).xyz);
+            this.$l.V = pb.normalize(pb.neg(this.viewPos));
+            this.$l.alpha = pb.max(pb.mul(this.roughness, this.roughness), SSR_MIN_ALPHA);
+            this.$l.u = SSR_sampleRandom(this, this.pixel, this.frameIndex);
+            this.$l.ray = SSR_sampleGGXReflection(this, this.N, this.V, this.alpha, this.u, SSR_BRDF_BIAS);
+            this.$if(pb.greaterThan(this.ray.w, 0), function () {
+              this.$l.origin = pb.add(
+                this.viewPos,
+                pb.mul(this.N, pb.max(0.01, pb.mul(pb.neg(this.viewPos.z), 0.002)))
               );
-              this.$l.viewVec = pb.normalize(this.viewPos);
-              this.$l.viewNormal = pb.mul(this.viewMatrix, pb.vec4(this.worldNormal, 0)).xyz;
-              this.$l.reflectVec = pb.add(
-                pb.reflect(this.viewVec, this.viewNormal),
-                SSR_calcJitter(this, this.viewPos, this.roughness)
+              this.$l.hit = screenSpaceRayTracing_MinZ(
+                this,
+                this.origin,
+                this.ray.xyz,
+                this.viewMatrix,
+                this.projMatrix,
+                this.invProjMatrix,
+                this.ssrParams.x,
+                this.ssrParams.y,
+                this.ssrParams.z,
+                this.targetSize,
+                this.hizTex,
+                this.hizMaxMip,
+                this.normalTex
               );
-              this.$l.hitInfo = pb.vec4(0);
-              if (ctx.HiZTexture) {
-                this.$l.ssrStepOffset = pb.sub(
-                  SSR_interleavedGradientNoise(this, this.$builtins.fragCoord.xy, this.ssrFrameIndex),
-                  0.5
+              // A mirror's density exceeds half float's range
+              this.$l.pdf = halfFloatHit ? pb.min(this.ray.w, 65000) : this.ray.w;
+              this.$outputs.outHit = pb.vec4(this.hit.xy, this.pdf, this.hit.w);
+              // Footprint of the lobe where the ray landed, in pixels, for the blur
+              this.$l.blurRadius = pb.float(0);
+              this.$if(pb.greaterThan(this.roughness, 0.001), function () {
+                this.$l.coneAngle = pb.mul(pb.min(this.roughness, 0.999), Math.PI * 0.5);
+                this.$l.coneLen = this.$choice(
+                  pb.greaterThan(this.hit.w, 0),
+                  this.hit.z,
+                  pb.min(this.targetSize.x, this.targetSize.y)
                 );
-                this.$l.ssrRayOrigin = pb.add(
-                  this.viewPos,
-                  pb.mul(pb.normalize(this.viewNormal), pb.max(0.01, pb.mul(pb.neg(this.viewPos.z), 0.002)))
+                this.$l.opLen = pb.mul(pb.tan(this.coneAngle), this.coneLen, 2);
+                this.$l.a2 = pb.mul(this.opLen, this.opLen);
+                this.$l.fh2 = pb.mul(this.coneLen, this.coneLen, 4);
+                this.blurRadius = pb.div(
+                  pb.mul(this.opLen, pb.sub(pb.sqrt(pb.add(this.a2, this.fh2)), this.opLen)),
+                  pb.max(pb.mul(this.coneLen, 4), 1e-4)
                 );
-                this.hitInfo = screenSpaceRayTracing_HiZ(
-                  this,
-                  this.ssrRayOrigin,
-                  this.reflectVec,
-                  this.viewMatrix,
-                  this.projMatrix,
-                  this.invProjMatrix,
-                  this.cameraNearFar,
-                  this.depthMipLevels,
-                  this.ssrParams.y,
-                  this.ssrParams.x,
-                  this.ssrParams.z,
-                  this.targetSize,
-                  this.hizTex,
-                  this.normalTex,
-                  undefined,
-                  this.roughness,
-                  this.ssrStepOffset
-                );
-              } else {
-                this.hitInfo = screenSpaceRayTracing_Linear2D(
-                  this,
-                  this.viewPos,
-                  this.reflectVec,
-                  this.viewMatrix,
-                  this.projMatrix,
-                  this.invProjMatrix,
-                  this.cameraNearFar,
-                  this.ssrParams.x,
-                  this.ssrParams.y,
-                  this.ssrParams.z,
-                  this.ssrStride,
-                  this.targetSize,
-                  this.depthTex,
-                  this.normalTex,
-                  !!ctx.camera.ssrCalcThickness
-                );
-              }
-              this.$l.hitAlpha = pb.clamp(this.hitInfo.w, 0, 1);
-              this.$l.hitUV = pb.clamp(this.hitInfo.xy, pb.vec2(0), pb.vec2(1));
-              if (blur) {
-                if (ctx.HiZTexture && DEBUG_HIZ_INTERSECT) {
-                  this.a = this.hizDebug.a;
-                  this.color = this.hizDebug.rgb;
-                } else {
-                  this.blurRadius = pb.float(0);
-                  this.$if(pb.greaterThan(this.roughness, 0.001), function () {
-                    this.$l.coneAngle = pb.mul(pb.min(this.roughness, 0.999), Math.PI * 0.5);
-                    this.$l.coneLen = this.$choice(
-                      pb.greaterThan(this.hitAlpha, 0),
-                      this.hitInfo.z,
-                      pb.min(this.targetSize.x, this.targetSize.y)
-                    );
-                    this.$l.opLen = pb.mul(pb.tan(this.coneAngle), this.coneLen, 2);
-                    this.$l.a2 = pb.mul(this.opLen, this.opLen);
-                    this.$l.fh2 = pb.mul(this.coneLen, this.coneLen, 4);
-                    this.blurRadius = pb.div(
-                      pb.mul(this.opLen, pb.sub(pb.sqrt(pb.add(this.a2, this.fh2)), this.opLen)),
-                      pb.mul(this.coneLen, 4)
-                    );
-                  });
-                  this.a = this.hitAlpha;
-                  this.color = pb.vec3(this.hitUV, pb.clamp(pb.div(this.blurRadius, 255), 0, 1));
-                }
-              } else {
-                if (ctx.env!.light.envLight?.hasRadiance()) {
-                  this.$l.reflectVecW = pb.mul(this.invViewMatrix, pb.vec4(this.reflectVec, 0)).xyz;
-                  this.$l.env = pb.mul(
-                    ctx.env!.light.envLight.getRadiance(this, this.reflectVecW, this.roughness)!,
-                    this.envLightStrength,
-                    this.envLightSpecularStrength
-                  );
-                } else {
-                  this.$l.env = pb.vec3(0);
-                }
-                this.$l.reflectance = pb.mix(
-                  this.env,
-                  pb.textureSampleLevel(this.colorTex, this.hitUV, 0).rgb,
-                  this.hitAlpha
-                );
-                this.$l.reflectance = pb.div(this.$l.reflectance, pb.add(this.$l.reflectance, pb.vec3(1)));
-                this.$l.strength = pb.vec3();
-                this.$if(pb.equal(this.ssrStrengthMode, 0), function () {
-                  this.strength = pb.clamp(this.roughnessValue.rgb, pb.vec3(0), pb.vec3(1));
-                })
-                  .$elseif(pb.equal(this.ssrStrengthMode, 1), function () {
-                    this.$l.roughAtten = pb.clamp(
-                      pb.sub(1, pb.div(this.roughness, pb.max(this.ssrMaxRoughness, 1e-4))),
-                      0,
-                      1
-                    );
-                    this.$l.metallic = pb.clamp(this.roughnessValue.r, 0, 1);
-                    this.$l.specStrength = pb.clamp(this.roughnessValue.b, 0, 1);
-                    this.$l.f0 = pb.mix(pb.mul(0.04, this.specStrength), 1, this.metallic);
-                    this.$l.s = pb.mul(this.roughAtten, this.roughAtten, this.f0);
-                    this.strength = pb.vec3(this.s);
-                  })
-                  .$else(function () {
-                    this.strength = this.resolveDeferredStrength(
-                      this.screenUV,
-                      this.roughnessValue,
-                      this.pos
-                    );
-                  });
-                this.color = pb.add(
-                  pb.mul(this.reflectance, this.strength),
-                  pb.mul(this.sceneColor, pb.sub(pb.vec3(1), this.strength))
-                );
-              }
+              });
+              this.$outputs.outBlur = pb.vec4(pb.div(this.blurRadius, 255), 0, 0, 1);
             });
-          });
-          this.$if(pb.equal(this.srgbOut, 0), function () {
-            this.$outputs.outColor = pb.vec4(this.color, this.a);
-          }).$else(function () {
-            this.$outputs.outColor = pb.vec4(linearToGamma(this, this.color), this.a);
           });
         });
       }
-    });
-    if (!program) {
-      return null;
-    }
-    program.name = blur ? '@SSR_Intersect_Blur' : '@SSR_Intersect';
+    })!;
+    program.name = `@SSR_Trace${halfRes ? '_Half' : ''}`;
     return program;
   }
 }

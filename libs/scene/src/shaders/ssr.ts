@@ -914,3 +914,335 @@ export function screenSpaceRayTracing_HiZ(
         )
   ) as PBShaderExp;
 }
+
+/**
+ * Two numbers in [0, 1) for a pixel and frame: the frame's point of Roberts' R2
+ * sequence (the generalised golden ratio), rotated per pixel by interleaved gradient
+ * noise. Each pixel walks a low-discrepancy sequence over frames, so temporal
+ * accumulation converges, while neighbouring pixels stay decorrelated.
+ *
+ * @param pixel - Integer pixel coordinate.
+ * @param frameIndex - Frame number, wrapped so it stays exact in a float.
+ * @internal
+ */
+export function SSR_sampleRandom(scope: PBInsideFunctionScope, pixel: PBShaderExp, frameIndex: PBShaderExp) {
+  const pb = scope.$builder;
+  pb.func('SSR_sampleRandom', [pb.vec2('pixel'), pb.float('frame')], function () {
+    this.$l.r2 = pb.fract(
+      pb.add(pb.vec2(0.5), pb.mul(pb.vec2(0.7548776662466927, 0.5698402909980532), this.frame))
+    );
+    this.$l.rotation = pb.vec2(
+      SSR_interleavedGradientNoise(this, this.pixel, 0),
+      SSR_interleavedGradientNoise(this, pb.add(this.pixel, pb.vec2(73, 29)), 0)
+    );
+    this.$return(pb.fract(pb.add(this.r2, this.rotation)));
+  });
+  return scope.SSR_sampleRandom(pixel, frameIndex) as PBShaderExp;
+}
+
+/**
+ * Samples a reflection direction from the GGX lobe of a surface, by its distribution
+ * of visible normals, with spherical caps (Dupuy and Benyoub, "Sampling Visible GGX
+ * Normals with Spherical Caps", HPG 2023): the microfacet normal drawn in proportion
+ * to how much of it the viewer sees, which wastes no samples on facets facing away.
+ *
+ * `bias` in [0, 1) truncates the lobe's tail (Stachowiak's BRDF bias): the cap
+ * parameter is drawn from `[0, 1 - bias)`, keeping the `1 - bias` of the visible
+ * normals nearest the mirror direction, which trades a little bias for less noise.
+ * The returned density accounts for the truncation.
+ *
+ * @param N - Unit surface normal.
+ * @param V - Unit direction from the surface to the viewer.
+ * @param alpha - GGX alpha, the square of the perceptual roughness.
+ * @param u - Two uniform numbers in [0, 1).
+ * @returns The unit reflection direction (xyz), in the space of N and V, and its
+ *   probability density per unit solid angle (w); w is 0 when the direction points
+ *   into the surface, which the caller treats as no sample.
+ * @internal
+ */
+export function SSR_sampleGGXReflection(
+  scope: PBInsideFunctionScope,
+  N: PBShaderExp,
+  V: PBShaderExp,
+  alpha: PBShaderExp,
+  u: PBShaderExp,
+  bias: PBShaderExp | number
+) {
+  const pb = scope.$builder;
+  pb.func(
+    'SSR_sampleGGXReflection',
+    [pb.vec3('N'), pb.vec3('V'), pb.float('alpha'), pb.vec2('u'), pb.float('bias')],
+    function () {
+      // Orthonormal basis around N (Duff et al., "Building an Orthonormal Basis,
+      // Revisited", JCGT 2017)
+      this.$l.s = this.$choice(pb.greaterThanEqual(this.N.z, 0), pb.float(1), pb.float(-1));
+      this.$l.a = pb.div(-1, pb.add(this.s, this.N.z));
+      this.$l.b = pb.mul(this.N.x, this.N.y, this.a);
+      this.$l.T = pb.vec3(
+        pb.add(1, pb.mul(this.s, this.N.x, this.N.x, this.a)),
+        pb.mul(this.s, this.b),
+        pb.mul(pb.neg(this.s), this.N.x)
+      );
+      this.$l.B = pb.vec3(this.b, pb.add(this.s, pb.mul(this.N.y, this.N.y, this.a)), pb.neg(this.N.y));
+      // The view in tangent space, lifted above the horizon where a normal map tilts
+      // the shading normal away from the viewer
+      this.$l.Vt = pb.vec3(pb.dot(this.V, this.T), pb.dot(this.V, this.B), pb.dot(this.V, this.N));
+      this.Vt = pb.normalize(pb.vec3(this.Vt.xy, pb.max(this.Vt.z, 1e-4)));
+      // The view in the hemisphere configuration, where the lobe is a unit sphere
+      this.$l.wiStd = pb.normalize(pb.vec3(pb.mul(this.Vt.xy, this.alpha), this.Vt.z));
+      this.$l.phi = pb.mul(this.u.x, 2 * Math.PI);
+      this.$l.v = pb.mul(this.u.y, pb.sub(1, this.bias));
+      this.$l.z = pb.sub(pb.mul(pb.sub(1, this.v), pb.add(1, this.wiStd.z)), this.wiStd.z);
+      this.$l.sinTheta = pb.sqrt(pb.clamp(pb.sub(1, pb.mul(this.z, this.z)), 0, 1));
+      this.$l.c = pb.vec3(
+        pb.mul(this.sinTheta, pb.cos(this.phi)),
+        pb.mul(this.sinTheta, pb.sin(this.phi)),
+        this.z
+      );
+      this.$l.wmStd = pb.add(this.c, this.wiStd);
+      this.$l.Ht = pb.normalize(pb.vec3(pb.mul(this.wmStd.xy, this.alpha), pb.max(this.wmStd.z, 1e-6)));
+      this.$l.H = pb.normalize(
+        pb.add(pb.add(pb.mul(this.T, this.Ht.x), pb.mul(this.B, this.Ht.y)), pb.mul(this.N, this.Ht.z))
+      );
+      this.$l.VoH = pb.dot(this.V, this.H);
+      this.$l.L = pb.sub(pb.mul(this.H, pb.mul(2, this.VoH)), this.V);
+      this.$if(pb.lessThanEqual(pb.dot(this.N, this.L), 0), function () {
+        this.$return(pb.vec4(this.L, 0));
+      });
+      // pdf(L) = D(H) G1(V) / (4 NoV), Smith G1 written out so NoV cancels
+      this.$l.a2 = pb.mul(this.alpha, this.alpha);
+      this.$l.NoH = pb.clamp(this.Ht.z, 0, 1);
+      this.$l.d = pb.add(pb.mul(pb.mul(this.NoH, this.NoH), pb.sub(this.a2, 1)), 1);
+      this.$l.D = pb.div(this.a2, pb.mul(Math.PI, this.d, this.d));
+      this.$l.NoV = this.Vt.z;
+      this.$l.pdf = pb.div(
+        this.D,
+        pb.mul(
+          2,
+          pb.add(this.NoV, pb.sqrt(pb.add(this.a2, pb.mul(pb.sub(1, this.a2), this.NoV, this.NoV)))),
+          pb.sub(1, this.bias)
+        )
+      );
+      this.$return(pb.vec4(this.L, this.pdf));
+    }
+  );
+  return scope.SSR_sampleGGXReflection(N, V, alpha, u, bias) as PBShaderExp;
+}
+
+/**
+ * Screen-space ray intersection by hierarchical traversal of the nearest-depth
+ * pyramid (Uludag, "Hi-Z Screen-Space Cone-Traced Reflections", GPU Pro 5, 2014;
+ * as in AMD FidelityFX SSSR): in screen space and device depth, where depth varies
+ * linearly along the projected ray, the ray steps from cell to cell of a pyramid
+ * level, climbing a level each time a whole cell lies behind it and descending where
+ * it may meet the nearest surface in the cell, until it meets the depth at the finest
+ * level. No fixed step can skip a thin surface, and empty space is crossed in a few
+ * coarse steps.
+ *
+ * The pyramid's nearest channel (green) is conservative for this: a cell reports the
+ * depth nothing in it is nearer than. A ray can therefore not pass behind a surface;
+ * one that meets it from behind lands deeper than the thickness and is rejected.
+ *
+ * @param viewPos - Ray origin in view space.
+ * @param rayDir - Unit ray direction in view space.
+ * @param maxDistance - View-space length the ray is traced to.
+ * @param maxIterations - Traversal steps before the ray is given up.
+ * @param thickness - View-space depth below a surface still counted as hitting it.
+ * @param textureSize - Render size (xy) and pyramid size (zw).
+ * @param HiZTexture - Two-channel depth pyramid (farthest, nearest).
+ * @param maxMipLevel - Coarsest pyramid level the ray may climb to.
+ * @param normalTexture - Scene normals, to reject hits on back faces.
+ * @returns Hit uv (xy), screen distance to it in pixels (z) and confidence (w), 0 on a miss.
+ * @internal
+ */
+export function screenSpaceRayTracing_MinZ(
+  scope: PBInsideFunctionScope,
+  viewPos: PBShaderExp,
+  rayDir: PBShaderExp,
+  viewMatrix: PBShaderExp,
+  projMatrix: PBShaderExp,
+  invProjMatrix: PBShaderExp,
+  maxDistance: PBShaderExp | number,
+  maxIterations: PBShaderExp | number,
+  thickness: PBShaderExp | number,
+  textureSize: PBShaderExp,
+  HiZTexture: PBShaderExp,
+  maxMipLevel: PBShaderExp,
+  normalTexture: PBShaderExp
+) {
+  const pb = scope.$builder;
+  const FLT_MAX = 3.4e38;
+  pb.func('SSR_MinZ_nearestDepth', [pb.vec2('cell'), pb.int('level')], function () {
+    // u32 under WGSL, i32 under GLSL
+    this.$l.dims = pb.ivec2(pb.textureDimensions(HiZTexture, this.level));
+    this.$l.coord = pb.clamp(pb.ivec2(this.cell), pb.ivec2(0), pb.sub(this.dims, pb.ivec2(1)));
+    this.$return(pb.textureLoad(HiZTexture, this.coord, this.level).g);
+  });
+  pb.func('SSR_MinZ_clipToScreen', [pb.vec2('startNDC'), pb.vec2('stepNDC')], function () {
+    this.$l.invFactor = pb.mul(0.5, pb.length(this.stepNDC));
+    this.$l.absStep = pb.max(pb.abs(this.stepNDC), pb.vec2(1e-8));
+    this.$l.s = pb.sub(
+      pb.vec2(1),
+      pb.div(
+        pb.max(
+          pb.sub(
+            pb.abs(pb.add(this.stepNDC, pb.mul(this.startNDC, this.invFactor))),
+            pb.vec2(this.invFactor)
+          ),
+          pb.vec2(0)
+        ),
+        this.absStep
+      )
+    );
+    this.$return(pb.div(pb.min(this.s.x, this.s.y), pb.max(this.invFactor, 1e-8)));
+  });
+  pb.func(
+    'SSR_MinZ',
+    [
+      pb.vec3('viewPos'),
+      pb.vec3('rayDir'),
+      pb.mat4('viewMatrix'),
+      pb.mat4('projMatrix'),
+      pb.mat4('invProjMatrix'),
+      pb.float('maxDistance'),
+      pb.float('maxIterations'),
+      pb.float('thickness'),
+      pb.vec4('textureSize'),
+      pb.int('maxMip')
+    ],
+    function () {
+      // The traced segment in screen space: kept in front of the near plane and
+      // clipped to the screen, so t in [0, 1] covers all of it
+      this.$l.rayLength = this.$choice(
+        pb.greaterThan(this.rayDir.z, 0),
+        pb.min(this.maxDistance, pb.div(pb.mul(-0.95, this.viewPos.z), pb.max(this.rayDir.z, 1e-6))),
+        this.maxDistance
+      );
+      this.$l.startH = pb.mul(this.projMatrix, pb.vec4(this.viewPos, 1));
+      this.$l.endH = pb.mul(
+        this.projMatrix,
+        pb.vec4(pb.add(this.viewPos, pb.mul(this.rayDir, this.rayLength)), 1)
+      );
+      this.$l.startNDC = pb.div(this.startH.xyz, this.startH.w);
+      this.$l.stepNDC = pb.sub(pb.div(this.endH.xyz, this.endH.w), this.startNDC);
+      this.stepNDC = pb.mul(this.stepNDC, this.SSR_MinZ_clipToScreen(this.startNDC.xy, this.stepNDC.xy));
+      if (REVERSE_Z) {
+        this.$l.o = pb.vec3(pb.add(pb.mul(this.startNDC.xy, 0.5), pb.vec2(0.5)), this.startNDC.z);
+        this.$l.d = pb.vec3(pb.mul(this.stepNDC.xy, 0.5), this.stepNDC.z);
+      } else {
+        this.$l.o = pb.add(pb.mul(this.startNDC, 0.5), pb.vec3(0.5));
+        this.$l.d = pb.mul(this.stepNDC, 0.5);
+      }
+      this.$l.invD = pb.vec3(
+        this.$choice(pb.notEqual(this.d.x, 0), pb.div(1, this.d.x), pb.float(FLT_MAX)),
+        this.$choice(pb.notEqual(this.d.y, 0), pb.div(1, this.d.y), pb.float(FLT_MAX)),
+        this.$choice(pb.notEqual(this.d.z, 0), pb.div(1, this.d.z), pb.float(FLT_MAX))
+      );
+      // Moving away from the camera: only then can the ray meet a cell's depth plane
+      // from in front
+      this.$l.awayFromCamera = REVERSE_Z ? pb.lessThan(this.d.z, 0) : pb.greaterThan(this.d.z, 0);
+      // Cell boundaries ahead of the ray, nudged a little past so a step lands in
+      // the next cell rather than on its edge
+      this.$l.floorOffset = pb.vec2(
+        this.$choice(pb.lessThan(this.d.x, 0), pb.float(0), pb.float(1)),
+        this.$choice(pb.lessThan(this.d.y, 0), pb.float(0), pb.float(1))
+      );
+      this.$l.uvOffset = pb.div(
+        pb.vec2(
+          this.$choice(pb.lessThan(this.d.x, 0), pb.float(-0.005), pb.float(0.005)),
+          this.$choice(pb.lessThan(this.d.y, 0), pb.float(-0.005), pb.float(0.005))
+        ),
+        this.textureSize.zw
+      );
+      this.$l.level = pb.int(0);
+      this.$l.res = this.textureSize.zw;
+      // Out of the start cell first, which is the surface the ray leaves
+      this.$l.cellPos = pb.mul(this.res, this.o.xy);
+      this.$l.plane = pb.add(
+        pb.div(pb.add(pb.floor(this.cellPos), this.floorOffset), this.res),
+        this.uvOffset
+      );
+      this.$l.t2 = pb.mul(pb.sub(this.plane, this.o.xy), this.invD.xy);
+      this.$l.t = pb.min(this.t2.x, this.t2.y);
+      this.$l.pos = pb.add(this.o, pb.mul(this.d, this.t));
+      this.$l.hit = false;
+      this.$for(pb.int('i'), 0, pb.int(this.maxIterations), function () {
+        this.$if(
+          pb.or(
+            pb.greaterThan(this.t, 1),
+            pb.or(
+              pb.any(pb.lessThan(this.pos.xy, pb.vec2(0))),
+              pb.any(pb.greaterThan(this.pos.xy, pb.vec2(1)))
+            )
+          ),
+          function () {
+            this.$break();
+          }
+        );
+        this.cellPos = pb.mul(this.res, this.pos.xy);
+        this.$l.surfaceZ = this.SSR_MinZ_nearestDepth(this.cellPos, this.level);
+        this.plane = pb.add(
+          pb.div(pb.add(pb.floor(this.cellPos), this.floorOffset), this.res),
+          this.uvOffset
+        );
+        this.$l.tb = pb.mul(pb.sub(pb.vec3(this.plane, this.surfaceZ), this.o), this.invD);
+        this.tb.z = this.$choice(this.awayFromCamera, this.tb.z, pb.float(FLT_MAX));
+        this.$l.tMin = pb.min(pb.min(this.tb.x, this.tb.y), this.tb.z);
+        this.$l.above = REVERSE_Z
+          ? pb.lessThan(this.surfaceZ, this.pos.z)
+          : pb.greaterThan(this.surfaceZ, this.pos.z);
+        this.$l.skipped = pb.and(pb.notEqual(this.tMin, this.tb.z), this.above);
+        this.t = this.$choice(this.above, this.tMin, this.t);
+        this.pos = pb.add(this.o, pb.mul(this.d, this.t));
+        this.$if(this.skipped, function () {
+          this.$if(pb.lessThan(this.level, this.maxMip), function () {
+            this.level = pb.add(this.level, 1);
+            this.res = pb.mul(this.res, 0.5);
+          });
+        }).$else(function () {
+          this.$if(pb.equal(this.level, 0), function () {
+            this.hit = true;
+            this.$break();
+          });
+          this.level = pb.sub(this.level, 1);
+          this.res = pb.mul(this.res, 2);
+        });
+      });
+      this.$if(pb.or(pb.not(this.hit), pb.greaterThan(this.t, 1)), function () {
+        this.$return(pb.vec4(0));
+      });
+      this.$l.surfaceZ = this.SSR_MinZ_nearestDepth(pb.mul(this.textureSize.zw, this.pos.xy), 0);
+      this.$if(ShaderHelper.isFarthestDepth(this, this.surfaceZ), function () {
+        this.$return(pb.vec4(0));
+      });
+      this.$l.hit3D = invProjectPosition(this, this.pos, this.invProjMatrix);
+      this.$l.confidence = validateHit(
+        this,
+        this.pos.xy,
+        this.hit3D,
+        this.surfaceZ,
+        this.thickness,
+        this.o.xy,
+        this.rayDir,
+        this.viewMatrix,
+        this.invProjMatrix,
+        this.textureSize,
+        normalTexture
+      );
+      this.$l.hitDistance = pb.length(pb.mul(pb.sub(this.pos.xy, this.o.xy), this.textureSize.xy));
+      this.$return(pb.vec4(this.pos.xy, this.hitDistance, this.confidence));
+    }
+  );
+  return scope.SSR_MinZ(
+    viewPos,
+    rayDir,
+    viewMatrix,
+    projMatrix,
+    invProjMatrix,
+    maxDistance,
+    maxIterations,
+    thickness,
+    textureSize,
+    maxMipLevel
+  ) as PBShaderExp;
+}

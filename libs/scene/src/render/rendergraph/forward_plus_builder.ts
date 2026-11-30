@@ -450,7 +450,8 @@ export function deriveForwardPlusOptions(
     shadowMask: false,
     ssr: !!ssr,
     ssgi: !!ssgi,
-    ssrCalcThickness: !!ssr && camera.ssrCalcThickness,
+    // The min-Z SSR traversal has no use for back-face depth
+    ssrCalcThickness: false,
     gpuPicking: !!camera.getPickResultResolveFunc(),
     needSceneColor,
     needSceneColorWithDepth,
