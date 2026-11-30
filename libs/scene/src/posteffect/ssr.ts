@@ -1560,7 +1560,9 @@ export class SSR extends AbstractPostEffect {
                 this.targetSize,
                 this.hizTex,
                 this.hizMaxMip,
-                this.normalTex
+                this.normalTex,
+                this.depthTex,
+                this.cameraNearFar
               );
               // A mirror's density exceeds half float's range
               this.$l.pdf = halfFloatHit ? pb.min(this.ray.w, 65000) : this.ray.w;

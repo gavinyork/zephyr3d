@@ -1033,6 +1033,23 @@ export function SSR_sampleGGXReflection(
 }
 
 /**
+ * Pixels of the ray's own descent in depth within which, at the finest level, it is
+ * taken to have crossed the depth rather than passed behind it: one pixel and some
+ * slack for the nudge that carries each step just past a cell boundary.
+ */
+const SSR_HIT_TOLERANCE_PIXELS = 1.5;
+
+/**
+ * Relative view depth by which a ray may lie behind the surface of a pixel it enters
+ * and still count as hitting it. A sloped surface, a floor met at a grazing angle or
+ * seen at one, changes depth faster across a pixel than the ray does, so the ray lands
+ * behind it after a real crossing; an occluder stands well clear of what it hides, so
+ * a ray passing behind its silhouette lands much deeper. About the slope tolerance of
+ * the fixed-step tracer this one replaced.
+ */
+const SSR_SURFACE_DEPTH_SLACK = 0.03;
+
+/**
  * Screen-space ray intersection by hierarchical traversal of the nearest-depth
  * pyramid (Uludag, "Hi-Z Screen-Space Cone-Traced Reflections", GPU Pro 5, 2014;
  * as in AMD FidelityFX SSSR): in screen space and device depth, where depth varies
@@ -1043,8 +1060,16 @@ export function SSR_sampleGGXReflection(
  * coarse steps.
  *
  * The pyramid's nearest channel (green) is conservative for this: a cell reports the
- * depth nothing in it is nearer than. A ray can therefore not pass behind a surface;
- * one that meets it from behind lands deeper than the thickness and is rejected.
+ * depth nothing in it is nearer than. Its half floats only steer the coarse steps; the
+ * finest level reads the full-precision linear depth, as quantised depth would put
+ * steps into a surface the ray grazes and have it hit itself in bands.
+ *
+ * At the finest level a ray counts as hitting a surface only where it crossed the
+ * depth within the last pixel: behind it by no more than its own descent over a
+ * pixel, or than a small share of the depth for a sloped surface. Deeper behind, it
+ * passed behind a silhouette, and goes on pixel by pixel until it is in front of the
+ * depth again rather than hitting the occluder, whose colour would otherwise streak
+ * along the rays that pass behind it.
  *
  * @param viewPos - Ray origin in view space.
  * @param rayDir - Unit ray direction in view space.
@@ -1055,6 +1080,9 @@ export function SSR_sampleGGXReflection(
  * @param HiZTexture - Two-channel depth pyramid (farthest, nearest).
  * @param maxMipLevel - Coarsest pyramid level the ray may climb to.
  * @param normalTexture - Scene normals, to reject hits on back faces.
+ * @param linearDepthTex - Normalized linear depth (z / far), the full-precision depth
+ *   of the finest level.
+ * @param cameraNearFar - Camera near and far planes.
  * @returns Hit uv (xy), screen distance to it in pixels (z) and confidence (w), 0 on a miss.
  * @internal
  */
@@ -1071,11 +1099,19 @@ export function screenSpaceRayTracing_MinZ(
   textureSize: PBShaderExp,
   HiZTexture: PBShaderExp,
   maxMipLevel: PBShaderExp,
-  normalTexture: PBShaderExp
+  normalTexture: PBShaderExp,
+  linearDepthTex: PBShaderExp,
+  cameraNearFar: PBShaderExp
 ) {
   const pb = scope.$builder;
   const FLT_MAX = 3.4e38;
-  pb.func('SSR_MinZ_nearestDepth', [pb.vec2('cell'), pb.int('level')], function () {
+  pb.func('SSR_MinZ_nearestDepth', [pb.vec2('cell'), pb.int('level'), pb.vec2('nearFar')], function () {
+    this.$if(pb.equal(this.level, 0), function () {
+      this.$l.dims0 = pb.ivec2(pb.textureDimensions(linearDepthTex, 0));
+      this.$l.coord0 = pb.clamp(pb.ivec2(this.cell), pb.ivec2(0), pb.sub(this.dims0, pb.ivec2(1)));
+      this.$l.linear = pb.clamp(pb.textureLoad(linearDepthTex, this.coord0, 0).r, 1e-6, 1);
+      this.$return(ShaderHelper.linearNormalizedToNonLinearDepth(this, this.linear, this.nearFar));
+    });
     // u32 under WGSL, i32 under GLSL
     this.$l.dims = pb.ivec2(pb.textureDimensions(HiZTexture, this.level));
     this.$l.coord = pb.clamp(pb.ivec2(this.cell), pb.ivec2(0), pb.sub(this.dims, pb.ivec2(1)));
@@ -1111,7 +1147,8 @@ export function screenSpaceRayTracing_MinZ(
       pb.float('maxIterations'),
       pb.float('thickness'),
       pb.vec4('textureSize'),
-      pb.int('maxMip')
+      pb.int('maxMip'),
+      pb.vec2('cameraNearFar')
     ],
     function () {
       // The traced segment in screen space: kept in front of the near plane and
@@ -1157,6 +1194,15 @@ export function screenSpaceRayTracing_MinZ(
         ),
         this.textureSize.zw
       );
+      // The ray's descent in depth while it crosses one pixel of the finest level
+      this.$l.pixelT = pb.div(
+        1,
+        pb.max(
+          pb.max(pb.abs(pb.mul(this.d.x, this.textureSize.z)), pb.abs(pb.mul(this.d.y, this.textureSize.w))),
+          1e-6
+        )
+      );
+      this.$l.hitTolerance = pb.mul(pb.abs(this.d.z), this.pixelT, SSR_HIT_TOLERANCE_PIXELS);
       this.$l.level = pb.int(0);
       this.$l.res = this.textureSize.zw;
       // Out of the start cell first, which is the surface the ray leaves
@@ -1183,7 +1229,7 @@ export function screenSpaceRayTracing_MinZ(
           }
         );
         this.cellPos = pb.mul(this.res, this.pos.xy);
-        this.$l.surfaceZ = this.SSR_MinZ_nearestDepth(this.cellPos, this.level);
+        this.$l.surfaceZ = this.SSR_MinZ_nearestDepth(this.cellPos, this.level, this.cameraNearFar);
         this.plane = pb.add(
           pb.div(pb.add(pb.floor(this.cellPos), this.floorOffset), this.res),
           this.uvOffset
@@ -1204,17 +1250,65 @@ export function screenSpaceRayTracing_MinZ(
           });
         }).$else(function () {
           this.$if(pb.equal(this.level, 0), function () {
-            this.hit = true;
-            this.$break();
+            this.$l.behind = REVERSE_Z
+              ? pb.sub(this.surfaceZ, this.pos.z)
+              : pb.sub(this.pos.z, this.surfaceZ);
+            // Normalized linear depths of the ray and the surface, inverting
+            // ShaderHelper.linearNormalizedToNonLinearDepth
+            this.$l.rayLinear = pb.div(
+              this.cameraNearFar.x,
+              REVERSE_Z
+                ? pb.add(
+                    pb.mul(this.pos.z, pb.sub(this.cameraNearFar.y, this.cameraNearFar.x)),
+                    this.cameraNearFar.x
+                  )
+                : pb.add(
+                    pb.mul(this.pos.z, pb.sub(this.cameraNearFar.x, this.cameraNearFar.y)),
+                    this.cameraNearFar.y
+                  )
+            );
+            this.$l.surfaceLinear = pb.div(
+              this.cameraNearFar.x,
+              REVERSE_Z
+                ? pb.add(
+                    pb.mul(this.surfaceZ, pb.sub(this.cameraNearFar.y, this.cameraNearFar.x)),
+                    this.cameraNearFar.x
+                  )
+                : pb.add(
+                    pb.mul(this.surfaceZ, pb.sub(this.cameraNearFar.x, this.cameraNearFar.y)),
+                    this.cameraNearFar.y
+                  )
+            );
+            this.$if(
+              pb.or(
+                pb.lessThanEqual(this.behind, this.hitTolerance),
+                pb.lessThanEqual(
+                  pb.sub(this.rayLinear, this.surfaceLinear),
+                  pb.mul(this.surfaceLinear, SSR_SURFACE_DEPTH_SLACK)
+                )
+              ),
+              function () {
+                this.hit = true;
+                this.$break();
+              }
+            );
+            // Passed behind a silhouette: out of this pixel, still at the finest level
+            this.t = pb.min(this.tb.x, this.tb.y);
+            this.pos = pb.add(this.o, pb.mul(this.d, this.t));
+          }).$else(function () {
+            this.level = pb.sub(this.level, 1);
+            this.res = pb.mul(this.res, 2);
           });
-          this.level = pb.sub(this.level, 1);
-          this.res = pb.mul(this.res, 2);
         });
       });
       this.$if(pb.or(pb.not(this.hit), pb.greaterThan(this.t, 1)), function () {
         this.$return(pb.vec4(0));
       });
-      this.$l.surfaceZ = this.SSR_MinZ_nearestDepth(pb.mul(this.textureSize.zw, this.pos.xy), 0);
+      this.$l.surfaceZ = this.SSR_MinZ_nearestDepth(
+        pb.mul(this.textureSize.zw, this.pos.xy),
+        0,
+        this.cameraNearFar
+      );
       this.$if(ShaderHelper.isFarthestDepth(this, this.surfaceZ), function () {
         this.$return(pb.vec4(0));
       });
@@ -1246,6 +1340,7 @@ export function screenSpaceRayTracing_MinZ(
     maxIterations,
     thickness,
     textureSize,
-    maxMipLevel
+    maxMipLevel,
+    cameraNearFar
   ) as PBShaderExp;
 }
