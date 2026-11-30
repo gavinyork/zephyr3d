@@ -95,11 +95,11 @@ export class CommandQueueImmediate {
   getFramebufferInfo() {
     return this._renderPass.getFrameBufferInfo();
   }
-  executeRenderBundle(renderBundle: GPURenderBundle) {
+  executeRenderBundle(renderBundle: GPURenderBundle, stencilRef?: number) {
     this.flushPendingUploads();
     this.ensureRenderBodyReady();
     this._drawcallCounter++;
-    this._renderPass.executeRenderBundle(renderBundle);
+    this._renderPass.executeRenderBundle(renderBundle, stencilRef);
   }
   /**
    * Called before the staging memory of a buffer is written: the commands recorded so far must not

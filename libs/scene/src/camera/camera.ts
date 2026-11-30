@@ -1343,12 +1343,32 @@ export class Camera extends SceneNode {
   }
   /**
    * Gets whether Screen Space Reflections (SSR) is enabled.
+   *
+   * @remarks
+   * An upper bound rather than a command: the effect runs in a frame only when this is
+   * on and the frame draws a surface whose material receives SSR
+   * (`MeshMaterial.receiveSSR`).
    */
   get SSR() {
-    return this._postEffectSSR.get()!.enabled;
+    return this._SSR;
   }
   set SSR(val) {
-    this._postEffectSSR.get()!.enabled = !!val;
+    this._SSR = !!val;
+  }
+  /**
+   * Switches the reflection effect on or off for the coming frame.
+   *
+   * @remarks
+   * Driven by the render graph: on when {@link Camera.SSR} is and the frame draws a
+   * surface that receives screen-space reflections.
+   *
+   * @internal
+   */
+  setSSRActive(active: boolean) {
+    const effect = this._postEffectSSR.get();
+    if (effect) {
+      effect.enabled = active;
+    }
   }
   /** Gets whether Screen Space Global Illumination is enabled for this camera. */
   get SSGI() {

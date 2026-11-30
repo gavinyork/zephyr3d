@@ -79,7 +79,14 @@ type WebGPURenderBundle = {
   dc: number;
   encoder: GPURenderBundleEncoder;
   renderBundle: Nullable<GPURenderBundle>;
+  /**
+   * Stencil reference the captured draws test or write with. A bundle cannot set it,
+   * it replays with the pass's current one, so it is set on the pass before replay.
+   */
+  stencilRef?: number;
 };
+
+let warnedStencilRefConflict = false;
 
 /** @internal */
 export type WebGPUShaderModuleEntry = {
@@ -1007,9 +1014,30 @@ export class WebGPUDevice extends BaseDevice {
   }
   protected _executeRenderBundle(renderBundle: RenderBundle) {
     this._commandQueue.executeRenderBundle(
-      (renderBundle as WebGPURenderBundle).renderBundle as GPURenderBundle
+      (renderBundle as WebGPURenderBundle).renderBundle as GPURenderBundle,
+      (renderBundle as WebGPURenderBundle).stencilRef
     );
     return (renderBundle as WebGPURenderBundle).dc;
+  }
+  /**
+   * Notes the stencil reference of a draw being captured. Draws the pass sets it for
+   * one at a time cannot each have their own in a bundle, so a bundle mixing them
+   * replays all with the first.
+   */
+  private captureStencilRef() {
+    const stencil = this._currentStateSet?.stencilState;
+    if (!stencil?.enabled) {
+      return;
+    }
+    const capture = this._captureRenderBundle!;
+    if (capture.stencilRef === undefined) {
+      capture.stencilRef = stencil.ref;
+    } else if (capture.stencilRef !== stencil.ref && !warnedStencilRefConflict) {
+      warnedStencilRefConflict = true;
+      console.warn(
+        `Render bundle captures draws with stencil references ${capture.stencilRef} and ${stencil.ref}; it replays all of them with ${capture.stencilRef}`
+      );
+    }
   }
   bufferUpload(buffer: WebGPUBuffer, offset: number, size: number) {
     this._commandQueue.bufferUpload(buffer, offset, size);
@@ -1099,6 +1127,7 @@ export class WebGPUDevice extends BaseDevice {
     );
     if (this._captureRenderBundle) {
       this._captureRenderBundle.dc++;
+      this.captureStencilRef();
       this._commandQueue.capture(
         this._captureRenderBundle.encoder,
         this._currentProgram!,
@@ -1128,6 +1157,7 @@ export class WebGPUDevice extends BaseDevice {
     );
     if (this._captureRenderBundle) {
       this._captureRenderBundle.dc++;
+      this.captureStencilRef();
       this._commandQueue.capture(
         this._captureRenderBundle.encoder,
         this._currentProgram!,
@@ -1202,6 +1232,7 @@ export class WebGPUDevice extends BaseDevice {
     if (this._captureRenderBundle) {
       // Render bundles replay indirect draws reading the arguments as they are at execution
       this._captureRenderBundle.dc++;
+      this.captureStencilRef();
       this._commandQueue.captureIndirect(
         this._captureRenderBundle.encoder,
         this._currentProgram!,

@@ -36,6 +36,20 @@ export const RENDER_PASS_TYPE_VOXELIZE = 4;
 export const RENDER_PASS_TYPE_CAPTURE = 5;
 
 /**
+ * Stencil bit the light pass sets on pixels whose surface receives screen-space
+ * reflections, so the reflection passes skip every other pixel in the rasterizer.
+ *
+ * @remarks
+ * Only a mask for speed. Whether a pixel receives SSR is also encoded in the
+ * roughness target, whose BRDF term is zero elsewhere, and the passes mark the
+ * pixels they resolved; a stencil that keeps them from a receiver leaves it with
+ * its environment reflection, one that lets them reach every pixel only costs time.
+ *
+ * @internal
+ */
+export const STENCIL_BIT_SSR_RECEIVER = 0x80;
+
+/**
  * Builtin texture name for sheen LUT
  * @public
  */

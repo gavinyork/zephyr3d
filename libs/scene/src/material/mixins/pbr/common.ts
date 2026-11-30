@@ -196,6 +196,10 @@ export function mixinPBRCommon<T extends typeof MeshMaterial>(BaseCls: T) {
 
   const cls = class extends S {
     static readonly pbrCommonMixed = true;
+    /** The split-sum environment specular can be resolved by SSR. @internal */
+    supportsSSR() {
+      return true;
+    }
     private readonly _f0: Vector4;
     private readonly _emissiveColor: Vector3;
     private _emissiveStrength: number;
@@ -1780,16 +1784,11 @@ export function mixinPBRCommon<T extends typeof MeshMaterial>(BaseCls: T) {
             if (outRoughness) {
               this.outRoughness = pb.vec4(this.specularBRDF, this.data.roughness);
             }
-            // Skip specular IBL only when the roughness target exists, since SSR
-            // is its only requester and resolves the reflection from it; adding
-            // it here too would count it twice. `outRoughness` alone is not that
-            // signal: SSGI requests the scene normal target and materials raise
-            // the roughness and normal flags together, so an SSGI-only frame
-            // wrote outRoughness with nobody to resolve the reflection, which
-            // silently dropped specular highlights. Keyed on the flag rather
-            // than ctx.SSR because the flag is part of the light pass shader
-            // hash, so cached programs cannot outlive a change here.
-            const ssrResolvesSpecular = !!(ctx.materialFlags & MaterialVaryingFlags.SCENE_STORE_ROUGHNESS);
+            // Skip specular IBL exactly where SSR resolves it from the BRDF term this
+            // writes, see MeshMaterial.receivesSSR; adding it here too would count it
+            // twice. That also needs the term to be written at all: a caller passing
+            // no `outRoughness` stores none, so its surface keeps the reflection.
+            const ssrResolvesSpecular = !!outRoughness && that.receivesSSR(ctx, that.pass);
             if (!ssrResolvesSpecular && ctx.env!.light.envLight.hasRadiance()) {
               this.$l.radiance = ctx.env!.light.envLight.getRadiance(
                 this,

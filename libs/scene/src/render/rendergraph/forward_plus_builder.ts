@@ -151,6 +151,24 @@ function renderQueueHasActivePostSSS(renderQueue: RenderQueue): boolean {
   return false;
 }
 
+/** Whether the frame draws any surface that receives screen-space reflections. */
+function renderQueueHasSSRReceiver(renderQueue: RenderQueue): boolean {
+  const itemList = renderQueue.itemList;
+  if (!itemList) {
+    return false;
+  }
+  const lists = [...itemList.opaque.lit, ...itemList.opaque.unlit];
+  for (const list of lists) {
+    for (const material of list.materialList) {
+      const core = getCoreMaterial(material) as { isSSRReceiver?: () => boolean } | null;
+      if (core?.isSSRReceiver?.()) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function filterActualSSSItemList(items: RenderQueueItem[]): RenderQueueItem[] {
   return items.filter((item) => hasSSSMaterialCore(item.drawable.getMaterial?.()));
 }
@@ -401,7 +419,9 @@ export function deriveForwardPlusOptions(
   _deviceType: string,
   renderQueue: RenderQueue
 ): ForwardPlusOptions {
-  const ssr = camera.SSR && scene.env.light.envLight && scene.env.light.envLight.hasRadiance();
+  // The camera switch caps it; the queue says whether any visible surface takes it
+  const ssr =
+    camera.SSR && !!scene.env.light.envLight?.hasRadiance() && renderQueueHasSSRReceiver(renderQueue);
   const ssgi =
     camera.SSGI &&
     camera.HDR &&
@@ -2083,6 +2103,7 @@ function buildForwardPlusGraphInternal(
   // Before the compositor is consulted below: it collects requirements from,
   // and builds passes for, only the effects that are enabled at that moment.
   ctx.camera?.setPostSSSActive(ctx.postSSS);
+  ctx.camera?.setSSRActive(!!options.ssr);
   ctx.SSGIIrradianceHistoryTexture = null;
   ctx.SSGISurfaceHistoryTexture = null;
   ctx.SSSMaskTexture = null;
@@ -2396,7 +2417,9 @@ function renderSceneDepth(
       }
     }
     _depthPass.clearDepth = transmission ? null : DEPTH_CLEAR_VALUE;
-    _depthPass.clearStencil = null;
+    // The light pass writes per-pixel stencil bits (STENCIL_BIT_SSR_RECEIVER) into
+    // this pooled attachment, so they must not survive into the next frame
+    _depthPass.clearStencil = transmission ? null : 0;
     _depthPass.transmission = transmission;
 
     if (ctx.SSRCalcThickness && !transmission) {

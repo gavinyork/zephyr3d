@@ -2003,6 +2003,22 @@ export function getMeshMaterialClass(): SerializableClass[] {
             }
           },
           {
+            name: 'ReceiveSSR',
+            description:
+              'Lets screen-space reflections stand in for the reflection of the surroundings on this surface when the camera has SSR on. When off the surface keeps its own environment reflection, and a frame where no visible surface receives SSR skips the effect. Only opaque PBR materials can receive it',
+            type: 'bool',
+            default: true,
+            get(this: MeshMaterial, value) {
+              value.bool[0] = this.receiveSSR;
+            },
+            set(this: MeshMaterial, value) {
+              this.receiveSSR = value.bool[0];
+            },
+            isValid(this: MeshMaterial) {
+              return canEditParentMaterialProperty(this) && this.supportsSSR() && this.blendMode === 'none';
+            }
+          },
+          {
             name: 'Opacity',
             description: 'Opacity value for this material, no effect if blendingMode is `none`',
             type: 'float',
