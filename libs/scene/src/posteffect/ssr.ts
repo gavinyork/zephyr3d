@@ -29,6 +29,7 @@ import { getActiveProbeVolume } from '../render/gi/probe_volume';
 import { declareProbeUniforms } from '../shaders/probes';
 import { probeSkySpecularOcclusion } from '../render/envlight';
 import { STENCIL_BIT_SSR_RECEIVER } from '../values';
+import { BLUE_NOISE_SIZE, getBlueNoiseTexture } from '../utility/textures/bluenoise';
 
 /** Frames before the per-pixel sample sequence repeats, small enough to stay exact in a float. */
 const SSR_SEQUENCE_LENGTH = 1024;
@@ -215,12 +216,14 @@ function ssrMax3(scope: PBInsideFunctionScope, v: PBShaderExp) {
 const SSR_RESOLVE_SAMPLES = 8;
 
 /**
- * Radius, in trace texels, of the disc the resolve reuses rays from, for a mirror and
- * for a surface at the roughness cutoff. A mirror's lobe singles out the nearest rays
- * anyway; a rough one gathers more independent rays the wider the disc, and the
- * neighbours' discs overlap less, so their estimates are less alike.
+ * Outer radius, in trace texels, of the ring the resolve reuses rays from besides the
+ * pixel's own texel, for a mirror and for a surface at the roughness cutoff. The ring
+ * starts one texel out, so its rays come from texels other than the pixel's own and,
+ * at a mirror, from its immediate neighbours, whose lobe singles out the nearest rays
+ * anyway; a rough surface gathers more independent rays the wider the ring, and the
+ * neighbours' rings overlap less, so their estimates are less alike.
  */
-const SSR_REUSE_RADIUS = [1, 4] as const;
+const SSR_REUSE_RADIUS = [1.5, 4] as const;
 
 /** The golden angle, which spaces the points of a Vogel disc. */
 const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
@@ -821,6 +824,7 @@ export class SSR extends AbstractPostEffect {
     );
     bindGroup.setValue('hizMaxMip', hiZ.mipLevelCount - 1);
     bindGroup.setValue('brdfBias', ctx.camera.ssrBRDFBias);
+    bindGroup.setTexture('blueNoiseTex', getBlueNoiseTexture(), fetchSampler('clamp_nearest_nomip'));
     const frame = device.frameInfo.frameCounter;
     bindGroup.setValue('frameIndex', frame % SSR_SEQUENCE_LENGTH);
     if (halfRes) {
@@ -1054,9 +1058,9 @@ export class SSR extends AbstractPostEffect {
               this.$l.V = pb.normalize(pb.neg(this.pos));
               this.$l.NoV = pb.clamp(pb.dot(this.N, this.V), 1e-4, 1);
               this.$l.alpha = pb.max(pb.mul(this.roughnessInfo.a, this.roughnessInfo.a), SSR_MIN_ALPHA);
-              // A Vogel disc of trace texels around the pixel, its radius growing with
-              // the roughness and its rotation random per pixel and frame, so neither
-              // neighbours nor successive frames reuse the same rays
+              // The pixel's own trace texel, then a Vogel ring of texels around it, its
+              // outer radius growing with the roughness and its rotation random per pixel
+              // and frame, so neither neighbours nor successive frames reuse the same rays
               this.$l.tracePos = pb.div(this.$builtins.fragCoord.xy, this.traceScale);
               this.$l.reuseRadius = pb.mix(
                 SSR_REUSE_RADIUS[0],
@@ -1072,19 +1076,25 @@ export class SSR extends AbstractPostEffect {
               this.$l.distanceSum = pb.float(0);
               this.$l.distanceW = pb.float(0);
               for (let k = 0; k < SSR_RESOLVE_SAMPLES; k++) {
-                const ringRadius = Math.sqrt((k + 0.5) / SSR_RESOLVE_SAMPLES);
-                this.$l[`angle${k}`] = pb.add(this.discRotation, k * GOLDEN_ANGLE);
-                this.$l[`ray${k}`] = this.SSR_loadTrace(
-                  pb.floor(
-                    pb.add(
-                      this.tracePos,
-                      pb.mul(
-                        pb.vec2(pb.cos(this[`angle${k}`]), pb.sin(this[`angle${k}`])),
-                        pb.mul(this.reuseRadius, ringRadius)
+                if (k === 0) {
+                  this.$l[`ray${k}`] = this.SSR_loadTrace(pb.floor(this.tracePos));
+                } else {
+                  // From one texel out to the outer radius, evenly in area
+                  const j = k - 1;
+                  const ringFraction = Math.sqrt(j / (SSR_RESOLVE_SAMPLES - 2));
+                  this.$l[`angle${k}`] = pb.add(this.discRotation, j * GOLDEN_ANGLE);
+                  this.$l[`ray${k}`] = this.SSR_loadTrace(
+                    pb.floor(
+                      pb.add(
+                        this.tracePos,
+                        pb.mul(
+                          pb.vec2(pb.cos(this[`angle${k}`]), pb.sin(this[`angle${k}`])),
+                          pb.add(1, pb.mul(pb.sub(this.reuseRadius, 1), ringFraction))
+                        )
                       )
                     )
-                  )
-                );
+                  );
+                }
                 this.$l[`pdf${k}`] = pb.abs(this[`ray${k}`].z);
                 this.$if(pb.greaterThan(this[`pdf${k}`], 0), function () {
                   const ray = this[`ray${k}`];
@@ -1401,6 +1411,7 @@ export class SSR extends AbstractPostEffect {
         this.hizMaxMip = pb.int().uniform(0);
         this.frameIndex = pb.float().uniform(0);
         this.brdfBias = pb.float().uniform(0);
+        this.blueNoiseTex = pb.tex2D().uniform(0);
         if (halfRes) {
           this.quadOffsets0 = pb.vec4().uniform(0);
           this.quadOffsets1 = pb.vec4().uniform(0);
@@ -1461,7 +1472,12 @@ export class SSR extends AbstractPostEffect {
             this.$l.N = pb.normalize(pb.mul(this.viewMatrix, pb.vec4(this.worldNormal, 0)).xyz);
             this.$l.V = pb.normalize(pb.neg(this.viewPos));
             this.$l.alpha = pb.max(pb.mul(this.roughness, this.roughness), SSR_MIN_ALPHA);
-            this.$l.u = SSR_sampleRandom(this, this.pixel, this.frameIndex);
+            // Per trace texel, so neighbouring rays differ as much as possible
+            this.$l.u = SSR_sampleRandom(
+              this,
+              pb.textureLoad(this.blueNoiseTex, pb.ivec2(pb.mod(this.texel, pb.vec2(BLUE_NOISE_SIZE))), 0).rg,
+              this.frameIndex
+            );
             this.$l.ray = SSR_sampleGGXReflection(this, this.N, this.V, this.alpha, this.u, this.brdfBias);
             this.$if(pb.greaterThan(this.ray.w, 0), function () {
               this.$l.origin = pb.add(

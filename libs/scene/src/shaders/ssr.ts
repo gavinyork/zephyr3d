@@ -917,27 +917,30 @@ export function screenSpaceRayTracing_HiZ(
 
 /**
  * Two numbers in [0, 1) for a pixel and frame: the frame's point of Roberts' R2
- * sequence (the generalised golden ratio), rotated per pixel by interleaved gradient
- * noise. Each pixel walks a low-discrepancy sequence over frames, so temporal
- * accumulation converges, while neighbouring pixels stay decorrelated.
+ * sequence (the generalised golden ratio), shifted by a per-pixel rotation (a
+ * Cranley-Patterson rotation). Each pixel walks a low-discrepancy sequence over
+ * frames, so temporal accumulation converges; the rotation decorrelates neighbours.
  *
- * @param pixel - Integer pixel coordinate.
+ * @param rotation - The pixel's two numbers in [0, 1), from two independent
+ *   blue-noise masks (see getBlueNoiseTexture). They must be independent: two shifted
+ *   copies of one noise put every pixel's pair on a single line of the unit square,
+ *   and every direction drawn in a frame on one curve of the lobe.
  * @param frameIndex - Frame number, wrapped so it stays exact in a float.
  * @internal
  */
-export function SSR_sampleRandom(scope: PBInsideFunctionScope, pixel: PBShaderExp, frameIndex: PBShaderExp) {
+export function SSR_sampleRandom(
+  scope: PBInsideFunctionScope,
+  rotation: PBShaderExp,
+  frameIndex: PBShaderExp
+) {
   const pb = scope.$builder;
-  pb.func('SSR_sampleRandom', [pb.vec2('pixel'), pb.float('frame')], function () {
+  pb.func('SSR_sampleRandom', [pb.vec2('rotation'), pb.float('frame')], function () {
     this.$l.r2 = pb.fract(
       pb.add(pb.vec2(0.5), pb.mul(pb.vec2(0.7548776662466927, 0.5698402909980532), this.frame))
     );
-    this.$l.rotation = pb.vec2(
-      SSR_interleavedGradientNoise(this, this.pixel, 0),
-      SSR_interleavedGradientNoise(this, pb.add(this.pixel, pb.vec2(73, 29)), 0)
-    );
     this.$return(pb.fract(pb.add(this.r2, this.rotation)));
   });
-  return scope.SSR_sampleRandom(pixel, frameIndex) as PBShaderExp;
+  return scope.SSR_sampleRandom(rotation, frameIndex) as PBShaderExp;
 }
 
 /**
