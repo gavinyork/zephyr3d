@@ -132,12 +132,6 @@ export function temporalResolve(
   pb.func('luminance', [pb.vec3('color')], function () {
     this.$return(pb.max(pb.dot(this.color, pb.vec3(0.299, 0.587, 0.114)), 0.0001));
   });
-  // Weight of a sample in the reconstruction filter, 1 / (1 + luma): a lone
-  // bright sample then cannot dominate the filtered color and flicker with the
-  // jitter phase that happens to land on it (Karis 2014).
-  pb.func('hdrWeight', [pb.vec3('color')], function () {
-    this.$return(pb.div(1, pb.add(1, pb.max(pb.dot(this.color, pb.vec3(0.25, 0.5, 0.25)), 0))));
-  });
   pb.func('getClosestVelocity', [pb.vec2('uv'), pb.vec2('texSize')], function () {
     this.$l.minDepth = pb.float(1);
     this.$l.closestUV = this.uv;
@@ -295,24 +289,27 @@ export function temporalResolve(
     // centre sample instead feeds the jitter itself into the history: the small
     // frame-to-frame differences it causes on fine, low contrast texture are
     // exactly the ones the minimum contribution below lets through unattenuated.
+    //
+    // The weights are purely spatial, without Karis' 1 / (1 + luma) on each
+    // tap. Bloom builds its pyramid from this output, so the filter has to keep
+    // the HDR energy of the frame: a normalised linear filter does, whatever the
+    // jitter. The inverse-luma weights do not -- a texel of the sun disk (~32000)
+    // beside sky near 1 gets a weight of 1/32000 against 1/2, so every pixel
+    // whose cross reaches past the disk rim collapses to a few times sky level,
+    // by an amount that depends on how much weight the jitter gives the sky
+    // taps. The disk then loses a ring of pixels whose width changes every
+    // frame, and its halo pulses with the jitter cycle; a one-pixel specular
+    // glint fares the same. The display does not need the weighting either:
+    // the blend below runs in Reinhard space, which already holds a lone bright
+    // sample back.
     if (filterWeights) {
-      this.$l.filterCenterWeight = pb.sub(1, pb.dot(filterWeights, pb.vec4(1)));
-      this.$l.filteredSum = pb.vec3(0);
-      this.$l.filteredWeight = pb.float(0);
-      this.$l.tapWeight = pb.float(0);
-      const taps: [string, PBShaderExp][] = [
-        ['c1', filterWeights.x],
-        ['c3', filterWeights.y],
-        ['c5', filterWeights.z],
-        ['c7', filterWeights.w],
-        ['c4', this.filterCenterWeight]
-      ];
-      for (const [tap, weight] of taps) {
-        this.tapWeight = pb.mul(weight, this.hdrWeight(this[tap]));
-        this.filteredSum = pb.add(this.filteredSum, pb.mul(this[tap], this.tapWeight));
-        this.filteredWeight = pb.add(this.filteredWeight, this.tapWeight);
-      }
-      this.$l.filteredColor = pb.div(this.filteredSum, this.filteredWeight);
+      this.$l.filteredColor = pb.add(
+        pb.mul(this.c1, filterWeights.x),
+        pb.mul(this.c3, filterWeights.y),
+        pb.mul(this.c5, filterWeights.z),
+        pb.mul(this.c7, filterWeights.w),
+        pb.mul(this.c4, pb.sub(1, pb.dot(filterWeights, pb.vec4(1))))
+      );
     } else {
       this.$l.filteredColor = this.sampleColor;
     }
@@ -350,8 +347,9 @@ export function temporalResolve(
     );
     // prevColor is already tonemapped (and clipped in that space) above.
     this.currentColor = this.reinhard(this.filteredColor);
-    this.$l.currentLum = this.luminance(this.currentColor);
-    this.$l.prevLum = this.luminance(this.prevColor);
+    // Linear luminances for the agreement test below, not the Reinhard ones
+    this.$l.currentLum = this.luminance(this.filteredColor);
+    this.$l.prevLum = this.luminance(this.reinhardInv(this.prevColor));
     this.$l.velocityPixels = pb.length(pb.mul(this.velocityClosest.xy, this.texSize));
     this.$l.alpha = pb.max(
       this.blendFactor,
@@ -362,6 +360,15 @@ export function temporalResolve(
     // It compares the filtered current color: against the raw jittered sample
     // the jitter alone differs by a few percent on fine texture and would push
     // the weight towards one there.
+    //
+    // The percent is of linear luminance, as in UE's TemporalAA.usf. Measured in
+    // Reinhard space the test is 1 + luma times looser, since the curve's slope
+    // there is 1 / (1 + luma)^2: around 1 the difference hardly matters, but it
+    // squeezes everything above a few hundred into the last percent below 1, so
+    // a sun disk texel at 32000 "agrees" with the 300 the jitter gives it on the
+    // rim. Every bright pixel then took the current frame whole, nothing was
+    // averaged over the jitter cycle, and bloom, which reads this output,
+    // pulsed with it.
     this.alpha = pb.max(
       this.alpha,
       pb.clamp(
