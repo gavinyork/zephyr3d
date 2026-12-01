@@ -100,6 +100,11 @@ const defaultAtmosphereParams = getDefaultAtmosphereParams();
 
 let currentAtmosphereParams: Nullable<AtmosphereParams> = null;
 
+/**
+ * Compares the parameters the LUTs were last drawn with to the next ones exactly rather than within
+ * a tolerance, so the LUTs a frame reads are always the ones its own parameters draw, whatever
+ * parameters came before.
+ */
 function checkParams(other?: Partial<AtmosphereParams>) {
   const result = {
     transmittance: false,
@@ -132,16 +137,18 @@ function checkParams(other?: Partial<AtmosphereParams>) {
     // The multi-scattering LUT uses an isotropic phase and a unit light, so it depends on the
     // medium only (see integralMultiScattering).
     result.multiScattering =
-      result.transmittance || !currentAtmosphereParams.groundAlbedo.equalsTo(other.groundAlbedo!);
+      result.transmittance || !currentAtmosphereParams.groundAlbedo.equalsTo(other.groundAlbedo!, 0);
     // The sky view LUT is a full lat-long sphere around the observer in its local frame: the camera
-    // orientation does not affect it, its altitude and the local light direction do.
+    // orientation does not affect it, its altitude and the local light direction do, and so does
+    // the local frame itself where the cloud shadow is traced in planet-fixed space.
     result.skyView =
       result.transmittance ||
       result.multiScattering ||
       currentAtmosphereParams.mieAnstropy !== other.mieAnstropy ||
       currentAtmosphereParams.observerAltitude !== other.observerAltitude ||
-      !currentAtmosphereParams.lightDir.equalsTo(other.lightDir!) ||
-      !currentAtmosphereParams.lightColor.equalsTo(other.lightColor!);
+      !currentAtmosphereParams.lightDir.equalsTo(other.lightDir!, 0) ||
+      !currentAtmosphereParams.lightColor.equalsTo(other.lightColor!, 0) ||
+      !currentAtmosphereParams.skyViewReferential.equalsTo(other.skyViewReferential!, 0);
     result.aerialPerspective =
       result.transmittance ||
       result.multiScattering ||
@@ -151,7 +158,7 @@ function checkParams(other?: Partial<AtmosphereParams>) {
       currentAtmosphereParams.apStartDepth !== other.apStartDepth ||
       currentAtmosphereParams.cameraAspect !== other.cameraAspect ||
       currentAtmosphereParams.cameraTanHalfFovy !== other.cameraTanHalfFovy ||
-      !currentAtmosphereParams.cameraWorldMatrix.equalsTo(other.cameraWorldMatrix!);
+      !currentAtmosphereParams.cameraWorldMatrix.equalsTo(other.cameraWorldMatrix!, 0);
   }
   if (result.transmittance) {
     currentAtmosphereParams.plantRadius = other.plantRadius!;
@@ -169,6 +176,7 @@ function checkParams(other?: Partial<AtmosphereParams>) {
     currentAtmosphereParams.observerAltitude = other.observerAltitude!;
     currentAtmosphereParams.lightDir.set(other.lightDir!);
     currentAtmosphereParams.lightColor.set(other.lightColor!);
+    currentAtmosphereParams.skyViewReferential.set(other.skyViewReferential!);
   }
   if (result.aerialPerspective) {
     currentAtmosphereParams.apDistance = other.apDistance!;
