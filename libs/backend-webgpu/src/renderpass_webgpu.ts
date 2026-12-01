@@ -334,7 +334,10 @@ export class WebGPURenderPass {
     ) {
       return;
     }
-    if (!this._currentScissor) {
+    // A scissor left at its default covers the whole target, so the clear is the next pass's load
+    // operation, which like a WebGL clear takes no notice of the viewport. Only a real scissor
+    // needs the quad, to keep the clear inside it.
+    if (!this._currentScissor || this._currentScissor.default) {
       this.end();
       this.begin(color, depth, stencil);
     } else {
