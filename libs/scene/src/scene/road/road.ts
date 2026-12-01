@@ -169,6 +169,10 @@ export class RoadSpline extends GraphNode {
   private _builtTerrain: Nullable<ClipmapTerrain>;
   private readonly _builtOffset: Vector3;
   private _builtVirtualTexture: unknown;
+  /** The shoulder material the chunks were built with */
+  private _builtShoulderMaterial: Nullable<MeshMaterial>;
+  /** Appearance of the surface material the shoulder material was last taken from */
+  private _builtSurfaceAppearance: number;
   /**
    * Creates a road
    * @param scene - The scene to which the node belongs
@@ -200,6 +204,8 @@ export class RoadSpline extends GraphNode {
     this._builtTerrain = null;
     this._builtOffset = new Vector3(NaN, NaN, NaN);
     this._builtVirtualTexture = null;
+    this._builtShoulderMaterial = null;
+    this._builtSurfaceAppearance = -1;
   }
   /** Number of control points */
   get numPoints() {
@@ -398,7 +404,7 @@ export class RoadSpline extends GraphNode {
    * runtime virtual texture ({@link ClipmapTerrain.runtimeVirtualTexture}), if it has one and the
    * surface material is a {@link PBRMetallicRoughnessMaterial}; otherwise they fade out a copy of
    * the surface material with dithered alpha, which needs TAA to look smooth. Either is taken from
-   * the surface material when the road is rebuilt.
+   * the surface material, and taken again whenever the surface material changes how it looks.
    */
   get shoulderMaterial(): Nullable<MeshMaterial> {
     return this._shoulderMaterial.get();
@@ -522,9 +528,35 @@ export class RoadSpline extends GraphNode {
     if (m.m03 !== this._builtOffset.x || m.m13 !== this._builtOffset.y || m.m23 !== this._builtOffset.z) {
       this._dirty = true;
     }
+    if (!this._dirty) {
+      this.followSurfaceMaterial(terrain);
+    }
     if (this._dirty && (!terrain || terrain.heightData)) {
       this._dirty = false;
       this.rebuild(terrain);
+    }
+  }
+  /**
+   * Takes the shoulder material derived from the surface material again after the surface
+   * material changed how it looks, a texture swapped or a value edited: the derived material is
+   * a copy, which would otherwise keep showing the surface as it was when the road was built.
+   * Only the copy is refreshed, the geometry stays; a road with a shoulder material of its own
+   * has nothing to follow.
+   */
+  private followSurfaceMaterial(terrain: Nullable<ClipmapTerrain>) {
+    const surface = this._material.get();
+    if (!surface || this._shoulderMaterial.get() || !this._builtShoulderMaterial) {
+      return;
+    }
+    const appearance = surface.coreMaterial.appearanceTag;
+    if (appearance === this._builtSurfaceAppearance) {
+      return;
+    }
+    this._builtSurfaceAppearance = appearance;
+    const shoulder = this.blendShoulderMaterial(surface, terrain) ?? this.deriveShoulderMaterial(surface);
+    if (shoulder !== this._builtShoulderMaterial) {
+      // Copied into a new material, which the chunks do not have yet
+      this._dirty = true;
     }
   }
   /** @internal */
@@ -594,6 +626,8 @@ export class RoadSpline extends GraphNode {
       this._shoulderMaterial.get() ??
       this.blendShoulderMaterial(surfaceMaterial, terrain) ??
       this.deriveShoulderMaterial(surfaceMaterial);
+    this._builtShoulderMaterial = shoulderMaterial;
+    this._builtSurfaceAppearance = surfaceMaterial.coreMaterial.appearanceTag;
     for (let i = 0; i < geometry.length; i++) {
       this._chunks.push(this.buildChunk(i, geometry[i], surfaceMaterial, shoulderMaterial));
     }
