@@ -64,6 +64,51 @@
       "packageName": "@zephyr3d/scene",
       "comment": "Follow a moving sun or camera with the time-sliced volumetric cloud cache and sky lighting updates instead of rebuilding them at once, which a sun swept across the sky did every few frames; SkyRenderer.notifyCameraCut now also rebakes the sky lighting at once.",
       "type": "patch"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Adapt auto exposure to absolute luminance with an exposure compensation curve and an EV100 range, and pre-expose frames with the adapted exposure.",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Add bilateral grid local exposure with highlight and shadow contrast, detail strength and a half or quarter resolution grid.",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Replace SSR with stochastic screen-space reflections: GGX-sampled rays traced through a hierarchical depth buffer, at half resolution by default, reused across neighbouring pixels and accumulated temporally; add Camera.ssrTraceMethod, Camera.ssrHalfResolution and a per-material receiveSSR switch.",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Deprecate Camera.ssrStride, ssrCalcThickness, ssrBlurScale, ssrBlurDepthCutoff, ssrBlurKernelSize, ssrBlurStdDev, ssrRoughnessFactor and ShaderHelper.getCameraRoughnessFactor, which no longer have any effect.",
+      "type": "patch"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Add geometric specular antialiasing to PBR materials (specularAntiAliasing), on for new materials and off for materials saved before.",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Fix GI keeping daylight after sunset: voxels are lit by the sun as dimmed by the atmosphere, and the bounce responds faster to lighting changes.",
+      "type": "patch"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Improve TAA stability on fine texture by reconstructing the current frame at the pixel centre, and fix small bright areas such as the physical sun flickering in bloom.",
+      "type": "patch"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Bloom threshold now compares against the color directly instead of its square.",
+      "type": "patch"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Fix GPU memory growth and WebGPU device loss when rendering several target sizes in a frame, such as a material preview beside the main view.",
+      "type": "patch"
     }
   ],
   "packageName": "@zephyr3d/scene"
