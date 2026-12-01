@@ -15,8 +15,9 @@ export const postToneMapBloom: VisualScene = {
     'Tone mapping plus bloom over high-intensity highlights. Pins the threshold and the chain order.',
   setup({ scene, camera }) {
     bareScene(scene);
-    const light = keyLight(scene);
-    // Well above 1.0 so the bloom threshold has real work to do.
+    // The light's own default intensity rather than the harness's, and a colour well above 1.0,
+    // so the bloom threshold and the tone curve have real work to do.
+    const light = keyLight(scene, false, 10);
     light.color = new Vector4(6, 5.6, 5.2, 1);
 
     for (let i = 0; i < 4; i++) {

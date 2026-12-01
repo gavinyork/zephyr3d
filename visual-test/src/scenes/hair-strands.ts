@@ -23,7 +23,15 @@ import { createSphereCollider, getDevice, TAA_DEBUG_MOTION_VECTOR } from '@zephy
 import type { PrimitiveType, VertexAttribFormat } from '@zephyr3d/device';
 import type { ShadowMode } from '@zephyr3d/scene';
 import type { SceneContext, VisualScene } from '../types';
-import { bareScene, keyLight, lambert, placeCamera, shadowFloor, shadowKeyLight } from './common';
+import {
+  bareScene,
+  HAIR_KEY_LIGHT_INTENSITY,
+  keyLight,
+  lambert,
+  placeCamera,
+  shadowFloor,
+  shadowKeyLight
+} from './common';
 import { buildAlembicArchive, combCurves, fanCurves, helixCurves } from './alembic-fixture';
 import type { SyntheticCurveSet } from './alembic-fixture';
 import { buildHairFile } from './hair-fixture';
@@ -218,7 +226,7 @@ export const hairStrandsHelix: VisualScene = {
   description: 'Alembic helix curves through the real importer: pins strand frames, winding and width taper.',
   async setup(ctx) {
     bareScene(ctx.scene);
-    keyLight(ctx.scene);
+    keyLight(ctx.scene, false, HAIR_KEY_LIGHT_INTENSITY);
     await addImportedStrands(ctx, [helixCurves()], { widthScale: 1, minWidth: 0.004 }, strandMaterial());
     placeCamera(ctx.camera, new Vector3(1.9, 1.1, 2.5));
   }
@@ -243,7 +251,7 @@ export const hairFileHelix: VisualScene = {
   description: 'HAIR helix through the real importer: pins the cyHairFile reader against the Alembic one.',
   async setup(ctx) {
     bareScene(ctx.scene);
-    keyLight(ctx.scene);
+    keyLight(ctx.scene, false, HAIR_KEY_LIGHT_INTENSITY);
     await addImportedHairFile(ctx, helixCurves(), { widthScale: 1, minWidth: 0.004 }, strandMaterial());
     placeCamera(ctx.camera, new Vector3(1.9, 1.1, 2.5));
   }
@@ -261,7 +269,7 @@ export const hairStrandsFan: VisualScene = {
   description: 'Alembic planar fan: pins ribbon side vectors, which collapse to slivers if misaligned.',
   async setup(ctx) {
     bareScene(ctx.scene);
-    keyLight(ctx.scene);
+    keyLight(ctx.scene, false, HAIR_KEY_LIGHT_INTENSITY);
     await addImportedStrands(ctx, [fanCurves()], { widthScale: 1, minWidth: 0.004 }, strandMaterial());
     placeCamera(ctx.camera, new Vector3(0, 0.1, 3.4));
   }
@@ -296,7 +304,7 @@ export const hairStrandsGpuHelix: VisualScene = {
   supports: (backend) => backend === 'webgpu',
   setup(ctx) {
     bareScene(ctx.scene);
-    keyLight(ctx.scene);
+    keyLight(ctx.scene, false, HAIR_KEY_LIGHT_INTENSITY);
     const material = new HairStrandMaterial();
     material.albedoColor = new Vector4(0.24, 0.14, 0.1, 1);
     material.specular1Color = new Vector3(0.45, 0.45, 0.45);
@@ -340,7 +348,7 @@ export const hairNodeTransform: VisualScene = {
   supports: (backend) => backend === 'webgpu',
   setup(ctx) {
     bareScene(ctx.scene);
-    keyLight(ctx.scene);
+    keyLight(ctx.scene, false, HAIR_KEY_LIGHT_INTENSITY);
     const source = toStrandSource(helixCurves());
     const place = (position: Vector3, scale: number, rotation?: Quaternion) => {
       const node = new HairNode(ctx.scene);
@@ -398,7 +406,7 @@ export const hairSimulation: VisualScene = {
   frames: 45,
   setup(ctx) {
     bareScene(ctx.scene);
-    keyLight(ctx.scene);
+    keyLight(ctx.scene, false, HAIR_KEY_LIGHT_INTENSITY);
     const node = new HairNode(ctx.scene);
     node.albedoColor = new Vector4(0.24, 0.14, 0.1, 1);
     node.specular1Color = new Vector3(0.45, 0.45, 0.45);
@@ -445,6 +453,8 @@ export const hairSimulationMotion: VisualScene = {
   frames: 90,
   setup(ctx) {
     bareScene(ctx.scene);
+    // The harness key rather than the hair key: what this pins is where the strands are, and
+    // this thin a curtain at the hair key is too dark for a change in it to clear the tolerance.
     keyLight(ctx.scene);
     const node = new HairNode(ctx.scene);
     node.albedoColor = new Vector4(0.24, 0.14, 0.1, 1);
@@ -500,7 +510,7 @@ export const hairSimulationJitter: VisualScene = {
   frames: 600,
   setup(ctx) {
     bareScene(ctx.scene);
-    keyLight(ctx.scene);
+    keyLight(ctx.scene, false, HAIR_KEY_LIGHT_INTENSITY);
     const node = new HairNode(ctx.scene);
     node.albedoColor = new Vector4(0.45, 0.12, 0.1, 1);
     node.segmentsPerStrand = 16;
@@ -603,6 +613,7 @@ export const hairShadowReceive: VisualScene = {
     // Behind the groom and only slightly above, so the occluder throws its
     // shadow forward through the hair rather than over the top of it.
     const back = shadowKeyLight(ctx.scene, 'pcf');
+    back.intensity = HAIR_KEY_LIGHT_INTENSITY;
     back.lookAt(new Vector3(0.4, 1.6, -4), new Vector3(0, 0.4, 0), Vector3.axisPY());
     back.color = new Vector4(1, 0.96, 0.9, 1);
     // The head. Opaque, shadow casting, and large enough to occlude a good part
@@ -653,6 +664,9 @@ export const hairShadowDomDeep: VisualScene = {
   setup(ctx) {
     bareScene(ctx.scene);
     const back = shadowKeyLight(ctx.scene, 'dom');
+    // A sixth of the hair key: straight through a dense groom towards the camera, the transmitted
+    // path lights the strands nearest the light far more than a front key would.
+    back.intensity = HAIR_KEY_LIGHT_INTENSITY / 6;
     back.lookAt(new Vector3(0.3, 1.2, -4), new Vector3(0, 0.4, 0), Vector3.axisPY());
     back.shadow.shadowDistance = 12;
     // The helix is about a unit deep along this light; a tenth of that leaves
@@ -675,7 +689,7 @@ export const hairStrandsWidth: VisualScene = {
   description: 'Alembic comb plus a second object: pins width taper, quad winding and multi-object parsing.',
   async setup(ctx) {
     bareScene(ctx.scene);
-    keyLight(ctx.scene);
+    keyLight(ctx.scene, false, HAIR_KEY_LIGHT_INTENSITY);
     const second = fanCurves(7, 10);
     second.name = 'SecondObject';
     // Push the fan behind the bars so both objects are visible at once.
@@ -719,6 +733,7 @@ function hairShadowScene(mode: ShadowMode, note: string, scatter?: 'on' | 'off')
     setup(ctx) {
       bareScene(ctx.scene);
       const light = shadowKeyLight(ctx.scene, mode);
+      light.intensity = HAIR_KEY_LIGHT_INTENSITY;
       // The preset fits a 2048 map to a 120-unit shadow distance, which over a
       // groom this size leaves the layers far too coarse to resolve anything.
       light.shadow.shadowDistance = 12;
@@ -844,6 +859,7 @@ export const hairMarschnerStrands: VisualScene = {
     // The house key, in its usual place: front-left and above. This is what
     // drives the two reflected paths and casts the deep opacity shadow.
     const key = shadowKeyLight(ctx.scene, 'dom');
+    key.intensity = HAIR_KEY_LIGHT_INTENSITY;
     key.shadow.shadowDistance = 12;
     key.shadow.domLayerDistance = 1.1;
     // A second light behind and steeply above, for the transmitted path.
@@ -863,7 +879,7 @@ export const hairMarschnerStrands: VisualScene = {
     back.color = new Vector4(1, 0.95, 0.88, 1);
     // Dimmer than the key. Two lights at full strength drive the floor past
     // white, and the graded shadow across it is half of what this scene shows.
-    back.intensity = 0.6;
+    back.intensity = HAIR_KEY_LIGHT_INTENSITY * 0.06;
     const material = new HairStrandMaterial();
     material.shadingModel = 'marschner';
     material.albedoColor = new Vector4(0.62, 0.5, 0.36, 1);
@@ -910,7 +926,7 @@ export const hairSimulationMotionVectors: VisualScene = {
   frames: 24,
   setup(ctx) {
     bareScene(ctx.scene);
-    keyLight(ctx.scene);
+    keyLight(ctx.scene, false, HAIR_KEY_LIGHT_INTENSITY);
     const node = new HairNode(ctx.scene);
     node.segmentsPerStrand = 12;
     node.minStrandWidth = 0;
@@ -971,7 +987,7 @@ export const hairSimulationMotionRest: VisualScene = {
   frames: 12,
   setup(ctx) {
     bareScene(ctx.scene);
-    keyLight(ctx.scene);
+    keyLight(ctx.scene, false, HAIR_KEY_LIGHT_INTENSITY);
     const node = new HairNode(ctx.scene);
     node.segmentsPerStrand = 12;
     node.minStrandWidth = 0;
@@ -1030,7 +1046,7 @@ export const hairSimulationMotionBlended: VisualScene = {
   frames: 24,
   setup(ctx) {
     bareScene(ctx.scene);
-    keyLight(ctx.scene);
+    keyLight(ctx.scene, false, HAIR_KEY_LIGHT_INTENSITY);
     const node = new HairNode(ctx.scene);
     node.segmentsPerStrand = 12;
     node.minStrandWidth = 0;

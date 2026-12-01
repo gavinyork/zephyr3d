@@ -2,6 +2,7 @@ import { getDevice, getEngine, PerspectiveCamera, Scene } from '@zephyr3d/scene'
 import type { Application } from '@zephyr3d/scene';
 import type { FrameBuffer, Texture2D } from '@zephyr3d/device';
 import type { BackendId, CaptureResult, VisualScene } from './types';
+import { bareCamera, bareMaterials } from './scenes/common';
 
 /** Fixed timestep for every scene. 60Hz, so elapsed time is frames/60 exactly. */
 const FIXED_DT_MS = 1000 / 60;
@@ -68,11 +69,13 @@ export class SceneCapturer {
 
     const scene = new Scene();
     const camera = new PerspectiveCamera(scene, Math.PI / 3, 0.1, 100);
+    bareCamera(camera);
     scene.mainCamera = camera;
 
     const sceneContext = { scene, camera, size: this._size, backend: this._backend };
     try {
       await def.setup(sceneContext);
+      bareMaterials(scene);
 
       // Bind the capture framebuffer from inside engine.render(): Application
       // .frame() unconditionally resets the framebuffer to null at the top of

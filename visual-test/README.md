@@ -176,6 +176,16 @@ environment light, no fog — and opt in to exactly what is under test. A shadow
 baseline that also happens to pin the atmosphere model will move for reasons that
 have nothing to do with shadows.
 
+The harness does the same for what the engine turns on by default. Every camera
+starts from `bareCamera()` — no tone mapping, no contact shadows, neutral local
+exposure — and every mesh material has geometric specular antialiasing turned off
+once `setup` returns (`bareMaterials()`). Only a scene about one of these turns it
+back on: the camera settings in `setup`, specular antialiasing in `onFrame`, which
+runs after it. With no tone mapping the capture is the lighting itself, clamped at 1, so
+light a scene to stay under it: `keyLight()` and `shadowKeyLight()` use an
+intensity of pi, which lights a Lambert surface facing the light to its albedo.
+Highlights may clip; whole surfaces should not.
+
 Scenes must also be pure: no wall-clock time, no `Math.random()`, no unawaited
 asset loads, and that includes the engine code they exercise. The harness pins
 the timestep and the frame count; it cannot pin those. Any randomness in the

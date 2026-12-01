@@ -6,6 +6,13 @@ import type { VisualScene } from '../types';
 import { bareScene, keyLight, placeCamera } from './common';
 
 /**
+ * Key light intensity for the eye scenes. The sclera is a near-white surface lit almost head-on, and
+ * at the harness key intensity it sits several times over 1, which leaves nothing for the clamped,
+ * tone-mapping-free capture to show of its tint or of the occlusion darkening it.
+ */
+const EYE_KEY_LIGHT_INTENSITY = 0.75;
+
+/**
  * An eyeball built to the convention EyeMaterial documents, which the stock
  * SphereShape does not satisfy.
  *
@@ -163,7 +170,7 @@ export const eyeFrontal: VisualScene = {
     bareScene(scene);
     scene.env.light.type = 'constant';
     scene.env.light.ambientColor = new Vector4(0.16, 0.17, 0.2, 1);
-    keyLight(scene);
+    keyLight(scene, false, EYE_KEY_LIGHT_INTENSITY);
     eyeball(scene);
     placeCamera(camera, new Vector3(0, 0, 3.2));
   }
@@ -186,7 +193,7 @@ export const eyeAngled: VisualScene = {
     bareScene(scene);
     scene.env.light.type = 'constant';
     scene.env.light.ambientColor = new Vector4(0.16, 0.17, 0.2, 1);
-    keyLight(scene);
+    keyLight(scene, false, EYE_KEY_LIGHT_INTENSITY);
     eyeball(scene);
     placeCamera(camera, new Vector3(1.85, 0.7, 2.5));
   }
@@ -203,7 +210,7 @@ export const eyePupilDilated: VisualScene = {
     bareScene(scene);
     scene.env.light.type = 'constant';
     scene.env.light.ambientColor = new Vector4(0.16, 0.17, 0.2, 1);
-    keyLight(scene);
+    keyLight(scene, false, EYE_KEY_LIGHT_INTENSITY);
     eyeball(scene, (m) => {
       m.pupilDilation = 1;
     });
@@ -229,7 +236,7 @@ export const eyeSocketOcclusion: VisualScene = {
     bareScene(scene);
     scene.env.light.type = 'constant';
     scene.env.light.ambientColor = new Vector4(0.16, 0.17, 0.2, 1);
-    keyLight(scene);
+    keyLight(scene, false, EYE_KEY_LIGHT_INTENSITY);
     eyeball(scene, (m) => {
       m.socketOcclusion = true;
       m.socketOcclusionStrength = 1;

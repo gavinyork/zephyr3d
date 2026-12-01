@@ -12,7 +12,7 @@ import {
 } from '@zephyr3d/scene';
 import type { Scene } from '@zephyr3d/scene';
 import type { VisualScene } from '../types';
-import { bareScene, placeCamera, proceduralTexture } from './common';
+import { bareScene, KEY_LIGHT_INTENSITY, placeCamera, proceduralTexture } from './common';
 
 // Steep and close. A shallow view angle makes the light path through the water
 // long enough that the medium swallows the sea bed, and the bed is the only
@@ -56,6 +56,7 @@ function sun(scene: Scene) {
   const light = new DirectionalLight(scene);
   light.lookAt(new Vector3(-4, 12, 3), Vector3.zero(), Vector3.axisPY());
   light.color = new Vector4(1, 0.97, 0.9, 1);
+  light.intensity = KEY_LIGHT_INTENSITY;
   light.castShadow = true;
   light.shadow.applyQualityPreset('character-small');
   return light;
@@ -79,6 +80,7 @@ function deepBed(scene: Scene, causticsEnabled: boolean) {
   // Low enough that depth / tan(elevation) is a large fraction of the pool size.
   light.lookAt(new Vector3(-5, 7, 3), Vector3.zero(), Vector3.axisPY());
   light.color = new Vector4(1, 0.97, 0.9, 1);
+  light.intensity = KEY_LIGHT_INTENSITY;
   light.castShadow = true;
   light.shadow.applyQualityPreset('outdoor-large');
 
@@ -212,6 +214,7 @@ export const waterCausticsTwoPools: VisualScene = {
     const light = new DirectionalLight(scene);
     light.lookAt(new Vector3(-7, 9, 4), Vector3.zero(), Vector3.axisPY());
     light.color = new Vector4(1, 0.97, 0.9, 1);
+    light.intensity = KEY_LIGHT_INTENSITY;
     light.castShadow = true;
     light.shadow.applyQualityPreset('outdoor-large');
 
@@ -354,6 +357,7 @@ export const waterCausticsRangeBorder: VisualScene = {
     const light = new DirectionalLight(scene);
     light.lookAt(new Vector3(-4, 12, 3), Vector3.zero(), Vector3.axisPY());
     light.color = new Vector4(1, 0.97, 0.9, 1);
+    light.intensity = KEY_LIGHT_INTENSITY;
     light.castShadow = true;
     light.shadow.applyQualityPreset('outdoor-large');
 
@@ -967,6 +971,7 @@ export const waterRefractionCheap: VisualScene = {
     const light = new DirectionalLight(scene);
     light.lookAt(new Vector3(-3, 10, 4), Vector3.zero(), Vector3.axisPY());
     light.color = new Vector4(1, 0.97, 0.9, 1);
+    light.intensity = KEY_LIGHT_INTENSITY;
     light.castShadow = true;
     light.shadow.applyQualityPreset('character-small');
 

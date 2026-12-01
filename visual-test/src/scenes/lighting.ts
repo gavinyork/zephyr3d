@@ -14,7 +14,7 @@ import {
 } from '@zephyr3d/scene';
 import type { Scene, ShadowMode } from '@zephyr3d/scene';
 import type { VisualScene } from '../types';
-import { bareScene, lambert, pbr, placeCamera } from './common';
+import { bareCamera, bareScene, lambert, pbr, placeCamera } from './common';
 
 /**
  * Many small point lights over a plane, laid out on a fixed lattice.
@@ -47,7 +47,7 @@ function clusterLightStage(scene: Scene) {
       const light = new PointLight(scene);
       light.position.setXYZ((c - (COLS - 1) / 2) * 2.1, 1.1, (r - (ROWS - 1) / 2) * 2.4);
       light.range = 2.6;
-      light.intensity = 6;
+      light.intensity = 3;
       // Deterministic colour cycle - no randomness anywhere in this harness.
       const t = (r * COLS + c) / (ROWS * COLS);
       light.color = new Vector4(
@@ -89,6 +89,7 @@ export const clusterManyLightsOrtho: VisualScene = {
     // Frames the lattice (x within +-5.25, z within +-3.6) from the same viewpoint as
     // the perspective scene. The capture target is square, so the extents are too.
     const ortho = new OrthoCamera(scene, -6.5, 6.5, -6.5, 6.5, 1, 30);
+    bareCamera(ortho);
     const eye = new Vector3(0, 6.5, 9.5);
     ortho.position.set(eye);
     ortho.lookAt(eye, new Vector3(0, 0.5, 0), Vector3.axisPY());
@@ -117,7 +118,10 @@ export const spotShadow: VisualScene = {
     const light = new SpotLight(scene);
     light.lookAt(new Vector3(-4, 6, 2), Vector3.zero(), Vector3.axisPY());
     light.range = 22;
-    light.intensity = 14;
+    // Spot and point lights fall off with the square of the distance, and the light is about
+    // 6.4 units from the sphere's top and 7.5 from the floor under it: this lights the sphere's
+    // top to just under 1 and the floor around it to about half of its albedo.
+    light.intensity = 120;
     light.castShadow = true;
     light.shadow.applyQualityPreset('character-small');
     light.shadow.mode = 'pcf';
@@ -197,7 +201,7 @@ export const rectLightGlossy: VisualScene = {
       );
       sphere.position.setXYZ((i - 1) * 2, 0.6, 0);
     }
-    overheadRectLight(scene, 3);
+    overheadRectLight(scene, 1);
     placeCamera(camera, new Vector3(0, 3.2, 6.5), new Vector3(0, 0.6, 0));
   }
 };

@@ -10,7 +10,7 @@ import {
   SphereShape,
   TorusShape
 } from '@zephyr3d/scene';
-import type { PerspectiveCamera, Scene, ShadowMode } from '@zephyr3d/scene';
+import type { Camera, PerspectiveCamera, Scene, ShadowMode } from '@zephyr3d/scene';
 import type { Texture2D } from '@zephyr3d/device';
 
 /**
@@ -28,17 +28,64 @@ export function bareScene(scene: Scene) {
   scene.env.light.type = 'none';
 }
 
+/**
+ * Turns off the camera's image processing that is on by default.
+ *
+ * The same reasoning as {@link bareScene}: a scene about light colours or shadow filters
+ * should not also pin tone mapping or the contact shadows traced on top of the shadow map, so
+ * both are off unless a scene is about them.
+ * Local exposure is neutral as well, for a scene that turns tone mapping back on to test
+ * something else in that pass.
+ */
+export function bareCamera(camera: Camera) {
+  camera.toneMap = false;
+  camera.contactShadows = false;
+  camera.localExposureHighlightContrast = 1;
+  camera.localExposureShadowContrast = 1;
+}
+
+/**
+ * Turns off the material options that are on by default, on every mesh the scene has built.
+ *
+ * Geometric specular antialiasing raises the roughness of any curved surface, so it would sit in
+ * every lit baseline; it stays off unless a scene is about it. Run after `setup`, so materials
+ * that came from loaded models are covered too. Set on the core material: an instance shares it.
+ */
+export function bareMaterials(scene: Scene) {
+  scene.rootNode.iterate((node) => {
+    const material = node.isMesh() ? node.material?.coreMaterial : null;
+    if (material && 'specularAntiAliasing' in material) {
+      material.specularAntiAliasing = false;
+    }
+    return false;
+  });
+}
+
 /** Fixed camera placement, so a scene never pins an accidental framing. */
 export function placeCamera(camera: PerspectiveCamera, eye: Vector3, target = Vector3.zero()) {
   camera.position.set(eye);
   camera.lookAt(eye, target, Vector3.axisPY());
 }
 
+/**
+ * Intensity of the key lights. Legacy lighting divides a light by pi for a Lambert surface, so pi
+ * lights a surface facing the light to exactly its albedo. With tone mapping off the capture is the
+ * lighting itself, clamped at 1, and the light's default of 10 would put most lit surfaces over it.
+ */
+export const KEY_LIGHT_INTENSITY = Math.PI;
+
+/**
+ * Key light intensity for hair. Hair shading puts its highlights several times higher than a
+ * Lambert surface under the same light, so at {@link KEY_LIGHT_INTENSITY} they clip.
+ */
+export const HAIR_KEY_LIGHT_INTENSITY = 1.5;
+
 /** A single directional light aimed from the upper front-left. Deterministic by construction. */
-export function keyLight(scene: Scene, castShadow = false) {
+export function keyLight(scene: Scene, castShadow = false, intensity = KEY_LIGHT_INTENSITY) {
   const light = new DirectionalLight(scene);
   light.lookAt(new Vector3(4, 6, 5), Vector3.zero(), Vector3.axisPY());
   light.color = new Vector4(1, 0.98, 0.94, 1);
+  light.intensity = intensity;
   light.castShadow = castShadow;
   return light;
 }
@@ -77,6 +124,7 @@ export function shadowKeyLight(scene: Scene, mode: ShadowMode, cascades = 1, use
   const light = new DirectionalLight(scene);
   light.lookAt(new Vector3(-6, 8, 1.5), Vector3.zero(), Vector3.axisPY());
   light.color = new Vector4(1, 0.98, 0.94, 1);
+  light.intensity = KEY_LIGHT_INTENSITY;
   light.castShadow = true;
   if (usePreset) {
     // applyQualityPreset forces mode to 'pcf', so the real mode goes on after it.

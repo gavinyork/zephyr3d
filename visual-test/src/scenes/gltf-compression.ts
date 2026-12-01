@@ -25,7 +25,8 @@ export const gltfCompression: VisualScene = {
     bareScene(scene);
     scene.env.light.type = 'constant';
     scene.env.light.ambientColor = new Vector4(0.25, 0.25, 0.28, 1);
-    keyLight(scene);
+    // Below the harness key: the duck's yellow albedo is near 1 in red, and the ambient here is high.
+    keyLight(scene, false, 2);
     const rm = getEngine().resourceManager;
     rm.setModelLoader('model/gltf+json', new GLTFImporter());
     const [draco, meshopt] = await Promise.all([

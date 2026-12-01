@@ -9,7 +9,15 @@ import {
   UnlitMaterial
 } from '@zephyr3d/scene';
 import type { VisualScene } from '../types';
-import { bareScene, keyLight, pbr, placeCamera, proceduralTexture } from './common';
+import {
+  bareScene,
+  HAIR_KEY_LIGHT_INTENSITY,
+  KEY_LIGHT_INTENSITY,
+  keyLight,
+  pbr,
+  placeCamera,
+  proceduralTexture
+} from './common';
 
 /**
  * Texture sampling in isolation: unlit, so nothing about the lighting model can
@@ -237,7 +245,7 @@ export const hair: VisualScene = {
   description: 'HairMaterial sphere off-axis, so both anisotropic specular lobes are separated and pinned.',
   setup({ scene, camera }) {
     bareScene(scene);
-    keyLight(scene);
+    keyLight(scene, false, HAIR_KEY_LIGHT_INTENSITY);
     const material = new HairMaterial();
     material.albedoColor = new Vector4(0.22, 0.13, 0.09, 1);
     material.transmissionColor = new Vector3(0.5, 0.22, 0.12);
@@ -286,7 +294,7 @@ export const hairMarschner: VisualScene = {
     // and on a smooth sphere a large band of the surface satisfies its condition
     // at once; at equal strength it floods the whole silhouette and buries the
     // two reflected paths this scene also has to show.
-    back.intensity = 0.5;
+    back.intensity = KEY_LIGHT_INTENSITY / 20;
     const material = new HairMaterial();
     material.shadingModel = 'marschner';
     // Dark brown, and measured rather than picked: at a mid-brown the diffuse

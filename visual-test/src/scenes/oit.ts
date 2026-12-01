@@ -19,7 +19,9 @@ function oitScene(mode: CameraOITMode, note: string, extra?: Partial<VisualScene
     description: note,
     setup({ scene, camera }) {
       bareScene(scene);
-      keyLight(scene);
+      // Below the harness key: where the weighted mode stacks several layers it comes out brighter
+      // than the exact modes, and would clip first.
+      keyLight(scene, false, 2);
 
       const colors = [
         new Vector4(0.9, 0.25, 0.2, 0.45),
