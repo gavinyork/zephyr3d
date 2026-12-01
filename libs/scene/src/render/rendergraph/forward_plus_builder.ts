@@ -68,6 +68,26 @@ const _transmissionThicknessRenderer = new TransmissionThicknessRenderer();
 const _waterCausticsRenderer = new WaterCausticsRenderer();
 const _underwaterRenderer = new UnderwaterRenderer();
 const _devicePoolAllocator = new DevicePoolAllocator();
+/** Clear value of the light pass's main target, the scene color */
+const LIGHT_PASS_CLEAR_COLOR = new Vector4(0, 0, 0, 1);
+/**
+ * Clear value of the light pass's surface targets (roughness, normal, subsurface data and mask):
+ * zero reads as no surface data, and the subsurface mask's zero alpha as no subsurface scattering.
+ */
+const SURFACE_DATA_CLEAR_COLOR = new Vector4(0, 0, 0, 0);
+/**
+ * Sets the light pass clears for a target with the given number of color attachments: the main
+ * target to the given value, or left as it is with null, and every surface target to empty.
+ */
+function setLightPassClearColors(colorTargetCount: number, sceneColorClear: Nullable<Vector4>) {
+  if (colorTargetCount > 1) {
+    const colors: Nullable<Vector4>[] = new Array(colorTargetCount).fill(SURFACE_DATA_CLEAR_COLOR);
+    colors[0] = sceneColorClear;
+    _scenePass.clearColors = colors;
+  } else {
+    _scenePass.clearColor = sceneColorClear;
+  }
+}
 /**
  * Clear value for the depth prepass's skin profile id target.
  *
@@ -2650,6 +2670,11 @@ export function renderOpaqueScenePass(
     ctx.device.setViewport(null);
     ctx.device.setScissor(null);
 
+    // The clears are set every frame rather than left to the shared pass, which other passes leave
+    // with clears of their own: uncleared, a surface target holds whatever its pooled texture held
+    // last - the previous frame's, or another view's - wherever no opaque surface writes it.
+    const colorTargetCount = ctx.intermediateFramebuffer?.getColorAttachments().length ?? 1;
+    setLightPassClearColors(colorTargetCount, LIGHT_PASS_CLEAR_COLOR);
     _scenePass.transmission = false;
     _scenePass.renderSky = false;
     _scenePass.clearDepth = depthTex ? null : DEPTH_CLEAR_VALUE;
@@ -2660,8 +2685,9 @@ export function renderOpaqueScenePass(
       ctx.sceneColorTexture = sceneColorCopyTex;
       blitToCurrentColorAttachment(ctx, ctx.sceneColorTexture);
       if (hasSurfaceMRT(ctx)) {
-        // Re-render opaque lists to populate MRT data missing from the copy.
-        _scenePass.clearColor = null;
+        // Re-render opaque lists to populate MRT data missing from the copy. The copy is the main
+        // target's content, so only the surface targets are cleared.
+        setLightPassClearColors(colorTargetCount, null);
         _scenePass.clearDepth = null;
         _scenePass.clearStencil = null;
         _scenePass.renderOpaque = true;
