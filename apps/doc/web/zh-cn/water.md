@@ -38,6 +38,37 @@ water.waveGenerator = waves;
 
 <div class="showcase" case="tut-66"></div>
 
+## 自定义水面形状
+
+clipmap 水面的范围是矩形，适合海面和大湖。圆形水池、不规则的池塘、护城河这类有明确轮廓的水体，可以给 `surfaceMesh` 指定一张网格，代替 clipmap 绘制水面：
+
+```ts
+import { getEngine, Water } from '@zephyr3d/scene';
+
+const pool = new Water(scene);
+pool.parent = fountain;
+// 节点的世界高度就是水位
+pool.position.setXYZ(0, 0.4, 0);
+pool.surfaceMesh = await getEngine().resourceManager.fetchPrimitive('/assets/meshes/pool_surface.zmsh');
+```
+
+对网格的要求：
+
+- **网格局部 y = 0 上的一张平面**（三角形列表）。顶点的 y 值会被忽略，网格总是按水平面绘制，水位由节点的世界高度决定。
+- **镶嵌足够密**。网格的轮廓就是水的边界，波浪位移作用在顶点上，顶点间距应不超过想表现的最短波长的一半。法线逐像素计算，不受网格密度限制。
+- **一个水体一个水位**。不同高度的水，比如喷泉的上碗和下池，用多个 `Water` 节点、多张网格。
+
+这种网格可以在建模软件里制作，也可以程序化生成：圆形水池就是把 y = 0 上从外半径到圆心的一串点绕 Y 轴旋转一周，圆环则从外半径到内半径。
+
+设置了 `surfaceMesh` 之后：
+
+- 节点按完整的平移、旋转、缩放放置网格，父节点的变换也包括在内。缩放作用于网格本身，不再表示水面范围。只应绕 Y 轴旋转。
+- `infinite`、`gridScale`、`wireframe` 不起作用。
+- 焦散、水下判定和射线拾取都按网格的真实轮廓判断，轮廓外的地面不会出现焦散。
+- 网格只有几米大小时，波浪生成器的尺度也要相应缩小，见 [Gerstner 波浪](#gerstner-波浪)。
+
+把 `surfaceMesh` 设为 `null` 即恢复 clipmap。
+
 ## 材质控制
 
 | 参数 | 含义 |
@@ -291,12 +322,25 @@ const waves = new GerstnerWaveGenerator();
 waves.numWaves = 4;
 
 waves.setWaveDirection(0, 0.2);
-waves.setWaveAmplitude(0, 0.4);
+waves.setWaveAmplitude(0, 0.1);
 waves.setWaveLength(0, 18);
 waves.setWaveSteepness(0, 0.6);
 
 water.waveGenerator = waves;
 ```
+
+把某个波设为 omni，它就从一点向四周扩散成同心圆，适合喷泉落水处的涟漪：
+
+```ts
+// 小水池：波长几厘米到几十厘米，振幅一两毫米
+waves.setOmniWave(1, true);
+waves.setOrigin(1, 0, 0); // 世界坐标 XZ
+waves.setWaveLength(1, 0.12);
+waves.setWaveAmplitude(1, 0.0015);
+waves.setWaveSteepness(1, 0.3);
+```
+
+`FBMWaveGenerator` 的噪声基础尺度是几十米，几米大小的水池只能看到整体起伏，看不到涟漪；小水池建议用短波长的 Gerstner 波。
 
 ### FFT 海面
 
@@ -398,9 +442,7 @@ app.on('tick', (deltaMs) => {
 
 ## 序列化
 
-`Water` 已注册到序列化系统中，其中包含水面材质相关参数、内置 `FBMWaveGenerator` / `FFTWaveGenerator` 的设置，以及它的 `WaterInteraction` 和其上注册的扰动源（每个扰动源记录所跟随节点的持久 id，场景加载完成后再绑定）。因此，通过编辑器创建的水面节点和保存后的水面参数，可以通过 `loadScene()` 或 `instantiatePrefab()` 恢复。
-
-`GerstnerWaveGenerator` 可以在运行时使用，但它目前不是序列化水面节点时已注册的 wave-generator 类型。
+`Water` 已注册到序列化系统中，其中包含水面材质相关参数、内置 `FBMWaveGenerator` / `FFTWaveGenerator` / `GerstnerWaveGenerator` 的设置、`surfaceMesh` 引用的网格资源，以及它的 `WaterInteraction` 和其上注册的扰动源（每个扰动源记录所跟随节点的持久 id，场景加载完成后再绑定）。因此，通过编辑器创建的水面节点和保存后的水面参数，可以通过 `loadScene()` 或 `instantiatePrefab()` 恢复。
 
 如果给水面材质设置了自定义纹理，序列化前需要确保这些纹理在 `ResourceManager` 中有稳定的 asset id。
 
@@ -408,7 +450,8 @@ app.on('tick', (deltaMs) => {
 
 在细节满足需求的前提下，尽量使用更大的 `gridScale`。水面区域应贴近实际可见范围，避免创建多个互相重叠的大范围水面节点。
 
-- **小型装饰水面**：用 `FBMWaveGenerator` 即可。
+- **小型装饰水面**：几十米以上的水面用 `FBMWaveGenerator` 即可；几米的水池用短波长的 `GerstnerWaveGenerator`。
+- **轮廓不规则的水体**：用 `surfaceMesh`，不要用覆盖整个包围矩形的 clipmap。网格只画在轮廓内，焦散和水下判定也按轮廓计算。
 - **海面 / 大范围波浪**：用 `FFTWaveGenerator`，尤其是在需要浮沫或浪尖折叠时。它会分配多张 FFT 纹理并每帧更新，GPU 成本随分辨率显著上升。
 - **低端硬件**：把 `refractionMode` 设为 `offset`，省去每像素 24 次深度采样。
 - **焦散**：需要投射阴影的方向光，默认开启。不需要时设为 `causticsEnabled = false`。

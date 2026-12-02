@@ -759,8 +759,8 @@ export class WaveFoamSource implements FoamFieldSource {
     const pb = scope.$builder;
     if (this._generator) {
       this._generator.setupUniforms(scope, 0);
-      // FBM and Gerstner animate from camera.elapsedTime, which a standalone
-      // program has to declare itself
+      // A wave generator may animate from camera.elapsedTime, which a standalone
+      // program has to declare itself; the built-in ones take the water's clock
       ShaderHelper.declareStandaloneCameraTime(scope, 0);
     }
     scope.wgFoamSource = pb.vec4().uniform(0);

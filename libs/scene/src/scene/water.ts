@@ -1,5 +1,5 @@
 import { Vector2, Vector4 } from '@zephyr3d/base';
-import type { Matrix4x4, Nullable } from '@zephyr3d/base';
+import type { Matrix4x4, Nullable, Ray } from '@zephyr3d/base';
 import { applyMixins, Vector3, DRef } from '@zephyr3d/base';
 import type { Scene } from './scene';
 import { GraphNode } from './graph_node';
@@ -24,6 +24,7 @@ import { BoundingBox } from '../utility/bounding_volume';
 import type { Camera } from '../camera';
 import { getDevice } from '../app/api';
 import { TerrainWaterlineSource, WaterlineField } from '../render/sdf/waterline';
+import { WaterFootprint } from '../render/water_footprint';
 import { RenderGraphExecutor } from '../render/rendergraph/executor';
 
 /** Mean earth radius in meters, for the horizon distance. @internal */
@@ -118,6 +119,10 @@ export class Water extends applyMixins(GraphNode, mixinDrawable) implements Draw
    */
   lastFeedbackTiming = { issued: 0, recorded: 0, mapped: 0 };
   private readonly _material: DRef<WaterMaterial>;
+  /** Mesh drawn in place of the clipmap, or empty for the clipmap. See {@link Water.surfaceMesh}. */
+  private readonly _surfaceMesh: DRef<Primitive>;
+  /** Outline of the surface mesh, while one is set. */
+  private _footprint: Nullable<WaterFootprint> = null;
   /**
    * Whether each camera was inside this body of water on its previous update;
    * the submerged test has a dead band around the surface, so it needs the
@@ -140,6 +145,7 @@ export class Water extends applyMixins(GraphNode, mixinDrawable) implements Draw
     this._waveTime = 0;
     this._lastUpdateTime = 0;
     this._material = new DRef(new WaterMaterial());
+    this._surfaceMesh = new DRef();
     this._material.get()!.region = new Vector4(-1, -1, 1, 1);
     this._material.get()!.TAAStrength = 0.2;
     this.waveGenerator = new FBMWaveGenerator();
@@ -172,6 +178,110 @@ export class Water extends applyMixins(GraphNode, mixinDrawable) implements Draw
       this._feedbackRenderTarget.dispose();
     }
     this._material.dispose();
+    this._surfaceMesh.dispose();
+    this._footprint?.dispose();
+    this._footprint = null;
+  }
+  /**
+   * A mesh drawn as the water surface in place of the clipmap, for a body of
+   * water of any outline: a pool, a pond, a moat. Null, the default, for the
+   * clipmap, which an open sea needs.
+   *
+   * The mesh is a plane at its local y = 0, densely tessellated: its outline is
+   * the water's, and its vertices are what the waves displace, so they need to
+   * be about as close as the detail the waves are to show. Heights the vertices
+   * may have are ignored. The node's world height is the water level.
+   *
+   * The node is transformed in full while a mesh is set, parents included, and
+   * its scale scales the mesh rather than giving the extent of the water. Turn
+   * it about Y only: the water stays level whatever its rotation.
+   * {@link Water.infinite}, {@link Water.gridScale} and {@link Water.wireframe}
+   * have no effect on a mesh.
+   */
+  get surfaceMesh(): Nullable<Primitive> {
+    return this._surfaceMesh.get();
+  }
+  set surfaceMesh(val: Nullable<Primitive>) {
+    if (val !== this._surfaceMesh.get()) {
+      this._surfaceMesh.set(val);
+      this._footprint?.dispose();
+      this._footprint = val ? new WaterFootprint(val) : null;
+      this.material.surfaceMode = val ? 'mesh' : 'clipmap';
+      // Both transforms and the region depend on the surface (_onTransformChanged)
+      this.invalidateTransform(true);
+      this.invalidateWorldBoundingVolume(false);
+    }
+  }
+  /**
+   * Whether a world XZ position is over this water: inside the outline of the
+   * {@link surfaceMesh}, or inside the extent of the clipmap. Before the
+   * outline of a mesh is known, inside its bounds.
+   * @internal
+   */
+  containsXZ(x: number, z: number): boolean {
+    const inside = this._footprint?.containsWorldXZ(x, z, this.worldMatrix);
+    if (inside !== null && inside !== undefined) {
+      return inside;
+    }
+    const region = this.material.region;
+    return x >= region.x && x <= region.z && z >= region.y && z <= region.w;
+  }
+  /**
+   * World XZ area of the water: of the outline of the {@link surfaceMesh}, or
+   * of the extent of the clipmap. Before the outline of a mesh is known, of
+   * its bounds.
+   * @internal
+   */
+  get surfaceArea(): number {
+    const area = this._footprint?.worldArea(this.worldMatrix) ?? 0;
+    if (area > 0) {
+      return area;
+    }
+    const region = this.material.region;
+    return Math.max(0, region.z - region.x) * Math.max(0, region.w - region.y);
+  }
+  /**
+   * The outline of the {@link surfaceMesh} drawn into a texture over a world
+   * XZ rectangle, which the caustics clip the water to; null for the clipmap,
+   * whose extent is its region. Draws on its own framebuffer, so call it
+   * outside a render pass.
+   * @internal
+   */
+  getFootprintMask(device: AbstractDevice) {
+    return this._footprint?.updateMask(device, this.worldMatrix, this.material.region) ?? null;
+  }
+  /**
+   * Distance along a ray in the node's local space to the rest surface of the
+   * {@link surfaceMesh}, the mesh's local y = 0 plane, where it is inside the
+   * outline; null where it misses, or without a mesh. Before the outline is
+   * known, the plane within the mesh's bounds.
+   * @internal
+   */
+  raycastSurface(localRay: Ray): Nullable<number> {
+    const surface = this.surfaceMesh;
+    const dir = localRay.direction;
+    const origin = localRay.origin;
+    if (!surface || Math.abs(dir.y) < 1e-8) {
+      return null;
+    }
+    const t = -origin.y / dir.y;
+    if (!(t >= 0)) {
+      return null;
+    }
+    const x = origin.x + dir.x * t;
+    const z = origin.z + dir.z * t;
+    const inside = this._footprint?.containsLocal(x, z);
+    if (inside !== null && inside !== undefined) {
+      return inside ? t : null;
+    }
+    const aabb = surface.getBoundingVolume()?.toAABB();
+    return aabb &&
+      x >= aabb.minPoint.x &&
+      x <= aabb.maxPoint.x &&
+      z >= aabb.minPoint.z &&
+      z <= aabb.maxPoint.z
+      ? t
+      : null;
   }
   /** Whether water should be drawn with lines */
   get wireframe() {
@@ -226,13 +336,17 @@ export class Water extends applyMixins(GraphNode, mixinDrawable) implements Draw
    * The horizon is reached without touching the camera's far plane: the
    * clipmap's outermost ring is drawn as a skirt whose outer vertices are
    * pushed well past it with their depth pinned to the far value.
+   *
+   * Only the clipmap can be infinite: reads false while a {@link surfaceMesh}
+   * is set, which keeps the setting for when it is removed.
    */
   get infinite() {
     return this.material.infinite;
   }
   set infinite(val: boolean) {
-    if (!!val !== this.material.infinite) {
-      this.material.infinite = !!val;
+    const before = this.material.infinite;
+    this.material.infinite = !!val;
+    if (this.material.infinite !== before) {
       this.invalidateWorldBoundingVolume(false);
     }
   }
@@ -841,25 +955,28 @@ export class Water extends applyMixins(GraphNode, mixinDrawable) implements Draw
         // The skirt's outer edge sits beyond the tessellated surface to hide its last ring.
         mat.setSkirtDistance(viewDistance * SKIRT_DISTANCE_FACTOR);
       }
-      this._renderData = this._clipmap.gather({
-        camera,
-        // An unbounded surface is not clipped to the node's region.
-        minMaxWorldPos: infinite ? WHOLE_DOMAIN : mat.region,
-        gridScale: Math.max(0.01, this._gridScale),
-        userData: this,
-        frustumCulling: true,
-        viewDistance: infinite ? viewDistance : undefined,
-        skirt: infinite,
-        calcAABB(userData: unknown, minX, maxX, minZ, maxZ, outAABB) {
-          const p = that.worldMatrix.transformPointAffine(Vector3.zero());
-          if (mat.waveGenerator) {
-            mat.waveGenerator.calcClipmapTileAABB(minX, maxX, minZ, maxZ, p.y, outAABB);
-          } else {
-            outAABB.minPoint.setXYZ(minX, p.y, minZ);
-            outAABB.maxPoint.setXYZ(maxX, p.y + 1, maxZ);
-          }
-        }
-      });
+      // A mesh surface is drawn as it is
+      this._renderData = this.surfaceMesh
+        ? null
+        : this._clipmap.gather({
+            camera,
+            // An unbounded surface is not clipped to the node's region.
+            minMaxWorldPos: infinite ? WHOLE_DOMAIN : mat.region,
+            gridScale: Math.max(0.01, this._gridScale),
+            userData: this,
+            frustumCulling: true,
+            viewDistance: infinite ? viewDistance : undefined,
+            skirt: infinite,
+            calcAABB(userData: unknown, minX, maxX, minZ, maxZ, outAABB) {
+              const p = that.worldMatrix.transformPointAffine(Vector3.zero());
+              if (mat.waveGenerator) {
+                mat.waveGenerator.calcClipmapTileAABB(minX, maxX, minZ, maxZ, p.y, outAABB);
+              } else {
+                outAABB.minPoint.setXYZ(minX, p.y, minZ);
+                outAABB.maxPoint.setXYZ(maxX, p.y + 1, maxZ);
+              }
+            }
+          });
       this.updateSubmergence(camera, mat);
       const interaction = mat.interaction;
       const wantsDepth = !!interaction && interaction.shallowDepth > 0;
@@ -1003,11 +1120,8 @@ export class Water extends applyMixins(GraphNode, mixinDrawable) implements Draw
     let submerged = false;
     if (!this.hidden && this.attached) {
       const camPos = camera.getWorldPosition();
-      const region = mat.region;
-      // A bounded surface is only entered from within its own footprint.
-      const inside =
-        mat.infinite ||
-        (camPos.x >= region.x && camPos.x <= region.z && camPos.z >= region.y && camPos.z <= region.w);
+      // A bounded surface is only entered from within its own outline.
+      const inside = mat.infinite || this.containsXZ(camPos.x, camPos.z);
       if (inside) {
         const band = mat.underwaterHysteresis;
         submerged = this._submerged.get(camera) ? camPos.y < surfaceY + band : camPos.y < surfaceY - band;
@@ -1176,9 +1290,18 @@ export class Water extends applyMixins(GraphNode, mixinDrawable) implements Draw
     this._gridScale = val;
   }
   calculateLocalTransform(outMatrix: Matrix4x4) {
-    outMatrix.translation(this._position);
+    if (this._surfaceMesh?.get()) {
+      // A mesh is placed like any other
+      super.calculateLocalTransform(outMatrix);
+    } else {
+      outMatrix.translation(this._position);
+    }
   }
   calculateWorldTransform(outMatrix: Matrix4x4) {
+    if (this._surfaceMesh?.get()) {
+      super.calculateWorldTransform(outMatrix);
+      return;
+    }
     outMatrix.set(this.localMatrix);
     if (this.parent) {
       outMatrix.m03 += this.parent.worldMatrix.m03;
@@ -1190,12 +1313,54 @@ export class Water extends applyMixins(GraphNode, mixinDrawable) implements Draw
     super._onTransformChanged(invalidateLocal);
     const material = this._material?.get();
     if (material) {
-      const x = Math.abs(this.scale.x);
-      const z = Math.abs(this.scale.z);
-      const px = this.position.x;
-      const pz = this.position.z;
-      material.region = new Vector4(px - x, pz - z, px + x, pz + z);
+      material.region = this.surfaceMeshRegion() ?? this.clipmapRegion();
     }
+  }
+  /** The extent of a clipmap surface: the scale either side of the node's position. @internal */
+  private clipmapRegion() {
+    const x = Math.abs(this.scale.x);
+    const z = Math.abs(this.scale.z);
+    const px = this.position.x;
+    const pz = this.position.z;
+    return new Vector4(px - x, pz - z, px + x, pz + z);
+  }
+  /**
+   * World XZ bounds of the mesh surface, (minX, minZ, maxX, maxZ), or null
+   * without a mesh or its bounds. The mesh is taken flat at its local y = 0, as
+   * it is drawn, so the corners of its local bounds there are the extremes.
+   * @internal
+   */
+  private surfaceMeshRegion(): Nullable<Vector4> {
+    const aabb = this._surfaceMesh?.get()?.getBoundingVolume()?.toAABB();
+    if (!aabb) {
+      return null;
+    }
+    const m = this.worldMatrix;
+    const p = new Vector3();
+    const region = new Vector4(Infinity, Infinity, -Infinity, -Infinity);
+    for (const x of [aabb.minPoint.x, aabb.maxPoint.x]) {
+      for (const z of [aabb.minPoint.z, aabb.maxPoint.z]) {
+        m.transformPointAffine(p.setXYZ(x, 0, z), p);
+        region.setXYZW(
+          Math.min(region.x, p.x),
+          Math.min(region.y, p.z),
+          Math.max(region.z, p.x),
+          Math.max(region.w, p.z)
+        );
+      }
+    }
+    return region;
+  }
+  /**
+   * Typical distance in metres between the vertices of the mesh surface, for
+   * the wave generators that band-limit their displacement to what the mesh can
+   * show: the edge of a triangle of the mesh's average area, which a uniform
+   * tessellation would have.
+   * @internal
+   */
+  private surfaceMeshSpacing(surface: Primitive) {
+    const triangles = Math.floor(surface.indexCount / 3);
+    return triangles > 0 ? Math.sqrt((2 * this.surfaceArea) / triangles) : 0;
   }
   /**
    * {@inheritDoc Drawable.draw}
@@ -1204,6 +1369,13 @@ export class Water extends applyMixins(GraphNode, mixinDrawable) implements Draw
     const mat = this._material?.get();
     if (mat) {
       this.bind(ctx, renderQueue);
+      const surface = this.surfaceMesh;
+      if (surface) {
+        mat.setSurfaceParams(this.surfaceMeshSpacing(surface));
+        mat.apply(ctx);
+        mat.draw(surface, ctx);
+        return;
+      }
       mat.setClipmapGridInfo(
         this._gridScale,
         this.worldMatrix.m03,
@@ -1397,7 +1569,7 @@ export class Water extends applyMixins(GraphNode, mixinDrawable) implements Draw
         this.textureWidth = pb.float().uniform(0);
         if (waveGenerator) {
           waveGenerator.setupUniforms(this, 0);
-          // Wave generators animate from camera.elapsedTime, declared standalone here
+          // A wave generator may animate from camera.elapsedTime, declared standalone here
           ShaderHelper.declareStandaloneCameraTime(this, 0);
         }
         pb.main(function () {

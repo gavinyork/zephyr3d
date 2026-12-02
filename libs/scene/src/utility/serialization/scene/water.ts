@@ -1,5 +1,5 @@
 import type { Nullable } from '@zephyr3d/base';
-import { Vector2, Vector3 } from '@zephyr3d/base';
+import { mimeTypeOf, Vector2, Vector3 } from '@zephyr3d/base';
 import type { SceneNode } from '../../../scene';
 import { GraphNode } from '../../../scene';
 import { Water } from '../../../scene/water';
@@ -447,7 +447,8 @@ export function getGerstnerWaveClass(): SerializableClass {
         },
         {
           name: 'Amplitude',
-          description: 'Wave height amplitude',
+          description:
+            'Height of the crest above the rest level, in meters. The waves add up; 0 turns the wave off',
           type: 'float',
           options: { animatable: true, minValue: 0, maxValue: 5 },
           get(this: GerstnerWave, value) {
@@ -509,6 +510,7 @@ const WATER_PROPERTY_LAYOUT: { group: string; open?: boolean; props: [string, st
     group: 'Surface',
     open: true,
     props: [
+      ['SurfaceMesh', 'Surface Mesh'],
       ['WaveGenerator', 'Wave Generator'],
       ['Interaction', 'Interaction'],
       ['AnimationSpeed', 'Animation Speed'],
@@ -726,11 +728,42 @@ export function getWaterClass(manager: ResourceManager): SerializableClass {
             }
           },
           {
+            name: 'SurfaceMesh',
+            description:
+              'Mesh drawn as the water surface instead of the clipmap, for a pool, pond or moat of any outline; empty for the clipmap an open sea needs. The mesh must be a densely tessellated plane at its local y = 0: its outline is the water edge and its vertices are what the waves displace. The node world height is the water level. While a mesh is set the node is transformed in full and its scale scales the mesh; turn it about Y only.',
+            type: 'object',
+            default: null,
+            options: {
+              mimeTypes: [mimeTypeOf('.zmsh')]
+            },
+            isNullable() {
+              return true;
+            },
+            get(this: Water, value) {
+              value.str[0] = this.surfaceMesh ? (manager.getAssetId(this.surfaceMesh) ?? '') : '';
+            },
+            async set(this: Water, value) {
+              if (!value?.str[0]) {
+                this.surfaceMesh = null;
+                return;
+              }
+              const primitive = await manager.fetchPrimitive(value.str[0]);
+              if (primitive) {
+                this.surfaceMesh = primitive;
+              } else {
+                console.error(`Primitive not found: ${value.str[0]}`);
+              }
+            }
+          },
+          {
             name: 'GridScale',
             description: 'Scale of the water simulation grid',
             type: 'float',
             default: 1,
             options: { minValue: 0, maxValue: 1 },
+            isHidden(this: Water) {
+              return !!this.surfaceMesh;
+            },
             get(this: Water, value) {
               value.num[0] = this.gridScale;
             },
@@ -743,6 +776,9 @@ export function getWaterClass(manager: ResourceManager): SerializableClass {
             description: 'If true, renders the water surface as wireframe',
             type: 'bool',
             default: false,
+            isHidden(this: Water) {
+              return !!this.surfaceMesh;
+            },
             get(this: Water, value) {
               value.bool[0] = this.wireframe;
             },
@@ -769,6 +805,10 @@ export function getWaterClass(manager: ResourceManager): SerializableClass {
               'Draw the surface as an unbounded ocean reaching the horizon instead of a body of water ending at the node extent. Reaches the horizon without enlarging the camera far plane, so near-scene depth precision is unaffected. Leave off for ponds, lakes and pools, which have an edge.',
             type: 'bool',
             default: false,
+            isHidden(this: Water) {
+              // Only the clipmap reaches the horizon
+              return !!this.surfaceMesh;
+            },
             get(this: Water, value) {
               value.bool[0] = this.infinite;
             },

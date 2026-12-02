@@ -736,13 +736,7 @@ function selectWaterCausticSource(
   // is most likely to be over"; a camera-distance sort would swap the map's
   // whole configuration as the viewer walks between two pools, and swapping it
   // discards the temporal history every time.
-  waters.sort((a, b) => {
-    const ra = a.material.region;
-    const rb = b.material.region;
-    const areaA = Math.max(0, ra.z - ra.x) * Math.max(0, ra.w - ra.y);
-    const areaB = Math.max(0, rb.z - rb.x) * Math.max(0, rb.w - rb.y);
-    return areaB - areaA;
-  });
+  waters.sort((a, b) => b.surfaceArea - a.surfaceArea);
   return { waters: waters.slice(0, MAX_CAUSTIC_WATERS), light };
 }
 

@@ -76,10 +76,19 @@ export class RaycastVisitor implements Visitor<SceneNode | OctreeNode> {
   }
   visitWater(node: Water) {
     if (!node.hidden && node.pickable) {
-      const bv = node.getWorldBoundingVolume()!.toAABB();
-      const d = this._ray.bboxIntersectionTestEx(bv);
+      // updateVisitResult finds the hit point along the local ray
+      this._ray.transform(node.invWorldMatrix, this._rayLocal);
+      let d: Nullable<number>;
+      if (node.surfaceMesh) {
+        // The rest plane within the mesh's outline
+        d = node.raycastSurface(this._rayLocal);
+      } else {
+        const bv = node.getWorldBoundingVolume()?.toAABB();
+        // The clipmap's world matrix is a translation, so the distance along the
+        // world ray is the distance along the local one
+        d = bv ? this._ray.bboxIntersectionTestEx(bv) : null;
+      }
       if (this.updateVisitResult(d, node)) {
-        this._intersectedDist = d!;
         this._intersected = node.getPickTarget();
         return true;
       }
