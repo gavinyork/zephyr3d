@@ -38,6 +38,37 @@ water.waveGenerator = waves;
 
 <div class="showcase" case="tut-66"></div>
 
+## Custom Water Shapes
+
+The clipmap covers a rectangle, which suits seas and large lakes. For water with a definite outline, such as a round pool, an irregular pond or a moat, give `surfaceMesh` a mesh to draw the surface with in place of the clipmap:
+
+```ts
+import { getEngine, Water } from '@zephyr3d/scene';
+
+const pool = new Water(scene);
+pool.parent = fountain;
+// The node's world height is the water level
+pool.position.setXYZ(0, 0.4, 0);
+pool.surfaceMesh = await getEngine().resourceManager.fetchPrimitive('/assets/meshes/pool_surface.zmsh');
+```
+
+What the mesh must be:
+
+- **A plane at the mesh's local y = 0** (a triangle list). The y of the vertices is ignored: the mesh is always drawn level, at the node's world height.
+- **Densely tessellated.** Its outline is the edge of the water, and the waves displace its vertices, so keep them no further apart than half the shortest wavelength you want to show. Normals are computed per pixel and do not depend on the tessellation.
+- **One water level per body.** Water at different heights, such as the upper bowl and the lower basin of a fountain, takes one `Water` node and one mesh each.
+
+Model the mesh in a DCC tool or generate it: a round pool is a row of points on y = 0 from the outer radius to the center, revolved about Y; a ring runs from the outer radius to the inner one.
+
+While `surfaceMesh` is set:
+
+- The node places the mesh with its full translation, rotation and scale, its parents' included. The scale scales the mesh rather than giving the extent of the water. Rotate it about Y only.
+- `infinite`, `gridScale` and `wireframe` have no effect.
+- Caustics, the underwater test and ray picks follow the mesh's actual outline; ground outside it gets no caustics.
+- A mesh a few meters across needs waves at its own scale; see [Gerstner Waves](#gerstner-waves).
+
+Set `surfaceMesh` to `null` to go back to the clipmap.
+
 ## Material Controls
 
 | Property | Meaning |
@@ -298,6 +329,19 @@ waves.setWaveSteepness(0, 0.6);
 water.waveGenerator = waves;
 ```
 
+A wave set to omni spreads out from a point in concentric rings, which suits the ripples where a fountain's water falls:
+
+```ts
+// A small pool: wavelengths of centimeters to tens of centimeters, amplitudes of a millimeter or two
+waves.setOmniWave(1, true);
+waves.setOrigin(1, 0, 0); // world XZ
+waves.setWaveLength(1, 0.12);
+waves.setWaveAmplitude(1, 0.0015);
+waves.setWaveSteepness(1, 0.3);
+```
+
+The base noise scales of `FBMWaveGenerator` are tens of meters, so a pool a few meters across only sees it rise and tilt as a whole, without ripples; use short Gerstner waves on small pools.
+
 ### FFT Ocean
 
 ```ts
@@ -398,9 +442,7 @@ Buoyancy sampling excludes all WaterDisturber wakes by default, retaining ambien
 
 ## Serialization
 
-`Water` is registered with the serialization system, including its material-related water parameters, the built-in `FBMWaveGenerator` / `FFTWaveGenerator` settings, and its `WaterInteraction` with the disturbers registered on it (each disturber records the persistent id of the node it follows and binds to it when the scene has loaded). This means editor-created water nodes and saved scene water settings can be restored through `loadScene()` or `instantiatePrefab()`.
-
-`GerstnerWaveGenerator` can be used at runtime, but it is not currently one of the registered wave-generator types for serialized water nodes.
+`Water` is registered with the serialization system, including its material-related water parameters, the built-in `FBMWaveGenerator` / `FFTWaveGenerator` / `GerstnerWaveGenerator` settings, the mesh asset `surfaceMesh` refers to, and its `WaterInteraction` with the disturbers registered on it (each disturber records the persistent id of the node it follows and binds to it when the scene has loaded). This means editor-created water nodes and saved scene water settings can be restored through `loadScene()` or `instantiatePrefab()`.
 
 If you assign custom textures to the water material, make sure those textures have stable asset ids in the `ResourceManager` before serializing.
 
@@ -408,7 +450,8 @@ If you assign custom textures to the water material, make sure those textures ha
 
 Use the largest `gridScale` that still gives enough near-camera detail. Keep the water region close to the visible play area, and avoid multiple overlapping ocean-sized water nodes unless each one is required.
 
-- **Small decorative water**: `FBMWaveGenerator` is usually sufficient.
+- **Small decorative water**: `FBMWaveGenerator` is enough for water tens of meters across or more; give pools a few meters across short `GerstnerWaveGenerator` waves.
+- **Water with an irregular outline**: use `surfaceMesh` rather than a clipmap over the whole bounding rectangle. The mesh is drawn only within the outline, and the caustics and the underwater test follow the outline too.
 - **Oceans / broad swells**: use `FFTWaveGenerator`, especially when you want foam or folded crests. It allocates several FFT textures and updates every frame; the GPU cost rises quickly with resolution.
 - **Low-end hardware**: set `refractionMode` to `offset` to drop the 24 depth reads per pixel.
 - **Caustics**: need a shadow-casting directional light, and are on by default. Set `causticsEnabled = false` when you do not want them.
