@@ -272,6 +272,7 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
   private static readonly FEATURE_REFRACTION_MODE = this.defineFeature();
   private static readonly FEATURE_INFINITE = this.defineFeature();
   private static readonly FEATURE_DEBUG_OUTPUT = this.defineFeature();
+  private static readonly FEATURE_SURFACE = this.defineFeature();
   private static readonly _waveUpdateState: WeakMap<WaveGenerator, number> = new WeakMap();
   private static readonly _interactionUpdateState: WeakMap<WaterInteraction, number> = new WeakMap();
   private readonly _region: Vector4;
@@ -346,6 +347,8 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
   private _waveVersionByBindGroup: WeakMap<BindGroup, number>;
   private readonly _clipmapInfo: Vector4;
   private readonly _clipmapGridInfo: Vector4;
+  /** (mesh vertex spacing in metres, 0, 0, 0), for a mesh surface. */
+  private readonly _surfaceParams: Vector4;
   private _skirtDistance: number;
   private readonly _ssrParams: Vector4;
   /** (wind direction x, z, Cox-Munk upwind slope variance, crosswind slope variance) */
@@ -414,6 +417,7 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
     this._updateMediumCoefficients();
     this._clipmapInfo = new Vector4();
     this._clipmapGridInfo = new Vector4();
+    this._surfaceParams = new Vector4();
     this._skirtDistance = 0;
     this._waveGenerator = new DRef();
     this._interaction = new DRef();
@@ -469,6 +473,7 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
     this.useFeature(WaterMaterial.FEATURE_REFRACTION_MODE, 'march' as WaterRefractionMode);
     this.useFeature(WaterMaterial.FEATURE_INFINITE, false);
     this.useFeature(WaterMaterial.FEATURE_DEBUG_OUTPUT, 'none' as WaterDebugOutput);
+    this.useFeature(WaterMaterial.FEATURE_SURFACE, 'clipmap');
   }
   /** {@inheritDoc Material.onDispose} */
   protected onDispose() {
@@ -599,14 +604,36 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
   /**
    * Whether the surface reaches the horizon rather than ending at {@link region}.
    * Off by default. The clipmap's outermost ring becomes a horizon skirt.
+   *
+   * Only a clipmap surface can be infinite: reads false while the surface is a
+   * mesh, which keeps the setting for when it is a clipmap again.
    */
   get infinite(): boolean {
-    return this.featureUsed<boolean>(WaterMaterial.FEATURE_INFINITE) ?? false;
+    return (
+      (this.featureUsed<boolean>(WaterMaterial.FEATURE_INFINITE) ?? false) && this.surfaceMode === 'clipmap'
+    );
   }
   set infinite(val: boolean) {
-    if (!!val !== this.infinite) {
+    if (!!val !== (this.featureUsed<boolean>(WaterMaterial.FEATURE_INFINITE) ?? false)) {
       this.useFeature(WaterMaterial.FEATURE_INFINITE, !!val);
     }
+  }
+  /**
+   * What the surface is drawn with: the clipmap of an open sea, or a mesh whose
+   * local y = 0 plane is the water's outline. Set by the water node.
+   * @internal
+   */
+  get surfaceMode(): 'clipmap' | 'mesh' {
+    return this.featureUsed<'clipmap' | 'mesh'>(WaterMaterial.FEATURE_SURFACE) ?? 'clipmap';
+  }
+  set surfaceMode(val: 'clipmap' | 'mesh') {
+    if (val !== this.surfaceMode) {
+      this.useFeature(WaterMaterial.FEATURE_SURFACE, val);
+    }
+  }
+  /** Whether fragments outside {@link region} are discarded: a bounded clipmap surface. */
+  private get clippedToRegion() {
+    return this.surfaceMode === 'clipmap' && !this.infinite;
   }
   /** Absorption coefficient sigma_a in 1/m, per RGB channel. */
   get absorption() {
@@ -1110,6 +1137,18 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
       this.uniformChanged();
     }
   }
+  /**
+   * @param vertexSpacing - Typical distance in metres between the vertices of a
+   *   mesh surface, which the wave generators band-limit their displacement to;
+   *   0 for no limit. Only read while {@link surfaceMode} is `mesh`.
+   * @internal
+   */
+  setSurfaceParams(vertexSpacing: number) {
+    if (this._surfaceParams.x !== vertexSpacing) {
+      this._surfaceParams.x = vertexSpacing;
+      this.uniformChanged();
+    }
+  }
   supportInstancing() {
     return false;
   }
@@ -1130,52 +1169,66 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
     const pb = scope.$builder;
     this.waveGenerator?.setupUniforms(scope, 2);
     scope.$inputs.position = pb.vec3().attrib('position');
-    scope.$inputs.clipmapInfo = pb.vec4().attrib('texCoord0');
-    scope.clipmapGridInfo = pb.vec4().uniform(2);
-    if (this.infinite) {
-      scope.skirtDistance = pb.float().uniform(2);
+    if (this.surfaceMode === 'mesh') {
+      // (mesh vertex spacing in metres, 0, 0, 0)
+      scope.surfaceParams = pb.vec4().uniform(2);
+      // The rest surface is the mesh's local y = 0 plane, at the node's world height: the
+      // level everything else (the submersion test, the caustics, the interaction field)
+      // takes the water to be at, whatever height the vertices were authored at.
+      scope.restWorldPos = pb.mul(
+        ShaderHelper.getWorldMatrix(scope),
+        pb.vec4(scope.$inputs.position.x, 0, scope.$inputs.position.z, 1)
+      ).xyz;
+      scope.restWorldPos.y = ShaderHelper.getWorldMatrix(scope)[3].y;
+      scope.$l.vertexSpacing = scope.surfaceParams.x;
+    } else {
+      scope.$inputs.clipmapInfo = pb.vec4().attrib('texCoord0');
+      scope.clipmapGridInfo = pb.vec4().uniform(2);
+      if (this.infinite) {
+        scope.skirtDistance = pb.float().uniform(2);
+      }
+
+      scope.$l.s = pb.sin(scope.$inputs.clipmapInfo.x);
+      scope.$l.c = pb.cos(scope.$inputs.clipmapInfo.x);
+      scope.$l.scale2 = pb.mul(scope.$inputs.clipmapInfo.y, scope.clipmapGridInfo.x);
+      scope.$l.clipmapMatrix = pb.mat4(
+        pb.mul(scope.c, scope.scale2),
+        pb.mul(scope.s, scope.scale2),
+        0,
+        0,
+        pb.neg(pb.mul(scope.s, scope.scale2)),
+        pb.mul(scope.c, scope.scale2),
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        pb.sub(pb.mul(scope.$inputs.clipmapInfo.z, scope.clipmapGridInfo.x), scope.clipmapGridInfo.y),
+        pb.sub(pb.mul(scope.$inputs.clipmapInfo.w, scope.clipmapGridInfo.x), scope.clipmapGridInfo.z),
+        0,
+        1
+      );
+
+      scope.$l.clipmapPos = pb.mul(scope.clipmapMatrix, pb.vec4(scope.$inputs.position, 1)).xy;
+      scope.restWorldPos = pb.mul(
+        ShaderHelper.getWorldMatrix(scope),
+        pb.vec4(scope.clipmapPos.x, 0, scope.clipmapPos.y, 1)
+      ).xyz;
+      // Mesh vertex spacing: clipmap level L spans Chebyshev distances T 2^L to
+      // 2T 2^L cells with cells 2^L across, so distance / T bounds it. Taken from
+      // the distance, not the level, so both sides of a seam agree.
+      scope.$l.camOffset = pb.abs(pb.sub(scope.restWorldPos.xz, ShaderHelper.getCameraPosition(scope).xz));
+      scope.$l.vertexSpacing = pb.mul(
+        pb.max(
+          scope.clipmapGridInfo.x,
+          pb.div(pb.max(scope.camOffset.x, scope.camOffset.y), pb.max(scope.clipmapGridInfo.w, 1))
+        ),
+        pb.step(0.5, scope.clipmapGridInfo.w)
+      );
     }
-
-    scope.$l.s = pb.sin(scope.$inputs.clipmapInfo.x);
-    scope.$l.c = pb.cos(scope.$inputs.clipmapInfo.x);
-    scope.$l.scale2 = pb.mul(scope.$inputs.clipmapInfo.y, scope.clipmapGridInfo.x);
-    scope.$l.clipmapMatrix = pb.mat4(
-      pb.mul(scope.c, scope.scale2),
-      pb.mul(scope.s, scope.scale2),
-      0,
-      0,
-      pb.neg(pb.mul(scope.s, scope.scale2)),
-      pb.mul(scope.c, scope.scale2),
-      0,
-      0,
-      0,
-      0,
-      1,
-      0,
-      pb.sub(pb.mul(scope.$inputs.clipmapInfo.z, scope.clipmapGridInfo.x), scope.clipmapGridInfo.y),
-      pb.sub(pb.mul(scope.$inputs.clipmapInfo.w, scope.clipmapGridInfo.x), scope.clipmapGridInfo.z),
-      0,
-      1
-    );
-
-    scope.$l.clipmapPos = pb.mul(scope.clipmapMatrix, pb.vec4(scope.$inputs.position, 1)).xy;
-    scope.restWorldPos = pb.mul(
-      ShaderHelper.getWorldMatrix(scope),
-      pb.vec4(scope.clipmapPos.x, 0, scope.clipmapPos.y, 1)
-    ).xyz;
     scope.worldNormal = pb.vec3(0, 1, 0);
     scope.worldPos = scope.restWorldPos;
-    // Mesh vertex spacing: clipmap level L spans Chebyshev distances T 2^L to
-    // 2T 2^L cells with cells 2^L across, so distance / T bounds it. Taken from
-    // the distance, not the level, so both sides of a seam agree.
-    scope.$l.camOffset = pb.abs(pb.sub(scope.restWorldPos.xz, ShaderHelper.getCameraPosition(scope).xz));
-    scope.$l.vertexSpacing = pb.mul(
-      pb.max(
-        scope.clipmapGridInfo.x,
-        pb.div(pb.max(scope.camOffset.x, scope.camOffset.y), pb.max(scope.clipmapGridInfo.w, 1))
-      ),
-      pb.step(0.5, scope.clipmapGridInfo.w)
-    );
     if (this.infinite) {
       const that = this;
       // position.z is 1 on the skirt ring's outer edge, 0 everywhere else.
@@ -1247,7 +1300,7 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
     super.fragmentShader(scope);
     const pb = scope.$builder;
     this.waveGenerator?.setupUniforms(scope, 2);
-    if (!this.infinite) {
+    if (this.clippedToRegion) {
       scope.region = pb.vec4().uniform(2);
     }
     if (this.needFragmentColor()) {
@@ -1290,7 +1343,7 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
       scope.zLTCMatLut = pb.tex2D().uniform(2);
       scope.zLTCAmpLut = pb.tex2D().uniform(2);
     }
-    if (!this.infinite) {
+    if (this.clippedToRegion) {
       scope.$l.discardable = pb.or(
         pb.any(pb.lessThan(scope.$inputs.worldPos.xz, scope.region.xy)),
         pb.any(pb.greaterThan(scope.$inputs.worldPos.xz, scope.region.zw))
@@ -1345,10 +1398,7 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
     if (this.needFragmentColor()) {
       // Screen derivatives of the undisplaced position, taken here in uniform
       // control flow; the foam textures are sampled with them under branches.
-      scope.$l.restXZGrad = pb.vec4(
-        pb.dpdx(scope.$inputs.restPos.xz),
-        pb.dpdy(scope.$inputs.restPos.xz)
-      );
+      scope.$l.restXZGrad = pb.vec4(pb.dpdx(scope.$inputs.restPos.xz), pb.dpdy(scope.$inputs.restPos.xz));
       const that = this;
       // A generator reporting the slopes it filters out is given the footprint to filter by
       const slopeFootprint = !!this.waveGenerator?.calcUnresolvedSlopeVariance;
@@ -2982,10 +3032,15 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
   }
   applyUniformValues(bindGroup: BindGroup, ctx: DrawContext, pass: number) {
     super.applyUniformValues(bindGroup, ctx, pass);
-    bindGroup.setValue('clipmapGridInfo', this._clipmapGridInfo);
-    if (this.infinite) {
-      bindGroup.setValue('skirtDistance', this._skirtDistance);
+    if (this.surfaceMode === 'mesh') {
+      bindGroup.setValue('surfaceParams', this._surfaceParams);
     } else {
+      bindGroup.setValue('clipmapGridInfo', this._clipmapGridInfo);
+      if (this.infinite) {
+        bindGroup.setValue('skirtDistance', this._skirtDistance);
+      }
+    }
+    if (this.clippedToRegion) {
       bindGroup.setValue('region', this._region);
     }
     if (this.needFragmentColor(ctx)) {
