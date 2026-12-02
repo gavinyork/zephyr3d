@@ -361,14 +361,13 @@ export function temporalResolve(
     // the jitter alone differs by a few percent on fine texture and would push
     // the weight towards one there.
     //
-    // The percent is of linear luminance, as in UE's TemporalAA.usf. Measured in
-    // Reinhard space the test is 1 + luma times looser, since the curve's slope
-    // there is 1 / (1 + luma)^2: around 1 the difference hardly matters, but it
-    // squeezes everything above a few hundred into the last percent below 1, so
-    // a sun disk texel at 32000 "agrees" with the 300 the jitter gives it on the
-    // rim. Every bright pixel then took the current frame whole, nothing was
-    // averaged over the jitter cycle, and bloom, which reads this output,
-    // pulsed with it.
+    // The percent is of linear luminance. Measured in Reinhard space the test is
+    // 1 + luma times looser, since the curve's slope there is 1 / (1 + luma)^2:
+    // around 1 the difference hardly matters, but it squeezes everything above a
+    // few hundred into the last percent below 1, so a sun disk texel at 32000 "agrees"
+    // with the 300 the jitter gives it on the rim. Every bright pixel then took the
+    // current frame whole, nothing was averaged over the jitter cycle, and bloom,
+    // which reads this output, pulsed with it.
     this.alpha = pb.max(
       this.alpha,
       pb.clamp(

@@ -94,7 +94,7 @@ export type RenderPath = 'forward';
 export type CameraOITMode = 'none' | 'weighted' | 'abuffer' | 'dual-depth';
 /**
  * How SSR intersects its rays with the depth buffer, see Camera.ssrTraceMethod.
- * @internal
+ * @public
  */
 export type SSRTraceMethod = 'hierarchical' | 'march';
 /**

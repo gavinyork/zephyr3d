@@ -2728,8 +2728,8 @@ function wrapIndex(v: number, m: number) {
 }
 
 /**
- * Unit direction of a point of the unit square under Clarberg's equal-area octahedral map (UE's
- * EquiAreaSphericalMapping): equal areas of the square cover equal solid angles.
+ * Unit direction of a point of the unit square under Clarberg's equal-area octahedral map:
+ * equal areas of the square cover equal solid angles.
  */
 function equalAreaDirection(scope: PBInsideFunctionScope, uv: PBShaderExp) {
   const pb = scope.$builder;

@@ -21,7 +21,7 @@ import { warnUnsupported } from '../utility/unsupported';
 /**
  * Told of what a cull draws: each drawable pushed, with its node, and each batch group taken
  * whole, with no drawable.
- * @internal
+ * @public
  */
 export type CullDrawnCallback = (node: SceneNode, drawable: Nullable<Drawable>) => void;
 
