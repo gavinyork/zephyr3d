@@ -753,10 +753,10 @@
     "water-caustics-crest": {
       "accepted": {
         "linux-x64": [
-          "bf454654994adaeca05049ffe3245677"
+          "7c18dd1c096b88ad06cc98212bcdc399"
         ],
         "win32-x64": [
-          "bf454654994adaeca05049ffe3245677"
+          "7c18dd1c096b88ad06cc98212bcdc399"
         ]
       },
       "size": 512
@@ -764,10 +764,10 @@
     "water-caustics-deep-bed": {
       "accepted": {
         "linux-x64": [
-          "29954a9a779a2ee78ce070d984e32318"
+          "6e15726d16027489bd666da330aa7705"
         ],
         "win32-x64": [
-          "29954a9a779a2ee78ce070d984e32318"
+          "6e15726d16027489bd666da330aa7705"
         ]
       },
       "size": 512
@@ -775,10 +775,10 @@
     "water-caustics-moving": {
       "accepted": {
         "linux-x64": [
-          "bcacd898a98167dbb87c73109186e81c"
+          "2c11a482660a3cc87a45917be51508ed"
         ],
         "win32-x64": [
-          "bcacd898a98167dbb87c73109186e81c"
+          "2c11a482660a3cc87a45917be51508ed"
         ]
       },
       "size": 512
@@ -786,10 +786,10 @@
     "water-caustics-off": {
       "accepted": {
         "linux-x64": [
-          "99fe4324ea66151d47a863393389cf64"
+          "09851eb122f611cb93c796572b051d4d"
         ],
         "win32-x64": [
-          "99fe4324ea66151d47a863393389cf64"
+          "09851eb122f611cb93c796572b051d4d"
         ]
       },
       "size": 512
@@ -797,10 +797,10 @@
     "water-caustics-on": {
       "accepted": {
         "linux-x64": [
-          "7027e0fc28c2561e0f2a47755806dc62"
+          "46d2094d4d954093f8e4fbc63ccca0cf"
         ],
         "win32-x64": [
-          "7027e0fc28c2561e0f2a47755806dc62"
+          "46d2094d4d954093f8e4fbc63ccca0cf"
         ]
       },
       "size": 512
@@ -819,10 +819,10 @@
     "water-caustics-two-pools": {
       "accepted": {
         "linux-x64": [
-          "9b624d5503277a178e64efa0d5c838ac"
+          "1b2946aaf5d52326363f97c8d12eec6e"
         ],
         "win32-x64": [
-          "9b624d5503277a178e64efa0d5c838ac"
+          "1b2946aaf5d52326363f97c8d12eec6e"
         ]
       },
       "size": 512
@@ -830,10 +830,10 @@
     "water-foam-gerstner": {
       "accepted": {
         "linux-x64": [
-          "3d2e19fd93054d1e9284cf7f097c1f7a"
+          "c29366fc77244a8282855265d6a0b5e0"
         ],
         "win32-x64": [
-          "3d2e19fd93054d1e9284cf7f097c1f7a"
+          "c29366fc77244a8282855265d6a0b5e0"
         ]
       },
       "size": 512
@@ -852,10 +852,10 @@
     "water-horizon-reflect": {
       "accepted": {
         "linux-x64": [
-          "c986aa25c2d27a9fc64bba13c44f5299"
+          "2c7faf644578cf1f48d92ff1461e1327"
         ],
         "win32-x64": [
-          "c986aa25c2d27a9fc64bba13c44f5299"
+          "2c7faf644578cf1f48d92ff1461e1327"
         ]
       },
       "size": 512
@@ -863,10 +863,10 @@
     "water-infinite-horizon": {
       "accepted": {
         "linux-x64": [
-          "d276f4c1b174757be134b340ff2b9fcc"
+          "acadeb97577fd281311bc46795fab641"
         ],
         "win32-x64": [
-          "d276f4c1b174757be134b340ff2b9fcc"
+          "acadeb97577fd281311bc46795fab641"
         ]
       },
       "size": 512
@@ -874,10 +874,10 @@
     "water-infinite-horizon-control": {
       "accepted": {
         "linux-x64": [
-          "1d0acd12dbc96359104898ba006cca0f"
+          "4a4d44ea06ca7ddbdd849b462fb0c22e"
         ],
         "win32-x64": [
-          "1d0acd12dbc96359104898ba006cca0f"
+          "4a4d44ea06ca7ddbdd849b462fb0c22e"
         ]
       },
       "size": 512
@@ -885,10 +885,10 @@
     "water-infinite-horizon-raised": {
       "accepted": {
         "linux-x64": [
-          "38e8248dd8657debc5436dd396d37963"
+          "d1297ec5a37c023815d53043b6330dd8"
         ],
         "win32-x64": [
-          "38e8248dd8657debc5436dd396d37963"
+          "d1297ec5a37c023815d53043b6330dd8"
         ]
       },
       "size": 512
@@ -896,10 +896,10 @@
     "water-refraction-cheap": {
       "accepted": {
         "linux-x64": [
-          "487196732fbe740a5a361ef0773bb611"
+          "3778c286aa62a97ca47b13ff276f0e93"
         ],
         "win32-x64": [
-          "487196732fbe740a5a361ef0773bb611"
+          "3778c286aa62a97ca47b13ff276f0e93"
         ]
       },
       "size": 512
@@ -918,10 +918,10 @@
     "water-surface-grazing": {
       "accepted": {
         "linux-x64": [
-          "721002e3c8b9490634a61d8488c59269"
+          "f54166f71f3d69d42f8304e6c5345d0c"
         ],
         "win32-x64": [
-          "721002e3c8b9490634a61d8488c59269"
+          "f54166f71f3d69d42f8304e6c5345d0c"
         ]
       },
       "size": 512

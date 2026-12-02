@@ -172,6 +172,12 @@ const WATER_BASE_ROUGHNESS = 0.04;
 /** Specular roughness once distance has flattened the wave normals. */
 const WATER_DISTANT_ROUGHNESS = 0.35;
 /**
+ * Largest finite half float, which the water's colour is clamped to. The sun's
+ * glint off a smooth surface can exceed it, and a half float colour target then
+ * stores infinity, or on some implementations loses the whole 2x2 quad to NaN.
+ */
+const WATER_MAX_RADIANCE = 65504;
+/**
  * Slope variance of a wind-driven sea for the mean Fresnel of the slopes
  * distance flattens out of the normals, from the clean-surface fit of Cox &
  * Munk, "Measurement of the roughness of the sea surface from photographs of
@@ -1675,23 +1681,26 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
               )
             : pb.float(0);
           return pb.vec4(
-            that.waterShading(
-              s,
-              scope.$inputs.worldPos,
-              scope.normal.xyz,
-              scope.normal.w,
-              scope.crestHeight,
-              scope.$inputs.restPos.xz,
-              scope.restXZGrad,
-              scope.foamFlow,
-              scope.surfaceCoverage,
-              scope.sheetThickness,
-              s.wallFoam,
-              scope.scenePos,
-              scope.groundFoamDensity,
-              scope.groundGrad,
-              scope.groundNormal,
-              scope.groundFoamWeight
+            pb.min(
+              that.waterShading(
+                s,
+                scope.$inputs.worldPos,
+                scope.normal.xyz,
+                scope.normal.w,
+                scope.crestHeight,
+                scope.$inputs.restPos.xz,
+                scope.restXZGrad,
+                scope.foamFlow,
+                scope.surfaceCoverage,
+                scope.sheetThickness,
+                s.wallFoam,
+                scope.scenePos,
+                scope.groundFoamDensity,
+                scope.groundGrad,
+                scope.groundNormal,
+                scope.groundFoamWeight
+              ),
+              pb.vec3(WATER_MAX_RADIANCE)
             ),
             1
           );
