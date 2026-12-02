@@ -244,8 +244,8 @@ export function createCausticSplatShader(
       // Read for its stored depth, not compared.
       scope.causticSceneDepth = pb.tex2DArrayShadow().uniform(0);
     }
-    // Wave generators animate from camera.elapsedTime, which this standalone
-    // pass supplies itself.
+    // A wave generator may animate from camera.elapsedTime, which this standalone
+    // pass supplies itself; the built-in ones take the water's clock instead.
     ShaderHelper.declareStandaloneCameraTime(scope, 0);
     waveGenerator.setupUniforms(scope, 0);
   };

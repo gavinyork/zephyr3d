@@ -1569,7 +1569,7 @@ export class Water extends applyMixins(GraphNode, mixinDrawable) implements Draw
         this.textureWidth = pb.float().uniform(0);
         if (waveGenerator) {
           waveGenerator.setupUniforms(this, 0);
-          // Wave generators animate from camera.elapsedTime, declared standalone here
+          // A wave generator may animate from camera.elapsedTime, declared standalone here
           ShaderHelper.declareStandaloneCameraTime(this, 0);
         }
         pb.main(function () {

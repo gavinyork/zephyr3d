@@ -1328,6 +1328,9 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
       scope.foamBubbleColor = pb.vec3().uniform(2);
       // Velocity of the bubbles' pattern in m/s, see FOAM_BUBBLE_DRIFT
       scope.foamBubbleDrift = pb.vec2().uniform(2);
+      // The water's clock in seconds, which the foam drifts on as the waves
+      // travel on it, so the animation speed scales and pauses both
+      scope.waterClock = pb.float().uniform(2);
       scope.foamTex = pb.tex2D().uniform(2);
       // uv of the foam texture per metre
       scope.foamUVScale = pb.float().uniform(2);
@@ -2524,7 +2527,7 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
             this.foamUVScale,
             this.foamFlow,
             pb.vec2(FOAM_DRIFT_VELOCITY.x, FOAM_DRIFT_VELOCITY.y),
-            ShaderHelper.getElapsedTime(this),
+            this.waterClock,
             pattern
           );
         });
@@ -2620,7 +2623,7 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
               this.foamUVScale,
               shore.calcFoamFlow(this, this.scenePos.xz, this.ffDrift),
               pb.vec2(FOAM_DRIFT_VELOCITY.x, FOAM_DRIFT_VELOCITY.y),
-              ShaderHelper.getElapsedTime(this),
+              this.waterClock,
               groundPattern
             );
             this.$l.groundFoamWhite = whiteFoam(
@@ -2863,10 +2866,7 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
               this,
               this.foamTex,
               pb.mul(
-                pb.sub(
-                  pb.add(this.restXZ, this.bubbleShift),
-                  pb.mul(this.foamBubbleDrift, ShaderHelper.getElapsedTime(this))
-                ),
+                pb.sub(pb.add(this.restXZ, this.bubbleShift), pb.mul(this.foamBubbleDrift, this.waterClock)),
                 this.foamUVScale
               ),
               this.restXZGrad,
@@ -3028,6 +3028,7 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
       }
       this._foamBubbleDrift.scaleBy(FOAM_BUBBLE_DRIFT);
       bindGroup.setValue('foamBubbleDrift', this._foamBubbleDrift);
+      bindGroup.setValue('waterClock', this._waveClock);
     }
   }
   applyUniformValues(bindGroup: BindGroup, ctx: DrawContext, pass: number) {

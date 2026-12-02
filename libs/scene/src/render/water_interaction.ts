@@ -769,8 +769,8 @@ export function createWaterInteractionSurfaceShader(generator: WaveGenerator): P
     fragment(pb) {
       this.$outputs.outColor = pb.vec4();
       generator.setupUniforms(this, 0);
-      // FBM and Gerstner animate from camera.elapsedTime, which a standalone
-      // program has to declare itself
+      // A wave generator may animate from camera.elapsedTime, which a standalone
+      // program has to declare itself; the built-in ones take the water's clock
       ShaderHelper.declareStandaloneCameraTime(this, 0);
       // (still water level, slots in use, 0, 0)
       this.wiSurfParams = pb.vec4().uniform(0);

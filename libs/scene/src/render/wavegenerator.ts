@@ -142,7 +142,13 @@ export interface WaveGenerator extends IDisposable {
   calcClipmapTileAABB(minX: number, maxX: number, minZ: number, maxZ: number, y: number, outAABB: AABB): void;
   /**
    * Update the wave generator.
-   * @param timeInSeconds - Time in seconds.
+   *
+   * Called once a frame while {@link WaveGenerator.needUpdate} says so, with
+   * the clock of the water it drives. Animate from this clock rather than the
+   * camera's elapsed time, so the water's animation speed scales and pauses the
+   * waves. A generator shared by several waters is updated once a frame, by the
+   * first of them.
+   * @param timeInSeconds - The water's clock, in seconds.
    */
   update(timeInSeconds: number): void;
   /**

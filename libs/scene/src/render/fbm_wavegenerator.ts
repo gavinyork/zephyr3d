@@ -3,7 +3,6 @@ import { Disposable, Vector2 } from '@zephyr3d/base';
 import type { WaveGenerator } from './wavegenerator';
 import type { BindGroup, PBGlobalScope, PBInsideFunctionScope, PBShaderExp } from '@zephyr3d/device';
 import { valueNoise } from '../shaders';
-import { ShaderHelper } from '../material';
 
 /**
  * FBM wave generator.
@@ -17,12 +16,15 @@ export class FBMWaveGenerator extends Disposable implements WaveGenerator {
   private _frequency: number;
   private readonly _lacunarity: number;
   private readonly _gain: number;
+  /** Clock of the water the waves were last updated by, in seconds. See {@link update}. */
+  private _time: number;
   /**
    * Creates a new FBM wave generator.
    */
   constructor() {
     super();
     this._version = 0;
+    this._time = 0;
     this._numOctaves = 4;
     this._windVelocity = new Vector2(0.1, 0);
     this._amplitude = 0.3;
@@ -193,7 +195,7 @@ export class FBMWaveGenerator extends Disposable implements WaveGenerator {
         pb.int('numOctaves')
       ],
       function () {
-        this.$l.windOffset = pb.mul(this.windVelocity, ShaderHelper.getElapsedTime(this));
+        this.$l.windOffset = pb.mul(this.windVelocity, this.fbmTime);
         this.$l.height = that.fbm(
           this,
           pb.add(pb.mul(this.worldPos, 0.01), this.windOffset),
@@ -275,11 +277,22 @@ export class FBMWaveGenerator extends Disposable implements WaveGenerator {
     );
     return scope[funcName](st, frequency, gain, lacunarity, numOctaves) as PBShaderExp;
   }
-  /** {@inheritDoc WaveGenerator.update} */
-  update() {}
+  /**
+   * {@inheritDoc WaveGenerator.update}
+   *
+   * The waves drift on this clock, the water's own, so its animation speed
+   * scales and pauses them.
+   */
+  update(timeInSeconds: number) {
+    if (timeInSeconds !== this._time) {
+      this._time = timeInSeconds;
+      this._version++;
+    }
+  }
   /** {@inheritDoc WaveGenerator.needUpdate} */
   needUpdate() {
-    return false;
+    // For the water's clock
+    return true;
   }
   /** {@inheritDoc WaveGenerator.calcClipmapTileAABB} */
   calcClipmapTileAABB(minX: number, maxX: number, minZ: number, maxZ: number, y: number, outAABB: AABB) {
@@ -295,7 +308,7 @@ export class FBMWaveGenerator extends Disposable implements WaveGenerator {
       this.$l.normal = that.calcWaveNormal(
         this,
         this.xz,
-        ShaderHelper.getElapsedTime(this),
+        this.fbmTime,
         this.windVelocity,
         this.waveAmplitude,
         this.waveFrequency,
@@ -320,6 +333,8 @@ export class FBMWaveGenerator extends Disposable implements WaveGenerator {
     scope.waveFrequency = pb.float().uniform(uniformGroup);
     scope.waveGain = pb.float().uniform(uniformGroup);
     scope.waveLacunarity = pb.float().uniform(uniformGroup);
+    /** The water's clock, in seconds */
+    scope.fbmTime = pb.float().uniform(uniformGroup);
   }
   /** @internal */
   private calcNormalAndPos(
@@ -337,7 +352,7 @@ export class FBMWaveGenerator extends Disposable implements WaveGenerator {
         this.outNormal = that.calcWaveNormal(
           this,
           this.inPos.xz,
-          ShaderHelper.getElapsedTime(this),
+          this.fbmTime,
           this.windVelocity,
           this.waveAmplitude,
           this.waveFrequency,
@@ -377,6 +392,7 @@ export class FBMWaveGenerator extends Disposable implements WaveGenerator {
     bindGroup.setValue('waveFrequency', this._frequency);
     bindGroup.setValue('waveGain', this._gain);
     bindGroup.setValue('waveLacunarity', this._lacunarity);
+    bindGroup.setValue('fbmTime', this._time);
   }
   /** {@inheritDoc WaveGenerator.isOk} */
   isOk() {

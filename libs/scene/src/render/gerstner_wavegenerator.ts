@@ -1,7 +1,6 @@
 import { Disposable, PRNG, type AABB } from '@zephyr3d/base';
 import type { WaveGenerator } from './wavegenerator';
 import type { BindGroup, PBGlobalScope, PBInsideFunctionScope, PBShaderExp } from '@zephyr3d/device';
-import { ShaderHelper } from '../material';
 import { MAX_GERSTNER_WAVE_COUNT } from '../values';
 
 /**
@@ -14,6 +13,8 @@ export class GerstnerWaveGenerator extends Disposable implements WaveGenerator {
   private _numWaves: number;
   private _rand: PRNG;
   private readonly _foamParams: Float32Array<ArrayBuffer>;
+  /** Clock of the water the waves were last updated by, in seconds. See {@link update}. */
+  private _time: number;
   /**
    * Creates a new Gerstner wave generator.
    */
@@ -27,6 +28,7 @@ export class GerstnerWaveGenerator extends Disposable implements WaveGenerator {
     this.randomWave(3);
     this._numWaves = 4;
     this._version = 0;
+    this._time = 0;
     // Same defaults as the FFT generator.
     this._foamParams = new Float32Array([1.2, 7.2]);
   }
@@ -254,11 +256,22 @@ export class GerstnerWaveGenerator extends Disposable implements WaveGenerator {
   randomWave(i: number) {
     GerstnerWaveGenerator.randomWaveData(this._rand, this._waveParams, i * 8);
   }
-  /** {@inheritDoc WaveGenerator.update} */
-  update() {}
+  /**
+   * {@inheritDoc WaveGenerator.update}
+   *
+   * The waves travel on this clock, the water's own, so its animation speed
+   * scales and pauses them.
+   */
+  update(timeInSeconds: number) {
+    if (timeInSeconds !== this._time) {
+      this._time = timeInSeconds;
+      this._version++;
+    }
+  }
   /** {@inheritDoc WaveGenerator.needUpdate} */
   needUpdate() {
-    return false;
+    // For the water's clock
+    return true;
   }
   /** {@inheritDoc WaveGenerator.calcClipmapTileAABB} */
   calcClipmapTileAABB(minX: number, maxX: number, minZ: number, maxZ: number, y: number, outAABB: AABB) {
@@ -335,6 +348,8 @@ export class GerstnerWaveGenerator extends Disposable implements WaveGenerator {
     scope.numWaves = pb.float().uniform(uniformGroup);
     scope.waveParams = pb.vec4[MAX_GERSTNER_WAVE_COUNT * 2]().uniform(uniformGroup);
     scope.foamParams = pb.vec2().uniform(uniformGroup);
+    /** The water's clock, in seconds */
+    scope.gerstnerTime = pb.float().uniform(uniformGroup);
   }
   /** @internal */
   private gerstnerWave(
@@ -373,10 +388,7 @@ export class GerstnerWaveGenerator extends Disposable implements WaveGenerator {
         this.$l.omniWaveInput = pb.mul(pb.sub(this.inPos.xz, this.omniPos), this.omni);
         this.$l.windDir = pb.normalize(pb.add(this.dirWaveInput, this.omniWaveInput));
         this.$l.dir = pb.dot(this.windDir, pb.sub(this.inPos.xz, pb.mul(this.omniPos, this.omni)));
-        this.$l.calc = pb.sub(
-          pb.mul(this.dir, this.w),
-          pb.mul(this.wSpeed, ShaderHelper.getElapsedTime(this))
-        );
+        this.$l.calc = pb.sub(pb.mul(this.dir, this.w), pb.mul(this.wSpeed, this.gerstnerTime));
         this.$l.cosCalc = pb.cos(this.calc);
         this.$l.sinCalc = pb.sin(this.calc);
         this.$l.waveXZ = pb.mul(this.windDir.xy, this.qi, this.amplitude, this.cosCalc);
@@ -459,6 +471,7 @@ export class GerstnerWaveGenerator extends Disposable implements WaveGenerator {
     bindGroup.setValue('numWaves', this._numWaves);
     bindGroup.setValue('waveParams', this._waveParams);
     bindGroup.setValue('foamParams', this._foamParams);
+    bindGroup.setValue('gerstnerTime', this._time);
   }
   /** {@inheritDoc WaveGenerator.isOk} */
   isOk() {
