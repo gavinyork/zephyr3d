@@ -1,4 +1,4 @@
-import type { Nullable } from '@zephyr3d/base';
+import type { Immutable, Nullable } from '@zephyr3d/base';
 import { Matrix4x4, REVERSE_Z, Vector3, Vector4 } from '@zephyr3d/base';
 import type {
   AbstractDevice,
@@ -7,7 +7,9 @@ import type {
   GPUDataBuffer,
   GPUProgram,
   PBGlobalScope,
+  PBInsideFunctionScope,
   PBRenderOptions,
+  PBShaderExp,
   ProgramBuilder,
   RenderStateSet,
   Texture2D,
@@ -148,6 +150,45 @@ type SceneDepthBinding = {
 };
 
 /**
+ * The outline of a body drawn as a mesh: 1 inside, 0 outside, over a world XZ
+ * rectangle (minX, minZ, maxX, maxZ). See {@link Water.getFootprintMask}.
+ * @internal
+ */
+type CausticFootprint = {
+  texture: Texture2D;
+  rect: Immutable<Vector4>;
+};
+
+/**
+ * Declares the outline mask of a body drawn as a mesh, and returns whether a
+ * rest point at world `xz` is outside it. Read with a linear sampler, so the
+ * outline lands half way across the edge texels.
+ * @internal
+ */
+function outsideFootprint(scope: PBInsideFunctionScope, xz: PBShaderExp): PBShaderExp {
+  const pb = scope.$builder;
+  return pb.lessThan(
+    pb.textureSampleLevel(
+      scope.causticFootprint,
+      pb.div(
+        pb.sub(xz, scope.causticFootprintRect.xy),
+        pb.sub(scope.causticFootprintRect.zw, scope.causticFootprintRect.xy)
+      ),
+      0
+    ).x,
+    0.5
+  );
+}
+
+/** @internal */
+function declareFootprint(scope: PBGlobalScope) {
+  const pb = scope.$builder;
+  scope.causticFootprint = pb.tex2D().uniform(0);
+  /** World XZ rectangle the mask covers: (minX, minZ, maxX, maxZ) */
+  scope.causticFootprintRect = pb.vec4().uniform(0);
+}
+
+/**
  * Vertices per side of the grid the height map rasterises the surface with, laid
  * out in warped map space over the body's footprint.
  */
@@ -170,9 +211,15 @@ type SplatProgramInfo = {
  * {@link ProgramBuilder} in tests, without a device.
  *
  * @param waveGenerator - Supplies the surface displacement and normal.
+ * @param footprint - Whether the body is drawn as a mesh, whose outline mask
+ *   the photons are clipped to besides its bounds.
  * @internal
  */
-export function createCausticSplatShader(waveGenerator: WaveGenerator, sceneDepth: boolean): PBRenderOptions {
+export function createCausticSplatShader(
+  waveGenerator: WaveGenerator,
+  sceneDepth: boolean,
+  footprint = false
+): PBRenderOptions {
   const setupUniforms = (scope: PBGlobalScope) => {
     const pb = scope.$builder;
     scope.causticFrameX = pb.vec4().uniform(0);
@@ -180,6 +227,9 @@ export function createCausticSplatShader(waveGenerator: WaveGenerator, sceneDept
     scope.causticCenter = pb.vec4().uniform(0);
     scope.causticLightDir = pb.vec4().uniform(0);
     scope.causticRegion = pb.vec4().uniform(0);
+    if (footprint) {
+      declareFootprint(scope);
+    }
     /** Map-NDC rectangle the photon grid is laid out over: (minX, minY, maxX, maxY). */
     scope.causticGridBounds = pb.vec4().uniform(0);
     scope.causticSplatParams = pb.vec4().uniform(0);
@@ -242,6 +292,10 @@ export function createCausticSplatShader(waveGenerator: WaveGenerator, sceneDept
           pb.any(pb.lessThan(this.surfaceXZ.xz, this.causticRegion.xy)),
           pb.any(pb.greaterThan(this.surfaceXZ.xz, this.causticRegion.zw))
         );
+        if (footprint) {
+          // Within the bounds but beyond the mesh's outline
+          this.outside = pb.or(this.outside, outsideFootprint(this, this.surfaceXZ.xz));
+        }
         // Displaced surface point and the detail normal that bends the ray. The
         // wave generators sample with an explicit LOD, legal in a vertex shader.
         //
@@ -356,15 +410,21 @@ export function createCausticSplatShader(waveGenerator: WaveGenerator, sceneDept
  * caustic pattern, since the projection is invariant along the light.
  *
  * @param waveGenerator - Supplies the surface displacement of this body.
+ * @param footprint - Whether the body is drawn as a mesh, whose outline mask
+ *   the surface is clipped to besides its bounds.
  * @internal
  */
-export function createCausticHeightShader(waveGenerator: WaveGenerator): PBRenderOptions {
+export function createCausticHeightShader(waveGenerator: WaveGenerator, footprint = false): PBRenderOptions {
   return {
     vertex(this: PBGlobalScope, pb: ProgramBuilder) {
       // Vertex ordinal; the grid coordinate is derived from it.
       this.$inputs.vertexIndex = pb.float().attrib('position');
       this.$outputs.height = pb.float();
       this.$outputs.inside = pb.float();
+      if (footprint) {
+        // The rest point, tested against the outline per fragment
+        this.$outputs.restXZ = pb.vec2();
+      }
       this.causticFrameX = pb.vec4().uniform(0);
       this.causticFrameY = pb.vec4().uniform(0);
       /** (slice centre.xyz, this body's rest level) */
@@ -408,6 +468,9 @@ export function createCausticHeightShader(waveGenerator: WaveGenerator): PBRende
             pb.all(pb.lessThanEqual(this.surfaceXZ.xz, this.causticRegion.zw))
           )
         );
+        if (footprint) {
+          this.$outputs.restXZ = this.surfaceXZ.xz;
+        }
         // Where the surface carried this rest point, and how high it is there.
         this.$l.surfacePos = pb.vec3();
         this.$l.surfaceNormal = pb.vec3();
@@ -431,11 +494,20 @@ export function createCausticHeightShader(waveGenerator: WaveGenerator): PBRende
     },
     fragment(this: PBGlobalScope, pb: ProgramBuilder) {
       this.$outputs.outColor = pb.vec4();
+      if (footprint) {
+        declareFootprint(this);
+      }
       pb.main(function () {
         // Outside the footprint nothing is written, so the texel reads "no surface".
         this.$if(pb.lessThan(this.$inputs.inside, 0.5), function () {
           pb.discard();
         });
+        if (footprint) {
+          // Nor beyond the mesh's outline, which is drawn to the map's texels
+          this.$if(outsideFootprint(this, this.$inputs.restXZ), function () {
+            pb.discard();
+          });
+        }
         // Every channel; the colour mask keeps all but this body's.
         this.$outputs.outColor = pb.vec4(pb.add(this.$inputs.height, CAUSTIC_HEIGHT_BIAS));
       });
@@ -769,6 +841,9 @@ export class WaterCausticsRenderer {
     const device = ctx.device;
     this._updateUniforms(ctx, waters, light, map.width);
     const sceneDepth = this._anySceneDepth(waters) ? this._resolveSceneDepth(ctx, light) : null;
+    // The outline of each body drawn as a mesh, which its photons and surface are
+    // clipped to; drawn here, before the passes below take the framebuffer.
+    const footprints = waters.map((water) => water.getFootprintMask(device));
 
     // The height map first; it depends on the slice alone.
     device.pushDeviceStates();
@@ -778,7 +853,7 @@ export class WaterCausticsRenderer {
     device.clearFrameBuffer(Vector4.zero(), null, null);
     this._ensureHeightGrid(device);
     for (let i = 0; i < waters.length; i++) {
-      this._renderHeightsOne(device, ctx, waters[i], i);
+      this._renderHeightsOne(device, ctx, waters[i], i, footprints[i]);
     }
     device.popDeviceStates();
 
@@ -792,7 +867,7 @@ export class WaterCausticsRenderer {
 
     // One draw per water body, accumulating into the one shared-slice map.
     for (let i = 0; i < waters.length; i++) {
-      this._splatOne(device, ctx, waters[i], i, map, sceneDepth);
+      this._splatOne(device, ctx, waters[i], i, map, sceneDepth, footprints[i]);
     }
     device.popDeviceStates();
     return this._postProcess(device, waters[0].material, map, scratch, history, ctx, createFramebuffer);
@@ -802,7 +877,13 @@ export class WaterCausticsRenderer {
    * map.
    * @internal
    */
-  private _renderHeightsOne(device: AbstractDevice, ctx: DrawContext, water: Water, index: number): void {
+  private _renderHeightsOne(
+    device: AbstractDevice,
+    ctx: DrawContext,
+    water: Water,
+    index: number,
+    footprint: Nullable<CausticFootprint>
+  ): void {
     const material = water.material;
     const waveGenerator = material.waveGenerator!;
     // The grid covers this body's footprint.
@@ -810,9 +891,12 @@ export class WaterCausticsRenderer {
     if (!(this._gridFraction > 0)) {
       return;
     }
-    const info = this._getHeightProgram(device, waveGenerator);
+    const info = this._getHeightProgram(device, waveGenerator, !!footprint);
     // A bind group per slot; see _getSplatBindGroup.
     const bindGroup = this._getSplatBindGroup(device, info, index);
+    if (footprint) {
+      this._bindFootprint(bindGroup, footprint);
+    }
     bindGroup.setValue('causticFrameX', this._uniforms.frameX);
     bindGroup.setValue('causticFrameY', this._uniforms.frameY);
     this._splatCenter.setXYZW(
@@ -886,7 +970,8 @@ export class WaterCausticsRenderer {
     water: Water,
     index: number,
     map: Texture2D,
-    sceneDepth: Nullable<SceneDepthBinding>
+    sceneDepth: Nullable<SceneDepthBinding>,
+    footprint: Nullable<CausticFootprint>
   ): void {
     const material = water.material;
     const waveGenerator = material.waveGenerator!;
@@ -898,9 +983,12 @@ export class WaterCausticsRenderer {
     const photonGrid = this._resolvePhotonGrid(material.causticsPhotonResolution, map.width);
     this._updatePhotonLayout(device, photonGrid);
     const useSceneDepth = !!sceneDepth && material.causticsSceneDepth;
-    const splat = this._getSplatProgram(device, waveGenerator, useSceneDepth);
+    const splat = this._getSplatProgram(device, waveGenerator, useSceneDepth, !!footprint);
     // A bind group per slot; see _getSplatBindGroup.
     const bindGroup = this._getSplatBindGroup(device, splat, index);
+    if (footprint) {
+      this._bindFootprint(bindGroup, footprint);
+    }
     if (useSceneDepth) {
       bindGroup.setValue('causticSceneMatrix', sceneDepth!.matrix);
       bindGroup.setValue('causticSceneMatrixInv', sceneDepth!.matrixInv);
@@ -1391,17 +1479,30 @@ export class WaterCausticsRenderer {
     return states;
   }
   /** @internal */
-  private _getHeightProgram(device: AbstractDevice, waveGenerator: WaveGenerator): SplatProgramInfo {
-    const key = waveGenerator.getHash();
+  private _getHeightProgram(
+    device: AbstractDevice,
+    waveGenerator: WaveGenerator,
+    footprint: boolean
+  ): SplatProgramInfo {
+    const key = `${waveGenerator.getHash()}:${footprint ? 1 : 0}`;
     let info = this._heightPrograms.get(key);
     if (info) {
       return info;
     }
-    const program = device.buildRenderProgram(createCausticHeightShader(waveGenerator))!;
-    program.name = '@Water_CausticHeight';
+    const program = device.buildRenderProgram(createCausticHeightShader(waveGenerator, footprint))!;
+    program.name = `@Water_CausticHeight${footprint ? '_Footprint' : ''}`;
     info = { program, bindGroups: [] };
     this._heightPrograms.set(key, info);
     return info;
+  }
+  /**
+   * Binds the outline mask of a body drawn as a mesh, which its photons and
+   * surface are clipped to.
+   * @internal
+   */
+  private _bindFootprint(bindGroup: BindGroup, footprint: CausticFootprint) {
+    bindGroup.setTexture('causticFootprint', footprint.texture, fetchSampler('clamp_linear_nomip'));
+    bindGroup.setValue('causticFootprintRect', footprint.rect);
   }
   /** @internal */
   private _getBlurStates(device: AbstractDevice): RenderStateSet {
@@ -1416,15 +1517,18 @@ export class WaterCausticsRenderer {
   private _getSplatProgram(
     device: AbstractDevice,
     waveGenerator: WaveGenerator,
-    sceneDepth: boolean
+    sceneDepth: boolean,
+    footprint: boolean
   ): SplatProgramInfo {
-    const key = `${waveGenerator.getHash()}:${sceneDepth ? 1 : 0}`;
+    const key = `${waveGenerator.getHash()}:${sceneDepth ? 1 : 0}:${footprint ? 1 : 0}`;
     let info = this._splatPrograms.get(key);
     if (info) {
       return info;
     }
-    const program = device.buildRenderProgram(createCausticSplatShader(waveGenerator, sceneDepth))!;
-    program.name = `@Water_CausticSplat${sceneDepth ? '_SceneDepth' : ''}`;
+    const program = device.buildRenderProgram(
+      createCausticSplatShader(waveGenerator, sceneDepth, footprint)
+    )!;
+    program.name = `@Water_CausticSplat${sceneDepth ? '_SceneDepth' : ''}${footprint ? '_Footprint' : ''}`;
     info = { program, bindGroups: [] };
     this._splatPrograms.set(key, info);
     return info;

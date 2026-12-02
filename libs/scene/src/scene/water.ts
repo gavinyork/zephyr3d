@@ -1,5 +1,5 @@
 import { Vector2, Vector4 } from '@zephyr3d/base';
-import type { Matrix4x4, Nullable } from '@zephyr3d/base';
+import type { Matrix4x4, Nullable, Ray } from '@zephyr3d/base';
 import { applyMixins, Vector3, DRef } from '@zephyr3d/base';
 import type { Scene } from './scene';
 import { GraphNode } from './graph_node';
@@ -24,6 +24,7 @@ import { BoundingBox } from '../utility/bounding_volume';
 import type { Camera } from '../camera';
 import { getDevice } from '../app/api';
 import { TerrainWaterlineSource, WaterlineField } from '../render/sdf/waterline';
+import { WaterFootprint } from '../render/water_footprint';
 import { RenderGraphExecutor } from '../render/rendergraph/executor';
 
 /** Mean earth radius in meters, for the horizon distance. @internal */
@@ -120,6 +121,8 @@ export class Water extends applyMixins(GraphNode, mixinDrawable) implements Draw
   private readonly _material: DRef<WaterMaterial>;
   /** Mesh drawn in place of the clipmap, or empty for the clipmap. See {@link Water.surfaceMesh}. */
   private readonly _surfaceMesh: DRef<Primitive>;
+  /** Outline of the surface mesh, while one is set. */
+  private _footprint: Nullable<WaterFootprint> = null;
   /**
    * Whether each camera was inside this body of water on its previous update;
    * the submerged test has a dead band around the surface, so it needs the
@@ -176,6 +179,8 @@ export class Water extends applyMixins(GraphNode, mixinDrawable) implements Draw
     }
     this._material.dispose();
     this._surfaceMesh.dispose();
+    this._footprint?.dispose();
+    this._footprint = null;
   }
   /**
    * A mesh drawn as the water surface in place of the clipmap, for a body of
@@ -199,11 +204,84 @@ export class Water extends applyMixins(GraphNode, mixinDrawable) implements Draw
   set surfaceMesh(val: Nullable<Primitive>) {
     if (val !== this._surfaceMesh.get()) {
       this._surfaceMesh.set(val);
+      this._footprint?.dispose();
+      this._footprint = val ? new WaterFootprint(val) : null;
       this.material.surfaceMode = val ? 'mesh' : 'clipmap';
       // Both transforms and the region depend on the surface (_onTransformChanged)
       this.invalidateTransform(true);
       this.invalidateWorldBoundingVolume(false);
     }
+  }
+  /**
+   * Whether a world XZ position is over this water: inside the outline of the
+   * {@link surfaceMesh}, or inside the extent of the clipmap. Before the
+   * outline of a mesh is known, inside its bounds.
+   * @internal
+   */
+  containsXZ(x: number, z: number): boolean {
+    const inside = this._footprint?.containsWorldXZ(x, z, this.worldMatrix);
+    if (inside !== null && inside !== undefined) {
+      return inside;
+    }
+    const region = this.material.region;
+    return x >= region.x && x <= region.z && z >= region.y && z <= region.w;
+  }
+  /**
+   * World XZ area of the water: of the outline of the {@link surfaceMesh}, or
+   * of the extent of the clipmap. Before the outline of a mesh is known, of
+   * its bounds.
+   * @internal
+   */
+  get surfaceArea(): number {
+    const area = this._footprint?.worldArea(this.worldMatrix) ?? 0;
+    if (area > 0) {
+      return area;
+    }
+    const region = this.material.region;
+    return Math.max(0, region.z - region.x) * Math.max(0, region.w - region.y);
+  }
+  /**
+   * The outline of the {@link surfaceMesh} drawn into a texture over a world
+   * XZ rectangle, which the caustics clip the water to; null for the clipmap,
+   * whose extent is its region. Draws on its own framebuffer, so call it
+   * outside a render pass.
+   * @internal
+   */
+  getFootprintMask(device: AbstractDevice) {
+    return this._footprint?.updateMask(device, this.worldMatrix, this.material.region) ?? null;
+  }
+  /**
+   * Distance along a ray in the node's local space to the rest surface of the
+   * {@link surfaceMesh}, the mesh's local y = 0 plane, where it is inside the
+   * outline; null where it misses, or without a mesh. Before the outline is
+   * known, the plane within the mesh's bounds.
+   * @internal
+   */
+  raycastSurface(localRay: Ray): Nullable<number> {
+    const surface = this.surfaceMesh;
+    const dir = localRay.direction;
+    const origin = localRay.origin;
+    if (!surface || Math.abs(dir.y) < 1e-8) {
+      return null;
+    }
+    const t = -origin.y / dir.y;
+    if (!(t >= 0)) {
+      return null;
+    }
+    const x = origin.x + dir.x * t;
+    const z = origin.z + dir.z * t;
+    const inside = this._footprint?.containsLocal(x, z);
+    if (inside !== null && inside !== undefined) {
+      return inside ? t : null;
+    }
+    const aabb = surface.getBoundingVolume()?.toAABB();
+    return aabb &&
+      x >= aabb.minPoint.x &&
+      x <= aabb.maxPoint.x &&
+      z >= aabb.minPoint.z &&
+      z <= aabb.maxPoint.z
+      ? t
+      : null;
   }
   /** Whether water should be drawn with lines */
   get wireframe() {
@@ -1042,11 +1120,8 @@ export class Water extends applyMixins(GraphNode, mixinDrawable) implements Draw
     let submerged = false;
     if (!this.hidden && this.attached) {
       const camPos = camera.getWorldPosition();
-      const region = mat.region;
-      // A bounded surface is only entered from within its own footprint.
-      const inside =
-        mat.infinite ||
-        (camPos.x >= region.x && camPos.x <= region.z && camPos.z >= region.y && camPos.z <= region.w);
+      // A bounded surface is only entered from within its own outline.
+      const inside = mat.infinite || this.containsXZ(camPos.x, camPos.z);
       if (inside) {
         const band = mat.underwaterHysteresis;
         submerged = this._submerged.get(camera) ? camPos.y < surfaceY + band : camPos.y < surfaceY - band;
@@ -1280,14 +1355,12 @@ export class Water extends applyMixins(GraphNode, mixinDrawable) implements Draw
    * Typical distance in metres between the vertices of the mesh surface, for
    * the wave generators that band-limit their displacement to what the mesh can
    * show: the edge of a triangle of the mesh's average area, which a uniform
-   * tessellation of the bounds would have.
+   * tessellation would have.
    * @internal
    */
   private surfaceMeshSpacing(surface: Primitive) {
-    const region = this.material.region;
-    const area = Math.max(0, region.z - region.x) * Math.max(0, region.w - region.y);
     const triangles = Math.floor(surface.indexCount / 3);
-    return triangles > 0 ? Math.sqrt((2 * area) / triangles) : 0;
+    return triangles > 0 ? Math.sqrt((2 * this.surfaceArea) / triangles) : 0;
   }
   /**
    * {@inheritDoc Drawable.draw}

@@ -1,0 +1,405 @@
+import type { Immutable, Matrix4x4, Nullable } from '@zephyr3d/base';
+import { Vector4 } from '@zephyr3d/base';
+import type {
+  AbstractDevice,
+  BindGroup,
+  FrameBuffer,
+  GPUProgram,
+  RenderStateSet,
+  Texture2D,
+  TextureFormat
+} from '@zephyr3d/device';
+import type { Primitive } from './primitive';
+import { readPrimitiveTriangles } from './primitive_readback';
+
+/** Texels along the longer side of the footprint mask. */
+const MASK_RESOLUTION = 512;
+/** Fewest texels along the shorter side of the footprint mask. */
+const MASK_MIN_RESOLUTION = 16;
+/**
+ * Texels of empty border kept around the outline in the mask, so the filtered
+ * edge of the outline never meets the clamped edge of the texture.
+ */
+const MASK_BORDER_TEXELS = 2;
+/** Triangles per cell the containment grid aims for. */
+const TRIANGLES_PER_CELL = 4;
+/** Most cells along a side of the containment grid. */
+const MAX_GRID_CELLS = 256;
+/**
+ * Tolerance of the inside test relative to the squared extent of the outline,
+ * so a point on an edge two triangles share is inside one of them.
+ */
+const EDGE_EPSILON = 1e-9;
+
+/** The mask program, shared by every footprint. @internal */
+let maskProgram: Nullable<GPUProgram> = null;
+/** @internal */
+let maskStates: Nullable<RenderStateSet> = null;
+
+/** @internal */
+function getMaskProgram(device: AbstractDevice) {
+  if (!maskProgram) {
+    maskProgram = device.buildRenderProgram({
+      vertex(pb) {
+        this.$inputs.position = pb.vec3().attrib('position');
+        this.fpWorld = pb.mat4().uniform(0);
+        /** World XZ rectangle the mask covers: (minX, minZ, maxX, maxZ) */
+        this.fpRect = pb.vec4().uniform(0);
+        /** -1 where rendering into a texture flips clip space y (WebGPU), else 1 */
+        this.fpFlip = pb.float().uniform(0);
+        pb.main(function () {
+          // Flattened onto the mesh's local y = 0, as the water draws it
+          this.$l.worldXZ = pb.mul(
+            this.fpWorld,
+            pb.vec4(this.$inputs.position.x, 0, this.$inputs.position.z, 1)
+          ).xz;
+          this.$l.ndc = pb.sub(
+            pb.mul(pb.div(pb.sub(this.worldXZ, this.fpRect.xy), pb.sub(this.fpRect.zw, this.fpRect.xy)), 2),
+            pb.vec2(1)
+          );
+          this.$builtins.position = pb.vec4(this.ndc.x, pb.mul(this.ndc.y, this.fpFlip), 0, 1);
+        });
+      },
+      fragment(pb) {
+        this.$outputs.outColor = pb.vec4();
+        pb.main(function () {
+          this.$outputs.outColor = pb.vec4(1);
+        });
+      }
+    })!;
+    maskProgram.name = '@Water_FootprintMask';
+  }
+  if (!maskStates) {
+    maskStates = device.createRenderStateSet();
+    maskStates.useRasterizerState().setCullMode('none');
+    maskStates.useDepthState().enableTest(false).enableWrite(false);
+  }
+  return maskProgram;
+}
+
+/** @internal */
+function getMaskFormat(device: AbstractDevice): TextureFormat {
+  const info = device.getDeviceCaps().textureCaps.getTextureFormatInfo('r8unorm');
+  return info.renderable && info.filterable ? 'r8unorm' : 'rgba8unorm';
+}
+
+/**
+ * The outline of a water surface mesh: its triangles flattened onto the mesh's
+ * local XZ plane, for telling on the CPU whether a point is over the water,
+ * and a mask of the outline in world XZ, for the caustics to tell it on the
+ * GPU.
+ *
+ * The triangles are read back from the GPU, so the CPU side is ready a few
+ * frames after the footprint is made; until then {@link containsLocal} and
+ * {@link containsWorldXZ} answer null. The mask needs no readback.
+ *
+ * @internal
+ */
+export class WaterFootprint {
+  private readonly _primitive: Primitive;
+  /** Local (x, z) of the three corners of each triangle, six floats per triangle. */
+  private _triangles: Nullable<Float32Array>;
+  /** Local XZ bounds of the triangles: (minX, minZ, maxX, maxZ). */
+  private readonly _bounds: Vector4;
+  /** Cells of the containment grid along x and z. */
+  private _cellsX: number;
+  private _cellsZ: number;
+  /** Start of each cell's run in {@link _cellTriangles}, one more entry than cells. */
+  private _cellStart: Nullable<Uint32Array>;
+  /** Triangle indices grouped by cell. */
+  private _cellTriangles: Nullable<Uint32Array>;
+  private _localArea: number;
+  private _epsilon: number;
+  private _disposed: boolean;
+  private _mask: Nullable<Texture2D>;
+  private _maskFramebuffer: Nullable<FrameBuffer>;
+  private _maskBindGroup: Nullable<BindGroup>;
+  /** World XZ rectangle the mask covers: (minX, minZ, maxX, maxZ). */
+  private readonly _maskRect: Vector4;
+  /** World matrix the mask was drawn with, the entries the flattened mesh depends on. */
+  private readonly _maskTransform: Float64Array;
+  /**
+   * @param primitive - The surface mesh: a triangle list on its local y = 0 plane.
+   */
+  constructor(primitive: Primitive) {
+    this._primitive = primitive;
+    this._triangles = null;
+    this._bounds = new Vector4();
+    this._cellsX = 0;
+    this._cellsZ = 0;
+    this._cellStart = null;
+    this._cellTriangles = null;
+    this._localArea = 0;
+    this._epsilon = 0;
+    this._disposed = false;
+    this._mask = null;
+    this._maskFramebuffer = null;
+    this._maskBindGroup = null;
+    this._maskRect = new Vector4();
+    this._maskTransform = new Float64Array(6).fill(NaN);
+    this._readOutline();
+  }
+  /** Whether the triangles have been read back, so containment and area are known. */
+  get ready() {
+    return !!this._triangles;
+  }
+  /** Area of the outline in the mesh's local XZ units; 0 until {@link ready}. */
+  get localArea() {
+    return this._localArea;
+  }
+  /** Triangles of the mesh. */
+  get triangleCount() {
+    return Math.floor(this._primitive.indexCount / 3);
+  }
+  /**
+   * Area of the outline in world XZ under a world matrix, or 0 until
+   * {@link ready}: the local area scaled by how the matrix stretches the
+   * flattened mesh.
+   */
+  worldArea(worldMatrix: Immutable<Matrix4x4>) {
+    return this._localArea * Math.abs(worldMatrix.m00 * worldMatrix.m22 - worldMatrix.m02 * worldMatrix.m20);
+  }
+  /**
+   * Whether a point of the mesh's local XZ plane is inside the outline, or
+   * null until {@link ready}.
+   */
+  containsLocal(x: number, z: number): Nullable<boolean> {
+    const triangles = this._triangles;
+    if (!triangles) {
+      return null;
+    }
+    const b = this._bounds;
+    if (x < b.x || x > b.z || z < b.y || z > b.w) {
+      return false;
+    }
+    const cx = Math.min(this._cellsX - 1, Math.floor(((x - b.x) / (b.z - b.x || 1)) * this._cellsX));
+    const cz = Math.min(this._cellsZ - 1, Math.floor(((z - b.y) / (b.w - b.y || 1)) * this._cellsZ));
+    const cell = cz * this._cellsX + cx;
+    const start = this._cellStart!;
+    const list = this._cellTriangles!;
+    const eps = this._epsilon;
+    for (let i = start[cell]; i < start[cell + 1]; i++) {
+      const t = list[i] * 6;
+      const x0 = triangles[t];
+      const z0 = triangles[t + 1];
+      const x1 = triangles[t + 2];
+      const z1 = triangles[t + 3];
+      const x2 = triangles[t + 4];
+      const z2 = triangles[t + 5];
+      const e0 = (x1 - x0) * (z - z0) - (z1 - z0) * (x - x0);
+      const e1 = (x2 - x1) * (z - z1) - (z2 - z1) * (x - x1);
+      const e2 = (x0 - x2) * (z - z2) - (z0 - z2) * (x - x2);
+      // Either winding
+      if ((e0 >= -eps && e1 >= -eps && e2 >= -eps) || (e0 <= eps && e1 <= eps && e2 <= eps)) {
+        return true;
+      }
+    }
+    return false;
+  }
+  /**
+   * Whether a world XZ position is over the outline under a world matrix, or
+   * null until {@link ready}. The position is taken back onto the mesh's local
+   * y = 0 plane along world Y, which is how the water draws it.
+   */
+  containsWorldXZ(x: number, z: number, worldMatrix: Immutable<Matrix4x4>): Nullable<boolean> {
+    if (!this._triangles) {
+      return null;
+    }
+    const a = worldMatrix.m00;
+    const b = worldMatrix.m02;
+    const c = worldMatrix.m20;
+    const d = worldMatrix.m22;
+    const det = a * d - b * c;
+    if (Math.abs(det) < 1e-12) {
+      return false;
+    }
+    const dx = x - worldMatrix.m03;
+    const dz = z - worldMatrix.m23;
+    return this.containsLocal((d * dx - b * dz) / det, (a * dz - c * dx) / det);
+  }
+  /**
+   * The outline drawn into a texture over a world XZ rectangle around it: 1
+   * inside, 0 outside, for a linear sampler to be compared with 0.5. Redrawn
+   * when the world matrix has changed since the last call.
+   *
+   * Call it outside any render pass of the caller's: it draws on its own
+   * framebuffer and restores the device states afterwards.
+   *
+   * @param device - Rendering device.
+   * @param worldMatrix - World matrix of the water.
+   * @param region - World XZ bounds of the outline, (minX, minZ, maxX, maxZ).
+   * @returns The mask and the world XZ rectangle it covers.
+   */
+  updateMask(
+    device: AbstractDevice,
+    worldMatrix: Immutable<Matrix4x4>,
+    region: Immutable<Vector4>
+  ): Nullable<{ texture: Texture2D; rect: Immutable<Vector4> }> {
+    const sizeX = region.z - region.x;
+    const sizeZ = region.w - region.y;
+    if (this._disposed || !(sizeX > 0) || !(sizeZ > 0)) {
+      return null;
+    }
+    const transform = [
+      worldMatrix.m00,
+      worldMatrix.m02,
+      worldMatrix.m03,
+      worldMatrix.m20,
+      worldMatrix.m22,
+      worldMatrix.m23
+    ];
+    if (this._mask && transform.every((v, i) => v === this._maskTransform[i])) {
+      return { texture: this._mask, rect: this._maskRect };
+    }
+    this._maskTransform.set(transform);
+    const longer = Math.max(sizeX, sizeZ);
+    const width = Math.max(MASK_MIN_RESOLUTION, Math.round((MASK_RESOLUTION * sizeX) / longer));
+    const height = Math.max(MASK_MIN_RESOLUTION, Math.round((MASK_RESOLUTION * sizeZ) / longer));
+    // Widened so the border texels lie outside the outline
+    const borderX = (sizeX * MASK_BORDER_TEXELS) / (width - 2 * MASK_BORDER_TEXELS);
+    const borderZ = (sizeZ * MASK_BORDER_TEXELS) / (height - 2 * MASK_BORDER_TEXELS);
+    this._maskRect.setXYZW(region.x - borderX, region.y - borderZ, region.z + borderX, region.w + borderZ);
+    if (!this._mask || this._mask.width !== width || this._mask.height !== height) {
+      this._disposeMask();
+      this._mask = device.createTexture2D(getMaskFormat(device), width, height, { mipmapping: false });
+      if (!this._mask) {
+        return null;
+      }
+      this._mask.name = '@Water_FootprintMask';
+      this._maskFramebuffer = device.createFrameBuffer([this._mask], null);
+    }
+    const program = getMaskProgram(device);
+    if (!this._maskBindGroup) {
+      this._maskBindGroup = device.createBindGroup(program.bindGroupLayouts[0])!;
+    }
+    this._maskBindGroup.setValue('fpWorld', worldMatrix);
+    this._maskBindGroup.setValue('fpRect', this._maskRect);
+    // The engine's convention for drawing into a texture (RenderPass.isAutoFlip)
+    this._maskBindGroup.setValue('fpFlip', device.type === 'webgpu' ? -1 : 1);
+    device.pushDeviceStates();
+    try {
+      device.setFramebuffer(this._maskFramebuffer);
+      device.setViewport(null);
+      device.setScissor(null);
+      device.clearFrameBuffer(Vector4.zero(), null, null);
+      device.setProgram(program);
+      device.setBindGroup(0, this._maskBindGroup);
+      device.setRenderStates(maskStates);
+      this._primitive.draw();
+    } finally {
+      device.popDeviceStates();
+    }
+    return { texture: this._mask, rect: this._maskRect };
+  }
+  dispose() {
+    this._disposed = true;
+    this._disposeMask();
+    this._maskBindGroup?.dispose();
+    this._maskBindGroup = null;
+    this._triangles = null;
+    this._cellStart = null;
+    this._cellTriangles = null;
+  }
+  get disposed() {
+    return this._disposed;
+  }
+  /** @internal */
+  private _disposeMask() {
+    this._maskFramebuffer?.dispose();
+    this._maskFramebuffer = null;
+    this._mask?.dispose();
+    this._mask = null;
+  }
+  /** Reads the triangles back and builds the containment grid over them. @internal */
+  private async _readOutline() {
+    let positions: Float32Array;
+    let indices: Uint32Array;
+    try {
+      ({ positions, indices } = await readPrimitiveTriangles(this._primitive));
+    } catch (err) {
+      console.warn(`Water surface mesh outline unavailable: ${err}`);
+      return;
+    }
+    if (this._disposed) {
+      return;
+    }
+    const count = Math.floor(indices.length / 3);
+    if (count === 0) {
+      return;
+    }
+    const triangles = new Float32Array(count * 6);
+    let minX = Infinity;
+    let minZ = Infinity;
+    let maxX = -Infinity;
+    let maxZ = -Infinity;
+    let area = 0;
+    for (let t = 0; t < count; t++) {
+      for (let k = 0; k < 3; k++) {
+        const v = indices[t * 3 + k] * 3;
+        const x = positions[v];
+        const z = positions[v + 2];
+        triangles[t * 6 + k * 2] = x;
+        triangles[t * 6 + k * 2 + 1] = z;
+        minX = Math.min(minX, x);
+        minZ = Math.min(minZ, z);
+        maxX = Math.max(maxX, x);
+        maxZ = Math.max(maxZ, z);
+      }
+      const o = t * 6;
+      area +=
+        Math.abs(
+          (triangles[o + 2] - triangles[o]) * (triangles[o + 5] - triangles[o + 1]) -
+            (triangles[o + 3] - triangles[o + 1]) * (triangles[o + 4] - triangles[o])
+        ) * 0.5;
+    }
+    const sizeX = Math.max(maxX - minX, 1e-6);
+    const sizeZ = Math.max(maxZ - minZ, 1e-6);
+    // Cells roughly square, about TRIANGLES_PER_CELL triangles each
+    const cells = count / TRIANGLES_PER_CELL;
+    const cellsX = Math.max(1, Math.min(MAX_GRID_CELLS, Math.ceil(Math.sqrt((cells * sizeX) / sizeZ))));
+    const cellsZ = Math.max(1, Math.min(MAX_GRID_CELLS, Math.ceil(Math.sqrt((cells * sizeZ) / sizeX))));
+    const cellRange = (t: number) => {
+      const o = t * 6;
+      const tMinX = Math.min(triangles[o], triangles[o + 2], triangles[o + 4]);
+      const tMaxX = Math.max(triangles[o], triangles[o + 2], triangles[o + 4]);
+      const tMinZ = Math.min(triangles[o + 1], triangles[o + 3], triangles[o + 5]);
+      const tMaxZ = Math.max(triangles[o + 1], triangles[o + 3], triangles[o + 5]);
+      return [
+        Math.min(cellsX - 1, Math.floor(((tMinX - minX) / sizeX) * cellsX)),
+        Math.min(cellsX - 1, Math.floor(((tMaxX - minX) / sizeX) * cellsX)),
+        Math.min(cellsZ - 1, Math.floor(((tMinZ - minZ) / sizeZ) * cellsZ)),
+        Math.min(cellsZ - 1, Math.floor(((tMaxZ - minZ) / sizeZ) * cellsZ))
+      ];
+    };
+    const cellStart = new Uint32Array(cellsX * cellsZ + 1);
+    for (let t = 0; t < count; t++) {
+      const [x0, x1, z0, z1] = cellRange(t);
+      for (let z = z0; z <= z1; z++) {
+        for (let x = x0; x <= x1; x++) {
+          cellStart[z * cellsX + x + 1]++;
+        }
+      }
+    }
+    for (let i = 1; i < cellStart.length; i++) {
+      cellStart[i] += cellStart[i - 1];
+    }
+    const fill = cellStart.slice(0, cellsX * cellsZ);
+    const cellTriangles = new Uint32Array(cellStart[cellStart.length - 1]);
+    for (let t = 0; t < count; t++) {
+      const [x0, x1, z0, z1] = cellRange(t);
+      for (let z = z0; z <= z1; z++) {
+        for (let x = x0; x <= x1; x++) {
+          cellTriangles[fill[z * cellsX + x]++] = t;
+        }
+      }
+    }
+    this._bounds.setXYZW(minX, minZ, maxX, maxZ);
+    this._cellsX = cellsX;
+    this._cellsZ = cellsZ;
+    this._cellStart = cellStart;
+    this._cellTriangles = cellTriangles;
+    this._localArea = area;
+    this._epsilon = EDGE_EPSILON * (sizeX * sizeX + sizeZ * sizeZ);
+    this._triangles = triangles;
+  }
+}
