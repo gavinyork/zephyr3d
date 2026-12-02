@@ -1159,16 +1159,16 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
     );
 
     scope.$l.clipmapPos = pb.mul(scope.clipmapMatrix, pb.vec4(scope.$inputs.position, 1)).xy;
-    scope.clipmapWorldPos = pb.mul(
+    scope.restWorldPos = pb.mul(
       ShaderHelper.getWorldMatrix(scope),
       pb.vec4(scope.clipmapPos.x, 0, scope.clipmapPos.y, 1)
     ).xyz;
     scope.worldNormal = pb.vec3(0, 1, 0);
-    scope.worldPos = scope.clipmapWorldPos;
+    scope.worldPos = scope.restWorldPos;
     // Mesh vertex spacing: clipmap level L spans Chebyshev distances T 2^L to
     // 2T 2^L cells with cells 2^L across, so distance / T bounds it. Taken from
     // the distance, not the level, so both sides of a seam agree.
-    scope.$l.camOffset = pb.abs(pb.sub(scope.clipmapWorldPos.xz, ShaderHelper.getCameraPosition(scope).xz));
+    scope.$l.camOffset = pb.abs(pb.sub(scope.restWorldPos.xz, ShaderHelper.getCameraPosition(scope).xz));
     scope.$l.vertexSpacing = pb.mul(
       pb.max(
         scope.clipmapGridInfo.x,
@@ -1184,14 +1184,14 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
         .$if(pb.greaterThan(scope.skirt, 0), function () {
           // Pushed radially out from the camera, undisplaced, at the still-water level.
           this.$l.camXZ = ShaderHelper.getCameraPosition(this).xz;
-          this.$l.outDir = pb.normalize(pb.sub(this.clipmapWorldPos.xz, this.camXZ));
+          this.$l.outDir = pb.normalize(pb.sub(this.restWorldPos.xz, this.camXZ));
           this.$l.outXZ = pb.add(this.camXZ, pb.mul(this.outDir, this.skirtDistance));
-          this.worldPos = pb.vec3(this.outXZ.x, this.clipmapWorldPos.y, this.outXZ.y);
+          this.worldPos = pb.vec3(this.outXZ.x, this.restWorldPos.y, this.outXZ.y);
         })
         .$else(function () {
           that.waveGenerator?.calcVertexPositionAndNormal(
             this,
-            this.clipmapWorldPos,
+            this.restWorldPos,
             this.worldPos,
             this.worldNormal,
             this.vertexSpacing
@@ -1201,14 +1201,14 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
     } else {
       this.waveGenerator?.calcVertexPositionAndNormal(
         scope,
-        scope.clipmapWorldPos,
+        scope.restWorldPos,
         scope.worldPos,
         scope.worldNormal,
         scope.vertexSpacing
       );
     }
     scope.$outputs.worldPos = scope.worldPos;
-    scope.$outputs.clipmapPos = scope.clipmapWorldPos;
+    scope.$outputs.restPos = scope.restWorldPos;
     scope.$outputs.worldNormal = scope.worldNormal;
     if (this.infinite) {
       // Vertices past the far plane are pulled in along their own view ray:
@@ -1233,7 +1233,7 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
     const gen = this.waveGenerator;
     if (gen?.calcPrevVertexPosition && ShaderHelper.getPrevUnjitteredViewProjectionMatrix(scope)) {
       scope.$l.prevWorldPos = pb.vec3();
-      gen.calcPrevVertexPosition(scope, scope.clipmapWorldPos, scope.prevWorldPos, scope.vertexSpacing);
+      gen.calcPrevVertexPosition(scope, scope.restWorldPos, scope.prevWorldPos, scope.vertexSpacing);
       if (this.infinite) {
         // The skirt does not move
         scope.prevWorldPos = pb.mix(scope.prevWorldPos, scope.$outputs.worldPos, scope.skirt);
@@ -1307,13 +1307,13 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
         if (this.debugOutput === 'shoreLevels') {
           scope.$l.outColor = pb.vec4(
             this._shoreWaveGenerator
-              ? this._shoreWaveGenerator.calcDebugLevels(scope, scope.$inputs.clipmapPos.xz)
+              ? this._shoreWaveGenerator.calcDebugLevels(scope, scope.$inputs.restPos.xz)
               : pb.vec3(0.1),
             1
           );
         } else {
           scope.$l.shoreRegion = this._shoreWaveGenerator
-            ? this._shoreWaveGenerator.calcDebugRegion(scope, scope.$inputs.clipmapPos.xz)
+            ? this._shoreWaveGenerator.calcDebugRegion(scope, scope.$inputs.restPos.xz)
             : pb.vec3(0, 0, 1);
           scope.$l.shoreColor = scope.$choice(
             pb.greaterThan(scope.shoreRegion.y, 0.5),
@@ -1346,8 +1346,8 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
       // Screen derivatives of the undisplaced position, taken here in uniform
       // control flow; the foam textures are sampled with them under branches.
       scope.$l.restXZGrad = pb.vec4(
-        pb.dpdx(scope.$inputs.clipmapPos.xz),
-        pb.dpdy(scope.$inputs.clipmapPos.xz)
+        pb.dpdx(scope.$inputs.restPos.xz),
+        pb.dpdy(scope.$inputs.restPos.xz)
       );
       const that = this;
       // A generator reporting the slopes it filters out is given the footprint to filter by
@@ -1368,7 +1368,7 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
         s.normal = that.waveGenerator
           ? that.waveGenerator.calcFragmentNormalAndFoam(
               s,
-              scope.$inputs.clipmapPos.xz,
+              scope.$inputs.restPos.xz,
               scope.$inputs.worldNormal,
               scope.foamFlow,
               slopeFootprint ? scope.restXZGrad : undefined
@@ -1384,7 +1384,7 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
           // the breaking waves' foam to the beach's (see nearShore).
           s.normal.w = that._shoreWaveGenerator.calcNearShoreFoam(
             s,
-            scope.$inputs.clipmapPos.xz,
+            scope.$inputs.restPos.xz,
             scope.normal.w
           );
         }
@@ -1393,14 +1393,14 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
         calcWaves(scope);
       }
       // Vertical wave displacement, interpolated from the vertices. Zero on the skirt.
-      scope.$l.crestHeight = pb.sub(scope.$inputs.worldPos.y, scope.$inputs.clipmapPos.y);
+      scope.$l.crestHeight = pb.sub(scope.$inputs.worldPos.y, scope.$inputs.restPos.y);
       const surfaceCoverage = this.waveGenerator?.calcSurfaceCoverage;
       scope.$l.surfaceCoverage = surfaceCoverage
-        ? surfaceCoverage.call(this.waveGenerator, scope, scope.$inputs.clipmapPos.xz)
+        ? surfaceCoverage.call(this.waveGenerator, scope, scope.$inputs.restPos.xz)
         : pb.float(1);
       const sheetThickness = this.waveGenerator?.calcSheetThickness;
       scope.$l.sheetThickness = sheetThickness
-        ? sheetThickness.call(this.waveGenerator, scope, scope.$inputs.clipmapPos.xz)
+        ? sheetThickness.call(this.waveGenerator, scope, scope.$inputs.restPos.xz)
         : pb.float(-1);
       // Reconstruct the opaque surface before the swash's discard. Deposited
       // foam is projected onto this ground, independently of the raised mesh.
@@ -1585,13 +1585,13 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
         if (this._interactiveWaveGenerator) {
           const interaction = this._interactiveWaveGenerator.interaction;
           scope.$l.wiDebugHeight = pb.div(
-            interaction.sampleHeight(scope, scope.$inputs.clipmapPos.xz),
+            interaction.sampleHeight(scope, scope.$inputs.restPos.xz),
             scope.wiParams2.y
           );
           scope.$l.wiDebugMask = pb.mix(
             pb.float(0.55),
             pb.float(1),
-            interaction.windowMask(scope, scope.$inputs.clipmapPos.xz)
+            interaction.windowMask(scope, scope.$inputs.restPos.xz)
           );
         } else {
           scope.$l.wiDebugHeight = pb.float(0);
@@ -1604,7 +1604,7 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
       } else if (this.debugOutput === 'foamField') {
         // The field's density; mid grey off the field, where coverage is 0
         if (this._foamFieldGenerator) {
-          scope.$l.ffDebug = this._foamField.sample(scope, scope.$inputs.clipmapPos.xz);
+          scope.$l.ffDebug = this._foamField.sample(scope, scope.$inputs.restPos.xz);
         } else {
           scope.$l.ffDebug = pb.vec3(0);
         }
@@ -1617,7 +1617,7 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
           // The foam field's wall foam layer, see FOAM_WALL
           s.$l.wallFoam = that._foamFieldGenerator
             ? pb.mul(
-                that._foamField.sample(s, scope.$inputs.clipmapPos.xz).z,
+                that._foamField.sample(s, scope.$inputs.restPos.xz).z,
                 that.infinite ? pb.sub(1, scope.$inputs.skirt) : pb.float(1)
               )
             : pb.float(0);
@@ -1628,7 +1628,7 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
               scope.normal.xyz,
               scope.normal.w,
               scope.crestHeight,
-              scope.$inputs.clipmapPos.xz,
+              scope.$inputs.restPos.xz,
               scope.restXZGrad,
               scope.foamFlow,
               scope.surfaceCoverage,
@@ -1680,7 +1680,7 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
       // It must not replace terrain depth or its motion vectors in other passes.
       const coverage = this.waveGenerator?.calcSurfaceCoverage;
       if (coverage) {
-        scope.$l.surfaceCoverage = coverage.call(this.waveGenerator, scope, scope.$inputs.clipmapPos.xz);
+        scope.$l.surfaceCoverage = coverage.call(this.waveGenerator, scope, scope.$inputs.restPos.xz);
         scope.$if(pb.lessThanEqual(scope.surfaceCoverage, 1e-3), function () {
           pb.discard();
         });
