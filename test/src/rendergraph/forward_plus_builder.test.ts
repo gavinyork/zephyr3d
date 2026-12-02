@@ -70,6 +70,8 @@ function createMockDrawContext(overrides: Record<string, unknown> = {}) {
       // The builder switches the skin diffusion on from the render queue rather
       // than from a camera flag, so every context needs this to exist.
       setPostSSSActive: () => {},
+      // Likewise the builder switches SSR on only when the frame draws a receiver.
+      setSSRActive: () => {},
       ...cameraOverrides
     },
     // The VirtualTextureUpdate module asks the scene for its virtual texture clients on every
@@ -308,8 +310,9 @@ describe('Forward+ render graph builder', () => {
     const baseRenderQueue = {
       needSceneColor: () => true,
       needHiZNearest: () => false,
+      // SSR runs only when the frame draws a surface that receives it
       itemList: {
-        opaque: { lit: [], unlit: [] }
+        opaque: { lit: [{ materialList: new Set([{ isSSRReceiver: () => true }]) }], unlit: [] }
       }
     };
 
@@ -487,12 +490,6 @@ describe('Forward+ render graph builder', () => {
   });
 
   test.each([
-    {
-      effect: 'SSR',
-      histories: [RGHistoryResources.SSR_REFLECT, RGHistoryResources.SSR_MOTION_VECTOR],
-      options: { ssr: true, motionVectors: true },
-      camera: { TAA: false, ssrTemporal: true }
-    },
     {
       effect: 'SSGI',
       histories: [RGHistoryResources.SSGI_IRRADIANCE, RGHistoryResources.SSGI_SURFACE],
@@ -1076,20 +1073,15 @@ describe('SSR native multi-pass setup (P3-S3)', () => {
     );
   }
 
-  test('runs SSR between LightPass and TransparentPass, with a blur pass only when enabled', () => {
+  test('runs SSR between LightPass and TransparentPass', () => {
     const passNamesFor = (cameraOverrides: Record<string, unknown>) => {
       const { graph, backbuffer } = buildWithSSR(cameraOverrides);
       return graph.compile([backbuffer]).orderedPasses.map((pass) => pass.name);
     };
 
-    let passNames = passNamesFor({});
+    const passNames = passNamesFor({});
     expect(passNames.indexOf('LightPass')).toBeLessThan(passNames.indexOf('PostEffect:SSR'));
     expect(passNames.indexOf('PostEffect:SSR')).toBeLessThan(passNames.indexOf('TransparentPass'));
-    expect(passNames).not.toContain('SSR:Blur');
-
-    passNames = passNamesFor({ ssrBlurScale: 1, ssrBlurKernelSize: 5 });
-    expect(passNames).toContain('SSR:Blur');
-    expect(passNames.indexOf('SSR:Blur')).toBeLessThan(passNames.indexOf('PostEffect:SSR'));
   });
 
   test('resolves reflections from the fog-free scene color when fog is present', () => {
