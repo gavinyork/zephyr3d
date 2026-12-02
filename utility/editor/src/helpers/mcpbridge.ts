@@ -272,14 +272,29 @@ function describeEditableProperties(props: any[]) {
         '{ class?, properties? } (class creates a new object of that type, properties edits fields of ' +
         'the current or new one, as listed per class in object_type_properties) or null to remove it';
     }
+    const elementClasses = getEmbeddedArrayClasses(prop);
+    if (elementClasses) {
+      info.object_types = elementClasses.map((cls) => cls.name);
+      info.object_type_properties = elementClasses.map((cls) => ({
+        class: cls.name,
+        properties: describeEmbeddedClassProperties(getEngine().resourceManager.getAllPropertiesByClass(cls))
+      }));
+      info.note = EMBEDDED_ARRAY_NOTE;
+    }
     return info;
   });
 }
 
+/** How an object_array of embedded objects is read and set, for the property lists */
+const EMBEDDED_ARRAY_NOTE =
+  'Array of objects of object_types: reads as [{ class, properties }]; set it with an array of ' +
+  '{ class?, properties? } (class defaults to the first of object_types, properties as listed per ' +
+  'class in object_type_properties), which replaces the whole array';
+
 /** Property metadata of an embedded object's class, one level deep */
 function describeEmbeddedClassProperties(props: any[]) {
   return props
-    .filter((prop) => prop.type !== 'object_array')
+    .filter((prop) => prop.type !== 'object_array' || !!getEmbeddedArrayClasses(prop))
     .map((prop) => {
       const info: Record<string, unknown> = { name: prop.name, type: prop.type };
       if (prop.description) {
@@ -302,6 +317,17 @@ function describeEmbeddedClassProperties(props: any[]) {
       if (classes) {
         info.object_types = classes.map((cls) => cls.name);
       }
+      const elementClasses = getEmbeddedArrayClasses(prop);
+      if (elementClasses) {
+        info.object_types = elementClasses.map((cls) => cls.name);
+        info.object_type_properties = elementClasses.map((cls) => ({
+          class: cls.name,
+          properties: describeEmbeddedClassProperties(
+            getEngine().resourceManager.getAllPropertiesByClass(cls)
+          ).filter((item) => !item.object_types)
+        }));
+        info.note = EMBEDDED_ARRAY_NOTE;
+      }
       return info;
     });
 }
@@ -311,8 +337,21 @@ function describeEmbeddedClassProperties(props: any[]) {
  * property is not an embedded object: asset references are object properties too, set by path.
  */
 function getEmbeddedObjectClasses(prop: any) {
+  return prop?.type === 'object' ? resolveObjectTypes(prop) : null;
+}
+
+/**
+ * Classes the elements of an object_array property embed (the waves of a Gerstner generator...),
+ * or null when they are not registered classes the bridge can build.
+ */
+function getEmbeddedArrayClasses(prop: any) {
+  return prop?.type === 'object_array' ? resolveObjectTypes(prop) : null;
+}
+
+/** Registered classes of a property's objectTypes, or null for none */
+function resolveObjectTypes(prop: any) {
   const ctors = prop?.options?.objectTypes;
-  if (prop?.type !== 'object' || !Array.isArray(ctors) || ctors.length === 0) {
+  if (!Array.isArray(ctors) || ctors.length === 0) {
     return null;
   }
   const classes = ctors
@@ -332,10 +371,10 @@ function serializeEmbeddedObject(obj: unknown, depth: number): unknown {
   }
   const properties: Record<string, unknown> = {};
   for (const prop of getEngine().resourceManager.getAllPropertiesByClass(cls)) {
-    if (!prop.get || prop.type === 'object_array') {
+    if (!prop.get || (prop.type === 'object_array' && !getEmbeddedArrayClasses(prop))) {
       continue;
     }
-    if (getEmbeddedObjectClasses(prop) && depth >= 3) {
+    if ((getEmbeddedObjectClasses(prop) || getEmbeddedArrayClasses(prop)) && depth >= 3) {
       continue;
     }
     try {
@@ -396,6 +435,19 @@ async function setEmbeddedObjectProperty(
   if (properties === undefined) {
     return null;
   }
+  return setEmbeddedObjectFields(obj!, properties, path, String(wanted));
+}
+
+/**
+ * Sets fields of an embedded object from { name: value }, recursing into nested embedded objects
+ * and object arrays. Returns an error or null.
+ */
+async function setEmbeddedObjectFields(
+  obj: object,
+  properties: unknown,
+  path: string,
+  className: string
+): Promise<string | null> {
   if (!properties || typeof properties !== 'object' || Array.isArray(properties)) {
     return `Property "${path}": properties must be an object of { name: value }`;
   }
@@ -403,18 +455,25 @@ async function setEmbeddedObjectProperty(
   for (const [name, value] of Object.entries(properties as Record<string, unknown>)) {
     const nested = nestedProps.find((item) => item.name === name);
     if (!nested) {
-      return `Property "${path}" (${wanted}) has no property "${name}"; it has ${nestedProps
+      return `Property "${path}" (${className}) has no property "${name}"; it has ${nestedProps
         .map((item) => item.name)
         .join(', ')}`;
     }
     if (!nested.set) {
       return `Property "${path}.${name}" is read-only`;
     }
+    if (getEmbeddedArrayClasses(nested)) {
+      const err = await setEmbeddedArrayProperty(nested, obj, value, `${path}.${name}`);
+      if (err) {
+        return err;
+      }
+      continue;
+    }
     if (nested.type === 'object_array') {
       return `Property "${path}.${name}" is an object_array, which cannot be set through MCP`;
     }
     if (getEmbeddedObjectClasses(nested)) {
-      const err = await setEmbeddedObjectProperty(nested, obj!, value, `${path}.${name}`);
+      const err = await setEmbeddedObjectProperty(nested, obj, value, `${path}.${name}`);
       if (err) {
         return err;
       }
@@ -426,6 +485,51 @@ async function setEmbeddedObjectProperty(
     }
     await nested.set.call(obj, parsed.value as any);
   }
+  return null;
+}
+
+/**
+ * Replaces an object array property (the waves of a Gerstner generator...) from an array of
+ * { class?, properties? }: each entry creates an object of its class, the first of the element
+ * types when omitted, with the given fields, and the property is set to all of them at once, the
+ * way loading a scene does. Returns an error or null.
+ */
+async function setEmbeddedArrayProperty(
+  prop: any,
+  target: object,
+  rawValue: unknown,
+  path: string
+): Promise<string | null> {
+  const classes = getEmbeddedArrayClasses(prop)!;
+  const names = classes.map((cls: any) => cls.name).join(', ');
+  if (!Array.isArray(rawValue)) {
+    return `Property "${path}" is an array of objects (${names}): pass an array of { class?, properties? }, which replaces the whole array`;
+  }
+  const objects: object[] = [];
+  for (let i = 0; i < rawValue.length; i++) {
+    const item = rawValue[i];
+    const itemPath = `${path}[${i}]`;
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      return `Property "${itemPath}": pass { class?, properties? }`;
+    }
+    const { class: className, properties } = item as { class?: unknown; properties?: unknown };
+    if (className !== undefined && typeof className !== 'string') {
+      return `Property "${itemPath}": class must be one of ${names}`;
+    }
+    const cls = className === undefined ? classes[0] : classes.find((c: any) => c.name === className);
+    if (!cls) {
+      return `Property "${itemPath}": unknown class "${className}", expected one of ${names}`;
+    }
+    const obj = prop.create ? prop.create.call(target, cls.ctor, i) : new cls.ctor();
+    if (properties !== undefined) {
+      const err = await setEmbeddedObjectFields(obj, properties, itemPath, cls.name);
+      if (err) {
+        return err;
+      }
+    }
+    objects.push(obj);
+  }
+  await prop.set.call(target, { ...createPropertyValueBuffer(), object: objects });
   return null;
 }
 
@@ -876,9 +980,17 @@ function serializeEditablePropertyValue(prop: any, target: object, depth = 0) {
     };
   }
   if (prop.type === 'object_array') {
+    if (!getEmbeddedArrayClasses(prop)) {
+      return {
+        value: null,
+        err: `Property "${prop.name}" of type object_array is not supported`
+      };
+    }
+    const array = createPropertyValueBuffer();
+    prop.get.call(target, array as any);
     return {
-      value: null,
-      err: `Property "${prop.name}" of type object_array is not supported`
+      value: (array.object ?? []).map((item: unknown) => serializeEmbeddedObject(item ?? null, depth)),
+      err: null
     };
   }
   const value = createPropertyValueBuffer();
@@ -3246,6 +3358,18 @@ ${err.stack}`
               err: `Scene property "${resolved.prop.name}" is read-only and cannot be set`
             };
           }
+          if (getEmbeddedArrayClasses(resolved.prop)) {
+            const err = await setEmbeddedArrayProperty(
+              resolved.prop,
+              scene,
+              update.value,
+              resolved.prop.name
+            );
+            if (err) {
+              return { err };
+            }
+            continue;
+          }
           if (resolved.prop.type === 'object_array') {
             return {
               err: `scene_set_properties does not support object_array property "${resolved.prop.name}"`
@@ -3446,6 +3570,18 @@ ${err.stack}`
             return {
               err: `Node property "${resolved.prop.name}" is read-only and cannot be set`
             };
+          }
+          if (getEmbeddedArrayClasses(resolved.prop)) {
+            const err = await setEmbeddedArrayProperty(
+              resolved.prop,
+              node.node,
+              update.value,
+              resolved.prop.name
+            );
+            if (err) {
+              return { err };
+            }
+            continue;
           }
           if (resolved.prop.type === 'object_array') {
             return {

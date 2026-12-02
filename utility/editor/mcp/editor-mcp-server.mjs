@@ -2029,7 +2029,7 @@ const BASE_TOOLS = [
         properties: {
           type: 'array',
           description:
-            'Property updates. Values may be boolean, string, number, number arrays for vec/rgb/rgba properties, or for an embedded object property (one with object_types in the property list) { class?, properties? } to create/switch its object and set its fields, or null to remove it.',
+            'Property updates. Values may be boolean, string, number, number arrays for vec/rgb/rgba properties, for an embedded object property (one with object_types in the property list) { class?, properties? } to create/switch its object and set its fields, or null to remove it, and for an object_array listing object_types an array of { class?, properties? }, which replaces the whole array.',
           items: {
             type: 'object',
             required: ['property_name', 'value'],
@@ -2037,12 +2037,22 @@ const BASE_TOOLS = [
               property_name: { type: 'string', description: 'Editable scene property name.' },
               value: {
                 description:
-                  'Property value. For a property listing object_types (an embedded object such as a Water WaveGenerator): { class?, properties? } or null.',
+                  'Property value. For a property listing object_types (an embedded object such as a Water WaveGenerator): { class?, properties? } or null. For an object_array listing object_types (the Waves of a GerstnerWaveGenerator): an array of { class?, properties? }.',
                 oneOf: [
                   { type: 'boolean' },
                   { type: 'string' },
                   { type: 'number' },
                   { type: 'array', items: { type: 'number' } },
+                  {
+                    type: 'array',
+                    items: {
+                      type: 'object',
+                      properties: {
+                        class: { type: 'string', description: 'One of the property object_types; defaults to the first.' },
+                        properties: { type: 'object', description: 'Fields of the element by name, values as for any property.' }
+                      }
+                    }
+                  },
                   {
                     type: 'object',
                     properties: {
@@ -2053,7 +2063,7 @@ const BASE_TOOLS = [
                       properties: {
                         type: 'object',
                         description:
-                          'Fields of the embedded object by name, values as for any property (nested embedded objects too).'
+                          'Fields of the embedded object by name, values as for any property (nested embedded objects and object arrays too).'
                       }
                     }
                   },
@@ -2110,7 +2120,7 @@ const BASE_TOOLS = [
         properties: {
           type: 'array',
           description:
-            'Property updates. Values may be boolean, string, number, number arrays for vec/rgb/rgba properties, or for an embedded object property (one with object_types in the property list) { class?, properties? } to create/switch its object and set its fields, or null to remove it.',
+            'Property updates. Values may be boolean, string, number, number arrays for vec/rgb/rgba properties, for an embedded object property (one with object_types in the property list) { class?, properties? } to create/switch its object and set its fields, or null to remove it, and for an object_array listing object_types an array of { class?, properties? }, which replaces the whole array.',
           items: {
             type: 'object',
             required: ['property_name', 'value'],
@@ -2118,12 +2128,22 @@ const BASE_TOOLS = [
               property_name: { type: 'string', description: 'Editable node property name.' },
               value: {
                 description:
-                  'Property value. For a property listing object_types (an embedded object such as a Water WaveGenerator): { class?, properties? } or null.',
+                  'Property value. For a property listing object_types (an embedded object such as a Water WaveGenerator): { class?, properties? } or null. For an object_array listing object_types (the Waves of a GerstnerWaveGenerator): an array of { class?, properties? }.',
                 oneOf: [
                   { type: 'boolean' },
                   { type: 'string' },
                   { type: 'number' },
                   { type: 'array', items: { type: 'number' } },
+                  {
+                    type: 'array',
+                    items: {
+                      type: 'object',
+                      properties: {
+                        class: { type: 'string', description: 'One of the property object_types; defaults to the first.' },
+                        properties: { type: 'object', description: 'Fields of the element by name, values as for any property.' }
+                      }
+                    }
+                  },
                   {
                     type: 'object',
                     properties: {
@@ -2134,7 +2154,7 @@ const BASE_TOOLS = [
                       properties: {
                         type: 'object',
                         description:
-                          'Fields of the embedded object by name, values as for any property (nested embedded objects too).'
+                          'Fields of the embedded object by name, values as for any property (nested embedded objects and object arrays too).'
                       }
                     }
                   },
