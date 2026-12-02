@@ -322,7 +322,7 @@ const waves = new GerstnerWaveGenerator();
 waves.numWaves = 4;
 
 waves.setWaveDirection(0, 0.2);
-waves.setWaveAmplitude(0, 0.4);
+waves.setWaveAmplitude(0, 0.1);
 waves.setWaveLength(0, 18);
 waves.setWaveSteepness(0, 0.6);
 

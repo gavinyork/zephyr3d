@@ -36,7 +36,8 @@ export class GerstnerWaveGenerator extends Disposable implements WaveGenerator {
   static randomWaveData(rand: PRNG, array: Float32Array, offset: number) {
     array[offset + 0] = rand.get() * Math.PI * 2;
     array[offset + 1] = rand.get() * 0.5 + 0.5;
-    array[offset + 2] = rand.get() * 0.1;
+    // Each wave its own height now; a quarter of what four used to share
+    array[offset + 2] = rand.get() * 0.025;
     array[offset + 3] = rand.get() * 10;
     array[offset + 4] = rand.get() * 100 - 50;
     array[offset + 5] = 0;
@@ -147,7 +148,9 @@ export class GerstnerWaveGenerator extends Disposable implements WaveGenerator {
     return waveIndex < MAX_GERSTNER_WAVE_COUNT ? this._waveParams[waveIndex * 8 + 1] : 0;
   }
   /**
-   * Sets the amplitude of the wave.
+   * Sets the amplitude of the wave: the height of its crest above the rest
+   * level, in meters. The waves add up, so the surface can reach the sum of
+   * their amplitudes; 0 turns the wave off.
    * @param waveIndex - index of the wave to set.
    * @param val - Amplitude of the wave.
    */
@@ -275,15 +278,20 @@ export class GerstnerWaveGenerator extends Disposable implements WaveGenerator {
   }
   /** {@inheritDoc WaveGenerator.calcClipmapTileAABB} */
   calcClipmapTileAABB(minX: number, maxX: number, minZ: number, maxZ: number, y: number, outAABB: AABB) {
-    let maxHeight = 0;
+    // The waves add up: crests and troughs reach the sum of the amplitudes, and
+    // the sideways displacement the sum of steepness / (wave number * waves)
+    let height = 0;
+    let reach = 0;
     for (let i = 0; i < this._numWaves; i++) {
-      const h = this._waveParams[i * 8 + 2];
-      if (h > maxHeight) {
-        maxHeight = h;
+      const amplitude = this._waveParams[i * 8 + 2];
+      if (amplitude > 0) {
+        const waveNumber = Math.max(0.001, (Math.PI * 2) / this._waveParams[i * 8 + 3]);
+        height += amplitude;
+        reach += Math.abs(this._waveParams[i * 8 + 1]) / (waveNumber * this._numWaves);
       }
     }
-    outAABB.minPoint.setXYZ(minX, y, minZ);
-    outAABB.maxPoint.setXYZ(maxX, y + maxHeight, maxZ);
+    outAABB.minPoint.setXYZ(minX - reach, y - height, minZ - reach);
+    outAABB.maxPoint.setXYZ(maxX + reach, y + height, maxZ + reach);
   }
   /** {@inheritDoc WaveGenerator.calcFragmentNormal} */
   calcFragmentNormal(scope: PBInsideFunctionScope, xz: PBShaderExp, _vertexNormal: PBShaderExp) {
@@ -305,7 +313,7 @@ export class GerstnerWaveGenerator extends Disposable implements WaveGenerator {
     pb.func('calcNormalAndFoam', [pb.vec2('xz')], function () {
       this.$l.inPos = pb.vec3(this.xz.x, 0, this.xz.y);
       this.$l.outPos = pb.vec3();
-      this.$l.outNormal = pb.vec3(0);
+      this.$l.outNormal = pb.vec3(0, 1, 0);
       // Horizontal-gradient terms summed over the waves, for det(I + J), the
       // fold signal the foam is derived from (same as the FFT generator).
       this.$l.dxdx = pb.float(0);
@@ -338,7 +346,7 @@ export class GerstnerWaveGenerator extends Disposable implements WaveGenerator {
       this.$l.foam = pb.abs(
         pb.pow(pb.neg(pb.min(0, pb.sub(this.val, this.foamParams.x))), this.foamParams.y)
       );
-      this.$return(pb.vec4(this.outNormal, this.foam));
+      this.$return(pb.vec4(pb.normalize(this.outNormal), this.foam));
     });
     return scope.calcNormalAndFoam(xz) as PBShaderExp;
   }
@@ -375,7 +383,7 @@ export class GerstnerWaveGenerator extends Disposable implements WaveGenerator {
         pb.float('outDxdz').out()
       ],
       function () {
-        this.$l.amplitude = pb.max(this.waveParam.z, 0.01);
+        this.$l.amplitude = pb.max(this.waveParam.z, 0);
         this.$l.wavelength = this.waveParam.w;
         this.$l.omniPos = this.omniParam.xz;
         this.$l.omni = this.omniParam.w;
@@ -383,7 +391,14 @@ export class GerstnerWaveGenerator extends Disposable implements WaveGenerator {
         this.$l.w = pb.max(0.001, pb.div(Math.PI * 2, this.wavelength));
         this.$l.wSpeed = pb.sqrt(pb.mul(9.8, this.w));
         this.$l.peak = this.waveParam.y;
-        this.$l.qi = pb.div(this.peak, pb.mul(this.amplitude, this.w, this.numWaves));
+        // The steepness of the GPU Gems form, Q / (w A N), only ever appears
+        // times the amplitude, which cancels: taken as qa = Q / (w N) and
+        // qwa = Q / N, no amplitude is divided by, so any is allowed down to 0.
+        this.$l.qa = pb.div(this.peak, pb.mul(this.w, this.numWaves));
+        this.$l.qwa = pb.div(this.peak, this.numWaves);
+        // The steepness terms do not scale with the amplitude, so a wave of none
+        // would still move the surface sideways and fold it: switched off with it.
+        this.$l.on = pb.clamp(pb.mul(this.amplitude, 10000), 0, 1);
         this.$l.dirWaveInput = pb.mul(this.direction, pb.sub(1, this.omni));
         this.$l.omniWaveInput = pb.mul(pb.sub(this.inPos.xz, this.omniPos), this.omni);
         this.$l.windDir = pb.normalize(pb.add(this.dirWaveInput, this.omniWaveInput));
@@ -391,23 +406,23 @@ export class GerstnerWaveGenerator extends Disposable implements WaveGenerator {
         this.$l.calc = pb.sub(pb.mul(this.dir, this.w), pb.mul(this.wSpeed, this.gerstnerTime));
         this.$l.cosCalc = pb.cos(this.calc);
         this.$l.sinCalc = pb.sin(this.calc);
-        this.$l.waveXZ = pb.mul(this.windDir.xy, this.qi, this.amplitude, this.cosCalc);
-        this.$l.waveY = pb.div(pb.mul(this.sinCalc, this.amplitude), this.numWaves);
+        this.$l.waveXZ = pb.mul(this.windDir.xy, this.qa, this.cosCalc, this.on);
+        this.$l.waveY = pb.mul(this.sinCalc, this.amplitude);
         this.$l.wave = pb.vec3(this.waveXZ.x, this.waveY, this.waveXZ.y);
         this.$l.wa = pb.mul(this.w, this.amplitude);
-        this.$l.n = pb.vec3(
-          pb.neg(pb.mul(this.windDir.xy, this.wa, this.cosCalc)),
-          pb.sub(1, pb.mul(this.qi, this.wa, this.sinCalc))
-        );
-        this.outNormal = pb.div(this.n.xzy, this.numWaves);
-        // Horizontal gradient of the displacement `windDir.xy * qi * amp * cos`:
-        // the outer product of `windDir.xy` with itself scaled by `-qi * wa * sin`.
-        // At a crest the surface is compressed, pushing det(I + J) down.
-        this.$l.jac = pb.neg(pb.mul(this.qi, this.wa, this.sinCalc));
+        // Horizontal gradient of the displacement `windDir.xy * qa * cos`: the
+        // outer product of `windDir.xy` with itself scaled by `-qwa * sin`. At a
+        // crest the surface is compressed, pushing det(I + J) down.
+        this.$l.jac = pb.neg(pb.mul(this.qwa, this.sinCalc, this.on));
+        // This wave's terms of the GPU Gems normal, (-dy/dx, -(Q / N) sin, -dy/dz):
+        // the slopes of its height and the tilt of its sideways displacement.
+        // The callers start the sum from (0, 1, 0) and normalize it.
+        this.$l.slope = pb.neg(pb.mul(this.windDir.xy, this.wa, this.cosCalc));
+        this.outNormal = pb.vec3(this.slope.x, this.jac, this.slope.y);
         this.outDxdx = pb.mul(this.jac, this.windDir.x, this.windDir.x);
         this.outDzdz = pb.mul(this.jac, this.windDir.y, this.windDir.y);
         this.outDxdz = pb.mul(this.jac, this.windDir.x, this.windDir.y);
-        this.$return(pb.mul(this.wave, pb.clamp(pb.mul(this.amplitude, 10000), 0, 1)));
+        this.$return(this.wave);
       }
     );
     return scope.gerstnerWave(
@@ -434,7 +449,7 @@ export class GerstnerWaveGenerator extends Disposable implements WaveGenerator {
       [pb.vec3('inPos'), pb.vec3('outPos').out(), pb.vec3('outNormal').out()],
       function () {
         this.outPos = this.inPos;
-        this.outNormal = pb.vec3(0);
+        this.outNormal = pb.vec3(0, 1, 0);
         this.$for(pb.float('i'), 0, this.numWaves, function () {
           this.$l.waveNormal = pb.vec3();
           this.$l.waveDxdx = pb.float();
@@ -453,6 +468,7 @@ export class GerstnerWaveGenerator extends Disposable implements WaveGenerator {
           this.outPos = pb.add(this.outPos, this.wavePos);
           this.outNormal = pb.add(this.outNormal, this.waveNormal);
         });
+        this.outNormal = pb.normalize(this.outNormal);
       }
     );
     scope.calcPositionAndNormal(inPos, outPos, outNormal);

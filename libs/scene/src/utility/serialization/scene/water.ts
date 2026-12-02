@@ -447,7 +447,8 @@ export function getGerstnerWaveClass(): SerializableClass {
         },
         {
           name: 'Amplitude',
-          description: 'Wave height amplitude',
+          description:
+            'Height of the crest above the rest level, in meters. The waves add up; 0 turns the wave off',
           type: 'float',
           options: { animatable: true, minValue: 0, maxValue: 5 },
           get(this: GerstnerWave, value) {
