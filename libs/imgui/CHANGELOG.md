@@ -1,6 +1,13 @@
 # Change Log - @zephyr3d/imgui
 
-This log was last generated on Fri, 06 Nov 2026 12:12:00 GMT and should not be manually modified.
+This log was last generated on Wed, 02 Dec 2026 17:36:49 GMT and should not be manually modified.
+
+## 0.2.10
+Wed, 02 Dec 2026 17:36:49 GMT
+
+### Patches
+
+- Move build-only packages out of runtime dependencies.
 
 ## 0.2.9
 Fri, 06 Nov 2026 12:12:00 GMT

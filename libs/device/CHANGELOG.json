@@ -2,6 +2,28 @@
   "name": "@zephyr3d/device",
   "entries": [
     {
+      "version": "0.4.0",
+      "tag": "@zephyr3d/device_v0.4.0",
+      "date": "Wed, 02 Dec 2026 17:36:49 GMT",
+      "comments": {
+        "minor": [
+          {
+            "comment": "Filter default texture samplers anisotropically, configurable with device.defaultMaxAnisotropy (16x by default)."
+          }
+        ],
+        "patch": [
+          {
+            "comment": "Defer frames the GPU lags behind to the next refresh in the frame pacer instead of dropping them, and default maxFramesInFlight to 0."
+          }
+        ],
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@zephyr3d/base\" from `^0.2.11` to `0.2.12`"
+          }
+        ]
+      }
+    },
+    {
       "version": "0.3.0",
       "tag": "@zephyr3d/device_v0.3.0",
       "date": "Fri, 06 Nov 2026 12:12:00 GMT",

@@ -1,6 +1,19 @@
 # Change Log - @zephyr3d/editor
 
-This log was last generated on Fri, 06 Nov 2026 12:12:00 GMT and should not be manually modified.
+This log was last generated on Wed, 02 Dec 2026 17:36:49 GMT and should not be manually modified.
+
+## 0.5.0
+Wed, 02 Dec 2026 17:36:49 GMT
+
+### Minor changes
+
+- Add a road edit tool and road MCP tools.
+- Bake foliage impostors from the asset browser and expose impostor settings through foliage MCP tools.
+- Add Mark and Diff to the device information window, and read and set embedded object properties through MCP.
+
+### Patches
+
+- Fix MCP physics collider fitting, road terrain commit and plugin message issues.
 
 ## 0.4.0
 Fri, 06 Nov 2026 12:12:00 GMT

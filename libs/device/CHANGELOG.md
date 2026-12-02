@@ -1,6 +1,17 @@
 # Change Log - @zephyr3d/device
 
-This log was last generated on Fri, 06 Nov 2026 12:12:00 GMT and should not be manually modified.
+This log was last generated on Wed, 02 Dec 2026 17:36:49 GMT and should not be manually modified.
+
+## 0.4.0
+Wed, 02 Dec 2026 17:36:49 GMT
+
+### Minor changes
+
+- Filter default texture samplers anisotropically, configurable with device.defaultMaxAnisotropy (16x by default).
+
+### Patches
+
+- Defer frames the GPU lags behind to the next refresh in the frame pacer instead of dropping them, and default maxFramesInFlight to 0.
 
 ## 0.3.0
 Fri, 06 Nov 2026 12:12:00 GMT

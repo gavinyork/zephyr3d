@@ -1,6 +1,37 @@
 # Change Log - @zephyr3d/scene
 
-This log was last generated on Fri, 06 Nov 2026 12:12:00 GMT and should not be manually modified.
+This log was last generated on Wed, 02 Dec 2026 17:36:49 GMT and should not be manually modified.
+
+## 0.11.0
+Wed, 02 Dec 2026 17:36:49 GMT
+
+### Minor changes
+
+- Add octahedral foliage impostors with dithered cross-fade, LOD-based baking, WebGL2 support and foliage transmission in PBR and blueprint materials.
+- Add Mesh.drawDistance with per-instance GPU distance culling.
+- Add RoadSpline, a spline road blended into the terrain that can fit the terrain and clear grass and foliage along it.
+- Improve procedural grass with detail level chains, per-layer shadow casting, self-shadowing, ground darkening and a runtime switch.
+- Time-slice sky light updates and add volumetric cloud shadow maps that also shade the atmosphere and GI.
+- Draw volumetric clouds on WebGL2, generating the noise volumes and tracing the sky cache and the cloud shadow map with full-screen draws where WebGPU uses compute.
+- Draw volumetric clouds by default in the scatter sky; scenes saved without a cloud mode still load with 2D clouds.
+- Adapt auto exposure to absolute luminance with an exposure compensation curve and an EV100 range, and pre-expose frames with the adapted exposure.
+- Add bilateral grid local exposure with highlight and shadow contrast, detail strength and a half or quarter resolution grid.
+- Replace SSR with stochastic screen-space reflections: GGX-sampled rays traced through a hierarchical depth buffer, at half resolution by default, reused across neighbouring pixels and accumulated temporally; add Camera.ssrTraceMethod, Camera.ssrHalfResolution and a per-material receiveSSR switch.
+- Add geometric specular antialiasing to PBR materials (specularAntiAliasing), on for new materials and off for materials saved before.
+
+### Patches
+
+- Improve performance of water shading, waterline and shore field updates, virtual texture page marking and filling, and GPU grass placement.
+- Fix pickAsync returning the hit x coordinate instead of the distance.
+- Fix loadSceneFromFile, particle burst limits, GPU pick framebuffer buildup, hidden node physics, impostor shading and other issues.
+- Improve performance of the WebGPU ocean FFT by transforming each line in a single group-shared dispatch.
+- Improve performance of the water foam field: step every level in one WebGPU dispatch, skip steps of no time, read the waves over each cell's footprint, read the shore field once per cell and step the coarser levels less often.
+- Follow a moving sun or camera with the time-sliced volumetric cloud cache and sky lighting updates instead of rebuilding them at once, which a sun swept across the sky did every few frames; SkyRenderer.notifyCameraCut now also rebakes the sky lighting at once.
+- Deprecate Camera.ssrStride, ssrCalcThickness, ssrBlurScale, ssrBlurDepthCutoff, ssrBlurKernelSize, ssrBlurStdDev, ssrRoughnessFactor and ShaderHelper.getCameraRoughnessFactor, which no longer have any effect.
+- Fix GI keeping daylight after sunset: voxels are lit by the sun as dimmed by the atmosphere, and the bounce responds faster to lighting changes.
+- Improve TAA stability on fine texture by reconstructing the current frame at the pixel centre, and fix small bright areas such as the physical sun flickering in bloom.
+- Bloom threshold now compares against the color directly instead of its square.
+- Fix GPU memory growth and WebGPU device loss when rendering several target sizes in a frame, such as a material preview beside the main view.
 
 ## 0.10.0
 Fri, 06 Nov 2026 12:12:00 GMT
@@ -84,7 +115,7 @@ Tue, 01 Sep 2026 07:54:12 GMT
 - Morph target system: sparse storage with active-subset upload, configurable morph target limit and active upload limit, and a new Source GLB Morph Reference mode for prefab import.
 - Automatically disable the corresponding backend PBR texture channel when a blueprint output takes it over (isMaterialTextureEnabled / hasXxxTexture); metallicRoughness supports single-channel takeover.
 - Extend the blueprint material system: material instances switched to an inheritance model, Expose toggle for texture parameters, value range limits for scalar parameters, material functions with tex2D inputs, single-output returns and explicit interface ordering, plus new TextureProperty / ChannelSDFMask / MorphBlur nodes.
-- Rework the skin material: per-channel, energy-conserving diffusion (SSSMaterial, SSSProfile, PostSSS), profile presets, shadow-map transmission, and dual-lobe specular tuning.
+- Rework the skin material: per-channel, energy-conserving SkinSSS diffusion, shadow tint / scatter color, and smoothness and specular detail tuning.
 - Add EyeMaterial: corneal refraction, limbal ring, pupil dilation, socket occlusion, energy conservation.
 - Add HairStrandMaterial strand-based hair pipeline: Kajiya-Kay plus an optional Marschner scattering model, multiple scattering, round-strand normals and spline sampling, distance decimation LOD, and motion vector output.
 - Add deep opacity map shadows for hair self-shadowing: kernel-filtered lookups, optical depth recorded so solid casters shadow correctly, and caster alpha passed to shadow implementations explicitly.

@@ -2,6 +2,29 @@
   "name": "@zephyr3d/backend-webgl",
   "entries": [
     {
+      "version": "0.2.1",
+      "tag": "@zephyr3d/backend-webgl_v0.2.1",
+      "date": "Wed, 02 Dec 2026 17:36:49 GMT",
+      "comments": {
+        "patch": [
+          {
+            "comment": "Support anisotropic default samplers."
+          },
+          {
+            "comment": "Fix textures not being reallocated when their format or size changes."
+          }
+        ],
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@zephyr3d/base\" from `^0.2.11` to `0.2.12`"
+          },
+          {
+            "comment": "Updating dependency \"@zephyr3d/device\" from `^0.3.0` to `0.4.0`"
+          }
+        ]
+      }
+    },
+    {
       "version": "0.2.0",
       "tag": "@zephyr3d/backend-webgl_v0.2.0",
       "date": "Fri, 06 Nov 2026 12:12:00 GMT",

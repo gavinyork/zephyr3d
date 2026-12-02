@@ -59,10 +59,10 @@
   },
   "dependencies": {
     "@webgpu/types": "^0.1.65",
-    "@zephyr3d/base": "workspace:^0.2.11",
-    "@zephyr3d/device": "workspace:^0.3.0",
-    "@zephyr3d/scene": "workspace:^0.10.0",
-    "@zephyr3d/backend-webgl": "workspace:^0.2.0",
-    "@zephyr3d/backend-webgpu": "workspace:^0.2.0"
+    "@zephyr3d/base": "workspace:^0.2.12",
+    "@zephyr3d/device": "workspace:^0.4.0",
+    "@zephyr3d/scene": "workspace:^0.11.0",
+    "@zephyr3d/backend-webgl": "workspace:^0.2.1",
+    "@zephyr3d/backend-webgpu": "workspace:^0.2.1"
   }
 }

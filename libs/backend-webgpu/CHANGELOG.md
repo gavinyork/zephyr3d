@@ -1,6 +1,18 @@
 # Change Log - @zephyr3d/backend-webgpu
 
-This log was last generated on Fri, 06 Nov 2026 12:12:00 GMT and should not be manually modified.
+This log was last generated on Wed, 02 Dec 2026 17:36:49 GMT and should not be manually modified.
+
+## 0.2.1
+Wed, 02 Dec 2026 17:36:49 GMT
+
+### Patches
+
+- Batch buffer uploads into shared staging chunks and record each frame into one command encoder.
+- Support anisotropic default samplers.
+- Generate the mip chains of array and cube textures in one dispatch per level.
+- Fix textures not being reallocated when their format or size changes, and bind groups keeping the views of a reallocated texture.
+- Bound each bind group's cache of GPU bind groups and key it by the bound GPU buffers, so a reallocated buffer never reuses a stale bind group.
+- Replay render bundles with the stencil reference they were captured with.
 
 ## 0.2.0
 Fri, 06 Nov 2026 12:12:00 GMT

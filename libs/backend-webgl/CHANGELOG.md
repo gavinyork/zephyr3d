@@ -1,6 +1,14 @@
 # Change Log - @zephyr3d/backend-webgl
 
-This log was last generated on Fri, 06 Nov 2026 12:12:00 GMT and should not be manually modified.
+This log was last generated on Wed, 02 Dec 2026 17:36:49 GMT and should not be manually modified.
+
+## 0.2.1
+Wed, 02 Dec 2026 17:36:49 GMT
+
+### Patches
+
+- Support anisotropic default samplers.
+- Fix textures not being reallocated when their format or size changes.
 
 ## 0.2.0
 Fri, 06 Nov 2026 12:12:00 GMT
