@@ -4,7 +4,8 @@ import type { AssetSourceKind, AssetSourceResolver } from './assetmanager';
 /**
  * Maps source paths to the files a build actually ships for them, so scenes keep
  * referencing `/assets/rock.png` or `/assets/rock.zmsh` while the player loads the
- * compressed copy derived from it. Written by the editor's build next to index.html.
+ * compressed copy derived from it, and lists the baked mesh fields the build
+ * ships. Written by the editor's build next to index.html.
  * @public
  */
 export interface AssetManifest {
@@ -13,6 +14,13 @@ export interface AssetManifest {
   textures: Record<string, string>;
   /** Primitive (.zmsh) source path to shipped path */
   primitives?: Record<string, string>;
+  /**
+   * Paths of the baked mesh fields (`.zsdf` under {@link MESH_SDF_DIR}) the build
+   * ships. A mesh whose field is not listed has none, so the player does not ask
+   * the server for it. Absent in builds made before the list existed, where each
+   * field is looked up on the server.
+   */
+  meshSDFs?: string[];
 }
 
 /** File name of the manifest at the root of a build. @public */

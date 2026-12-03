@@ -32,6 +32,7 @@ import { PipelineCacheManager } from './pipelinecache';
 import { AssetPreloader } from '../asset/asset_preload';
 import { MSDFTextAtlasManager } from '../text/runtime';
 import type { AssetSourceResolver } from '../asset/assetmanager';
+import type { AssetManifest } from '../asset/asset_manifest';
 import {
   ASSET_MANIFEST_FILE,
   createManifestSourceResolver,
@@ -94,6 +95,8 @@ export class Engine {
   private readonly _assetPreloader: AssetPreloader;
   /** Resolver this engine installed from a build's asset manifest */
   private _manifestResolver: Nullable<AssetSourceResolver> = null;
+  /** The manifest that resolver serves */
+  private _assetManifest: Nullable<AssetManifest> = null;
   protected _activeRenderables: {
     renderable: Nullable<RenderFunc> | DRef<IRenderable>;
     hook: Nullable<IRenderHook>;
@@ -145,6 +148,7 @@ export class Engine {
       if (this._manifestResolver && assetManager.assetSourceResolver === this._manifestResolver) {
         assetManager.assetSourceResolver = null;
         this._manifestResolver = null;
+        this._assetManifest = null;
         void this.loadAssetManifest();
       }
     }
@@ -174,8 +178,16 @@ export class Engine {
       return false;
     }
     this._manifestResolver = manifest ? createManifestSourceResolver(vfs, manifest) : null;
+    this._assetManifest = manifest;
     assetManager.assetSourceResolver = this._manifestResolver;
     return !!manifest;
+  }
+  /**
+   * The asset manifest of the build the engine runs from, as read by
+   * {@link Engine.loadAssetManifest}; null when the project runs from source.
+   */
+  get assetManifest(): Nullable<AssetManifest> {
+    return this._assetManifest;
   }
   /**
    * Exposes the instance of {@link ResourceManager}.

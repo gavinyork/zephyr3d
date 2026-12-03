@@ -6,7 +6,7 @@ import type { VFS } from '@zephyr3d/base';
 import { depsResolvePlugin } from './plugins/depresolve';
 import { ProjectService } from '../services/project';
 import { DEFAULT_SPLASH_BACKGROUND, generateIndexHTML, libDir, projectFileName } from './templates';
-import { isAssetMetaPath, ASSET_MANIFEST_FILE, readZmshBinary } from '@zephyr3d/scene';
+import { isAssetMetaPath, ASSET_MANIFEST_FILE, MESH_SDF_DIR, readZmshBinary } from '@zephyr3d/scene';
 import { getVertexFormatSize } from '@zephyr3d/device';
 import type { VertexAttribFormat } from '@zephyr3d/device';
 import type { AssetManifest, AssetSourceKind } from '@zephyr3d/scene';
@@ -435,7 +435,7 @@ export async function buildForEndUser(options: {
       // Editor state, not the project's
       !isAssistantCheckpointPath(path.path)
   );
-  const manifest: Required<AssetManifest> = { version: 1, textures: {}, primitives: {} };
+  const manifest: Required<AssetManifest> = { version: 1, textures: {}, primitives: {}, meshSDFs: [] };
   const assetReport: BuildAssetReport[] = [];
   for (let i = 0; i < assetFiles.length; i++) {
     const file = assetFiles[i];
@@ -449,6 +449,9 @@ export async function buildForEndUser(options: {
       continue;
     }
     const isTS = file.path.endsWith('.ts');
+    if (file.path.startsWith(`${MESH_SDF_DIR}/`) && file.path.endsWith('.zsdf')) {
+      manifest.meshSDFs.push(file.path);
+    }
     let content = await vfs.readFile(file.path, { encoding: isTS ? 'utf8' : 'binary' });
     let path = file.path;
     if (isTS) {
@@ -462,12 +465,12 @@ export async function buildForEndUser(options: {
   }
 
   onProgress?.('Writing runtime', assetFiles.length, assetFiles.length);
-  if (Object.keys(manifest.textures).length > 0 || Object.keys(manifest.primitives).length > 0) {
-    await vfs.writeFile(vfs.join(distDir, ASSET_MANIFEST_FILE), JSON.stringify(manifest, null, 2), {
-      encoding: 'utf8',
-      create: true
-    });
-  }
+  // Written even when nothing is compressed: without its list of baked mesh fields,
+  // the player asks the server for the field of every mesh in a scene field
+  await vfs.writeFile(vfs.join(distDir, ASSET_MANIFEST_FILE), JSON.stringify(manifest, null, 2), {
+    encoding: 'utf8',
+    create: true
+  });
   // Writes the engine modules and the project's packages into the build, so it comes before minifying
   const importMap = await getImportMap(vfs, distDir, true, physics);
   // Before the preload lists, which hold the size of every file a scene loads, scripts included

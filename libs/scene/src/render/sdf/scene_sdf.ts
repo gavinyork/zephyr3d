@@ -481,9 +481,16 @@ export class SceneSDF extends makeObservable(Disposable)<SceneSDFEvents>() {
       asset.state = 'ready';
       return;
     }
-    this._loading++;
-    const vfs = getEngine().VFS;
+    const engine = getEngine();
     const path = getMeshSDFPath(asset.meshPath);
+    // A build lists the fields it ships, so the unbaked meshes cost no request
+    const shipped = engine.assetManifest?.meshSDFs;
+    if (shipped && !shipped.includes(path)) {
+      asset.state = 'missing';
+      return;
+    }
+    this._loading++;
+    const vfs = engine.VFS;
     (async () => {
       if (!(await vfs.exists(path))) {
         return 'missing' as const;
