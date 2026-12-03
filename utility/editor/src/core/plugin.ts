@@ -643,7 +643,8 @@ export class EditorPluginManager extends Observable<EditorEventMap> {
         getSettings: async <T = Record<string, unknown>>() =>
           normalizePluginSettings(
             plugin.settings,
-            (await this._editor.getPluginSettings<Record<string, unknown>>(plugin.id)) ?? null
+            (await this._editor.getPluginSettings<Record<string, unknown>>(plugin.id, { secrets: true })) ??
+              null
           ) as T | null,
         saveSettings: async <T extends Record<string, unknown> = Record<string, unknown>>(settings: T) =>
           this._editor.savePluginSettings(

@@ -2,12 +2,17 @@
 import { ListView, ListViewData } from '../../components/listview';
 import { DialogRenderer } from '../../components/modal';
 import type { Editor } from '../../core/editor';
-import type { EditorPluginSetting, EditorPluginSettingsSchema } from '../../core/pluginapi';
+import type {
+  EditorPluginSetting,
+  EditorPluginSettingsSchema,
+  EditorPluginStringSetting
+} from '../../core/pluginapi';
 import type { SystemPluginRecord } from '../../core/services/systemplugin';
 import { FilePicker } from '../../components/filepicker';
 import { templateEditorPluginFiles } from '../../core/build/templates';
 import { SystemPluginService } from '../../core/services/systemplugin';
 import { getDesktopAPI } from '../../core/services/desktop';
+import type { DesktopPluginSecretStatus } from '../../core/services/desktop';
 import { DlgPromptName } from './promptnamedlg';
 import { DlgMessageBoxEx } from './messageexdlg';
 import { Dialog } from './dlg';
@@ -587,48 +592,106 @@ class DlgPluginFiles extends DialogRenderer<void> {
   }
 }
 
+/** What the settings dialog shows of a plugin: an installed one or a built-in one */
+type PluginSettingsOwner = { id: string; name?: string };
+
 class DlgPluginSettings extends DialogRenderer<Record<string, unknown> | null> {
-  private readonly _plugin: SystemPluginRecord;
+  private readonly _plugin: PluginSettingsOwner;
   private readonly _schema: EditorPluginSettingsSchema;
   private readonly _values: Record<string, unknown>;
+  /**
+   * Which secret settings are set, where they are kept encrypted (the desktop app); null where
+   * they are plain settings. The dialog never sees an encrypted value, only whether it is set.
+   */
+  private readonly _secretStatus: DesktopPluginSecretStatus | null;
+  /** New values typed for secret settings, which replace the stored ones on Save */
+  private readonly _secretInputs: Record<string, [string]>;
+  /** Secret settings to clear on Save */
+  private readonly _secretClears: Set<string>;
 
+  /**
+   * @returns The settings to save, or null when cancelled. With encrypted secrets, a secret key
+   * is present only when it changes: its new value, or null to clear it.
+   */
   static async edit(
-    plugin: SystemPluginRecord,
+    plugin: PluginSettingsOwner,
     schema: EditorPluginSettingsSchema,
-    settings: Record<string, unknown> | null
+    settings: Record<string, unknown> | null,
+    secretStatus: DesktopPluginSecretStatus | null = null
   ) {
-    return new DlgPluginSettings(plugin, schema, settings).showModal();
+    return new DlgPluginSettings(plugin, schema, settings, secretStatus).showModal();
   }
 
   constructor(
-    plugin: SystemPluginRecord,
+    plugin: PluginSettingsOwner,
     schema: EditorPluginSettingsSchema,
-    settings: Record<string, unknown> | null
+    settings: Record<string, unknown> | null,
+    secretStatus: DesktopPluginSecretStatus | null
   ) {
     super(`Plugin Settings##${plugin.id}`, 560, 0, true, true);
     this._plugin = plugin;
     this._schema = schema;
+    this._secretStatus = secretStatus;
+    this._secretInputs = {};
+    this._secretClears = new Set();
     this._values = normalizePluginSettingsForSchema(schema, settings);
+    for (const key of this.getEncryptedSecretKeys()) {
+      delete this._values[key];
+      this._secretInputs[key] = [''];
+    }
+  }
+
+  /** Secret settings kept encrypted, which the dialog edits apart from the plain ones */
+  private getEncryptedSecretKeys() {
+    return this._secretStatus
+      ? Object.keys(this._schema).filter(
+          (key) =>
+            this._schema[key].type === 'string' && !!(this._schema[key] as EditorPluginStringSetting).secret
+        )
+      : [];
   }
 
   doRender(): void {
     ImGui.Text(this._plugin.name || this._plugin.id);
     ImGui.TextDisabled(this._plugin.id);
     ImGui.Separator();
+    if (this._secretStatus?.secure === false && this.getEncryptedSecretKeys().length > 0) {
+      ImGui.PushStyleColor(ImGui.Col.Text, new ImGui.ImVec4(1.0, 0.6, 0.2, 1.0));
+      ImGui.TextWrapped(
+        'Warning: OS-level secret encryption is unavailable on this system; secrets will be stored in plaintext.'
+      );
+      ImGui.PopStyleColor();
+    }
     for (const [key, descriptor] of Object.entries(this._schema)) {
       this.renderSetting(key, descriptor);
     }
     ImGui.Separator();
     if (ImGui.Button('Save')) {
-      this.close(this._values);
+      const result: Record<string, unknown> = { ...this._values };
+      for (const key of this.getEncryptedSecretKeys()) {
+        const value = this._secretInputs[key][0].trim();
+        if (value) {
+          result[key] = value;
+        } else if (this._secretClears.has(key)) {
+          result[key] = null;
+        }
+      }
+      this.close(result);
     }
     ImGui.SameLine();
     if (ImGui.Button('Reset')) {
+      // Secrets are left alone; each has its own Clear
       const normalized = normalizePluginSettingsForSchema(this._schema, null);
+      for (const key of this.getEncryptedSecretKeys()) {
+        delete normalized[key];
+      }
       for (const key of Object.keys(this._values)) {
         delete this._values[key];
       }
       Object.assign(this._values, normalized);
+    }
+    if (ImGui.IsItemHovered()) {
+      ImGui.SetTooltip('Restores the defaults of the settings other than the secrets');
     }
     ImGui.SameLine();
     if (ImGui.Button('Cancel')) {
@@ -706,6 +769,10 @@ class DlgPluginSettings extends DialogRenderer<Record<string, unknown> | null> {
       return;
     }
 
+    if (descriptor.secret && this._secretInputs[key]) {
+      this.renderEncryptedSecret(key, descriptor);
+      return;
+    }
     const textValue = [String(this._values[key] ?? descriptor.default ?? '')] as [string];
     const flags = descriptor.secret ? CustomInputTextFlags.Password : 0;
     if (descriptor.multiline) {
@@ -714,6 +781,30 @@ class DlgPluginSettings extends DialogRenderer<Record<string, unknown> | null> {
       }
     } else if (customTextInput(`##${key}`, textValue, '', flags)) {
       this._values[key] = textValue[0];
+    }
+    this.renderSettingDescription(descriptor);
+  }
+
+  /** A secret kept encrypted: whether it is set, a field for a new value and a way to clear it */
+  private renderEncryptedSecret(key: string, descriptor: EditorPluginStringSetting) {
+    const input = this._secretInputs[key];
+    const cleared = this._secretClears.has(key);
+    const stored = !!this._secretStatus?.configured.includes(key) && !cleared;
+    ImGui.TextDisabled(
+      input[0].trim()
+        ? 'Replaced by the value entered on Save.'
+        : stored
+          ? 'Set. Enter a new value to replace it.'
+          : cleared
+            ? 'Cleared on Save.'
+            : 'Not set.'
+    );
+    if (customTextInput(`##${key}`, input, '', CustomInputTextFlags.Password)) {
+      this._secretClears.delete(key);
+    }
+    if (stored && ImGui.Button(`Clear##secret-${key}`)) {
+      this._secretClears.add(key);
+      input[0] = '';
     }
     this.renderSettingDescription(descriptor);
   }
@@ -781,6 +872,7 @@ export class DlgSystemPlugins extends DialogRenderer<void> {
     }
 
     ImGui.Separator();
+    this.renderBuiltinPlugins();
     if (ImGui.BeginChild('##SystemPluginsBody', new ImGui.ImVec2(0, -70), true)) {
       this._listView.render();
     }
@@ -821,6 +913,32 @@ export class DlgSystemPlugins extends DialogRenderer<void> {
     if (ImGui.Button('Close')) {
       this.close();
     }
+  }
+
+  /** The plugins shipped with the editor: always on, with their settings and nothing else to manage */
+  private renderBuiltinPlugins() {
+    const builtins = this._editor.listBuiltinPlugins();
+    if (builtins.length === 0) {
+      return;
+    }
+    ImGui.TextDisabled('Built-in');
+    for (const plugin of builtins) {
+      const hasSettings = !!plugin.settings && Object.keys(plugin.settings).length > 0;
+      if (hasSettings) {
+        if (ImGui.Button(`Settings...##builtin-${plugin.id}`) && !this._busy) {
+          this.editPluginSettings(plugin);
+        }
+        ImGui.SameLine();
+      }
+      ImGui.Text(plugin.name || plugin.id);
+      if (ImGui.IsItemHovered() && plugin.description) {
+        ImGui.SetTooltip(`${plugin.description}
+
+Id: ${plugin.id}`);
+      }
+    }
+    ImGui.Separator();
+    ImGui.TextDisabled('Installed');
   }
 
   private async reload() {
@@ -1046,7 +1164,7 @@ export class DlgSystemPlugins extends DialogRenderer<void> {
     await DlgPluginFiles.show(this._editor, plugin);
   }
 
-  private async editPluginSettings(plugin: SystemPluginRecord) {
+  private async editPluginSettings(plugin: PluginSettingsOwner) {
     this._busy = true;
     try {
       const schema = await this._editor.getSystemPluginSettingsSchema(plugin.id);
@@ -1054,7 +1172,8 @@ export class DlgSystemPlugins extends DialogRenderer<void> {
         return;
       }
       const settings = await this._editor.getPluginSettings<Record<string, unknown>>(plugin.id);
-      const result = await DlgPluginSettings.edit(plugin, schema, settings);
+      const secretStatus = await this._editor.getPluginSecretStatus(plugin.id);
+      const result = await DlgPluginSettings.edit(plugin, schema, settings, secretStatus);
       if (result) {
         await this._editor.saveSystemPluginSettings(plugin.id, result, true);
         await this.reload();

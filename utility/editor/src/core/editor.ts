@@ -37,6 +37,7 @@ import { DlgMessageBoxEx } from '../views/dlg/messageexdlg';
 import { DlgMessage } from '../views/dlg/messagedlg';
 import { DlgProgress } from '../views/dlg/progressdlg';
 import { EditorPluginManager, type EditorPlugin, type EditorPluginDefinition } from './plugin';
+import { createBuiltinPlugins } from '../builtin-plugins';
 import { ScriptRegistry } from '@zephyr3d/scene';
 import {
   SystemPluginService,
@@ -46,10 +47,15 @@ import {
   type SystemPluginFileRecord,
   type SystemPluginRecord
 } from './services/systemplugin';
-import { isDesktopApp } from './services/desktop';
+import { getDesktopAPI, isDesktopApp } from './services/desktop';
+import type { DesktopPluginSecretStatus } from './services/desktop';
 import type { SceneView } from '../views/sceneview';
 import { clearScriptPropertyAccessorCache } from '../helpers/scriptprops';
-import type { EditorProjectAssetChange } from './pluginapi';
+import type {
+  EditorProjectAssetChange,
+  EditorPluginSettingsSchema,
+  EditorPluginStringSetting
+} from './pluginapi';
 
 type TreeData = { files: { name: string; size: number }[]; subDirs: { [name: string]: TreeData } };
 
@@ -132,6 +138,7 @@ export class Editor {
   private readonly _plugins: EditorPluginManager;
   private readonly _systemPluginRegistrations: Map<string, SystemPluginRecord>;
   private _systemPluginsLoaded: boolean;
+  private _builtinPlugins: EditorPlugin[] | null;
   private _projectVFS: VFS;
   private readonly _pendingScriptAssetChanges: Map<string, EditorProjectAssetChange>;
   private _scriptAssetChangeTimer: ReturnType<typeof setTimeout>;
@@ -147,6 +154,7 @@ export class Editor {
     this._plugins = new EditorPluginManager(this);
     this._systemPluginRegistrations = new Map();
     this._systemPluginsLoaded = false;
+    this._builtinPlugins = null;
     this._projectVFS = null;
     this._pendingScriptAssetChanges = new Map();
     this._scriptAssetChangeTimer = null;
@@ -1052,13 +1060,74 @@ export class Editor {
     await ProjectService.deleteProject(uuid);
   }
   async buildProject() {
-    const settings = await ProjectService.getCurrentProjectSettings();
-    if (!settings.startupScene && !settings.startupScript) {
+    const progress = new DlgProgress('BuildProject##BuildProgress', 420);
+    let shown = false;
+    let build: Awaited<ReturnType<Editor['buildProjectToDist']>>;
+    try {
+      // Shown once the build is under way, after the checks that may turn it down
+      build = await this.buildProjectToDist((message, current, total) => {
+        if (!shown) {
+          shown = true;
+          progress.showModal();
+        }
+        progress.setMessage(message);
+        progress.setProgress(current, Math.max(total, 1));
+      });
+    } finally {
+      progress.close();
+    }
+    if (!build) {
       await DlgMessage.messageBox(
         'Error',
         'Please set startup scene or startup script in <Project Settings>'
       );
       return;
+    }
+    try {
+      const zipDownloader = new ZipDownloader(`${this._currentProject.name}_dist.zip`);
+      const distFileList = await ProjectService.VFS.glob('/dist/**/*', {
+        includeHidden: true,
+        includeDirs: false,
+        includeFiles: true,
+        recursive: true
+      });
+      const distFiles = distFileList.filter((path) => path.type === 'file');
+      let distDirs = distFileList.filter((path) => path.type === 'directory');
+      for (const file of distFiles) {
+        const content = (await ProjectService.VFS.readFile(file.path, { encoding: 'binary' })) as ArrayBuffer;
+        const path = ProjectService.VFS.relative(file.path, '/');
+        await zipDownloader.zipWriter.add(path, new Blob([content]).stream());
+        distDirs = distDirs.filter((dir) => !file.path.startsWith(`${dir.path}/`));
+      }
+      for (const dir of distDirs) {
+        await zipDownloader.zipWriter.add(`${dir.path}/`);
+      }
+      await zipDownloader.finish();
+    } finally {
+      build.release();
+    }
+    if (build.report) {
+      await DlgMessage.messageBox(
+        'Build Report',
+        `${build.report.summary}
+
+Per-texture details are in the console.`
+      );
+    }
+  }
+  /**
+   * Builds the project into its /dist folder, which on the desktop is the dist folder in the
+   * project's directory. Build Project packs that into a zip; publishing uploads it.
+   *
+   * @param onProgress - Called as the build advances
+   * @returns The build's asset report, and release() to call once done with /dist, which drops it
+   * for a read-only project (built in memory); null when the project has no startup scene or
+   * script to build from.
+   */
+  async buildProjectToDist(onProgress?: (message: string, current: number, total: number) => void) {
+    const settings = await ProjectService.getCurrentProjectSettings();
+    if (!settings.startupScene && !settings.startupScript) {
+      return null;
     }
     const physics = await projectUsesPhysics(ProjectService.VFS);
     const srcIndexTS = generateIndexTS(settings, physics);
@@ -1066,66 +1135,43 @@ export class Editor {
     const distVFS = new MemoryFS();
     srcVFS.writeFile('/index.ts', srcIndexTS, { encoding: 'utf8', create: true });
     ProjectService.VFS.mount('/src', srcVFS);
-    if (ProjectService.VFS.readOnly) {
-      await ProjectService.VFS.mount('/dist', distVFS);
-    } else {
-      await ProjectService.VFS.deleteDirectory('/dist', true);
-      await ProjectService.VFS.makeDirectory('/dist', true);
-    }
-    await ensureDependencies();
-    const progress = new DlgProgress('BuildProject##BuildProgress', 420);
-    progress.showModal();
-    progress.setMessage('Building...');
+    const readOnly = ProjectService.VFS.readOnly;
+    const release = () => {
+      if (readOnly) {
+        ProjectService.VFS.unmount('/dist');
+        distVFS.close();
+      }
+    };
     let assetReport: BuildAssetReport[];
     try {
+      if (readOnly) {
+        await ProjectService.VFS.mount('/dist', distVFS);
+      } else {
+        await ProjectService.VFS.deleteDirectory('/dist', true);
+        await ProjectService.VFS.makeDirectory('/dist', true);
+      }
+      await ensureDependencies();
+      onProgress?.('Building...', 0, 1);
       ({ assetReport } = await buildForEndUser({
         input: '/src/index.ts',
         distDir: '/dist',
         physics,
-        onProgress: (message, current, total) => {
-          progress.setMessage(message);
-          progress.setProgress(current, Math.max(total, 1));
-        }
+        onProgress
       }));
+    } catch (err) {
+      release();
+      throw err;
     } finally {
-      progress.close();
+      ProjectService.VFS.unmount('/src');
+      srcVFS.close();
     }
     const report = summarizeAssetReport(assetReport);
     if (report) {
-      console.info(`${report.summary}\n\n${report.details}`);
-    }
-    ProjectService.VFS.unmount('/src');
-    srcVFS.close();
+      console.info(`${report.summary}
 
-    const zipDownloader = new ZipDownloader(`${this._currentProject.name}_dist.zip`);
-    const distFileList = await ProjectService.VFS.glob('/dist/**/*', {
-      includeHidden: true,
-      includeDirs: false,
-      includeFiles: true,
-      recursive: true
-    });
-    const distFiles = distFileList.filter((path) => path.type === 'file');
-    let distDirs = distFileList.filter((path) => path.type === 'directory');
-    for (const file of distFiles) {
-      const content = (await ProjectService.VFS.readFile(file.path, { encoding: 'binary' })) as ArrayBuffer;
-      const path = ProjectService.VFS.relative(file.path, '/');
-      await zipDownloader.zipWriter.add(path, new Blob([content]).stream());
-      distDirs = distDirs.filter((dir) => !file.path.startsWith(`${dir.path}/`));
+${report.details}`);
     }
-    for (const dir of distDirs) {
-      await zipDownloader.zipWriter.add(`${dir.path}/`);
-    }
-    await zipDownloader.finish();
-    if (ProjectService.VFS.readOnly) {
-      ProjectService.VFS.unmount('/dist');
-      distVFS.close();
-    }
-    if (report) {
-      await DlgMessage.messageBox(
-        'Build Report',
-        `${report.summary}\n\nPer-texture details are in the console.`
-      );
-    }
+    return { assetReport, report, release };
   }
   private onAction(action: string, fileName: string, arg: string) {
     if (action === 'EDIT_CODE' && fileName) {
@@ -1161,16 +1207,111 @@ export class Editor {
     await SystemPluginService.writePluginState(pluginId, state);
   }
 
-  async getPluginSettings<T = Record<string, unknown>>(pluginId: string): Promise<T | null> {
-    return SystemPluginService.readPluginSettings<T>(pluginId);
+  /**
+   * Where the secret settings of plugins are kept encrypted: the desktop app's main process, as
+   * the LLM API keys are. Null elsewhere, where they stay in the plugin's settings file.
+   */
+  private getPluginSecretStore() {
+    const settings = getDesktopAPI()?.settings;
+    return settings?.setPluginSecret &&
+      settings.clearPluginSecret &&
+      settings.getPluginSecrets &&
+      settings.getPluginSecretStatus
+      ? settings
+      : null;
   }
 
+  /** Keys of the settings a plugin declares secret */
+  private async getPluginSecretKeys(pluginId: string, schema?: EditorPluginSettingsSchema | null) {
+    schema ??= await this.getSystemPluginSettingsSchema(pluginId).catch((): null => null);
+    return schema
+      ? Object.keys(schema).filter(
+          (key) => schema[key].type === 'string' && !!(schema[key] as EditorPluginStringSetting).secret
+        )
+      : [];
+  }
+
+  /**
+   * Which secret settings of a plugin are set, and whether the system encrypts them; null where
+   * secrets are not kept apart (the web editor), so the plugin's settings file holds them
+   */
+  async getPluginSecretStatus(pluginId: string): Promise<DesktopPluginSecretStatus | null> {
+    return (await this.getPluginSecretStore()?.getPluginSecretStatus(pluginId)) ?? null;
+  }
+
+  /**
+   * The saved settings of a plugin.
+   *
+   * @param options - secrets: add the decrypted secret settings, which a plugin reads its own with;
+   *   without it they are left out, as the settings dialog only shows whether each is set.
+   */
+  async getPluginSettings<T = Record<string, unknown>>(
+    pluginId: string,
+    options?: { secrets?: boolean }
+  ): Promise<T | null> {
+    const stored = await SystemPluginService.readPluginSettings<Record<string, unknown>>(pluginId);
+    const store = this.getPluginSecretStore();
+    if (!store) {
+      return stored as T;
+    }
+    const secretKeys = await this.getPluginSecretKeys(pluginId);
+    if (secretKeys.length === 0) {
+      return stored as T;
+    }
+    let settings = stored ? { ...stored } : null;
+    // Secrets saved before they were kept encrypted move out of the settings file
+    const plain = secretKeys.filter((key) => settings && key in settings);
+    if (plain.length > 0) {
+      for (const key of plain) {
+        const value = typeof settings[key] === 'string' ? (settings[key] as string).trim() : '';
+        if (value) {
+          await store.setPluginSecret(pluginId, key, value);
+        }
+        delete settings[key];
+      }
+      await SystemPluginService.writePluginSettings(pluginId, settings);
+    }
+    if (options?.secrets) {
+      const secrets = await store.getPluginSecrets(pluginId);
+      for (const key of secretKeys) {
+        if (secrets[key]) {
+          settings ??= {};
+          settings[key] = secrets[key];
+        }
+      }
+    }
+    return settings as T;
+  }
+
+  /**
+   * Saves the settings of a plugin. Its secret settings go to the encrypted store where there is
+   * one: a string sets one, null or an empty string clears it, and one left out stays as it is.
+   */
   async savePluginSettings<T = Record<string, unknown>>(pluginId: string, settings: T) {
-    await SystemPluginService.writePluginSettings(pluginId, settings);
+    const store = this.getPluginSecretStore();
+    const secretKeys = store ? await this.getPluginSecretKeys(pluginId) : [];
+    if (secretKeys.length === 0) {
+      await SystemPluginService.writePluginSettings(pluginId, settings);
+      return;
+    }
+    const values = { ...(settings as Record<string, unknown>) };
+    for (const key of secretKeys) {
+      if (!(key in values)) {
+        continue;
+      }
+      const value = typeof values[key] === 'string' ? (values[key] as string).trim() : '';
+      delete values[key];
+      if (value) {
+        await store.setPluginSecret(pluginId, key, value);
+      } else {
+        await store.clearPluginSecret(pluginId, key);
+      }
+    }
+    await SystemPluginService.writePluginSettings(pluginId, values);
   }
 
   async saveSystemPluginSettings<T = Record<string, unknown>>(pluginId: string, settings: T, reload = true) {
-    await SystemPluginService.writePluginSettings(pluginId, settings);
+    await this.savePluginSettings(pluginId, settings);
     const plugin = await SystemPluginService.getPlugin(pluginId);
     if (reload && plugin?.enabled) {
       return (await this.tryLoadSystemPlugin(pluginId, true))
@@ -1410,26 +1551,58 @@ export class Editor {
     if (enabled) {
       const loadedId = await this.tryLoadSystemPlugin(id, true);
       return (await SystemPluginService.getPlugin(loadedId ?? id)) ?? plugin;
-    } else if (this._plugins.hasPlugin(id) && this._plugins.isPluginActive(id)) {
+    } else if (!this.isBuiltinPlugin(id) && this._plugins.hasPlugin(id) && this._plugins.isPluginActive(id)) {
       await this._plugins.deactivatePlugin(id);
     }
     return plugin;
   }
 
   async removeSystemPlugin(id: string) {
-    const plugin = this._plugins.hasPlugin(id) ? this._plugins.getPlugin(id) : null;
+    // The registered plugin of a built-in id is the built-in one, which stays
+    const plugin =
+      !this.isBuiltinPlugin(id) && this._plugins.hasPlugin(id) ? this._plugins.getPlugin(id) : null;
     if (plugin) {
       const context = this._plugins.createPluginContextForLifecycle(plugin);
       await plugin.uninstall?.(context);
     }
-    if (this._plugins.hasPlugin(id) && this._plugins.isPluginActive(id)) {
+    if (plugin && this._plugins.isPluginActive(id)) {
       await this._plugins.deactivatePlugin(id);
     }
-    if (this._plugins.hasPlugin(id)) {
+    if (plugin) {
       this._plugins.unregisterPlugin(id);
     }
     await SystemPluginService.removePlugin(id);
+    if (!this.isBuiltinPlugin(id)) {
+      await this.getPluginSecretStore()
+        ?.clearPluginSecret(id)
+        .catch((err: unknown) => console.warn(`Failed to clear the secrets of plugin '${id}':`, err));
+    }
     this._systemPluginRegistrations.delete(id);
+  }
+
+  /** Registers and activates the plugins shipped with the editor, once */
+  async loadBuiltinPlugins() {
+    if (this._builtinPlugins) {
+      return;
+    }
+    this._builtinPlugins = createBuiltinPlugins(this);
+    for (const plugin of this._builtinPlugins) {
+      try {
+        this.registerPlugin(plugin);
+        await this._plugins.activatePlugin(plugin.id);
+      } catch (err) {
+        console.error(`Failed to load built-in plugin '${plugin.id}'`, err);
+      }
+    }
+  }
+
+  /** The plugins shipped with the editor */
+  listBuiltinPlugins(): readonly EditorPlugin[] {
+    return this._builtinPlugins ?? [];
+  }
+
+  isBuiltinPlugin(id: string) {
+    return !!this._builtinPlugins?.some((plugin) => plugin.id === id);
   }
 
   async loadSystemPlugins() {
@@ -1459,6 +1632,10 @@ export class Editor {
   }
 
   private async loadSystemPlugin(id: string, reactivate: boolean): Promise<string | null> {
+    // An installed plugin would otherwise unregister the built-in one when it reloads
+    if (this.isBuiltinPlugin(id)) {
+      throw new Error(`System plugin '${id}' has the id of a built-in plugin`);
+    }
     const installed = await SystemPluginService.getInstalledPluginSource(id);
     if (!installed) {
       return null;
@@ -1491,14 +1668,16 @@ export class Editor {
   }
 
   private async disableFailedSystemPlugin(id: string, reason: string) {
+    // Failed for having a built-in plugin's id: only the installed entry is disabled
+    const builtin = this.isBuiltinPlugin(id);
     try {
-      if (this._plugins.hasPlugin(id) && this._plugins.isPluginActive(id)) {
+      if (!builtin && this._plugins.hasPlugin(id) && this._plugins.isPluginActive(id)) {
         await this._plugins.deactivatePlugin(id);
       }
     } catch (err) {
       console.warn(`Failed to deactivate system plugin '${id}' after load error:`, err);
     }
-    if (this._plugins.hasPlugin(id)) {
+    if (!builtin && this._plugins.hasPlugin(id)) {
       try {
         this._plugins.unregisterPlugin(id);
       } catch (err) {

@@ -8,6 +8,8 @@ const ASSISTANT_EVENT_CHANNEL = 'zephyr-editor:assistant-event';
 const HEADLESS_CHANNEL = 'zephyr-editor:headless';
 const PREVIEW_LOG_CHANNEL = 'zephyr-editor:preview-log';
 const PREVIEW_STATE_CHANNEL = 'zephyr-editor:preview-state';
+const PUBLISH_CHANNEL = 'zephyr-editor:publish';
+const PUBLISH_EVENT_CHANNEL = 'zephyr-editor:publish-event';
 
 function invokeFS(operation, args) {
   return ipcRenderer.invoke(FS_CHANNEL, { operation, args });
@@ -59,6 +61,10 @@ contextBridge.exposeInMainWorld('zephyrEditorDesktop', {
     toggleDevTools: () => invokeSettings('toggleDevTools', {}),
     setLlmApiKey: (provider, apiKey) => invokeSettings('setLlmApiKey', { provider, apiKey }),
     clearLlmApiKey: (provider) => invokeSettings('clearLlmApiKey', { provider }),
+    setPluginSecret: (pluginId, key, value) => invokeSettings('setPluginSecret', { pluginId, key, value }),
+    clearPluginSecret: (pluginId, key) => invokeSettings('clearPluginSecret', { pluginId, key }),
+    getPluginSecrets: (pluginId) => invokeSettings('getPluginSecrets', { pluginId }),
+    getPluginSecretStatus: (pluginId) => invokeSettings('getPluginSecretStatus', { pluginId }),
     createAssistantSession: (title, scopeId) =>
       invokeSettings('createAssistantSession', { title, scopeId }),
     listAssistantSessions: (scopeId) => invokeSettings('listAssistantSessions', { scopeId }),
@@ -110,6 +116,20 @@ contextBridge.exposeInMainWorld('zephyrEditorDesktop', {
         ipcRenderer.removeListener(PREVIEW_STATE_CHANNEL, handler);
       };
     }
+  },
+  publish: {
+    uploadToR2: (jobId, options, onProgress) => {
+      const handler = (_event, payload) => {
+        if (payload?.jobId === jobId && typeof onProgress === 'function') {
+          onProgress(payload);
+        }
+      };
+      ipcRenderer.on(PUBLISH_EVENT_CHANNEL, handler);
+      return ipcRenderer
+        .invoke(PUBLISH_CHANNEL, { operation: 'uploadToR2', args: { ...options, jobId } })
+        .finally(() => ipcRenderer.removeListener(PUBLISH_EVENT_CHANNEL, handler));
+    },
+    cancel: (jobId) => ipcRenderer.invoke(PUBLISH_CHANNEL, { operation: 'cancel', args: { jobId } })
   },
   headless: {
     reportResult: (payload) => ipcRenderer.invoke(HEADLESS_CHANNEL, { operation: 'result', args: payload })

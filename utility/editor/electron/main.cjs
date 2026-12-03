@@ -8,6 +8,7 @@ const os = require('os');
 const path = require('path');
 const { pathToFileURL } = require('url');
 const { Worker } = require('worker_threads');
+const { uploadFolderToR2, parseDestination } = require('./r2upload.cjs');
 
 const FS_CHANNEL = 'zephyr-editor:fs';
 const FS_EVENT_CHANNEL = 'zephyr-editor:fs-event';
@@ -25,6 +26,8 @@ function notifyPreviewState() {
   }
 }
 const HEADLESS_CHANNEL = 'zephyr-editor:headless';
+const PUBLISH_CHANNEL = 'zephyr-editor:publish';
+const PUBLISH_EVENT_CHANNEL = 'zephyr-editor:publish-event';
 const EDITOR_PROTOCOL = 'zephyr-editor';
 const MCP_HTTP_PATH = '/mcp';
 const DEFAULT_MCP_SERVICE_PORT = Number(process.env.ZEPHYR_EDITOR_MCP_SERVER_PORT || 47231);
@@ -844,6 +847,100 @@ function getLlmApiKey(provider) {
   const normalizedProvider = sanitizeLlmProvider(provider);
   const record = llmSecrets.providers?.[normalizedProvider];
   return record?.apiKey ? decryptSecret(record.apiKey) : '';
+}
+
+// Secret settings of editor plugins (a string setting declared secret), encrypted the way the LLM
+// API keys are and kept in their own file rather than in the plugin's settings file:
+// { plugins: { [pluginId]: { [key]: { value, updatedAt } } } }. Loaded on first use.
+const PLUGIN_SECRETS_FILE = 'plugin-secrets.json';
+const PLUGIN_SECRET_NAME = /^[A-Za-z0-9_.@:-]{1,200}$/;
+let pluginSecrets = null;
+
+function pluginSecretsPath() {
+  return path.join(app.getPath('userData'), PLUGIN_SECRETS_FILE);
+}
+
+function checkPluginSecretName(name, what) {
+  if (typeof name !== 'string' || !PLUGIN_SECRET_NAME.test(name) || name === '__proto__') {
+    throw new Error(`Invalid plugin secret ${what}`);
+  }
+  return name;
+}
+
+async function loadPluginSecrets() {
+  if (!pluginSecrets) {
+    const loaded = await fs
+      .readFile(pluginSecretsPath(), 'utf8')
+      .then((text) => JSON.parse(text))
+      .catch(() => null);
+    pluginSecrets = {
+      plugins: loaded?.plugins && typeof loaded.plugins === 'object' ? loaded.plugins : {}
+    };
+  }
+  return pluginSecrets;
+}
+
+async function savePluginSecrets() {
+  const filePath = pluginSecretsPath();
+  await fs.mkdir(path.dirname(filePath), { recursive: true });
+  await fs.writeFile(filePath, `${JSON.stringify(pluginSecrets, null, 2)}
+`, 'utf8');
+}
+
+async function setPluginSecret(pluginId, key, value) {
+  checkPluginSecretName(pluginId, 'plugin id');
+  checkPluginSecretName(key, 'key');
+  const normalized = typeof value === 'string' ? value.trim() : '';
+  if (!normalized) {
+    throw new Error('A secret must not be empty');
+  }
+  const store = await loadPluginSecrets();
+  const secrets = Object.hasOwn(store.plugins, pluginId) ? store.plugins[pluginId] : (store.plugins[pluginId] = {});
+  secrets[key] = { value: encryptSecret(normalized), updatedAt: new Date().toISOString() };
+  await savePluginSecrets();
+  return true;
+}
+
+/** Clears one secret of a plugin, or all of them without a key */
+async function clearPluginSecret(pluginId, key) {
+  checkPluginSecretName(pluginId, 'plugin id');
+  const store = await loadPluginSecrets();
+  if (!Object.hasOwn(store.plugins, pluginId)) {
+    return true;
+  }
+  if (key === undefined || key === null) {
+    delete store.plugins[pluginId];
+  } else {
+    delete store.plugins[pluginId][checkPluginSecretName(key, 'key')];
+    if (Object.keys(store.plugins[pluginId]).length === 0) {
+      delete store.plugins[pluginId];
+    }
+  }
+  await savePluginSecrets();
+  return true;
+}
+
+/** The decrypted secrets of a plugin, by key */
+async function getPluginSecrets(pluginId) {
+  checkPluginSecretName(pluginId, 'plugin id');
+  const store = await loadPluginSecrets();
+  const result = {};
+  const secrets = Object.hasOwn(store.plugins, pluginId) ? store.plugins[pluginId] : {};
+  for (const [key, record] of Object.entries(secrets)) {
+    const value = record && typeof record.value === 'string' ? decryptSecret(record.value) : '';
+    if (value) {
+      result[key] = value;
+    }
+  }
+  return result;
+}
+
+/** Which secrets of a plugin are set, and whether they are encrypted on this system */
+async function getPluginSecretStatus(pluginId) {
+  return {
+    secure: safeStorage.isEncryptionAvailable(),
+    configured: Object.keys(await getPluginSecrets(pluginId))
+  };
 }
 
 async function ensureAssistantStorageDir() {
@@ -3922,6 +4019,14 @@ ipcMain.handle(SETTINGS_CHANNEL, async (_event, payload) => {
       return await setLlmApiKey(payload.args.provider, payload.args.apiKey);
     case 'clearLlmApiKey':
       return await clearLlmApiKey(payload.args.provider);
+    case 'setPluginSecret':
+      return await setPluginSecret(payload.args.pluginId, payload.args.key, payload.args.value);
+    case 'clearPluginSecret':
+      return await clearPluginSecret(payload.args.pluginId, payload.args.key);
+    case 'getPluginSecrets':
+      return await getPluginSecrets(payload.args.pluginId);
+    case 'getPluginSecretStatus':
+      return await getPluginSecretStatus(payload.args.pluginId);
     case 'createAssistantSession':
       return await createAssistantSession(payload.args.title, payload.args.scopeId);
     case 'listAssistantSessions':
@@ -3979,6 +4084,73 @@ ipcMain.on(LOG_CHANNEL, (_event, payload) => {
   const lineText = `[renderer:${payload?.type || 'log'}] ${payload?.message || ''}`;
   writeStderrLine(lineText);
   writeDiagnosticLog(lineText);
+});
+
+// Uploads of a build to Cloudflare R2 in progress, by the job id the page gave each, so it can cancel one
+const publishJobs = new Map();
+
+/**
+ * Publishes a folder: 'uploadToR2' uploads it to an R2 bucket and resolves with { ok, result } or
+ * { ok: false, cancelled, error }, reporting progress on PUBLISH_EVENT_CHANNEL; 'cancel' stops one.
+ * Done here rather than in the page: R2's S3 API sends no CORS headers unless the bucket is set up
+ * for it, and the page has no MD5 to tell the files R2 already holds.
+ */
+ipcMain.handle(PUBLISH_CHANNEL, async (event, payload) => {
+  if (!payload || typeof payload.operation !== 'string' || !payload.args) {
+    throw new Error('Invalid publish request');
+  }
+  const { jobId } = payload.args;
+  if (typeof jobId !== 'string' || !jobId) {
+    throw new Error('Publish request without a job id');
+  }
+  if (payload.operation === 'cancel') {
+    publishJobs.get(jobId)?.abort(new Error('Cancelled'));
+    return null;
+  }
+  if (payload.operation !== 'uploadToR2') {
+    throw new Error(`Unknown publish operation: ${payload.operation}`);
+  }
+  const { root, destination, accountId, accessKeyId, secretAccessKeyRef, deleteStale } = payload.args;
+  if (typeof root !== 'string' || !path.isAbsolute(root)) {
+    return { ok: false, cancelled: false, error: 'The folder to upload must be an absolute path' };
+  }
+  // Read here from the plugin's encrypted secrets, so the key never passes through the page
+  let secretAccessKey = '';
+  try {
+    secretAccessKey = (await getPluginSecrets(secretAccessKeyRef?.pluginId))[secretAccessKeyRef?.key] ?? '';
+  } catch {
+    // reported below as not set
+  }
+  if (!secretAccessKey) {
+    return { ok: false, cancelled: false, error: 'The secret access key is not set' };
+  }
+  const { bucket, prefix } = parseDestination(destination);
+  const controller = new AbortController();
+  publishJobs.set(jobId, controller);
+  const sender = event.sender;
+  try {
+    const result = await uploadFolderToR2({
+      root,
+      bucket,
+      prefix,
+      accountId: String(accountId ?? '').trim(),
+      accessKeyId: String(accessKeyId ?? '').trim(),
+      secretAccessKey,
+      deleteStale: !!deleteStale,
+      signal: controller.signal,
+      onProgress: (progress) => {
+        if (!sender.isDestroyed()) {
+          sender.send(PUBLISH_EVENT_CHANNEL, { jobId, ...progress });
+        }
+      }
+    });
+    return { ok: true, result: { ...result, bucket, prefix } };
+  } catch (err) {
+    const cancelled = controller.signal.aborted;
+    return { ok: false, cancelled, error: cancelled ? 'Cancelled' : err instanceof Error ? err.message : String(err) };
+  } finally {
+    publishJobs.delete(jobId);
+  }
 });
 
 ipcMain.handle(HEADLESS_CHANNEL, async (event, payload) => {

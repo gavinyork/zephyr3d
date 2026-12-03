@@ -258,6 +258,15 @@ export type ZephyrEditorDesktopAPI = {
     toggleDevTools(): Promise<boolean>;
     setLlmApiKey(provider: DesktopLlmProvider, apiKey: string): Promise<boolean>;
     clearLlmApiKey(provider: DesktopLlmProvider): Promise<boolean>;
+    /**
+     * Secret settings of plugins, kept encrypted by the main process like the LLM API keys.
+     * Absent from desktop builds older than them.
+     */
+    setPluginSecret?(pluginId: string, key: string, value: string): Promise<boolean>;
+    /** Clears one secret of a plugin, or all of them without a key */
+    clearPluginSecret?(pluginId: string, key?: string): Promise<boolean>;
+    getPluginSecrets?(pluginId: string): Promise<Record<string, string>>;
+    getPluginSecretStatus?(pluginId: string): Promise<DesktopPluginSecretStatus>;
     createAssistantSession(title?: string, scopeId?: string | null): Promise<DesktopAssistantSessionSummary>;
     listAssistantSessions(scopeId?: string | null): Promise<DesktopAssistantSessionSummary[]>;
     getAssistantSessionMessages(
@@ -289,10 +298,70 @@ export type ZephyrEditorDesktopAPI = {
     /** Number of preview windows open, whenever one opens or closes. */
     onStateChanged?(listener: (state: { open: number }) => void): () => void;
   };
+  /** Publishing a build; absent from desktop builds older than it */
+  publish?: {
+    /**
+     * Uploads a local folder to a Cloudflare R2 bucket, skipping the files it already holds.
+     * @param jobId - Chosen by the caller, to cancel the upload with
+     */
+    uploadToR2(
+      jobId: string,
+      options: DesktopR2UploadOptions,
+      onProgress?: (progress: DesktopR2UploadProgress) => void
+    ): Promise<DesktopR2UploadResponse>;
+    cancel(jobId: string): Promise<void>;
+  };
   headless?: {
     reportResult(payload: DesktopHeadlessResult): Promise<void>;
   };
 };
+
+export type DesktopPluginSecretStatus = {
+  /** False where the system offers no encryption and secrets are only encoded */
+  secure: boolean;
+  /** Keys of the secrets that are set */
+  configured: string[];
+};
+
+export type DesktopR2UploadOptions = {
+  /** Absolute path of the folder to upload */
+  root: string;
+  /** "bucket" or "bucket/folder/..." */
+  destination: string;
+  accountId: string;
+  accessKeyId: string;
+  /** Plugin secret holding the secret access key, read by the main process so it stays out of the page */
+  secretAccessKeyRef: { pluginId: string; key: string };
+  /** Delete the objects under the folder that the local folder does not have */
+  deleteStale?: boolean;
+};
+
+export type DesktopR2UploadProgress = {
+  jobId: string;
+  phase: 'scan' | 'list' | 'compare' | 'upload' | 'delete';
+  done: number;
+  total: number;
+  bytesDone?: number;
+  bytesTotal?: number;
+  unchanged?: number;
+  file?: string;
+};
+
+export type DesktopR2UploadResult = {
+  bucket: string;
+  prefix: string;
+  files: number;
+  uploaded: number;
+  unchanged: number;
+  deleted: number;
+  bytes: number;
+  failures: string[];
+  seconds: number;
+};
+
+export type DesktopR2UploadResponse =
+  | { ok: true; result: DesktopR2UploadResult }
+  | { ok: false; cancelled: boolean; error: string };
 
 /** Result payload reported by the renderer at the end of a one-shot headless run. */
 export type DesktopHeadlessResult =

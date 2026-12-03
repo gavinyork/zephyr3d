@@ -263,6 +263,7 @@ editorApp.ready().then(async () => {
     const editor = new Editor();
     await editor.init(fontSize);
     editor.registerModules();
+    await editor.loadBuiltinPlugins();
     installEditorMCPBridge(editor);
     getInput().use(editor.handleEvent.bind(editor));
 
