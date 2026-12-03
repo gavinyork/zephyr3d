@@ -14,6 +14,8 @@ import { DerivedAssetService, getDerivedAssetKind } from '../services/derivedass
 import { shipPipelineCache } from '../services/pipelinecache';
 import { isScenePreloadPath, recordAllScenePreloads, shipScenePreloads } from '../services/assetpreload';
 import { isAssistantCheckpointPath } from '../services/checkpoints';
+import { minifyBuildScripts } from '../services/jsminify';
+import type { ScriptMinifyReport } from '../services/jsminify';
 
 function rewriteImports(code: string): string {
   const reStatic = /\b(?:import|export)\s+[^"']*?from\s+(['"])([^'"]+)\1/g;
@@ -125,16 +127,29 @@ export async function projectUsesPhysics(vfs: VFS) {
   return false;
 }
 
+/**
+ * Fetches a file the editor ships for builds (engine modules and decoders under ./modules). A
+ * missing one fails the build: the development server answers an unknown path with the editor's
+ * own page and status 200, which would otherwise land in the build as a broken module.
+ */
+async function fetchEditorModule(path: string) {
+  const response = await fetch(`./modules/${path}`);
+  const contentType = response.headers.get('content-type') ?? '';
+  if (!response.ok || /text\/html/i.test(contentType)) {
+    throw new Error(
+      `The editor has no modules/${path}${response.ok ? '' : ` (HTTP ${response.status})`}; rebuild the editor`
+    );
+  }
+  return response;
+}
+
 async function copyRuntimeDecoders(vfs: VFS, name: string, packageDir: string) {
   const decoders = RUNTIME_DECODERS[name];
   if (!decoders) {
     return;
   }
   for (const file of decoders.files) {
-    const response = await fetch(`./modules/${decoders.dir}/${file}`);
-    if (!response.ok) {
-      throw new Error(`Missing runtime decoder modules/${decoders.dir}/${file} (HTTP ${response.status})`);
-    }
+    const response = await fetchEditorModule(`${decoders.dir}/${file}`);
     await vfs.writeFile(vfs.join(packageDir, decoders.dir, file), await response.arrayBuffer(), {
       encoding: 'binary',
       create: true
@@ -152,7 +167,6 @@ export async function getImportMap(vfs: VFS, distDir: string, writeDependencies 
     'base',
     'device',
     'scene',
-    'runtime',
     'loaders',
     'imgui',
     'backend-webgl',
@@ -161,7 +175,7 @@ export async function getImportMap(vfs: VFS, distDir: string, writeDependencies 
   ]) {
     const path = vfs.join(depsDir, `@zephyr3d/${name}/index.js`);
     if (writeDependencies) {
-      const content = await (await fetch(`./modules/zephyr3d_${name}.js`)).text();
+      const content = await (await fetchEditorModule(`zephyr3d_${name}.js`)).text();
       await vfs.writeFile(path, content, { encoding: 'utf8', create: true });
       await copyRuntimeDecoders(vfs, name, vfs.join(depsDir, `@zephyr3d/${name}`));
     }
@@ -364,6 +378,8 @@ export async function buildForEndUser(options: {
   format?: 'es' | 'iife' | 'umd' | 'cjs';
   /** Ship the physics packages; see {@link projectUsesPhysics}. */
   physics?: boolean;
+  /** Minify the JavaScript of the build; see {@link minifyBuildScripts}. */
+  minify?: boolean;
   onProgress?: (message: string, current: number, total: number) => void;
 }) {
   const {
@@ -452,12 +468,16 @@ export async function buildForEndUser(options: {
       create: true
     });
   }
+  // Writes the engine modules and the project's packages into the build, so it comes before minifying
+  const importMap = await getImportMap(vfs, distDir, true, physics);
+  // Before the preload lists, which hold the size of every file a scene loads, scripts included
+  const scriptReport: ScriptMinifyReport | null = options.minify
+    ? await minifyBuildScripts(vfs, distDir, onProgress)
+    : null;
   if (precompilePipelines) {
     await shipPipelineCache(vfs, distDir);
   }
   await shipScenePreloads(vfs, distDir, preloadLists, { ...manifest.textures, ...manifest.primitives });
-
-  const importMap = await getImportMap(vfs, distDir, true, physics);
 
   const settings = await ProjectService.getCurrentProjectSettings();
   const info = await ProjectService.getCurrentProjectInfo();
@@ -487,5 +507,5 @@ export async function buildForEndUser(options: {
     create: true
   });
 
-  return { distDir, output, assetReport };
+  return { distDir, output, assetReport, scriptReport };
 }

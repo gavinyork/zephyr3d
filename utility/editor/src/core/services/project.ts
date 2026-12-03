@@ -27,6 +27,12 @@ export type ProjectInfo = {
   lastEditScene?: string;
 };
 
+/** Options of a build, chosen in the dialog before Build Project and kept per project */
+export type ProjectBuildOptions = {
+  /** Minify the JavaScript of the build; off by default */
+  minify?: boolean;
+};
+
 export type ProjectSettings = {
   title?: string;
   favicon?: string;
@@ -45,6 +51,8 @@ export type ProjectSettings = {
   /** Compile the recorded pipelines of the startup scene before it starts (WebGPU); defaults to true */
   precompilePipelines?: boolean;
   dependencies?: { [name: string]: string };
+  /** Options of Build Project */
+  build?: ProjectBuildOptions;
 };
 
 const defaultProjectSettings: Immutable<ProjectSettings> = {

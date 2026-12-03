@@ -21,7 +21,7 @@ import type {
   VFS
 } from '@zephyr3d/base';
 import { DRef, HttpFS, MemoryFS, PathUtils } from '@zephyr3d/base';
-import type { ProjectInfo, ProjectSettings } from './services/project';
+import type { ProjectBuildOptions, ProjectInfo, ProjectSettings } from './services/project';
 import { ProjectService } from './services/project';
 import { Dialog } from '../views/dlg/dlg';
 import { ZipDownloader } from '../helpers/downloader';
@@ -36,6 +36,9 @@ import { fileListFileName, generateIndexTS, libDir } from './build/templates';
 import { DlgMessageBoxEx } from '../views/dlg/messageexdlg';
 import { DlgMessage } from '../views/dlg/messagedlg';
 import { DlgProgress } from '../views/dlg/progressdlg';
+import { DlgBuildOptions } from '../views/dlg/buildoptionsdlg';
+import { summarizeScriptReport } from './services/jsminify';
+import type { ScriptMinifyReport } from './services/jsminify';
 import { EditorPluginManager, type EditorPlugin, type EditorPluginDefinition } from './plugin';
 import { createBuiltinPlugins } from '../builtin-plugins';
 import { ScriptRegistry } from '@zephyr3d/scene';
@@ -1059,7 +1062,37 @@ export class Editor {
   async deleteProject(uuid: string) {
     await ProjectService.deleteProject(uuid);
   }
+  /**
+   * Asks for the options of a build and keeps them in the project settings.
+   * @param confirmLabel - Label of the button that accepts them
+   * @returns The options, or null when cancelled
+   */
+  async getBuildOptions(): Promise<ProjectBuildOptions> {
+    return (await ProjectService.getCurrentProjectSettings()).build ?? {};
+  }
+
+  async editBuildOptions(confirmLabel = 'Build'): Promise<ProjectBuildOptions | null> {
+    const settings = await ProjectService.getCurrentProjectSettings();
+    const options = await DlgBuildOptions.edit(settings.build ?? {}, confirmLabel);
+    if (options && !ProjectService.VFS.readOnly) {
+      await ProjectService.saveCurrentProjectSettings({ ...settings, build: options });
+    }
+    return options;
+  }
+
   async buildProject() {
+    const settings = await ProjectService.getCurrentProjectSettings();
+    if (!settings.startupScene && !settings.startupScript) {
+      await DlgMessage.messageBox(
+        'Error',
+        'Please set startup scene or startup script in <Project Settings>'
+      );
+      return;
+    }
+    const options = await this.editBuildOptions();
+    if (!options) {
+      return;
+    }
     const progress = new DlgProgress('BuildProject##BuildProgress', 420);
     let shown = false;
     let build: Awaited<ReturnType<Editor['buildProjectToDist']>>;
@@ -1072,7 +1105,7 @@ export class Editor {
         }
         progress.setMessage(message);
         progress.setProgress(current, Math.max(total, 1));
-      });
+      }, options);
     } finally {
       progress.close();
     }
@@ -1106,13 +1139,12 @@ export class Editor {
     } finally {
       build.release();
     }
-    if (build.report) {
-      await DlgMessage.messageBox(
-        'Build Report',
-        `${build.report.summary}
-
-Per-texture details are in the console.`
-      );
+    const lines = [
+      ...(build.scriptSummary ? [build.scriptSummary] : []),
+      ...(build.report ? [build.report.summary, '', 'Per-texture details are in the console.'] : [])
+    ];
+    if (lines.length > 0) {
+      await DlgMessage.messageBox('Build Report', lines.join('\n'));
     }
   }
   /**
@@ -1120,15 +1152,20 @@ Per-texture details are in the console.`
    * project's directory. Build Project packs that into a zip; publishing uploads it.
    *
    * @param onProgress - Called as the build advances
-   * @returns The build's asset report, and release() to call once done with /dist, which drops it
-   * for a read-only project (built in memory); null when the project has no startup scene or
-   * script to build from.
+   * @param options - Options of the build; those kept in the project settings by default
+   * @returns The build's asset report, a line on its scripts when they were minified, and
+   * release() to call once done with /dist, which drops it for a read-only project (built in
+   * memory); null when the project has no startup scene or script to build from.
    */
-  async buildProjectToDist(onProgress?: (message: string, current: number, total: number) => void) {
+  async buildProjectToDist(
+    onProgress?: (message: string, current: number, total: number) => void,
+    options?: ProjectBuildOptions
+  ) {
     const settings = await ProjectService.getCurrentProjectSettings();
     if (!settings.startupScene && !settings.startupScript) {
       return null;
     }
+    options ??= settings.build ?? {};
     const physics = await projectUsesPhysics(ProjectService.VFS);
     const srcIndexTS = generateIndexTS(settings, physics);
     const srcVFS = new MemoryFS();
@@ -1143,6 +1180,7 @@ Per-texture details are in the console.`
       }
     };
     let assetReport: BuildAssetReport[];
+    let scriptReport: ScriptMinifyReport | null;
     try {
       if (readOnly) {
         await ProjectService.VFS.mount('/dist', distVFS);
@@ -1152,10 +1190,11 @@ Per-texture details are in the console.`
       }
       await ensureDependencies();
       onProgress?.('Building...', 0, 1);
-      ({ assetReport } = await buildForEndUser({
+      ({ assetReport, scriptReport } = await buildForEndUser({
         input: '/src/index.ts',
         distDir: '/dist',
         physics,
+        minify: !!options.minify,
         onProgress
       }));
     } catch (err) {
@@ -1167,11 +1206,16 @@ Per-texture details are in the console.`
     }
     const report = summarizeAssetReport(assetReport);
     if (report) {
-      console.info(`${report.summary}
-
-${report.details}`);
+      console.info(`${report.summary}\n\n${report.details}`);
     }
-    return { assetReport, report, release };
+    const scriptSummary = scriptReport ? summarizeScriptReport(scriptReport) : '';
+    if (scriptReport) {
+      console.info(scriptSummary);
+      for (const failure of scriptReport.failed) {
+        console.warn(`Not minified: ${failure.path}: ${failure.error}`);
+      }
+    }
+    return { assetReport, report, scriptReport, scriptSummary, release };
   }
   private onAction(action: string, fileName: string, arg: string) {
     if (action === 'EDIT_CODE' && fileName) {

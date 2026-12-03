@@ -1,6 +1,7 @@
 import { ImGui } from '@zephyr3d/imgui';
 import type { EditorPlugin, EditorPluginContext, EditorPluginWindowContext } from '../core/pluginapi';
 import type { Editor } from '../core/editor';
+import type { ProjectBuildOptions } from '../core/services/project';
 import type {
   DesktopR2UploadProgress,
   DesktopR2UploadResponse,
@@ -75,6 +76,7 @@ class PublishSession {
   private stage: 'form' | 'building' | 'uploading' | 'done' | 'failed' = 'form';
   private readonly destination: [string];
   private readonly deleteStale: [boolean];
+  private editingBuildOptions = false;
   private formError = '';
   private buildMessage = '';
   private buildFraction = 0;
@@ -90,7 +92,8 @@ class PublishSession {
     private readonly ctx: EditorPluginContext,
     private readonly projectDir: string,
     private readonly settings: R2Settings,
-    private readonly state: R2State
+    private readonly state: R2State,
+    private buildOptions: ProjectBuildOptions
   ) {
     this.destination = [state.destinations?.[projectDir] ?? ''];
     this.deleteStale = [!!state.deleteStale];
@@ -146,6 +149,13 @@ class PublishSession {
     customTextInput('##r2-destination', this.destination, 'my-bucket/demos/my-project');
     ImGui.TextDisabled('The build lands under this folder; its page is <folder>/index.html.');
     ImGui.Checkbox('Delete files in the folder that are no longer in the build', this.deleteStale);
+    ImGui.TextDisabled(
+      `Build: ${this.buildOptions.minify ? 'JavaScript minified' : 'JavaScript not minified'}`
+    );
+    ImGui.SameLine();
+    if (ImGui.Button('Build Options...') && !this.editingBuildOptions) {
+      void this.editBuildOptions();
+    }
     if (this.editor.sceneChanged) {
       ImGui.TextColored(ERROR_COLOR, 'The scene has unsaved changes; the build uses the saved files.');
     }
@@ -227,6 +237,16 @@ class PublishSession {
     }
   }
 
+  /** The same options Build Project asks for, kept with the project */
+  private async editBuildOptions() {
+    this.editingBuildOptions = true;
+    try {
+      this.buildOptions = (await this.editor.editBuildOptions('OK')) ?? this.buildOptions;
+    } finally {
+      this.editingBuildOptions = false;
+    }
+  }
+
   private async run() {
     const destination = this.destination[0].trim();
     this.state.destinations = { ...this.state.destinations, [this.projectDir]: destination };
@@ -241,7 +261,7 @@ class PublishSession {
       build = await this.editor.buildProjectToDist((message, current, total) => {
         this.buildMessage = message;
         this.buildFraction = total > 0 ? current / total : 0;
-      });
+      }, this.buildOptions);
     } catch (err) {
       this.fail(`The build failed: ${err instanceof Error ? err.message : String(err)}`);
       return;
@@ -335,7 +355,7 @@ export function createR2PublishPlugin(editor: Editor): EditorPlugin {
       return;
     }
     const state = (await ctx.system.getState<R2State>()) ?? {};
-    session = new PublishSession(editor, ctx, projectDir, settings, state);
+    session = new PublishSession(editor, ctx, projectDir, settings, state, await editor.getBuildOptions());
     try {
       await ctx.ui.openDialog<null>({
         id: 'publish-r2',
