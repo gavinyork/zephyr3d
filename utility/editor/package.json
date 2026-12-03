@@ -1,6 +1,6 @@
 {
   "name": "@zephyr3d/editor",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "Visual editor for the Zephyr3D rendering engine: scene editing, node-graph materials, terrain tools, TypeScript scripting and a plugin API",
   "keywords": [
     "zephyr3d",

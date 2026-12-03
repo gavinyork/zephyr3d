@@ -1,6 +1,13 @@
 # Change Log - @zephyr3d/editor
 
-This log was last generated on Thu, 03 Dec 2026 11:33:36 GMT and should not be manually modified.
+This log was last generated on Thu, 03 Dec 2026 15:09:15 GMT and should not be manually modified.
+
+## 0.6.1
+Thu, 03 Dec 2026 15:09:15 GMT
+
+### Patches
+
+- Show the editor's own version in the About dialog, which read 0.5.0 in 0.6.0.
 
 ## 0.6.0
 Thu, 03 Dec 2026 11:33:36 GMT
