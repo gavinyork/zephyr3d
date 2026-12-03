@@ -235,6 +235,17 @@ export default defineConfig(({ command }) => {
         // Packages in the import map are shared with user scripts; procgen is editor-only and
         // not in the map, so it is bundled (its own @zephyr3d/base import stays external)
         external: isDev ? undefined : (id) => id.startsWith('@zephyr3d/') && !id.startsWith('@zephyr3d/procgen'),
+        // Applies to the worker bundles too. terser (bundled into the JS minify worker) has a
+        // source comment that mentions #__PURE__ in prose, which Rollup reports and drops
+        onwarn(warning, warn) {
+          if (
+            warning.code === 'INVALID_ANNOTATION' &&
+            /[\\/]node_modules[\\/](?:\.pnpm[\\/][^\\/]+[\\/]node_modules[\\/])?terser[\\/]/.test(warning.id ?? '')
+          ) {
+            return;
+          }
+          warn(warning);
+        },
         treeshake: {
           moduleSideEffects: (id) => /[\\\/]zephyr3d[\\\/]libs[\\\/]/.test(id),
           propertyReadSideEffects: true,
