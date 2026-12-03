@@ -11,7 +11,7 @@ import type {
 import type { ParticleRange, ParticleShapeType } from '../../../scene/particle/particle_modules';
 import { ParticleBurst, ParticleGradient } from '../../../scene/particle/particle_modules';
 import { ParticleSpriteMaterial } from '../../../material/particlesprite';
-import type { ParticleAlignment } from '../../../material/particlesprite';
+import type { ParticleAlignment, ParticleLighting } from '../../../material/particlesprite';
 import { MeshMaterial } from '../../../material/meshmaterial';
 import type { Texture2D } from '@zephyr3d/device';
 import type { ResourceManager } from '../manager';
@@ -1067,6 +1067,25 @@ export function getParticleSpriteMaterialClass(manager: ResourceManager): Serial
             },
             set(this: ParticleSpriteMaterial, value) {
               this.alphaFromRed = value.bool[0];
+            }
+          },
+          {
+            name: 'Lighting',
+            description:
+              'Unlit: the particle color is shown as it is (glows, sparks, fire). Lit: the color is an albedo lit by the scene lights, their shadows, the environment and GI, the same from every direction (droplets, dust, smoke)',
+            type: 'string',
+            default: 'unlit',
+            options: {
+              enum: {
+                labels: ['Unlit', 'Lit'],
+                values: ['unlit', 'lit']
+              }
+            },
+            get(this: ParticleSpriteMaterial, value) {
+              value.str[0] = this.lighting;
+            },
+            set(this: ParticleSpriteMaterial, value) {
+              this.lighting = value.str[0] as ParticleLighting;
             }
           },
           {

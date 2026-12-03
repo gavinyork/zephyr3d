@@ -7,10 +7,11 @@ import type {
   PBShaderExp,
   Texture2D
 } from '@zephyr3d/device';
-import { MeshMaterial } from './meshmaterial';
+import { MeshMaterial, applyMaterialMixins } from './meshmaterial';
+import { mixinLight } from './mixins/lit';
 import { ShaderHelper } from './shader/helper';
 import type { DrawContext } from '../render';
-import { RENDER_PASS_TYPE_LIGHT } from '../values';
+import { LIGHT_TYPE_POINT, RENDER_PASS_TYPE_LIGHT } from '../values';
 
 /**
  * How particle quads are turned
@@ -30,6 +31,16 @@ export type ParticleAlignment = 'view' | 'velocity' | 'stretched' | 'horizontal'
  * @public
  */
 export type ParticleFlipbookMode = 'lifetime' | 'random';
+
+/**
+ * How particle quads respond to the scene's lights
+ * - `unlit`: the particle color is shown as it is, for glows, sparks and fire
+ * - `lit`: the particle color is an albedo, lit by the scene's lights with their shadows and by
+ *   the environment and global illumination, the same from every direction (non-directional),
+ *   for droplets, dust and smoke that should darken in shade and at night
+ * @public
+ */
+export type ParticleLighting = 'unlit' | 'lit';
 
 /**
  * Flipbook settings of a particle sprite material
@@ -52,16 +63,20 @@ export type ParticleFlipbook = {
  * Material of the quads of a {@link ParticleEmitter}.
  *
  * @remarks
- * Unlit. Each quad shows the texture (sRGB, alpha for coverage) times the particle's color; with
- * no texture it is a soft round dot. Blending comes from {@link MeshMaterial.blendMode} ('blend'
- * by default, 'additive' for glows); 'none' with an alpha cutoff gives cutout particles such as
- * leaves.
+ * Unlit by default. Each quad shows the texture (sRGB, alpha for coverage) times the particle's
+ * color; with no texture it is a soft round dot. With {@link ParticleSpriteMaterial.lighting} set to
+ * 'lit' that color is an albedo instead, lit by the scene's lights. Blending comes from
+ * {@link MeshMaterial.blendMode} ('blend' by default, 'additive' for glows); 'none' with an alpha
+ * cutoff gives cutout particles such as leaves.
  *
  * The emitter supplies, per particle, the world position, size, rotation, normalized age, color
  * and velocity; the quads are built and turned in the vertex shader.
  * @public
  */
-export class ParticleSpriteMaterial extends MeshMaterial implements Clonable<ParticleSpriteMaterial> {
+export class ParticleSpriteMaterial
+  extends applyMaterialMixins(MeshMaterial, mixinLight)
+  implements Clonable<ParticleSpriteMaterial>
+{
   private static readonly FEATURE_TEXTURE = this.defineFeature();
   private static readonly FEATURE_ALPHA_FROM_RED = this.defineFeature();
   private static readonly FEATURE_ALIGNMENT = this.defineFeature();
@@ -69,6 +84,7 @@ export class ParticleSpriteMaterial extends MeshMaterial implements Clonable<Par
   private static readonly FEATURE_FLIPBOOK_BLEND = this.defineFeature();
   private static readonly FEATURE_SOFT = this.defineFeature();
   private static readonly FEATURE_NEAR_FADE = this.defineFeature();
+  private static readonly FEATURE_LIGHTING = this.defineFeature();
   private readonly _texture: DRef<Texture2D>;
   /** stretchSpeedScale, stretchLengthScale, flipbook tilesX, tilesY */
   private readonly _vertexParams: Vector4;
@@ -91,6 +107,7 @@ export class ParticleSpriteMaterial extends MeshMaterial implements Clonable<Par
     this._flipbookMode = 'lifetime';
     this._flipbookBlend = false;
     this.useFeature(ParticleSpriteMaterial.FEATURE_ALIGNMENT, this._alignment);
+    this.useFeature(ParticleSpriteMaterial.FEATURE_LIGHTING, 'unlit');
     this.updateFlipbookFeatures();
   }
   /** Creates a copy of this material */
@@ -110,10 +127,32 @@ export class ParticleSpriteMaterial extends MeshMaterial implements Clonable<Par
     this.flipbook = other.flipbook;
     this.softDistance = other.softDistance;
     this.nearFadeDistance = other.nearFadeDistance;
+    this.lighting = other.lighting;
   }
   /** Per-particle data comes from the emitter's instance buffer, not material instancing */
   supportInstancing(): boolean {
     return false;
+  }
+  /** Lit only when {@link ParticleSpriteMaterial.lighting} asks for it */
+  supportLighting(): boolean {
+    return this.lighting === 'lit';
+  }
+  /**
+   * How the quads respond to the scene's lights; 'unlit' by default.
+   *
+   * @remarks
+   * When 'lit', the particle color (times the texture) is an albedo, in [0, 1] like any surface's,
+   * and the quad shows it lit by the lights, their shadows, the environment and the global
+   * illumination at the particle. A particle has no surface direction, so every light counts as if
+   * it shone straight onto it, and the environment as its average over the sphere: 1 is as bright
+   * as a white wall facing the light. A lit particle is drawn once more for each light that casts
+   * shadows, like any lit transparent surface.
+   */
+  get lighting(): ParticleLighting {
+    return this.featureUsed<ParticleLighting>(ParticleSpriteMaterial.FEATURE_LIGHTING);
+  }
+  set lighting(val: ParticleLighting) {
+    this.useFeature(ParticleSpriteMaterial.FEATURE_LIGHTING, val === 'lit' ? 'lit' : 'unlit');
   }
   /** Color texture (sRGB), multiplied by the particle color; null for a soft round dot */
   get texture() {
@@ -447,7 +486,55 @@ export class ParticleSpriteMaterial extends MeshMaterial implements Clonable<Par
         );
       }
     }
+    if (this.lighting === 'lit' && this.drawContext.renderPass!.type === RENDER_PASS_TYPE_LIGHT) {
+      scope.color = pb.vec4(pb.mul(scope.color.rgb, this.particleIrradiance(scope)), scope.color.a);
+    }
     this.outputFragmentColor(scope, scope.$inputs.worldPos, scope.color);
+  }
+  /**
+   * What a lit particle's albedo is multiplied by: the environment's irradiance averaged over the
+   * sphere (in the base pass only), plus each light of this pass at full strength, with its
+   * attenuation and shadow, over pi. Non-directional: a particle has no surface to turn away from
+   * a light, so none is weighted by an angle.
+   */
+  private particleIrradiance(scope: PBInsideFunctionScope) {
+    const pb = scope.$builder;
+    const that = this;
+    const worldPos = scope.$inputs.worldPos;
+    scope.$l.particleIrradiance = pb.vec3(0);
+    if (this.needCalculateEnvLight() && !this.drawContext.lightBlending) {
+      // Up and down, the two halves a probe or sky irradiance differs most between
+      scope.particleIrradiance = pb.mul(
+        pb.add(
+          this.getEnvLightIrradiance(scope, pb.vec3(0, 1, 0)),
+          this.getEnvLightIrradiance(scope, pb.vec3(0, -1, 0))
+        ),
+        0.5
+      );
+    }
+    // The shadow lookup is offset toward the camera, the only side the quad has
+    scope.$l.particleViewVec = this.calculateViewVector(scope, worldPos);
+    this.forEachLight(scope, function (type, posRange, dirCutoff, colorIntensity, extra, shadow) {
+      this.$l.particleDiffuseScale = pb.float(1);
+      this.$if(pb.equal(type, LIGHT_TYPE_POINT), function () {
+        this.particleDiffuseScale = extra.x;
+      });
+      this.$l.particleLight = pb.mul(
+        colorIntensity.rgb,
+        colorIntensity.a,
+        that.calculateLightAttenuation(this, type, worldPos, posRange, dirCutoff, extra),
+        this.particleDiffuseScale,
+        1 / Math.PI
+      );
+      if (shadow) {
+        this.particleLight = pb.mul(
+          this.particleLight,
+          that.calculateShadow(this, worldPos, this.particleViewVec, pb.float(1))
+        );
+      }
+      this.particleIrradiance = pb.add(this.particleIrradiance, this.particleLight);
+    });
+    return scope.particleIrradiance as PBShaderExp;
   }
   /** Sets the uniforms and texture declared for the pass */
   applyUniformValues(bindGroup: BindGroup, ctx: DrawContext, pass: number) {
