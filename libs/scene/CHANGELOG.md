@@ -1,6 +1,13 @@
 # Change Log - @zephyr3d/scene
 
-This log was last generated on Thu, 03 Dec 2026 11:33:36 GMT and should not be manually modified.
+This log was last generated on Thu, 03 Dec 2026 16:52:40 GMT and should not be manually modified.
+
+## 0.12.1
+Thu, 03 Dec 2026 16:52:40 GMT
+
+### Patches
+
+- Fix the player requesting a baked field for every mesh in a scene field and logging a 404 for each unbaked one: the asset manifest lists the shipped fields (AssetManifest.meshSDFs), read through Engine.assetManifest.
 
 ## 0.12.0
 Thu, 03 Dec 2026 11:33:36 GMT

@@ -1,6 +1,13 @@
 # Change Log - @zephyr3d/editor
 
-This log was last generated on Thu, 03 Dec 2026 15:09:15 GMT and should not be manually modified.
+This log was last generated on Thu, 03 Dec 2026 16:52:40 GMT and should not be manually modified.
+
+## 0.6.2
+Thu, 03 Dec 2026 16:52:40 GMT
+
+### Patches
+
+- Write the asset manifest with every build, listing the baked mesh fields it ships, so the built player no longer requests the field of each unbaked mesh.
 
 ## 0.6.1
 Thu, 03 Dec 2026 15:09:15 GMT

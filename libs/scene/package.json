@@ -1,6 +1,6 @@
 {
   "name": "@zephyr3d/scene",
-  "version": "0.12.0",
+  "version": "0.12.1",
   "description": "WebGPU-first TypeScript rendering engine bringing advanced real-time techniques to the browser: skin, hair, water, terrain, shadows and post-processing",
   "homepage": "https://github.com/gavinyork/zephyr3d#readme",
   "type": "module",

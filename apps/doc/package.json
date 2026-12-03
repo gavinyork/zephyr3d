@@ -93,7 +93,7 @@
     "@popperjs/core": "^2.11.8",
     "@zephyr3d/base": "workspace:^0.2.12",
     "@zephyr3d/device": "workspace:^0.4.0",
-    "@zephyr3d/scene": "workspace:^0.12.0",
+    "@zephyr3d/scene": "workspace:^0.12.1",
     "@zephyr3d/loaders": "workspace:^0.2.2",
     "@zephyr3d/physics": "workspace:^0.1.3",
     "@zephyr3d/physics-rapier": "workspace:^0.1.3",

@@ -2,6 +2,23 @@
   "name": "@zephyr3d/editor",
   "entries": [
     {
+      "version": "0.6.2",
+      "tag": "@zephyr3d/editor_v0.6.2",
+      "date": "Thu, 03 Dec 2026 16:52:40 GMT",
+      "comments": {
+        "patch": [
+          {
+            "comment": "Write the asset manifest with every build, listing the baked mesh fields it ships, so the built player no longer requests the field of each unbaked mesh."
+          }
+        ],
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@zephyr3d/scene\" from `^0.12.0` to `0.12.1`"
+          }
+        ]
+      }
+    },
+    {
       "version": "0.6.1",
       "tag": "@zephyr3d/editor_v0.6.1",
       "date": "Thu, 03 Dec 2026 15:09:15 GMT",

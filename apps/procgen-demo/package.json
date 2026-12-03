@@ -27,6 +27,6 @@
     "@zephyr3d/device": "workspace:^0.4.0",
     "@zephyr3d/modelgen": "workspace:^0.2.0",
     "@zephyr3d/procgen": "workspace:^0.2.0",
-    "@zephyr3d/scene": "workspace:^0.12.0"
+    "@zephyr3d/scene": "workspace:^0.12.1"
   }
 }
