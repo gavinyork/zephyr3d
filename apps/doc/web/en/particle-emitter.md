@@ -174,11 +174,12 @@ Simulation runs in the scene's `lateupdate` event, after scripts and physics, so
 
 ## Rendering: ParticleSpriteMaterial
 
-The emitter draws with a `ParticleSpriteMaterial`, available as `material`. Particles are unlit.
+The emitter draws with a `ParticleSpriteMaterial`, available as `material`. Particles are unlit by default; see [Lit particles](#lit-particles).
 
 | Property | Effect |
 | --- | --- |
 | `blendMode` | `'blend'` (default) is plain transparency, for smoke and dust; `'additive'` brightens what is behind, for sparks and glows; `'none'` with `alphaCutoff` gives cutout particles such as leaves |
+| `lighting` | `'unlit'` (default) shows the particle color as it is; `'lit'` takes it as an albedo lit by the scene's lights, shadows, environment and global illumination, see [Lit particles](#lit-particles) |
 | `texture` | Color texture (sRGB, alpha as coverage), multiplied by the particle's color. A soft round dot when unset. Turn on `alphaFromRed` for a mask with a red channel only |
 | `alignment` | How the quads face, see below |
 | `flipbook` | Flipbook frames: `{ tilesX, tilesY, mode, cycles, blend }`. Mode `'lifetime'` plays them over the life, `'random'` shows one random frame per particle |
@@ -194,6 +195,13 @@ The emitter draws with a `ParticleSpriteMaterial`, available as `material`. Part
 | `'vertical'` | Upright, turned toward the camera |
 
 The particles of an emitter are drawn in birth order (`sortOrder` can draw the newest first), **not sorted by depth**. The order never changes over a particle's life, so nothing flickers; but dense `blend` particles may overlap in the wrong order, in which case OIT helps, see [Particles and Sprites](en/particles-sprites.md#transparency-sorting-and-oit). Particles are not drawn into shadow maps.
+
+### Lit particles
+
+With `lighting` set to `'lit'`, the particle color (times the texture) is an albedo, in 0 to 1 like any surface's. The particles are lit by the scene's lights with their falloff and shadows, by the environment and by the global illumination: they darken in shade, and at night only what the lamps reach shows. Use it for particles that give off no light of their own, such as droplets, dust and smoke; keep sparks, fire and glows `'unlit'`, which is also the only mode where start colors above 1 make sense.
+
+- A particle has no facing, so the lighting has no direction: every light counts as if it shone straight at the particle, and the environment as its average over all directions. A particle of albedo 1 is as bright as a white wall facing the light.
+- Like any lit transparent surface, a lit particle is drawn once more for each light that casts shadows.
 
 ## Bounds
 
