@@ -13,6 +13,7 @@ import type { AssetManifest, AssetSourceKind } from '@zephyr3d/scene';
 import { DerivedAssetService, getDerivedAssetKind } from '../services/derivedassets';
 import { shipPipelineCache } from '../services/pipelinecache';
 import { isScenePreloadPath, recordAllScenePreloads, shipScenePreloads } from '../services/assetpreload';
+import { isAssistantCheckpointPath } from '../services/checkpoints';
 
 function rewriteImports(code: string): string {
   const reStatic = /\b(?:import|export)\s+[^"']*?from\s+(['"])([^'"]+)\1/g;
@@ -104,7 +105,11 @@ export async function projectUsesPhysics(vfs: VFS) {
     recursive: true
   });
   for (const file of files) {
-    if (file.type !== 'file' || file.path.startsWith('/assets/@builtins/')) {
+    if (
+      file.type !== 'file' ||
+      file.path.startsWith('/assets/@builtins/') ||
+      isAssistantCheckpointPath(file.path)
+    ) {
       continue;
     }
     const isData = file.path.endsWith('.zscn') || file.path.endsWith('.zprefab');
@@ -410,7 +415,9 @@ export async function buildForEndUser(options: {
       path.type === 'file' &&
       !isAssetMetaPath(path.path) &&
       // Shipped below with the sizes of the shipped files
-      !isScenePreloadPath(path.path)
+      !isScenePreloadPath(path.path) &&
+      // Editor state, not the project's
+      !isAssistantCheckpointPath(path.path)
   );
   const manifest: Required<AssetManifest> = { version: 1, textures: {}, primitives: {} };
   const assetReport: BuildAssetReport[] = [];

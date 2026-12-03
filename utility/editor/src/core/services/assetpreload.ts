@@ -1,6 +1,7 @@
 import type { VFS } from '@zephyr3d/base';
 import type { AssetPreloadData, AssetRequest } from '@zephyr3d/scene';
 import { getEngine } from '@zephyr3d/scene';
+import { isAssistantCheckpointPath } from './checkpoints';
 
 // The assets a scene fetches while it loads, kept beside it as `<scene>.zpreload`,
 // so a loading screen can load them first with a known total. The `static` group
@@ -121,7 +122,9 @@ export async function recordAllScenePreloads(
   onProgress?: (message: string, index: number, count: number) => void
 ) {
   const lists = new Map<string, AssetPreloadData>();
-  const scenes = await vfs.glob('/assets/**/*.zscn', { includeDirs: false, recursive: true });
+  const scenes = (await vfs.glob('/assets/**/*.zscn', { includeDirs: false, recursive: true })).filter(
+    (entry) => !isAssistantCheckpointPath(entry.path)
+  );
   for (const [index, entry] of scenes.entries()) {
     onProgress?.(`Recording the assets of ${entry.path}`, index, scenes.length);
     try {

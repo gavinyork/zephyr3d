@@ -39,6 +39,7 @@ import {
 } from '@zephyr3d/base';
 import { SharedModel } from '@zephyr3d/scene';
 import { ProjectService } from '../core/services/project';
+import { ASSISTANT_CHECKPOINT_DIR } from '../core/services/checkpoints';
 import { isDesktopApp } from '../core/services/desktop';
 import { fileListFileName, libDir, templateScript } from '../core/build/templates';
 import { SceneController } from '../controllers/scenecontroller';
@@ -265,7 +266,10 @@ function describeEditableProperties(props: any[]) {
       info.object_types = classes.map((cls) => cls.name);
       info.object_type_properties = classes.map((cls) => ({
         class: cls.name,
-        properties: describeEmbeddedClassProperties(getEngine().resourceManager.getAllPropertiesByClass(cls))
+        properties: describeEmbeddedClassProperties(
+          getEngine().resourceManager.getAllPropertiesByClass(cls),
+          new Set([cls])
+        )
       }));
       info.note =
         'Embeds an object of one of object_types: reads as null or { class, properties }; set it with ' +
@@ -277,7 +281,10 @@ function describeEditableProperties(props: any[]) {
       info.object_types = elementClasses.map((cls) => cls.name);
       info.object_type_properties = elementClasses.map((cls) => ({
         class: cls.name,
-        properties: describeEmbeddedClassProperties(getEngine().resourceManager.getAllPropertiesByClass(cls))
+        properties: describeEmbeddedClassProperties(
+          getEngine().resourceManager.getAllPropertiesByClass(cls),
+          new Set([cls])
+        )
       }));
       info.note = EMBEDDED_ARRAY_NOTE;
     }
@@ -291,8 +298,12 @@ const EMBEDDED_ARRAY_NOTE =
   '{ class?, properties? } (class defaults to the first of object_types, properties as listed per ' +
   'class in object_type_properties), which replaces the whole array';
 
-/** Property metadata of an embedded object's class, one level deep */
-function describeEmbeddedClassProperties(props: any[]) {
+/**
+ * Property metadata of an embedded object's class, one level deep, plus the element fields of its
+ * object arrays. `ancestors` holds the classes being described further up: a class whose arrays can
+ * hold itself (JSONArray, which a node's metadata embeds) is listed by name but not expanded again.
+ */
+function describeEmbeddedClassProperties(props: any[], ancestors: Set<unknown>) {
   return props
     .filter((prop) => prop.type !== 'object_array' || !!getEmbeddedArrayClasses(prop))
     .map((prop) => {
@@ -320,12 +331,15 @@ function describeEmbeddedClassProperties(props: any[]) {
       const elementClasses = getEmbeddedArrayClasses(prop);
       if (elementClasses) {
         info.object_types = elementClasses.map((cls) => cls.name);
-        info.object_type_properties = elementClasses.map((cls) => ({
-          class: cls.name,
-          properties: describeEmbeddedClassProperties(
-            getEngine().resourceManager.getAllPropertiesByClass(cls)
-          ).filter((item) => !item.object_types)
-        }));
+        info.object_type_properties = elementClasses
+          .filter((cls) => !ancestors.has(cls))
+          .map((cls) => ({
+            class: cls.name,
+            properties: describeEmbeddedClassProperties(
+              getEngine().resourceManager.getAllPropertiesByClass(cls),
+              new Set([...ancestors, cls])
+            ).filter((item) => !item.object_types)
+          }));
         info.note = EMBEDDED_ARRAY_NOTE;
       }
       return info;
@@ -1404,7 +1418,6 @@ async function saveCurrentScene(editor: Editor): Promise<any> {
   return getStatus(editor);
 }
 
-const SCENE_CHECKPOINT_DIR = '/assets/.assistant-checkpoints';
 const MAX_SCENE_CHECKPOINTS = 3;
 
 type SceneCheckpointEntry = {
@@ -1415,8 +1428,44 @@ type SceneCheckpointEntry = {
   createdAt: string;
 };
 
-// Session-scoped AI rollback points; keep only the newest checkpoints.
+// Session-scoped AI rollback points; keep only the newest checkpoints. Each snapshot has a sidecar
+// <id>.json holding its entry, so a checkpoint can still be restored by id after the editor page
+// reloads (a dev build reloads on every source change) and this list starts empty again.
 const sceneCheckpoints: SceneCheckpointEntry[] = [];
+
+/** Checkpoint ids as checkpointCurrentScene makes them, so an id read from a caller is a plain name */
+const SCENE_CHECKPOINT_ID = /^ckpt_[a-z0-9]+_[a-z0-9]+$/;
+
+function sceneCheckpointMetaPath(id: string) {
+  return `${ASSISTANT_CHECKPOINT_DIR}/${id}.json`;
+}
+
+/**
+ * A checkpoint this page session did not create, from its files on disk. The scene path comes from
+ * the sidecar, and is empty for a snapshot made before sidecars were written.
+ */
+async function findSceneCheckpointOnDisk(id: string): Promise<SceneCheckpointEntry | null> {
+  if (!SCENE_CHECKPOINT_ID.test(id)) {
+    return null;
+  }
+  const path = `${ASSISTANT_CHECKPOINT_DIR}/${id}.zscn`;
+  if (!(await ProjectService.VFS.exists(path))) {
+    return null;
+  }
+  const entry: SceneCheckpointEntry = { id, path, scenePath: '', label: '', createdAt: '' };
+  try {
+    const metaPath = sceneCheckpointMetaPath(id);
+    if (await ProjectService.VFS.exists(metaPath)) {
+      const meta = JSON.parse((await ProjectService.VFS.readFile(metaPath, { encoding: 'utf8' })) as string);
+      entry.scenePath = typeof meta?.scenePath === 'string' ? meta.scenePath : '';
+      entry.label = typeof meta?.label === 'string' ? meta.label : '';
+      entry.createdAt = typeof meta?.createdAt === 'string' ? meta.createdAt : '';
+    }
+  } catch {
+    // an unreadable sidecar leaves the scene path unknown, as for an older snapshot
+  }
+  return entry;
+}
 
 async function checkpointCurrentScene(editor: Editor, params: any): Promise<any> {
   if (!editor.currentProject) {
@@ -1431,9 +1480,9 @@ async function checkpointCurrentScene(editor: Editor, params: any): Promise<any>
     return { checkpoint: null, err: 'Project VFS is read-only; cannot write a scene checkpoint' };
   }
   const id = `ckpt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
-  const path = `${SCENE_CHECKPOINT_DIR}/${id}.zscn`;
-  if (!(await ProjectService.VFS.exists(SCENE_CHECKPOINT_DIR))) {
-    await ProjectService.VFS.makeDirectory(SCENE_CHECKPOINT_DIR, true);
+  const path = `${ASSISTANT_CHECKPOINT_DIR}/${id}.zscn`;
+  if (!(await ProjectService.VFS.exists(ASSISTANT_CHECKPOINT_DIR))) {
+    await ProjectService.VFS.makeDirectory(ASSISTANT_CHECKPOINT_DIR, true);
   }
   await getEngine().resourceManager.saveScene(scene, path);
   const entry: SceneCheckpointEntry = {
@@ -1444,12 +1493,22 @@ async function checkpointCurrentScene(editor: Editor, params: any): Promise<any>
     createdAt: new Date().toISOString()
   };
   sceneCheckpoints.push(entry);
+  try {
+    await ProjectService.VFS.writeFile(sceneCheckpointMetaPath(id), JSON.stringify(entry, null, 2), {
+      encoding: 'utf8',
+      create: true
+    });
+  } catch {
+    // without the sidecar the snapshot is still restorable in this session
+  }
   while (sceneCheckpoints.length > MAX_SCENE_CHECKPOINTS) {
     const removed = sceneCheckpoints.shift()!;
-    try {
-      await ProjectService.VFS.deleteFile(removed.path);
-    } catch {
-      // best-effort cleanup; a stale snapshot file is harmless
+    for (const stale of [removed.path, sceneCheckpointMetaPath(removed.id)]) {
+      try {
+        await ProjectService.VFS.deleteFile(stale);
+      } catch {
+        // best-effort cleanup; a stale snapshot file is harmless
+      }
     }
   }
   return {
@@ -1461,21 +1520,32 @@ async function checkpointCurrentScene(editor: Editor, params: any): Promise<any>
 
 async function restoreSceneCheckpoint(editor: Editor, params: any): Promise<any> {
   const id = typeof params?.id === 'string' && params.id.trim() ? params.id.trim() : '';
-  const entry = id
-    ? sceneCheckpoints.find((checkpoint) => checkpoint.id === id)
-    : sceneCheckpoints[sceneCheckpoints.length - 1];
-  if (!entry) {
-    return {
-      restored: null,
-      err: id ? `Unknown scene checkpoint id: ${id}` : 'No scene checkpoint has been created in this session'
-    };
-  }
   if (!editor.currentProject) {
     return { restored: null, err: 'No project is currently opened' };
   }
   const controller = getSceneController(editor);
   if (!controller) {
     return { restored: null, err: 'Scene module is not active' };
+  }
+  const entry = id
+    ? (sceneCheckpoints.find((checkpoint) => checkpoint.id === id) ?? (await findSceneCheckpointOnDisk(id)))
+    : sceneCheckpoints[sceneCheckpoints.length - 1];
+  if (!entry) {
+    return {
+      restored: null,
+      err: id
+        ? `Unknown scene checkpoint id: ${id}`
+        : 'No scene checkpoint has been created in this session; pass the id of an earlier one'
+    };
+  }
+  // The restored scene is saved to the open scene's path, so a snapshot of another scene would
+  // overwrite this one.
+  const openScenePath = controller.scenePath ?? '';
+  if (entry.scenePath && openScenePath && entry.scenePath !== openScenePath) {
+    return {
+      restored: null,
+      err: `Checkpoint ${entry.id} was taken of ${entry.scenePath}, but ${openScenePath} is open; open that scene first`
+    };
   }
   const scene = await getEngine().resourceManager.loadScene(entry.path);
   if (!scene) {
