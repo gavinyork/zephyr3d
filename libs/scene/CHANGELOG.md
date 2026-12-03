@@ -1,6 +1,13 @@
 # Change Log - @zephyr3d/scene
 
-This log was last generated on Wed, 02 Dec 2026 17:36:49 GMT and should not be manually modified.
+This log was last generated on Thu, 03 Dec 2026 11:33:36 GMT and should not be manually modified.
+
+## 0.12.0
+Thu, 03 Dec 2026 11:33:36 GMT
+
+### Minor changes
+
+- Add a lit lighting mode to ParticleSpriteMaterial (lighting = 'lit'): the particle color is an albedo lit non-directionally by the scene lights with their shadows and by the environment and GI, so droplets, dust and smoke darken in shade and at night.
 
 ## 0.11.0
 Wed, 02 Dec 2026 17:36:49 GMT

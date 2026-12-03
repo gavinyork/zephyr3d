@@ -1,6 +1,11 @@
 # Change Log - @zephyr3d/physics-rapier
 
-This log was last generated on Wed, 02 Dec 2026 17:36:49 GMT and should not be manually modified.
+This log was last generated on Thu, 03 Dec 2026 11:33:36 GMT and should not be manually modified.
+
+## 0.1.3
+Thu, 03 Dec 2026 11:33:36 GMT
+
+_Version update only_
 
 ## 0.1.2
 Wed, 02 Dec 2026 17:36:49 GMT

@@ -1,6 +1,6 @@
 {
   "name": "@zephyr3d/physics-rapier",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Rapier physics engine for @zephyr3d/physics",
   "homepage": "https://github.com/gavinyork/zephyr3d#readme",
   "type": "module",
@@ -76,7 +76,7 @@
   },
   "dependencies": {
     "@zephyr3d/base": "workspace:^0.2.12",
-    "@zephyr3d/scene": "workspace:^0.11.0",
-    "@zephyr3d/physics": "workspace:^0.1.2"
+    "@zephyr3d/scene": "workspace:^0.12.0",
+    "@zephyr3d/physics": "workspace:^0.1.3"
   }
 }

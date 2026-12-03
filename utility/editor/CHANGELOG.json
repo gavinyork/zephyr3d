@@ -2,6 +2,46 @@
   "name": "@zephyr3d/editor",
   "entries": [
     {
+      "version": "0.6.0",
+      "tag": "@zephyr3d/editor_v0.6.0",
+      "date": "Thu, 03 Dec 2026 11:33:36 GMT",
+      "comments": {
+        "minor": [
+          {
+            "comment": "Add built-in plugins, among them Publish to Cloudflare R2: Project > Build and Upload to R2 builds the project and uploads only the changed files to an R2 bucket (desktop app)."
+          },
+          {
+            "comment": "Ask for build options before Build Project, kept per project, with Minify JavaScript, which minifies the build's ES modules with terser and caches the results in the project."
+          },
+          {
+            "comment": "Keep the secret settings of plugins encrypted by the system like the LLM API keys, showing only whether each is set."
+          }
+        ],
+        "patch": [
+          {
+            "comment": "Fix the MCP property list overflowing the stack on every node, keep MCP scene checkpoints restorable after the editor page reloads, and leave the checkpoints out of builds."
+          },
+          {
+            "comment": "Stop shipping the retired @zephyr3d/runtime module in builds, and fail a build whose engine modules are missing from the editor instead of shipping a broken one."
+          }
+        ],
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@zephyr3d/scene\" from `^0.11.0` to `0.12.0`"
+          },
+          {
+            "comment": "Updating dependency \"@zephyr3d/loaders\" from `^0.2.1` to `0.2.2`"
+          },
+          {
+            "comment": "Updating dependency \"@zephyr3d/physics\" from `^0.1.2` to `0.1.3`"
+          },
+          {
+            "comment": "Updating dependency \"@zephyr3d/physics-rapier\" from `^0.1.2` to `0.1.3`"
+          }
+        ]
+      }
+    },
+    {
       "version": "0.5.0",
       "tag": "@zephyr3d/editor_v0.5.0",
       "date": "Wed, 02 Dec 2026 17:36:49 GMT",

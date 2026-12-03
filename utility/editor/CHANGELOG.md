@@ -1,6 +1,20 @@
 # Change Log - @zephyr3d/editor
 
-This log was last generated on Wed, 02 Dec 2026 17:36:49 GMT and should not be manually modified.
+This log was last generated on Thu, 03 Dec 2026 11:33:36 GMT and should not be manually modified.
+
+## 0.6.0
+Thu, 03 Dec 2026 11:33:36 GMT
+
+### Minor changes
+
+- Add built-in plugins, among them Publish to Cloudflare R2: Project > Build and Upload to R2 builds the project and uploads only the changed files to an R2 bucket (desktop app).
+- Ask for build options before Build Project, kept per project, with Minify JavaScript, which minifies the build's ES modules with terser and caches the results in the project.
+- Keep the secret settings of plugins encrypted by the system like the LLM API keys, showing only whether each is set.
+
+### Patches
+
+- Fix the MCP property list overflowing the stack on every node, keep MCP scene checkpoints restorable after the editor page reloads, and leave the checkpoints out of builds.
+- Stop shipping the retired @zephyr3d/runtime module in builds, and fail a build whose engine modules are missing from the editor instead of shipping a broken one.
 
 ## 0.5.0
 Wed, 02 Dec 2026 17:36:49 GMT

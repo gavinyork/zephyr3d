@@ -1,6 +1,6 @@
 {
   "name": "@zephyr3d/loaders",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "glTF/GLB, FBX, Alembic and hair curve importers for the Zephyr3D rendering engine",
   "homepage": "https://github.com/gavinyork/zephyr3d#readme",
   "type": "module",
@@ -84,7 +84,7 @@
     "@types/draco3d": "^1.4.9",
     "@webgpu/types": "^0.1.65",
     "@zephyr3d/base": "workspace:^0.2.12",
-    "@zephyr3d/scene": "workspace:^0.11.0",
+    "@zephyr3d/scene": "workspace:^0.12.0",
     "@zephyr3d/device": "workspace:^0.4.0"
   }
 }
