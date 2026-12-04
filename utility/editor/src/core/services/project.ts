@@ -32,6 +32,11 @@ export type ProjectInfo = {
 export type ProjectBuildOptions = {
   /** Minify the JavaScript of the build; off by default */
   minify?: boolean;
+  /**
+   * Open the dist folder in the file manager when Build Project finishes; on by default. Only
+   * where the build is written to disk, on the desktop: elsewhere it is downloaded as a zip
+   */
+  openDistFolder?: boolean;
 };
 
 /** Options of Record Pipelines, kept per project */

@@ -23,6 +23,7 @@ import type {
 import { DRef, HttpFS, MemoryFS, PathUtils } from '@zephyr3d/base';
 import type { ProjectBuildOptions, ProjectInfo, ProjectSettings } from './services/project';
 import { ProjectService } from './services/project';
+import { ElectronFS } from './services/electronfs';
 import { Dialog } from '../views/dlg/dlg';
 import { ZipDownloader } from '../helpers/downloader';
 import { CodeEditor } from '../components/codeeditor';
@@ -1064,22 +1065,35 @@ export class Editor {
   async deleteProject(uuid: string) {
     await ProjectService.deleteProject(uuid);
   }
-  /**
-   * Asks for the options of a build and keeps them in the project settings.
-   * @param confirmLabel - Label of the button that accepts them
-   * @returns The options, or null when cancelled
-   */
+  /** The options of a build the project keeps */
   async getBuildOptions(): Promise<ProjectBuildOptions> {
     return (await ProjectService.getCurrentProjectSettings()).build ?? {};
   }
 
-  async editBuildOptions(confirmLabel = 'Build'): Promise<ProjectBuildOptions | null> {
+  /**
+   * Asks for the options of a build and keeps them in the project settings.
+   * @param confirmLabel - Label of the button that accepts them
+   * @param showOpenDistFolder - Whether to offer opening the dist folder when Build Project is done
+   * @returns The options, or null when cancelled
+   */
+  async editBuildOptions(
+    confirmLabel = 'Build',
+    showOpenDistFolder = false
+  ): Promise<ProjectBuildOptions | null> {
     const settings = await ProjectService.getCurrentProjectSettings();
-    const options = await DlgBuildOptions.edit(settings.build ?? {}, confirmLabel);
+    const options = await DlgBuildOptions.edit(settings.build ?? {}, confirmLabel, showOpenDistFolder);
     if (options && !ProjectService.VFS.readOnly) {
       await ProjectService.saveCurrentProjectSettings({ ...settings, build: options });
     }
     return options;
+  }
+
+  /**
+   * Whether builds are written to the dist folder on disk: a project of the desktop editor it can
+   * write to. Read-only and remote projects are built in memory, and the build is downloaded.
+   */
+  private isDistOnDisk() {
+    return ProjectService.VFS instanceof ElectronFS && !ProjectService.VFS.readOnly;
   }
 
   /**
@@ -1105,7 +1119,7 @@ export class Editor {
       );
       return;
     }
-    const options = await this.editBuildOptions();
+    const options = await this.editBuildOptions('Build', this.isDistOnDisk());
     if (!options) {
       return;
     }
@@ -1133,25 +1147,16 @@ export class Editor {
       return;
     }
     try {
-      const zipDownloader = new ZipDownloader(`${this._currentProject.name}_dist.zip`);
-      const distFileList = await ProjectService.VFS.glob('/dist/**/*', {
-        includeHidden: true,
-        includeDirs: false,
-        includeFiles: true,
-        recursive: true
-      });
-      const distFiles = distFileList.filter((path) => path.type === 'file');
-      let distDirs = distFileList.filter((path) => path.type === 'directory');
-      for (const file of distFiles) {
-        const content = (await ProjectService.VFS.readFile(file.path, { encoding: 'binary' })) as ArrayBuffer;
-        const path = ProjectService.VFS.relative(file.path, '/');
-        await zipDownloader.zipWriter.add(path, new Blob([content]).stream());
-        distDirs = distDirs.filter((dir) => !file.path.startsWith(`${dir.path}/`));
+      if (this.isDistOnDisk()) {
+        // Already a folder on disk: nothing to download
+        if (options.openDistFolder ?? true) {
+          await (ProjectService.VFS as ElectronFS).revealPath('/dist').catch((err) => {
+            console.warn(`Opening the dist folder failed: ${err}`);
+          });
+        }
+      } else {
+        await this.downloadDist();
       }
-      for (const dir of distDirs) {
-        await zipDownloader.zipWriter.add(`${dir.path}/`);
-      }
-      await zipDownloader.finish();
     } finally {
       build.release();
     }
@@ -1163,9 +1168,32 @@ export class Editor {
       await DlgMessage.messageBox('Build Report', lines.join('\n'));
     }
   }
+  /** Downloads the /dist folder as a zip, for builds not written to disk */
+  private async downloadDist() {
+    const zipDownloader = new ZipDownloader(`${this._currentProject.name}_dist.zip`);
+    const distFileList = await ProjectService.VFS.glob('/dist/**/*', {
+      includeHidden: true,
+      includeDirs: false,
+      includeFiles: true,
+      recursive: true
+    });
+    const distFiles = distFileList.filter((path) => path.type === 'file');
+    let distDirs = distFileList.filter((path) => path.type === 'directory');
+    for (const file of distFiles) {
+      const content = (await ProjectService.VFS.readFile(file.path, { encoding: 'binary' })) as ArrayBuffer;
+      const path = ProjectService.VFS.relative(file.path, '/');
+      await zipDownloader.zipWriter.add(path, new Blob([content]).stream());
+      distDirs = distDirs.filter((dir) => !file.path.startsWith(`${dir.path}/`));
+    }
+    for (const dir of distDirs) {
+      await zipDownloader.zipWriter.add(`${dir.path}/`);
+    }
+    await zipDownloader.finish();
+  }
   /**
    * Builds the project into its /dist folder, which on the desktop is the dist folder in the
-   * project's directory. Build Project packs that into a zip; publishing uploads it.
+   * project's directory. Build Project opens that folder, or downloads it as a zip where it is
+   * not on disk; publishing uploads it.
    *
    * @param onProgress - Called as the build advances
    * @param options - Options of the build; those kept in the project settings by default
