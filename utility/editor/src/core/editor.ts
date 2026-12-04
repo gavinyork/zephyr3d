@@ -37,6 +37,8 @@ import { DlgMessageBoxEx } from '../views/dlg/messageexdlg';
 import { DlgMessage } from '../views/dlg/messagedlg';
 import { DlgProgress } from '../views/dlg/progressdlg';
 import { DlgBuildOptions } from '../views/dlg/buildoptionsdlg';
+import type { PipelineRecordingChoice } from '../views/dlg/recordpipelinesdlg';
+import { DlgRecordPipelines } from '../views/dlg/recordpipelinesdlg';
 import { summarizeScriptReport } from './services/jsminify';
 import type { ScriptMinifyReport } from './services/jsminify';
 import { EditorPluginManager, type EditorPlugin, type EditorPluginDefinition } from './plugin';
@@ -1078,6 +1080,20 @@ export class Editor {
       await ProjectService.saveCurrentProjectSettings({ ...settings, build: options });
     }
     return options;
+  }
+
+  /**
+   * Asks what Record Pipelines records under, and keeps the profiles and the choice in the
+   * project settings.
+   * @returns What to record under, or null when cancelled
+   */
+  async choosePipelineRecording(): Promise<PipelineRecordingChoice | null> {
+    const settings = await ProjectService.getCurrentProjectSettings();
+    const choice = await DlgRecordPipelines.choose(settings.pipelineRecording ?? {});
+    if (choice && !ProjectService.VFS.readOnly) {
+      await ProjectService.saveCurrentProjectSettings({ ...settings, pipelineRecording: choice.options });
+    }
+    return choice;
   }
 
   async buildProject() {

@@ -10,7 +10,11 @@ import { runHeadlessCapture } from './helpers/headless';
 import type { ProjectSettings } from './core/services/project';
 import { ProjectService } from './core/services/project';
 import { isDesktopApp } from './core/services/desktop';
-import { PipelineRecordingSession } from './core/services/pipelinecache';
+import {
+  parseDeviceProfile,
+  PipelineRecordingSession,
+  RECORD_PROFILE_PARAM
+} from './core/services/pipelinecache';
 import { startPreview } from './core/services/previewstartup';
 import type { Nullable } from '@zephyr3d/base';
 import { GenericHtmlDirectoryReader } from '@zephyr3d/base';
@@ -31,6 +35,8 @@ const open = searchParams.get('open') !== null;
 const remote = searchParams.get('remote') !== null;
 const previewScene = searchParams.get('scene');
 const recordPipelines = searchParams.get('recordPSO') !== null;
+// The browser a preview recording pipelines stands in for, none for this one as it is
+const recordProfile = recordPipelines ? parseDeviceProfile(searchParams.get(RECORD_PROFILE_PARAM)) : null;
 // Headless capture uses a fixed-timestep preview loop.
 const headless = searchParams.get('headless') !== null;
 const headlessFrames = Number(searchParams.get('frames')) || 64;
@@ -150,6 +156,7 @@ const editorApp = new Application({
   // In headless mode the pixel ratio is pinned (default 1) so the canvas
   // backing store exactly matches the requested window content size.
   pixelRatio: headless ? headlessDpr : renderScale <= 0 ? undefined : renderScale,
+  deviceProfile: project ? recordProfile : null,
   runtimeOptions: {
     VFS: ProjectService.VFS,
     scriptsRoot: '/assets',
@@ -341,7 +348,7 @@ editorApp.ready().then(async () => {
     // `?recordPSO` records the pipelines of the preview into the project, from before the
     // first frame: render bundles replay their draws without asking for pipelines again
     if (recordPipelines) {
-      await PipelineRecordingSession.start(editorApp, ProjectService.VFS);
+      await PipelineRecordingSession.start(editorApp, ProjectService.VFS, recordProfile);
     }
     // Loads as a build does: splash screen, recorded pipelines and assets first; a failed
     // startup leaves the loading screen up showing the error

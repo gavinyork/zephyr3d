@@ -1,5 +1,5 @@
-import type { VFS } from '@zephyr3d/base';
-import type { PipelineCacheData, PipelineRecorder } from '@zephyr3d/device';
+import type { Nullable, VFS } from '@zephyr3d/base';
+import type { DeviceProfile, PipelineCacheData, PipelineRecorder } from '@zephyr3d/device';
 import type { Application, Scene, SceneNode, Camera } from '@zephyr3d/scene';
 import { getDevice, getEngine, PIPELINE_CACHE_FILE } from '@zephyr3d/scene';
 import { recordAssetRequests, writeScenePreload } from './assetpreload';
@@ -8,6 +8,11 @@ import { recordAssetRequests, writeScenePreload } from './assetpreload';
 // before the draws that need them. They are kept in one file at the project root,
 // shipped as it is at the root of a build. The file holds the recordings of every
 // backend previewed, one each; recording replaces only its own.
+//
+// A WebGPU preview can stand in for another browser: restricted to the features and limits of
+// that browser's device profile, the engine takes the paths it takes there, and the pipelines
+// recorded are put under that profile. A build compiles those of the profile closest to the
+// device it runs on.
 
 /** Key in a camera's metadata marking it as a pipeline warmup camera */
 const WARMUP_METADATA_KEY = 'pipelineWarmup';
@@ -29,6 +34,48 @@ export function setPipelineWarmupCamera(node: SceneNode, warmup: boolean) {
     delete metaData[WARMUP_METADATA_KEY];
   }
   node.metaData = Object.keys(metaData).length > 0 ? metaData : null;
+}
+
+/** URL parameter of a preview recording pipelines, holding the profile it stands in for */
+export const RECORD_PROFILE_PARAM = 'psoProfile';
+
+/**
+ * Run in the console of a browser to stand in for: copies the device profile of the browser to
+ * the clipboard, and logs it to be copied by hand where copying fails
+ */
+export const DEVICE_PROFILE_CAPTURE_SCRIPT = [
+  '{ const ua = navigator.userAgent;',
+  "const browser = /Firefox\\//.test(ua) ? 'Firefox' : /Edg\\//.test(ua) ? 'Edge' : /Chrome\\//.test(ua) ? 'Chrome' : /Safari\\//.test(ua) ? 'Safari' : 'Browser';",
+  "const version = (ua.match(/(?:Firefox|Edg|Chrome|Version)\\/(\\d+)/) ?? [])[1] ?? '';",
+  'const adapter = await navigator.gpu.requestAdapter();',
+  'const limits = {}; for (const name in adapter.limits) limits[name] = adapter.limits[name];',
+  'const profile = JSON.stringify({ name: `${browser} ${version}`.trim(), features: [...adapter.features].sort(), limits });',
+  'console.log(profile); copy(profile); }'
+].join(' ');
+
+/** A device profile read from text or a parsed value, null if it is none */
+export function parseDeviceProfile(value: unknown): Nullable<DeviceProfile> {
+  try {
+    const profile = (typeof value === 'string' ? JSON.parse(value.trim()) : value) as DeviceProfile;
+    if (
+      profile &&
+      typeof profile.name === 'string' &&
+      Array.isArray(profile.features) &&
+      profile.features.every((feature) => typeof feature === 'string') &&
+      (profile.limits === undefined ||
+        (typeof profile.limits === 'object' &&
+          Object.values(profile.limits).every((limit) => typeof limit === 'number')))
+    ) {
+      return {
+        name: profile.name.trim() || 'Browser',
+        features: [...profile.features].sort(),
+        limits: { ...(profile.limits ?? {}) }
+      };
+    }
+  } catch {
+    // Not a profile
+  }
+  return null;
 }
 
 /** Reads the recordings of a pipeline cache file, one per backend */
@@ -78,9 +125,10 @@ export class PipelineRecordingSession {
   private _written: number;
   private _warmingUp: boolean;
   private _saving: boolean;
-  private _lastCount: number;
   private readonly _badge: HTMLDivElement;
-  private constructor(vfs: VFS, recorder: PipelineRecorder) {
+  /** Name of the profile the device stands in for, null if none */
+  private readonly _profileName: Nullable<string>;
+  private constructor(vfs: VFS, recorder: PipelineRecorder, profileName: Nullable<string>) {
     this._vfs = vfs;
     this._recorder = recorder;
     this._scenePaths = new WeakMap();
@@ -89,14 +137,15 @@ export class PipelineRecordingSession {
     this._written = -1;
     this._warmingUp = false;
     this._saving = false;
-    this._lastCount = -1;
+    this._profileName = profileName;
     this._badge = PipelineRecordingSession.createBadge();
   }
   /**
    * Starts recording the pipelines of the preview into the project.
+   * @param profile - The profile the device was created to stand in for, if any
    * @returns The session, or null if nothing can be recorded
    */
-  static async start(app: Application, vfs: VFS) {
+  static async start(app: Application, vfs: VFS, profile?: Nullable<DeviceProfile>) {
     const recorder = getDevice().getPipelineRecorder();
     if (!recorder || vfs.readOnly) {
       const badge = PipelineRecordingSession.createBadge();
@@ -105,7 +154,16 @@ export class PipelineRecordingSession {
         : 'Pipelines not recorded: the project is read-only';
       return null;
     }
-    const session = new PipelineRecordingSession(vfs, recorder);
+    if (profile && getDevice().type !== 'webgpu') {
+      console.warn(
+        `Pipelines recorded as they are on this browser: ${profile.name} is stood in for by WebGPU only`
+      );
+    }
+    const session = new PipelineRecordingSession(
+      vfs,
+      recorder,
+      profile && getDevice().type === 'webgpu' ? profile.name : null
+    );
     recorder.begin();
     await session.mergeExisting();
     session.watchScenes();
@@ -136,7 +194,7 @@ export class PipelineRecordingSession {
       if (data.backend === backend) {
         // All in one group, as the file is read whole
         this._recorder.merge({ ...data, tag: null });
-        this._written = data.render.length + data.compute.length;
+        this._written = PipelineRecordingSession.countRecorded(data);
       }
     }
   }
@@ -193,16 +251,26 @@ export class PipelineRecordingSession {
       this._warmingUp = false;
     }
   }
+  /**
+   * Pipelines recorded, counted once per profile they were recorded under: a pipeline recorded
+   * before and now under another profile too is something new
+   */
+  private static countRecorded(data: PipelineCacheData) {
+    let count = 0;
+    for (const record of [...data.render, ...data.compute] as { profiles?: string[] }[]) {
+      count += record.profiles?.length ?? 1;
+    }
+    return count;
+  }
   /** Writes back the recording once it grew since it was last written */
   private async save() {
-    const count = this._recorder.count;
-    if (this._saving || count === this._lastCount) {
+    if (this._saving) {
       return;
     }
     this._saving = true;
     try {
       const data = this._recorder.export(null);
-      const size = data.render.length + data.compute.length;
+      const size = PipelineRecordingSession.countRecorded(data);
       if (size !== this._written) {
         // The recordings of the other backends stay as they are
         const others = (await readPipelineCache(this._vfs)).filter((other) => other.backend !== data.backend);
@@ -212,7 +280,6 @@ export class PipelineRecordingSession {
         });
         this._written = size;
       }
-      this._lastCount = count;
     } catch (err) {
       console.error(`Writing the pipeline cache failed: ${err}`);
     } finally {
@@ -221,6 +288,7 @@ export class PipelineRecordingSession {
     }
   }
   private updateBadge() {
-    this._badge.textContent = `Recording pipelines: ${this._recorder.count}`;
+    const target = this._profileName ? ` for ${this._profileName}` : '';
+    this._badge.textContent = `Recording pipelines${target}: ${this._recorder.count}`;
   }
 }

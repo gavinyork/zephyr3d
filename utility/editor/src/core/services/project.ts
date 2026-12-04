@@ -1,4 +1,5 @@
 import type { HttpDirectoryReader, Immutable, VFS } from '@zephyr3d/base';
+import type { DeviceProfile } from '@zephyr3d/device';
 import { DerivedAssetService } from './derivedassets';
 import { HttpFS, MemoryFS, PathUtils, randomUUID } from '@zephyr3d/base';
 import {
@@ -33,6 +34,14 @@ export type ProjectBuildOptions = {
   minify?: boolean;
 };
 
+/** Options of Record Pipelines, kept per project */
+export type PipelineRecordingOptions = {
+  /** Profiles of other browsers the preview can stand in for, to record the pipelines they use */
+  profiles?: DeviceProfile[];
+  /** Name of the profile last recorded under; none for this browser as it is */
+  profile?: string;
+};
+
 export type ProjectSettings = {
   title?: string;
   favicon?: string;
@@ -53,6 +62,8 @@ export type ProjectSettings = {
   dependencies?: { [name: string]: string };
   /** Options of Build Project */
   build?: ProjectBuildOptions;
+  /** Options of Record Pipelines */
+  pipelineRecording?: PipelineRecordingOptions;
 };
 
 const defaultProjectSettings: Immutable<ProjectSettings> = {
@@ -105,7 +116,9 @@ function normalizeProjectSettings(settings: ProjectSettings): ProjectSettings {
     renderScale: normalizeRenderScale(settings?.renderScale),
     morphTargetLimit,
     activeMorphTargetLimit,
-    skinInfluenceLimit
+    skinInfluenceLimit,
+    // Not in the defaults, which are read-only
+    pipelineRecording: settings?.pipelineRecording
   };
 }
 

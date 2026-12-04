@@ -112,8 +112,10 @@ import { ProjectService } from '../core/services/project';
 import {
   isPipelineWarmupCamera,
   readPipelineCache,
+  RECORD_PROFILE_PARAM,
   setPipelineWarmupCamera
 } from '../core/services/pipelinecache';
+import type { DeviceProfile } from '@zephyr3d/device';
 import type { SceneController } from '../controllers/scenecontroller';
 import { EditorCameraController } from '../helpers/editorcontroller';
 import { ensureDependencies } from '../core/build/dep';
@@ -1539,8 +1541,15 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
           DlgMessage.messageBox('Error', 'Please set startup scene or startup script in <Project Settings>');
         } else if (recordPipelines && ProjectService.VFS.readOnly) {
           DlgMessage.messageBox('Error', 'Pipelines cannot be recorded into a read-only project');
+        } else if (recordPipelines) {
+          // Recorded as this browser uses them, or standing in for another one
+          void this.controller.editor.choosePipelineRecording().then((choice) => {
+            if (choice) {
+              this.openPreviewInNewTab(undefined, true, choice.profile);
+            }
+          });
         } else {
-          this.openPreviewInNewTab(undefined, recordPipelines);
+          this.openPreviewInNewTab();
         }
       });
     });
@@ -1557,7 +1566,11 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
     }
     this.openPreviewInNewTab(scenePath);
   }
-  private openPreviewInNewTab(sceneOverride?: string, recordPipelines = false) {
+  private openPreviewInNewTab(
+    sceneOverride?: string,
+    recordPipelines = false,
+    recordProfile: Nullable<DeviceProfile> = null
+  ) {
     const projectId = this.controller.editor.currentProject.uuid!;
     const url = new URL(window.location.href);
     url.search = '';
@@ -1567,6 +1580,9 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
     }
     if (recordPipelines) {
       url.searchParams.append('recordPSO', '');
+      if (recordProfile) {
+        url.searchParams.append(RECORD_PROFILE_PARAM, JSON.stringify(recordProfile));
+      }
     }
     if (ProjectService.VFS instanceof HttpFS) {
       url.searchParams.append('remote', '');
