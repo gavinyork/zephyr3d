@@ -33,6 +33,7 @@ import type {
 } from '@zephyr3d/device';
 import { getTextureFormatBlockSize, BaseDevice, GPUResourceUsageFlags } from '@zephyr3d/device';
 import { WebGPUProgram } from './gpuprogram_webgpu';
+import { checkRenderBundleStencilReference } from './bundle_stencil_check';
 import { WebGPUBindGroup } from './bindgroup_webgpu';
 import { WebGPUTexture2D } from './texture2d_webgpu';
 import { WebGPUTexture2DArray } from './texture2darray_webgpu';
@@ -480,10 +481,17 @@ export class WebGPUDevice extends BaseDevice {
     this._context = context;
     this.canvas.width = this.canvas.clientWidth;
     this.canvas.height = this.canvas.clientHeight;
+    const bundleStencilReference = await checkRenderBundleStencilReference(this.device);
+    if (!bundleStencilReference) {
+      console.warn(
+        'WebGPU: draws replayed from render bundles ignore the stencil reference on this browser ' +
+          '(miscCaps.supportRenderBundleStencilReference is false); screen-space reflections will render nothing'
+      );
+    }
     this._deviceCaps = {
       textureCaps: new WebGPUTextureCaps(this),
       framebufferCaps: new WebGPUFramebufferCaps(this),
-      miscCaps: new WebGPUMiscCaps(this),
+      miscCaps: new WebGPUMiscCaps(this, bundleStencilReference),
       shaderCaps: new WebGPUShaderCaps(this)
     };
     this.configure();

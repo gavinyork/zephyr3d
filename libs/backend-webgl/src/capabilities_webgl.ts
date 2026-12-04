@@ -220,6 +220,7 @@ export class WebGLMiscCaps implements MiscCaps {
   supportDrawIndirect: boolean;
   supportDispatchIndirect: boolean;
   supportIndirectFirstInstance: boolean;
+  supportRenderBundleStencilReference: boolean;
   maxBindGroups: number;
   maxTexCoordIndex: number;
   supportTimestampQuery: boolean;
@@ -234,6 +235,8 @@ export class WebGLMiscCaps implements MiscCaps {
     this.supportDrawIndirect = false;
     this.supportDispatchIndirect = false;
     this.supportIndirectFirstInstance = false;
+    // Bundles are replayed draw by draw, each setting its own render states
+    this.supportRenderBundleStencilReference = true;
     this.maxBindGroups = 4;
     this.maxTexCoordIndex = 8;
     this.supportTimestampQuery = false;

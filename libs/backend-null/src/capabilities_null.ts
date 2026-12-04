@@ -117,6 +117,7 @@ export class NullMiscCaps implements MiscCaps {
   supportDrawIndirect: boolean;
   supportDispatchIndirect: boolean;
   supportIndirectFirstInstance: boolean;
+  supportRenderBundleStencilReference: boolean;
   constructor(type: NullDeviceType, overrides?: Partial<MiscCaps>) {
     this.supportOversizedViewport = type !== 'webgpu';
     this.supportBlendMinMax = true;
@@ -128,6 +129,7 @@ export class NullMiscCaps implements MiscCaps {
     this.supportDrawIndirect = type === 'webgpu';
     this.supportDispatchIndirect = type === 'webgpu';
     this.supportIndirectFirstInstance = type === 'webgpu';
+    this.supportRenderBundleStencilReference = true;
     Object.assign(this, overrides ?? {});
   }
 }

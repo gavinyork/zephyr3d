@@ -2469,6 +2469,17 @@ export interface MiscCaps {
    * indirect-first-instance)
    */
   supportIndirectFirstInstance: boolean;
+  /**
+   * True if draws replayed from render bundles use the stencil reference set on the render pass.
+   *
+   * @remarks
+   * False where the browser has them use 0 instead (Firefox 161 on WebGPU, checked when the
+   * device is created). The stencil a bundled pass writes or tests with a reference is then
+   * wrong: screen-space reflections render nothing, as the light pass marks their receivers in
+   * the stencil from render bundles, so an application would turn `Camera.SSR` off. Always true
+   * on WebGL.
+   */
+  supportRenderBundleStencilReference: boolean;
 }
 
 /**

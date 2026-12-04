@@ -100,10 +100,15 @@ export class WebGPUMiscCaps implements MiscCaps {
   supportDrawIndirect: boolean;
   supportDispatchIndirect: boolean;
   supportIndirectFirstInstance: boolean;
+  supportRenderBundleStencilReference: boolean;
   maxBindGroups: number;
   maxTexCoordIndex: number;
   supportTimestampQuery: boolean;
-  constructor(device: WebGPUDevice) {
+  /**
+   * @param device - The device
+   * @param bundleStencilReference - Whether render bundles use the pass's stencil reference, as checked
+   */
+  constructor(device: WebGPUDevice, bundleStencilReference: boolean) {
     this.supportOversizedViewport = false;
     this.supportBlendMinMax = true;
     this.support32BitIndex = true;
@@ -113,6 +118,7 @@ export class WebGPUMiscCaps implements MiscCaps {
     this.supportDrawIndirect = true;
     this.supportDispatchIndirect = true;
     this.supportIndirectFirstInstance = device.device.features.has('indirect-first-instance');
+    this.supportRenderBundleStencilReference = bundleStencilReference;
     this.maxBindGroups = 4;
     this.maxTexCoordIndex = 8;
     this.supportTimestampQuery = device.device.features.has('timestamp-query');
