@@ -2655,6 +2655,32 @@ export interface GPUProgramConstructParams {
 }
 
 /**
+ * What a device may have at most, for it to stand in for another device.
+ *
+ * @remarks
+ * The engine picks its paths by the features and limits of the device, so a device restricted
+ * to those of another, less capable one takes the paths that one takes, and uses the pipelines it
+ * would use. This is how the pipelines of a browser are recorded in another one. Applied by the
+ * WebGPU backend; the WebGL backends ignore it.
+ *
+ * A profile is read in the target browser with:
+ * ```js
+ * const a = await navigator.gpu.requestAdapter();
+ * const limits = {}; for (const k in a.limits) limits[k] = a.limits[k];
+ * copy(JSON.stringify({ name: 'firefox', features: [...a.features].sort(), limits }));
+ * ```
+ * @public
+ */
+export interface DeviceProfile {
+  /** Name of the device stood in for, e.g. `'firefox'` */
+  name: string;
+  /** Features the device may enable; those not listed stay off where supported. All if omitted */
+  features?: string[];
+  /** Values of limits, by name, the device's are no better than; limits not listed are the best supported */
+  limits?: Record<string, number>;
+}
+
+/**
  * Creation options for device
  * @public
  */
@@ -2663,6 +2689,8 @@ export interface DeviceOptions {
   msaa?: boolean;
   /** The device pixel ratio */
   dpr?: number;
+  /** Restricts the device to the features and limits of another device, to stand in for it */
+  profile?: DeviceProfile;
 }
 
 /**
@@ -2743,6 +2771,12 @@ export interface PipelineCacheData {
   tag: Nullable<string>;
   /** Device properties the recorded shaders and pipelines depend on */
   profile: Record<string, unknown>;
+  /**
+   * Device profiles the pipelines were recorded under, by id, when recorded under several (see
+   * {@link DeviceProfile}); each pipeline lists those it was recorded under, and a device compiles
+   * those of the profile closest to it
+   */
+  profiles?: Record<string, unknown>;
   /** Shader sources by content hash */
   sources: Record<string, string>;
   /** Bind group layouts by content hash */
@@ -2807,7 +2841,10 @@ export interface PipelinePrecompileProgress {
   completed: number;
   /** Pipelines that failed to compile */
   failed: number;
-  /** Pipelines not compiled: already compiled or compiling, unreadable, or left when the job was cancelled */
+  /**
+   * Pipelines not compiled: already compiled or compiling, unreadable, needing features this
+   * device lacks (recorded on a more capable one), or left when the job was cancelled
+   */
   skipped: number;
 }
 

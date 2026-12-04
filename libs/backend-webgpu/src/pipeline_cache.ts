@@ -60,6 +60,8 @@ export type WebGPURenderPipelineRecord = {
   depthStencil?: GPUDepthStencilState;
   multisample: GPUMultisampleState;
   targets: GPUColorTargetState[];
+  /** Ids of the device profiles the pipeline was recorded under, in a cache file */
+  profiles?: string[];
 };
 
 /** @internal */
@@ -70,6 +72,8 @@ export type WebGPUComputePipelineRecord = {
   cs: string;
   /** Hashes of the bind group layouts */
   layouts: string[];
+  /** Ids of the device profiles the pipeline was recorded under, in a cache file */
+  profiles?: string[];
 };
 
 type RenderPipelineEntry = {

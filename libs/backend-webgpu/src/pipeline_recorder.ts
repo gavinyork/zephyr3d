@@ -19,10 +19,75 @@ export type WebGPUPipelineLayoutRecord = {
   desc: GPUBindGroupLayoutDescriptor;
 };
 
+/**
+ * A device profile pipelines were recorded under, as stored in a pipeline cache file
+ * @internal
+ */
+export type WebGPUDeviceProfileRecord = {
+  name: string;
+  features: string[];
+  /** Limits of the device; empty for profiles from files written before limits were stored */
+  limits: Record<string, number>;
+};
+
 type TagRecords = {
   render: Map<string, WebGPURenderPipelineRecord>;
   compute: Map<string, WebGPUComputePipelineRecord>;
 };
+
+/** Name of the profile of a device standing in for no other */
+const DEFAULT_PROFILE_NAME = 'default';
+
+/**
+ * The features and limits of a device, which the paths the engine takes depend on
+ * @internal
+ */
+export function getDeviceProfileRecord(device: WebGPUDevice): WebGPUDeviceProfileRecord {
+  const limits: Record<string, number> = {};
+  const supported = device.device.limits as unknown as Record<string, unknown>;
+  for (const name in supported) {
+    const value = supported[name];
+    if (typeof value === 'number') {
+      limits[name] = value;
+    }
+  }
+  return {
+    name: device.profile?.name ?? DEFAULT_PROFILE_NAME,
+    features: [...device.device.features].sort(),
+    limits
+  };
+}
+
+/**
+ * Id of a profile, by its features and limits
+ * @internal
+ */
+export function getDeviceProfileId(profile: WebGPUDeviceProfileRecord) {
+  const limits = Object.keys(profile.limits)
+    .sort()
+    .map((name) => `${name}=${profile.limits[name]}`);
+  return hashString(`${[...profile.features].sort().join(',')}|${limits.join(',')}`);
+}
+
+/** Whether two profiles have the same features, and the same values of the limits both list */
+function isSameProfile(a: WebGPUDeviceProfileRecord, b: WebGPUDeviceProfileRecord) {
+  if (
+    a.features.length !== b.features.length ||
+    a.features.some((feature) => !b.features.includes(feature))
+  ) {
+    return false;
+  }
+  return Object.keys(a.limits).every((name) => !(name in b.limits) || b.limits[name] === a.limits[name]);
+}
+
+/** Adds profile ids to those of a record */
+function addProfiles(target: { profiles?: string[] }, profiles: string[]) {
+  for (const id of profiles) {
+    if (!target.profiles!.includes(id)) {
+      target.profiles!.push(id);
+    }
+  }
+}
 
 /**
  * Key of a recorded render pipeline on a device; canvas pipelines take that device's
@@ -60,6 +125,10 @@ export class WebGPUPipelineRecorder implements PipelineRecorder {
   private _layouts: Map<string, WebGPUPipelineLayoutRecord>;
   /** Programs whose sources and layouts are stored */
   private _programs: Set<string>;
+  /** Profiles of the pipelines, by id */
+  private _profiles: Map<string, WebGPUDeviceProfileRecord>;
+  /** The profile of this device, once it exists */
+  private _profileId: Nullable<string>;
   constructor(device: WebGPUDevice) {
     this._device = device;
     this._depth = 0;
@@ -70,6 +139,8 @@ export class WebGPUPipelineRecorder implements PipelineRecorder {
     this._sources = new Map();
     this._layouts = new Map();
     this._programs = new Set();
+    this._profiles = new Map();
+    this._profileId = null;
   }
   get recording() {
     return this._depth > 0;
@@ -102,16 +173,23 @@ export class WebGPUPipelineRecorder implements PipelineRecorder {
   }
   recordRender(key: string, record: WebGPURenderPipelineRecord, program: WebGPUProgram) {
     const records = this.getRecords(this.currentTag());
-    if (!records.render.has(key)) {
-      records.render.set(key, record);
+    const recorded = records.render.get(key);
+    if (recorded) {
+      // Recorded before, maybe under other profiles
+      addProfiles(recorded, [this.getProfileId()]);
+    } else {
+      records.render.set(key, { ...record, profiles: [this.getProfileId()] });
       this._renderKeys.add(key);
       this.addProgram(program);
     }
   }
   recordCompute(key: string, record: WebGPUComputePipelineRecord, program: WebGPUProgram) {
     const records = this.getRecords(this.currentTag());
-    if (!records.compute.has(key)) {
-      records.compute.set(key, record);
+    const recorded = records.compute.get(key);
+    if (recorded) {
+      addProfiles(recorded, [this.getProfileId()]);
+    } else {
+      records.compute.set(key, { ...record, profiles: [this.getProfileId()] });
       this._computeKeys.add(key);
       this.addProgram(program);
     }
@@ -122,6 +200,12 @@ export class WebGPUPipelineRecorder implements PipelineRecorder {
     const compute = records ? [...records.compute.values()] : [];
     const sources: Record<string, string> = {};
     const layouts: Record<string, WebGPUPipelineLayoutRecord> = {};
+    const profiles: Record<string, WebGPUDeviceProfileRecord> = {};
+    const addProfileRecords = (ids: string[] | undefined) => {
+      for (const id of ids ?? []) {
+        profiles[id] = this._profiles.get(id)!;
+      }
+    };
     const addSource = (hash: string) => {
       if (hash) {
         sources[hash] = this._sources.get(hash)!;
@@ -136,10 +220,12 @@ export class WebGPUPipelineRecorder implements PipelineRecorder {
       addSource(record.vs);
       addSource(record.fs);
       addLayouts(record.layouts);
+      addProfileRecords(record.profiles);
     }
     for (const record of compute) {
       addSource(record.cs);
       addLayouts(record.layouts);
+      addProfileRecords(record.profiles);
     }
     return {
       format: 'zephyr3d-pso',
@@ -152,6 +238,7 @@ export class WebGPUPipelineRecorder implements PipelineRecorder {
         sampleCount: this._device.sampleCount,
         features: [...this._device.device.features].sort()
       },
+      profiles,
       sources,
       layouts,
       render,
@@ -179,17 +266,26 @@ export class WebGPUPipelineRecorder implements PipelineRecorder {
         this._layouts.set(hash, data.layouts[hash] as WebGPUPipelineLayoutRecord);
       }
     }
+    const profileIds = this.mergeProfiles(data);
     const records = this.getRecords(data.tag ?? null);
     for (const record of data.render as WebGPURenderPipelineRecord[]) {
       const key = getRenderRecordKey(record, this._device);
-      if (!records.render.has(key)) {
-        records.render.set(key, record);
+      const ids = profileIds(record.profiles);
+      const recorded = records.render.get(key);
+      if (recorded) {
+        addProfiles(recorded, ids);
+      } else {
+        records.render.set(key, { ...record, profiles: ids });
         this._renderKeys.add(key);
       }
     }
     for (const record of data.compute as WebGPUComputePipelineRecord[]) {
-      if (!records.compute.has(record.program)) {
-        records.compute.set(record.program, record);
+      const ids = profileIds(record.profiles);
+      const recorded = records.compute.get(record.program);
+      if (recorded) {
+        addProfiles(recorded, ids);
+      } else {
+        records.compute.set(record.program, { ...record, profiles: ids });
         this._computeKeys.add(record.program);
       }
     }
@@ -201,6 +297,58 @@ export class WebGPUPipelineRecorder implements PipelineRecorder {
     this._sources = new Map();
     this._layouts = new Map();
     this._programs = new Set();
+    this._profiles = new Map();
+    this._profileId = null;
+  }
+  /**
+   * Adds the profiles of earlier recordings. Those with the features and limits of this device
+   * become its profile, as do files written before profiles were stored, if recorded with the
+   * same features.
+   * @returns What the profile ids of a merged record become
+   */
+  private mergeProfiles(data: PipelineCacheData) {
+    const current = getDeviceProfileRecord(this._device);
+    const currentId = this.getProfileId();
+    const remap = new Map<string, string>();
+    const add = (id: string, profile: WebGPUDeviceProfileRecord) => {
+      if (isSameProfile(profile, current)) {
+        remap.set(id, currentId);
+      } else {
+        remap.set(id, id);
+        if (!this._profiles.has(id)) {
+          this._profiles.set(id, profile);
+        }
+      }
+    };
+    const stored = (data.profiles ?? {}) as Record<string, WebGPUDeviceProfileRecord>;
+    for (const id in stored) {
+      add(id, stored[id]);
+    }
+    // Records without profiles: all under the one the file was recorded under
+    const legacy: WebGPUDeviceProfileRecord = {
+      name: DEFAULT_PROFILE_NAME,
+      features: ((data.profile?.features as string[]) ?? []).slice().sort(),
+      limits: {}
+    };
+    const legacyId = getDeviceProfileId(legacy);
+    return (ids: string[] | undefined) => {
+      if (!ids) {
+        if (!remap.has(legacyId)) {
+          add(legacyId, legacy);
+        }
+        return [remap.get(legacyId)!];
+      }
+      return [...new Set(ids.map((id) => remap.get(id) ?? id))];
+    };
+  }
+  /** Id of the profile of this device, which the pipelines recorded from now on are under */
+  private getProfileId() {
+    if (!this._profileId) {
+      const profile = getDeviceProfileRecord(this._device);
+      this._profileId = getDeviceProfileId(profile);
+      this._profiles.set(this._profileId, profile);
+    }
+    return this._profileId;
   }
   private currentTag() {
     return this._tagStack.length > 0 ? this._tagStack[this._tagStack.length - 1] : null;

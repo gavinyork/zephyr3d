@@ -6,10 +6,12 @@ import type {
   PipelinePrecompileProgress,
   PipelinePrecompileResult
 } from '@zephyr3d/device';
+import type { Nullable } from '@zephyr3d/base';
 import type { WebGPUDevice } from './device';
 import type { WebGPUComputePipelineRecord, WebGPURenderPipelineRecord } from './pipeline_cache';
-import type { WebGPUPipelineLayoutRecord } from './pipeline_recorder';
-import { getRenderRecordKey, PIPELINE_CACHE_VERSION } from './pipeline_recorder';
+import type { WebGPUDeviceProfileRecord, WebGPUPipelineLayoutRecord } from './pipeline_recorder';
+import { getDeviceProfileRecord, getRenderRecordKey, PIPELINE_CACHE_VERSION } from './pipeline_recorder';
+import { textureFormatInvMap } from './constants_webgpu';
 
 /** Pipelines compiling at once */
 const FOREGROUND_CONCURRENCY = 8;
@@ -21,10 +23,28 @@ const BACKGROUND_SLICE_MS = 2;
 const BACKGROUND_RESUME_MS = 16;
 /** Failed pipelines logged one by one, the rest only counted */
 const MAX_LOGGED_FAILURES = 8;
+/** WGSL extensions a shader enables, and the device features they need */
+const WGSL_EXTENSION_FEATURES: Record<string, string> = {
+  f16: 'shader-f16',
+  clip_distances: 'clip-distances',
+  dual_source_blending: 'dual-source-blending',
+  subgroups: 'subgroups',
+  primitive_index: 'primitive-index'
+};
+/** The directives and comments a WGSL module starts with */
+const WGSL_DIRECTIVES = /^(?:\s+|\/\/[^\n]*|\/\*[\s\S]*?\*\/|(?:enable|requires|diagnostic)\b[^;]*;)*/;
+/** Formats blending needs float32-blendable for */
+const FLOAT32_FORMATS = new Set<string>(['r32float', 'rg32float', 'rgba32float']);
 
 type WorkItem =
   | { kind: 'render'; key: string; record: WebGPURenderPipelineRecord; data: PipelineCacheData }
   | { kind: 'compute'; key: string; record: WebGPUComputePipelineRecord; data: PipelineCacheData };
+
+/** What a recorded pipeline needs that the device lacks, null if nothing */
+type SupportCheck = {
+  render(record: WebGPURenderPipelineRecord): string | null;
+  compute(record: WebGPUComputePipelineRecord): string | null;
+};
 
 class WebGPUPipelinePrecompileJob implements PipelinePrecompileJob {
   readonly progress: PipelinePrecompileProgress;
@@ -139,33 +159,61 @@ export class WebGPUPipelinePrecompiler {
     const items: WorkItem[] = [];
     const queued = new Set<string>();
     let skipped = 0;
+    // Pipelines left out for what this device lacks, by what that is
+    const unsupported = new Map<string, number>();
+    const leftOut = (lack: Nullable<string>) => {
+      if (lack) {
+        unsupported.set(lack, (unsupported.get(lack) ?? 0) + 1);
+        skipped++;
+      }
+      return !!lack;
+    };
     for (const data of dataList) {
       if (!this.isReadable(data)) {
         skipped += (data?.render?.length ?? 0) + (data?.compute?.length ?? 0);
         continue;
       }
+      const check = this.getSupportCheck(data);
+      // Pipelines recorded only for other devices are not part of the job
+      const profiles = this.chooseProfiles(data);
+      const forThisDevice = (record: { profiles?: string[] }) =>
+        !profiles || !record.profiles || record.profiles.some((id) => profiles.has(id));
       for (const record of data.render as WebGPURenderPipelineRecord[]) {
         const key = getRenderRecordKey(record, this._device);
+        if (!forThisDevice(record)) {
+          continue;
+        }
         if (queued.has(key) || this._compiling.has(key) || cache.hasRenderPipeline(key)) {
           skipped++;
-        } else {
+        } else if (!leftOut(check.render(record))) {
           queued.add(key);
           items.push({ kind: 'render', key, record, data });
         }
       }
       for (const record of data.compute as WebGPUComputePipelineRecord[]) {
         const key = record.program;
+        if (!forThisDevice(record)) {
+          continue;
+        }
         if (
           queued.has(`compute:${key}`) ||
           this._compiling.has(`compute:${key}`) ||
           cache.hasComputePipeline(key)
         ) {
           skipped++;
-        } else {
+        } else if (!leftOut(check.compute(record))) {
           queued.add(`compute:${key}`);
           items.push({ kind: 'compute', key, record, data });
         }
       }
+    }
+    if (unsupported.size > 0) {
+      const count = [...unsupported.values()].reduce((sum, n) => sum + n, 0);
+      console.info(
+        `Pipeline cache: ${count} pipelines skipped, recorded on a device with features this one lacks (${[
+          ...unsupported.keys()
+        ].join(', ')})`
+      );
     }
     const job = new WebGPUPipelinePrecompileJob(this, items, skipped, options);
     this._jobs.push(job);
@@ -222,18 +270,27 @@ export class WebGPUPipelinePrecompiler {
       job.checkDone();
       return;
     }
-    let compiling: Promise<void>;
+    const gpu = this._device.device;
+    // Shader modules and layouts the descriptor creates report their errors here, to the
+    // failure log, rather than to the page as uncaptured errors
+    gpu.pushErrorScope('validation');
+    let compiling: Nullable<Promise<void>> = null;
+    let thrown: unknown = null;
     try {
       compiling =
         item.kind === 'render'
-          ? this._device.device
+          ? gpu
               .createRenderPipelineAsync(this.getRenderPipelineDescriptor(item.key, item.record, item.data))
               .then((pipeline) => cache.addPrecompiledRenderPipeline(item.key, pipeline, item.record))
-          : this._device.device
+          : gpu
               .createComputePipelineAsync(this.getComputePipelineDescriptor(item.record, item.data))
               .then((pipeline) => cache.addPrecompiledComputePipeline(item.key, pipeline, item.record));
     } catch (err) {
-      this.logFailure(item, err);
+      thrown = err;
+    }
+    const scopeError = gpu.popErrorScope().catch(() => null);
+    if (!compiling) {
+      this.logFailure(item, thrown);
       job.account('failed');
       job.checkDone();
       return;
@@ -244,8 +301,10 @@ export class WebGPUPipelinePrecompiler {
     compiling
       .then(
         () => job.account('completed'),
-        (err) => {
-          this.logFailure(item, err);
+        async (err) => {
+          // An invalid layout or module fails the pipeline too, with less to say about why
+          const error = await scopeError;
+          this.logFailure(item, error ? error.message : err);
           job.account('failed');
         }
       )
@@ -268,18 +327,128 @@ export class WebGPUPipelinePrecompiler {
       );
       return false;
     }
-    const features = (data.profile?.features as string[]) ?? [];
-    const missing = features.filter(
-      (feature) => !this._device.device.features.has(feature as GPUFeatureName)
-    );
-    if (missing.length > 0) {
-      console.warn(
-        `Pipeline cache of tag ${data.tag} was recorded on a device with features this one lacks (${missing.join(
-          ', '
-        )}): pipelines relying on them fail to compile, or are compiled for nothing`
-      );
-    }
     return true;
+  }
+  /**
+   * The device profiles, of those the pipelines were recorded under, closest to this device:
+   * fewest features this device lacks, then fewest it has besides, then fewest limits differing.
+   * Each profile holds the pipelines the engine uses on a device like it. Null to compile all,
+   * for caches recorded under one profile.
+   */
+  private chooseProfiles(data: PipelineCacheData): Nullable<Set<string>> {
+    const stored = (data.profiles ?? {}) as Record<string, WebGPUDeviceProfileRecord>;
+    const ids = Object.keys(stored);
+    if (ids.length < 2) {
+      return null;
+    }
+    const device = getDeviceProfileRecord(this._device);
+    const score = (profile: WebGPUDeviceProfileRecord) => {
+      const lacking = profile.features.filter((feature) => !device.features.includes(feature)).length;
+      const besides = device.features.filter((feature) => !profile.features.includes(feature)).length;
+      const differing = Object.keys(profile.limits ?? {}).filter(
+        (name) => name in device.limits && device.limits[name] !== profile.limits[name]
+      ).length;
+      return [lacking, besides, differing];
+    };
+    const scores = ids.map((id) => score(stored[id]));
+    const compare = (a: number[], b: number[]) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
+    const best = scores.reduce((a, b) => (compare(b, a) < 0 ? b : a));
+    // Equally close profiles all count
+    const chosen = ids.filter((_, i) => compare(scores[i], best) === 0);
+    console.info(
+      `Pipeline cache: compiling the pipelines recorded for ${chosen
+        .map((id) => stored[id].name)
+        .join(', ')}, of profiles ${ids.map((id) => stored[id].name).join(', ')}`
+    );
+    return new Set(chosen);
+  }
+  /**
+   * What each recorded pipeline needs that this device lacks. A cache recorded on a device with
+   * more features holds pipelines this device cannot create, with storage textures of formats it
+   * cannot write, targets it cannot draw to, or shader extensions it does not have; on this
+   * device the engine takes other paths instead. Checked whatever device recorded the cache, as a
+   * safety net under choosing the profile closest to this device.
+   */
+  private getSupportCheck(data: PipelineCacheData): SupportCheck {
+    const features = this._device.device.features;
+    const caps = this._device.getDeviceCaps().textureCaps;
+    const formatInfo = (format: GPUTextureFormat) => {
+      const textureFormat = textureFormatInvMap[format];
+      return textureFormat ? caps.getTextureFormatInfo(textureFormat) : null;
+    };
+    const layoutLacks = new Map<string, Nullable<string>>();
+    const sourceLacks = new Map<string, Nullable<string>>();
+    const checkLayouts = (hashes: string[]) => {
+      for (const hash of hashes) {
+        let lack = layoutLacks.get(hash);
+        if (lack === undefined) {
+          lack = null;
+          const layout = data.layouts[hash] as WebGPUPipelineLayoutRecord;
+          for (const entry of layout?.desc.entries ?? []) {
+            const storage = entry.storageTexture;
+            if (storage) {
+              const access = storage.access ?? 'write-only';
+              const info = formatInfo(storage.format);
+              if (info && !(access === 'read-write' ? info.readWritable : info.writable)) {
+                lack = `${access} storage ${storage.format}`;
+                break;
+              }
+            }
+          }
+          layoutLacks.set(hash, lack);
+        }
+        if (lack) {
+          return lack;
+        }
+      }
+      return null;
+    };
+    const checkSource = (hash: string) => {
+      let lack = sourceLacks.get(hash);
+      if (lack === undefined) {
+        lack = null;
+        const code = data.sources[hash];
+        // Directives come before any declaration: only the head of the module is read
+        const head = typeof code === 'string' ? WGSL_DIRECTIVES.exec(code)![0] : '';
+        for (const directive of head.matchAll(/\benable\s+([^;]+);/g)) {
+          const missing = directive[1]
+            .split(',')
+            .map((name) => WGSL_EXTENSION_FEATURES[name.trim()])
+            .find((feature) => feature && !features.has(feature));
+          if (missing) {
+            lack = missing;
+            break;
+          }
+        }
+        sourceLacks.set(hash, lack);
+      }
+      return lack;
+    };
+    const checkTargets = (record: WebGPURenderPipelineRecord) => {
+      for (let i = 0; i < record.targets.length; i++) {
+        const target = record.targets[i];
+        // The canvas target takes this device's canvas format
+        if (!target || (record.backbuffer && i === 0)) {
+          continue;
+        }
+        if (formatInfo(target.format)?.renderable === false) {
+          return `render target ${target.format}`;
+        }
+        if (target.blend && FLOAT32_FORMATS.has(target.format) && !features.has('float32-blendable')) {
+          return 'float32-blendable';
+        }
+      }
+      const depth = record.backbuffer ? null : record.depthStencil?.format;
+      return depth === 'depth32float-stencil8' && !features.has(depth) ? depth : null;
+    };
+    return {
+      render: (record) =>
+        checkLayouts(record.layouts) ??
+        checkSource(record.vs) ??
+        checkSource(record.fs) ??
+        checkTargets(record),
+      compute: (record) => checkLayouts(record.layouts) ?? checkSource(record.cs)
+    };
   }
   private getShaderModule(hash: string, data: PipelineCacheData) {
     const code = data.sources[hash];

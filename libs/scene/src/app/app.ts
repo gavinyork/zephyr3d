@@ -1,6 +1,6 @@
 import type { Nullable, RequireOptionals, VFS } from '@zephyr3d/base';
 import { Observable, flushPendingDisposals } from '@zephyr3d/base';
-import type { AbstractDevice, DeviceBackend } from '@zephyr3d/device';
+import type { AbstractDevice, DeviceBackend, DeviceProfile } from '@zephyr3d/device';
 import { InputManager } from './inputmgr';
 import { Engine } from './engine';
 import { getApp, setApp } from './api';
@@ -76,6 +76,11 @@ export interface AppOptions {
    * Device pixel ratio used when creating the device. Defaults to `window.devicePixelRatio` or `1`.
    */
   pixelRatio?: number;
+  /**
+   * Restricts the device to the features and limits of another device, so the engine takes the
+   * paths it takes there, e.g. to record the pipelines of another browser. None by default.
+   */
+  deviceProfile?: Nullable<DeviceProfile>;
 }
 
 /**
@@ -170,7 +175,8 @@ export class Application extends Observable<appEventMap> {
       backend: opt.backend,
       enableMSAA: opt.enableMSAA ?? false,
       pixelRatio: opt.pixelRatio ?? window.devicePixelRatio ?? 1,
-      canvas: opt.canvas
+      canvas: opt.canvas,
+      deviceProfile: opt.deviceProfile ?? null
     };
     this._inputManager = new InputManager(this);
     this._engine = new Engine(
@@ -256,7 +262,8 @@ export class Application extends Observable<appEventMap> {
     if (!this._ready) {
       this._device = await this._options.backend.createDevice(this._options.canvas, {
         dpr: this._options.pixelRatio,
-        msaa: !!this._options.enableMSAA
+        msaa: !!this._options.enableMSAA,
+        profile: this._options.deviceProfile ?? undefined
       });
       if (!this._device) {
         throw new Error('App.init(): create device failed');

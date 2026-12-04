@@ -18,6 +18,7 @@ import type {
   GPUProgramConstructParams,
   DeviceCaps,
   DeviceOptions,
+  DeviceProfile,
   RenderStateSet,
   PBStructTypeInfo,
   PrimitiveType,
@@ -172,6 +173,7 @@ export class WebGPUDevice extends BaseDevice {
   private _timestampQueries!: WebGPUTimestampQueryManager;
   private _latestGPUFrameId: number;
   private _debugStats: Nullable<GPUResourceDebugStats>;
+  private readonly _profile: Nullable<DeviceProfile>;
   constructor(backend: DeviceBackend, cvs: HTMLCanvasElement, options?: DeviceOptions) {
     super(cvs, backend, options?.dpr);
     this._reverseWindingOrder = false;
@@ -196,6 +198,7 @@ export class WebGPUDevice extends BaseDevice {
     this._presentProxy = null;
     this._deferredPresent = false;
     this._debugStats = null;
+    this._profile = options?.profile ?? null;
   }
   /**
    * Starts counting the GPU objects created from now on, including the staging, readback and
@@ -299,6 +302,13 @@ export class WebGPUDevice extends BaseDevice {
   get clientHeight() {
     return this.canvas.clientHeight;
   }
+  /**
+   * The profile the device stands in for, null if it has all the adapter supports
+   * @internal
+   */
+  get profile() {
+    return this._profile;
+  }
   get pipelineCache() {
     return this._pipelineCache;
   }
@@ -379,6 +389,28 @@ export class WebGPUDevice extends BaseDevice {
   get clipSpaceZeroToOne(): boolean {
     return true;
   }
+  /** The features of the adapter, those of the profile only when the device stands in for one */
+  private getRequiredFeatures() {
+    const features = [...this._adapter.features] as GPUFeatureName[];
+    const allowed = this._profile?.features;
+    return allowed ? features.filter((feature) => allowed.includes(feature)) : features;
+  }
+  /** The limits asked for, none better than in the profile the device stands in for */
+  private getRequiredLimits(limits: Record<string, number>) {
+    const target = this._profile?.limits;
+    if (target) {
+      for (const name of Object.keys(limits)) {
+        const value = target[name];
+        if (typeof value === 'number') {
+          // Alignments are minimums, better the lower they are
+          limits[name] = name.startsWith('min')
+            ? Math.max(limits[name], value)
+            : Math.min(limits[name], value);
+        }
+      }
+    }
+    return limits;
+  }
   getDrawingBufferWidth() {
     return this.getFramebuffer()?.getWidth() || this.canvas.width;
   }
@@ -402,8 +434,8 @@ export class WebGPUDevice extends BaseDevice {
     this._adapter = adapter;
     this._adapterInfo = this._adapter.info ?? {};
     this._device = await this._adapter.requestDevice({
-      requiredFeatures: [...this._adapter.features] as GPUFeatureName[],
-      requiredLimits: {
+      requiredFeatures: this.getRequiredFeatures(),
+      requiredLimits: this.getRequiredLimits({
         maxBufferSize: this._adapter.limits.maxBufferSize,
         maxBindingsPerBindGroup: this._adapter.limits.maxBindingsPerBindGroup,
         maxTextureDimension2D: this._adapter.limits.maxTextureDimension2D,
@@ -423,8 +455,11 @@ export class WebGPUDevice extends BaseDevice {
         maxComputeWorkgroupStorageSize: this._adapter.limits.maxComputeWorkgroupStorageSize,
         maxComputeInvocationsPerWorkgroup: this._adapter.limits.maxComputeInvocationsPerWorkgroup,
         maxComputeWorkgroupsPerDimension: this._adapter.limits.maxComputeWorkgroupsPerDimension
-      }
+      })
     });
+    if (this._profile) {
+      console.info(`WebGPU device stands in for ${this._profile.name}: features and limits restricted`);
+    }
     console.info('WebGPU device features:');
     for (const feature of this._device.features) {
       console.info(` - ${feature}`);
