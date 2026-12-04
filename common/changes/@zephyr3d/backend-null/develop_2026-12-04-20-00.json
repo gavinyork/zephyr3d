@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/backend-null",
+      "comment": "Report miscCaps.supportRenderBundleStencilReference, always true.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/backend-null"
+}

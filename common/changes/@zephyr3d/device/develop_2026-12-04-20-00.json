@@ -1,0 +1,15 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/device",
+      "comment": "Add DeviceProfile and DeviceOptions.profile, which restrict a device to the features and limits of another, less capable one, so it takes the paths that one takes and uses the pipelines it would use; pipeline cache data lists the profiles its pipelines were recorded under (PipelineCacheData.profiles).",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/device",
+      "comment": "Add MiscCaps.supportRenderBundleStencilReference, false where draws replayed from render bundles ignore the render pass's stencil reference (Firefox 161), which leaves screen-space reflections blank.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@zephyr3d/device"
+}

@@ -1,0 +1,15 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/editor",
+      "comment": "Record Pipelines can stand in for another browser: import that browser's WebGPU device profile (its features and limits, read by a script run in its console), and the preview takes that browser's paths and records its pipelines in the same cache as this browser's.",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/editor",
+      "comment": "Build Project on the desktop opens the dist folder when done instead of downloading the build as a zip, which Build Options can turn off; builds kept in memory (read-only and remote projects, the browser editor) are still downloaded.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@zephyr3d/editor"
+}

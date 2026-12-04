@@ -1,0 +1,20 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/backend-webgpu",
+      "comment": "Precompile only the recorded pipelines the device can create: those with storage texture formats, render targets or shader extensions it lacks are skipped instead of raising uncaught validation errors, and the errors of any that still fail go to the precompile failure log.",
+      "type": "patch"
+    },
+    {
+      "packageName": "@zephyr3d/backend-webgpu",
+      "comment": "Apply DeviceOptions.profile when requesting the device, record each pipeline under the profile of the device that used it, and compile the pipelines of the recorded profile closest to the device.",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/backend-webgpu",
+      "comment": "Check when the device is created whether render bundles use the render pass's stencil reference, reported as miscCaps.supportRenderBundleStencilReference, with a warning where they do not.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@zephyr3d/backend-webgpu"
+}
