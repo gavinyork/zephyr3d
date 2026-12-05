@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/editor",
+      "comment": "The property panel shows a property's description as a tooltip on object and object-array headers and on inline array element rows too, and on script parameters declared with a description; the new script template has examples.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@zephyr3d/editor"
+}

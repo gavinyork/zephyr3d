@@ -1,0 +1,15 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Add a description option to scriptProp, explaining what a runtime script parameter means; the editor shows it as a tooltip on the parameter name.",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Add FollowCameraOptions.chaseTurnFollow: in chase mode the camera turns along with the target's smoothed turn rate, so it stays behind a fast-turning vehicle instead of trailing it; 0 by default.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}
