@@ -35,6 +35,15 @@ export interface FollowCameraOptions {
   chasePitch: number;
   /** Chase mode: how fast the camera swings back behind the target. */
   chaseStiffness: number;
+  /**
+   * Chase mode: share of the target's turning, 0 to 1, that the camera turns along with
+   * straight away, also while the player is turning the camera. With 0 only the swing back
+   * brings it round, which trails a target in a long turn by its turn rate over
+   * `chaseStiffness`; 1 keeps the camera behind a fast-turning vehicle. The turn rate is
+   * smoothed over a quarter of a second, so turning in still shows. Leave it at 0 for a
+   * character that turns on the spot, or the camera swings round whenever it turns.
+   */
+  chaseTurnFollow: number;
   /** Chase mode: seconds without look input before swinging back. */
   recenterDelay: number;
   /** Chase mode: the target must move at least this fast for the camera to swing back. */
@@ -75,6 +84,7 @@ const defaultOptions = (): FollowCameraOptions => ({
   forwardAxis: new Vector3(0, 0, 1),
   chasePitch: 0.3,
   chaseStiffness: 3,
+  chaseTurnFollow: 0,
   recenterDelay: 1.5,
   recenterMinSpeed: 1,
   probeRadius: 0.15,
@@ -93,6 +103,8 @@ const MIN_DISTANCE = 0.05;
 const START_OVERLAP = 1e-3;
 /** Above this, a near plane is warned about as too far from the eye */
 const LARGE_NEAR_RADIUS = 0.5;
+/** Seconds over which the target's turn rate is smoothed for `chaseTurnFollow` */
+const TURN_RATE_SMOOTHING = 0.25;
 
 /**
  * Third-person camera on a spring arm.
@@ -132,6 +144,8 @@ export class FollowCameraController extends BaseCameraController {
   private _distance: number;
   private _idleTime: number;
   private _speed: number;
+  private _lastChaseYaw: number;
+  private _turnRate: number;
   private _baseFovY: number;
   private _snap: boolean;
   private _blendTime: number;
@@ -159,6 +173,8 @@ export class FollowCameraController extends BaseCameraController {
     this._distance = this.options.armLength;
     this._idleTime = 0;
     this._speed = 0;
+    this._lastChaseYaw = 0;
+    this._turnRate = 0;
     this._baseFovY = 0;
     this._snap = true;
     this._blendTime = 0;
@@ -303,13 +319,18 @@ export class FollowCameraController extends BaseCameraController {
     const o = this.options;
     const targetPos = target.getWorldPosition();
     const wantedPivot = Vector3.add(targetPos, o.pivotOffset);
+    const chaseYaw = this._chaseYaw(target);
     if (this._snap) {
       this._pivot.set(wantedPivot);
       this._lastTargetPos.set(targetPos);
       this._speed = 0;
       this._idleTime = o.recenterDelay;
+      this._turnRate = 0;
+      if (chaseYaw !== null) {
+        this._lastChaseYaw = chaseYaw;
+      }
       if (o.mode === 'chase') {
-        this._yaw = this._chaseYaw(target);
+        this._yaw = chaseYaw ?? this._yaw;
         this.pitch = o.chasePitch;
       }
     } else {
@@ -321,10 +342,27 @@ export class FollowCameraController extends BaseCameraController {
         this._speed += (speed - this._speed) * (1 - Math.exp(-8 * dt));
       }
       this._lastTargetPos.set(targetPos);
+      // How fast the target turns, smoothed
+      if (chaseYaw !== null) {
+        if (dt > 0) {
+          const turn = chaseYaw - this._lastChaseYaw;
+          const rate = Math.atan2(Math.sin(turn), Math.cos(turn)) / dt;
+          this._turnRate += (rate - this._turnRate) * (1 - Math.exp(-dt / TURN_RATE_SMOOTHING));
+        }
+        this._lastChaseYaw = chaseYaw;
+      }
+      if (o.mode === 'chase' && o.chaseTurnFollow > 0) {
+        this._yaw += o.chaseTurnFollow * this._turnRate * dt;
+      }
       this._idleTime += dt;
-      if (o.mode === 'chase' && this._idleTime >= o.recenterDelay && this._speed >= o.recenterMinSpeed) {
+      if (
+        o.mode === 'chase' &&
+        chaseYaw !== null &&
+        this._idleTime >= o.recenterDelay &&
+        this._speed >= o.recenterMinSpeed
+      ) {
         const t = 1 - Math.exp(-o.chaseStiffness * dt);
-        let diff = this._chaseYaw(target) - this._yaw;
+        let diff = chaseYaw - this._yaw;
         // Shortest way round
         diff = Math.atan2(Math.sin(diff), Math.cos(diff));
         this._yaw += diff * t;
@@ -378,11 +416,11 @@ export class FollowCameraController extends BaseCameraController {
     }
     this._snap = false;
   }
-  /** Yaw that puts the camera behind the target */
-  private _chaseYaw(target: SceneNode) {
+  /** Yaw that puts the camera behind the target; null with its forward axis straight up or down */
+  private _chaseYaw(target: SceneNode): Nullable<number> {
     const fwd = target.worldMatrix.transformVectorAffine(this.options.forwardAxis, new Vector3());
     if (fwd.x === 0 && fwd.z === 0) {
-      return this._yaw;
+      return null;
     }
     return Math.atan2(-fwd.x, -fwd.z);
   }

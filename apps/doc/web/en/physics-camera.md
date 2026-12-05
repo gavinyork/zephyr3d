@@ -9,6 +9,7 @@ The engine ships `FollowCameraController` (from `@zephyr3d/scene`), which implem
 <<< @/../src/tut-87/main.js#camera
 
 - `mode`: `'free'` lets the player turn the camera, and it stays where it was turned; `'chase'` swings back behind the target once the player has stopped turning it for `recenterDelay` seconds while the target keeps moving, which suits vehicles.
+- `chaseTurnFollow` (chase mode): the share of the target's turning, 0 to 1, that the camera turns along with straight away, also while the player is turning it. With 0 only the swing back brings the camera round, so in a long turn it trails the target by the turn rate over `chaseStiffness`; set it to 1 for a fast-turning vehicle and the camera stays behind it. The turn rate is smoothed over about a quarter of a second, so turning in still shows. Leave it at 0 for a character that turns on the spot, or the camera swings round whenever it turns.
 - `pivotOffset`, `armLength`: the point the camera orbits and looks at, relative to the target, and the wanted arm length; zoom input moves the arm length between `minArmLength` and `maxArmLength`.
 - `positionLag`: how fast the pivot catches up with the target; 0 follows rigidly.
 - `collisionMask`, `exclude`, `probeRadius`: which collider layers block the camera, which object the sweep ignores (the target's own `physics` by default), and the least radius of the probe sphere. A perspective camera widens the radius to cover at least the corners of the near plane, so keep the near plane small (around 0.1).
