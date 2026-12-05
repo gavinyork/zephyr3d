@@ -150,7 +150,13 @@ import { RuntimeScript, scriptProp } from '@zephyr3d/scene';
 import type { SceneNode } from '@zephyr3d/scene';
 
 export default class extends RuntimeScript<SceneNode> {
-  @scriptProp({ type: 'float', label: 'Speed', default: 1, minValue: 0 })
+  @scriptProp({
+    type: 'float',
+    label: 'Speed',
+    description: 'Movement speed in meters per second',
+    default: 1,
+    minValue: 0
+  })
   speed = 1;
 
   @scriptProp({ type: 'asset', label: 'Texture', mimeTypes: ['image/png', 'image/jpeg'] })
@@ -161,7 +167,7 @@ export default class extends RuntimeScript<SceneNode> {
 }
 ```
 
-Supported types include `bool`, `int`, `float`, `vec2`/`vec3`/`vec4`, `rgb`/`rgba`, `string`, `asset`, `node` and `object_array`, with optional `label`, `group`, value ranges and enumerations. The template generated for a new script includes these examples.
+Supported types include `bool`, `int`, `float`, `vec2`/`vec3`/`vec4`, `rgb`/`rgba`, `string`, `asset`, `node` and `object_array`, with optional `label`, `group`, value ranges and enumerations. `description` explains what a parameter means and appears as a tooltip when you hover its name in the Config section; the element declaration of an `object_array` and its fields can carry their own `description` too. The template generated for a new script includes these examples.
 
 #### 1.4 One Script Class Can Bind Multiple Objects
 

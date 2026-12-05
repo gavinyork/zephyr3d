@@ -149,7 +149,13 @@ import { RuntimeScript, scriptProp } from '@zephyr3d/scene';
 import type { SceneNode } from '@zephyr3d/scene';
 
 export default class extends RuntimeScript<SceneNode> {
-  @scriptProp({ type: 'float', label: 'Speed', default: 1, minValue: 0 })
+  @scriptProp({
+    type: 'float',
+    label: 'Speed',
+    description: '移动速度，单位：米/秒',
+    default: 1,
+    minValue: 0
+  })
   speed = 1;
 
   @scriptProp({ type: 'asset', label: 'Texture', mimeTypes: ['image/png', 'image/jpeg'] })
@@ -160,7 +166,7 @@ export default class extends RuntimeScript<SceneNode> {
 }
 ```
 
-支持的类型包括 `bool`、`int`、`float`、`vec2`/`vec3`/`vec4`、`rgb`/`rgba`、`string`、`asset`、`node` 和 `object_array`，还可以设置 `label`、`group`、取值范围和枚举。新建脚本时生成的模板里就带有这些示例。
+支持的类型包括 `bool`、`int`、`float`、`vec2`/`vec3`/`vec4`、`rgb`/`rgba`、`string`、`asset`、`node` 和 `object_array`，还可以设置 `label`、`group`、取值范围和枚举。`description` 用来说明参数的含义，鼠标悬停在 Config 区域的参数名上时会显示为提示；`object_array` 的元素声明及其字段也可以各自带 `description`。新建脚本时生成的模板里就带有这些示例。
 
 #### 1.4 一个脚本类可以绑定到多个对象
 

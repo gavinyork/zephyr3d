@@ -7511,6 +7511,7 @@ export type RuntimeScriptPropertyInfo = RuntimeScriptPropertyDeclaration & {
 // @public
 export type RuntimeScriptPropertyOptions = {
     label?: string;
+    description?: string;
     group?: string;
     hidden?: boolean;
     minValue?: number;

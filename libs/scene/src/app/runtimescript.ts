@@ -36,6 +36,11 @@ export type RuntimeScriptValueType = Exclude<RuntimeScriptPropertyType, 'object_
  */
 export type RuntimeScriptPropertyOptions = {
   label?: string;
+  /**
+   * What the parameter means, shown as a tooltip when hovering its name in the editor's
+   * property panel.
+   */
+  description?: string;
   group?: string;
   hidden?: boolean;
   minValue?: number;

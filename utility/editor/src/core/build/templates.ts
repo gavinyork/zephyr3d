@@ -38,7 +38,13 @@ import { RuntimeScript, scriptProp } from '@zephyr3d/scene';
 type HostType = IDisposable;
 
 export default class extends RuntimeScript<HostType> {
-  @scriptProp({ type: 'float', label: 'Speed', default: 1, minValue: 0 })
+  @scriptProp({
+    type: 'float',
+    label: 'Speed',
+    description: 'Movement speed in meters per second',
+    default: 1,
+    minValue: 0
+  })
   speed = 1;
 
   @scriptProp({ type: 'asset', label: 'Texture', mimeTypes: ['image/png', 'image/jpeg', 'image/webp'] })
@@ -50,6 +56,7 @@ export default class extends RuntimeScript<HostType> {
   @scriptProp({
     type: 'object_array',
     label: 'Waypoints',
+    description: 'Nodes to visit in order',
     element: { type: 'node', sceneNode: { kind: 'node' } },
     default: []
   })

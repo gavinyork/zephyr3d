@@ -873,6 +873,9 @@ export class PropertyEditor extends Observable<{
       if (ImGui.IsItemClicked(ImGui.MouseButton.Left) || ImGui.IsItemActivated()) {
         this.inspectGroup(group);
       }
+      if (group.prop?.description && ImGui.IsItemHovered()) {
+        ImGui.SetTooltip(group.prop.description);
+      }
       if (ImGui.IsItemToggledOpen() && ImGui.GetIO().KeyShift) {
         recursiveChanged = this.setGroupOpenStateRecursive(group, opened);
       }
@@ -1233,6 +1236,10 @@ export class PropertyEditor extends Observable<{
     ImGui.Text(value.options?.label ?? group.prop.options?.label ?? inlineProperty.name);
     if (ImGui.IsItemClicked(ImGui.MouseButton.Left)) {
       this.inspectGroup(group);
+    }
+    const inlineDescription = value.description || group.prop.description;
+    if (inlineDescription && ImGui.IsItemHovered()) {
+      ImGui.SetTooltip(inlineDescription);
     }
     if (level > 0) {
       ImGui.SetCursorPosX(baseX);
