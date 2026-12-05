@@ -204,9 +204,8 @@ export abstract class RenderPass extends Disposable {
   }
   private shouldDisableRenderBundles(ctx: DrawContext) {
     return (
-      (ctx.renderPass?.type === RENDER_PASS_TYPE_LIGHT &&
-        (!!ctx.SSS || !!ctx.currentShadowLight || !!ctx.lightBlending)) ||
-      false
+      ctx.renderPass?.type === RENDER_PASS_TYPE_LIGHT &&
+      (!!ctx.SSS || !!ctx.currentShadowLight || !!ctx.lightBlending)
     );
   }
   /** @internal */
