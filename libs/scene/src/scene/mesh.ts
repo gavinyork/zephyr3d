@@ -1431,7 +1431,13 @@ export class Mesh extends MeshBase implements BatchDrawable {
       const primitive = solid;
       // Edges of a wireframe view are built asynchronously, a bundle recorded before would keep
       // drawing the triangles
-      if (this._useRenderBundle && !ctx.instanceData && hash && !isWireframeActive()) {
+      if (
+        ctx.camera.commandBufferReuse &&
+        this._useRenderBundle &&
+        !ctx.instanceData &&
+        hash &&
+        !isWireframeActive()
+      ) {
         // Each level of detail records its own draw range
         const lod = ctx.primitiveLod ?? 0;
         if (lod > 0) {
