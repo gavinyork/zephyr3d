@@ -26,6 +26,12 @@ import { warnUnsupported } from '../utility/unsupported';
 export type CullDrawnCallback = (node: SceneNode, drawable: Nullable<Drawable>) => void;
 
 /**
+ * Picks the shadow casters a shadow map pass draws: true to draw the node.
+ * @public
+ */
+export type ShadowCasterFilter = (node: SceneNode) => boolean;
+
+/**
  * Node visitor for culling
  * @public
  */
@@ -47,6 +53,8 @@ export class CullVisitor implements Visitor<SceneNode | OctreeNode> {
   private _lodCamera: Camera;
   /** @internal */
   private _onDrawn: Nullable<CullDrawnCallback>;
+  /** @internal */
+  private _casterFilter: Nullable<ShadowCasterFilter>;
   /**
    * Creates an instance of CullVisitor
    * @param renderPass - Render pass for the culling task
@@ -64,6 +72,7 @@ export class CullVisitor implements Visitor<SceneNode | OctreeNode> {
     this._isGPUPicking = this._renderPass.type === RENDER_PASS_TYPE_OBJECT_COLOR;
     this._isShadowMapping = this._renderPass.type === RENDER_PASS_TYPE_SHADOWMAP;
     this._onDrawn = null;
+    this._casterFilter = null;
   }
   /** Told of everything the cull draws, see {@link RenderPass.cullScene}. @internal */
   get onDrawn() {
@@ -71,6 +80,17 @@ export class CullVisitor implements Visitor<SceneNode | OctreeNode> {
   }
   set onDrawn(callback: Nullable<CullDrawnCallback>) {
     this._onDrawn = callback;
+  }
+  /** Picks the casters a shadow map pass draws among those that cast shadows; null for all. @internal */
+  get casterFilter() {
+    return this._casterFilter;
+  }
+  set casterFilter(filter: Nullable<ShadowCasterFilter>) {
+    this._casterFilter = filter;
+  }
+  /** @internal */
+  private castsShadowHere(node: SceneNode) {
+    return !this._casterFilter || this._casterFilter(node);
   }
   /** The camera that will be used for culling */
   get camera() {
@@ -178,7 +198,7 @@ export class CullVisitor implements Visitor<SceneNode | OctreeNode> {
   visitClipmapTerrain(node: ClipmapTerrain) {
     if (
       !node.hidden &&
-      (node.castShadow || !this._isShadowMapping) &&
+      (!this._isShadowMapping || (node.castShadow && this.castsShadowHere(node))) &&
       (node.gpuPickable || !this._isGPUPicking)
     ) {
       const clipState = this.getClipStateWithNode(node);
@@ -191,7 +211,7 @@ export class CullVisitor implements Visitor<SceneNode | OctreeNode> {
   }
   /** @internal */
   visitBatchGroup(node: BatchGroup) {
-    if (!node.hidden) {
+    if (!node.hidden && (!this._isShadowMapping || this.castsShadowHere(node))) {
       const clipState = this.getClipStateWithNode(node);
       if (clipState !== ClipState.NOT_CLIPPED) {
         // Its cached meshes are pushed once, when the cached queue is built, not every frame
@@ -238,7 +258,7 @@ export class CullVisitor implements Visitor<SceneNode | OctreeNode> {
   visitMSDFText(node: MSDFText) {
     if (
       !node.hidden &&
-      (node.castShadow || !this._isShadowMapping) &&
+      (!this._isShadowMapping || (node.castShadow && this.castsShadowHere(node))) &&
       (node.gpuPickable || !this._isGPUPicking)
     ) {
       const clipState = this.getClipStateWithNode(node);
@@ -267,7 +287,7 @@ export class CullVisitor implements Visitor<SceneNode | OctreeNode> {
   visitMesh(node: Mesh) {
     if (
       !node.hidden &&
-      (node.castShadow || !this._isShadowMapping) &&
+      (!this._isShadowMapping || (node.castShadow && this.castsShadowHere(node))) &&
       (node.gpuPickable || !this._isGPUPicking) &&
       (!this._distanceCulling || node.isWithinDrawDistance(this._lodCamera))
     ) {
@@ -297,7 +317,7 @@ export class CullVisitor implements Visitor<SceneNode | OctreeNode> {
     }
     if (
       !node.hidden &&
-      (node.castShadow || !this._isShadowMapping) &&
+      (!this._isShadowMapping || (node.castShadow && this.castsShadowHere(node))) &&
       (node.gpuPickable || !this._isGPUPicking)
     ) {
       const clipState = this.getClipStateWithNode(node);

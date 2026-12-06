@@ -324,6 +324,47 @@ export function getPunctualLightClass(): SerializableClass {
           }
         },
         {
+          name: 'ShadowCaching',
+          description:
+            "If true, shadows are kept from frame to frame and drawn again only where something moved or changed and where the view moves to, so they cost much less; they look the same. Turning the light, changing the camera's field of view, or a Shadow Region that keeps changing draws them all again. Only for the Hard or PCF shadow types",
+          type: 'bool',
+          // After the shadow type, which decides whether it applies
+          phase: 2,
+          default: false,
+          get(this: PunctualLight, value) {
+            value.bool[0] = this.shadow.shadowCaching;
+          },
+          set(this: PunctualLight, value) {
+            this.shadow.shadowCaching = value.bool[0];
+          },
+          isValid(this: PunctualLight) {
+            const mode = this.shadow.mode;
+            return (
+              !!this.castShadow &&
+              this.isDirectionLight() &&
+              (mode === 'hard' || mode === 'pcf' || mode === 'pcf-opt' || mode === 'pcf-pd')
+            );
+          }
+        },
+        {
+          name: 'ShadowDepth16',
+          description:
+            'If true, the shadow map stores depth with 16 bits instead of 32: it takes half the memory and draws and caches faster. Shadows may then show striped self-shadowing or float slightly off the surfaces casting them; raising Shadow Depth Bias hides that',
+          type: 'bool',
+          phase: 1,
+          default: false,
+          get(this: PunctualLight, value) {
+            value.bool[0] = this.shadow.depth16;
+          },
+          set(this: PunctualLight, value) {
+            this.shadow.depth16 = value.bool[0];
+          },
+          isValid(this: PunctualLight) {
+            const mode = this.shadow.mode;
+            return !!this.castShadow && mode !== 'vsm' && mode !== 'esm';
+          }
+        },
+        {
           name: 'ContactShadowLength',
           description:
             'Adds sharp, short shadows where objects touch or sit close to each other, such as feet on the ground or small surface details. Larger values stretch these shadows further from the contact point. 0 turns them off',

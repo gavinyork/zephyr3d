@@ -1,0 +1,15 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Add ShadowMapper.shadowCaching (ShadowCaching on directional lights): the cascades keep what static casters draw from frame to frame and redraw only the casters that move, bringing back the cached map only where those were drawn the frame before; SceneNode.shadowMobility (ShadowMobility: auto, static or movable) sets how each caster takes part. Off by default.",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Add ShadowMapper.depth16 (ShadowDepth16): the shadow map stores depth in 16 bits instead of 32, halving its memory and the bandwidth drawing and caching it use, at some cost in depth precision. Off by default.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}

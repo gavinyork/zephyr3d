@@ -292,6 +292,15 @@ export class Material extends Disposable implements Clonable<Material>, IDisposa
     return false;
   }
   /**
+   * Whether the vertex shader moves vertices away from where the geometry puts them, so the
+   * surface can change shape from frame to frame without its node moving. A cached shadow map
+   * would hold the shape as it was when cached; such meshes are always drawn into the shadow map
+   * afresh.
+   */
+  displacesVertices(): boolean {
+    return false;
+  }
+  /**
    * Create a material instance (instance-uniform-driven variant).
    *
    * Base returns `null`. Subclasses that support instancing can return a lightweight instance.

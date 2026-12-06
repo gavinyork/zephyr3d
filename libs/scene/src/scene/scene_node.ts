@@ -60,6 +60,22 @@ export type NodeIterateFunc = ((node: SceneNode) => boolean) | ((node: SceneNode
  */
 export type SceneNodeVisible = 'visible' | 'inherit' | 'hidden';
 
+/**
+ * How a shadow caster takes part in the shadow maps of lights that cache them, see
+ * `ShadowMapper.shadowCaching`.
+ *
+ * - 'auto': cached while it stays put. A node that moves, changes its bounds, appears or
+ *   disappears is drawn afresh every frame until it has stayed unchanged for a while, then cached
+ *   again. Meshes that move or deform by themselves (skinning, morph targets, rigid bodies,
+ *   character controllers, materials displacing their vertices) are always drawn afresh.
+ * - 'static': always cached. A change redraws the cached casters around where the node was and
+ *   where it is now.
+ * - 'movable': never cached, drawn afresh every frame.
+ *
+ * @public
+ */
+export type ShadowMobility = 'auto' | 'static' | 'movable';
+
 /** @internal */
 export interface SceneMeshAssetBinding {
   node: unknown;
@@ -213,6 +229,8 @@ export class SceneNode
   protected _pickable: boolean;
   /** @internal GPU picking flag. */
   protected _gpuPickable: boolean;
+  /** @internal How the node takes part in cached shadow maps. */
+  protected _shadowMobility: ShadowMobility;
   /** @internal Friendly name for debugging/UI. */
   protected _name: string;
   /** @internal Owning scene. */
@@ -307,6 +325,7 @@ export class SceneNode
     this._visible = 'inherit';
     this._pickable = false;
     this._gpuPickable = true;
+    this._shadowMobility = 'auto';
     this._placeToOctree = true;
     this._sealed = false;
     this._children = [];
@@ -920,6 +939,21 @@ export class SceneNode
   }
   set gpuPickable(val) {
     this._gpuPickable = !!val;
+  }
+  /**
+   * How this node takes part in the shadow maps of lights that cache them, see
+   * {@link ShadowMobility}. Default 'auto'. Only meaningful for nodes that cast shadows. A mesh in a
+   * batch group is drawn with the group, so the group's setting applies to it, and under 'auto' the
+   * whole group is drawn every frame if one of its meshes moves by itself.
+   */
+  get shadowMobility(): ShadowMobility {
+    return this._shadowMobility;
+  }
+  set shadowMobility(val: ShadowMobility) {
+    if (val !== this._shadowMobility) {
+      this._shadowMobility = val;
+      this._scene?.notifyShadowCasterChanged(this);
+    }
   }
   /**
    * Finds a scene node by its persistent ID.

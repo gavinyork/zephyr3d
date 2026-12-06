@@ -141,8 +141,8 @@ export class PCSS extends ShadowImpl {
     );
     return out;
   }
-  getShadowMapDepthFormat(_shadowMapParams: ShadowMapParams): TextureFormat {
-    return this.preferredShadowMapDepthFormat();
+  getShadowMapDepthFormat(shadowMapParams: ShadowMapParams): TextureFormat {
+    return this.preferredShadowMapDepthFormat(shadowMapParams);
   }
   computeShadowMapDepth(
     shadowMapParams: ShadowMapParams,

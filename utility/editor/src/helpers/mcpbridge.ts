@@ -2288,6 +2288,8 @@ async function dispatch(editor: Editor, method: string, params: any): Promise<an
       return await editWaterInteraction(getSceneController(editor), params);
     case 'editor_frame_timing':
       return await measureFrameTiming(params);
+    case 'shadow_cache_stats':
+      return await measureShadowCache(editor, params);
     case 'sdf_debug_slice':
       try {
         return setSDFDebugSlice(getSceneController(editor), params);
@@ -5026,6 +5028,86 @@ async function measureFrameTiming(params: any) {
     cpu_ms: stats(cpu),
     frame_ms: stats(frame),
     fps: Math.round(device.frameInfo.FPS),
+    err: null
+  };
+}
+
+/**
+ * How the cascades of the directional lights caching their shadow maps are drawn for the active
+ * camera over the next frames: counts by draw mode and by why a cascade was drawn whole.
+ */
+async function measureShadowCache(editor: Editor, params: any) {
+  const active = getActiveCamera(editor);
+  if (active.err) {
+    return { frames: 0, lights: null, err: active.err };
+  }
+  const camera = active.camera!;
+  const frames = Math.max(1, Math.min(1000, Math.floor(Number(params?.frames ?? 60))));
+  const lights: DirectionalLight[] = [];
+  getScene(editor)!.rootNode.iterate((node) => {
+    if (node.isPunctualLight() && node.isDirectionLight()) {
+      lights.push(node);
+    }
+    return false;
+  });
+  const before = lights.map((light) => light.shadow.getCacheStats(camera));
+  await new Promise<void>((resolve) => {
+    let n = 0;
+    const tick = () => {
+      if (++n >= frames) {
+        resolve();
+      } else {
+        getDevice().runNextFrame(tick);
+      }
+    };
+    getDevice().runNextFrame(tick);
+  });
+  const since = <K extends string>(now: Record<K, number>, then: Record<K, number> | undefined) => {
+    const result = {} as Record<K, number>;
+    for (const k of Object.keys(now) as K[]) {
+      // A cache made anew in between counts from zero
+      result[k] = then && now[k] >= then[k] ? now[k] - then[k] : now[k];
+    }
+    return result;
+  };
+  return {
+    frames,
+    lights: lights.map((light, i) => {
+      const shadow = light.shadow;
+      const stats = shadow.getCacheStats(camera);
+      const mode = shadow.mode;
+      let whyUncached: string | null = null;
+      if (!stats) {
+        if (!light.castShadow) {
+          whyUncached = 'the light casts no shadow';
+        } else if (!shadow.shadowCaching) {
+          whyUncached = 'ShadowCaching is off';
+        } else if (mode !== 'hard' && mode !== 'pcf' && mode !== 'pcf-opt' && mode !== 'pcf-pd') {
+          whyUncached = `shadow type ${mode} is not cached, only Hard and PCF are`;
+        } else {
+          whyUncached =
+            'no cache for this camera: the light was not rendered for it, or the caches would exceed their memory budget';
+        }
+      }
+      return {
+        node_id: light.persistentId,
+        name: light.name,
+        shadow_type: mode,
+        cascades: stats
+          ? stats.map((cascade, k) => {
+              const then = before[i]?.[k];
+              const fresh = !then || then.lastFrame > cascade.lastFrame;
+              return {
+                last_mode: cascade.mode,
+                last_rebuild_reason: cascade.rebuildReason,
+                frames: since(cascade.frames, fresh ? undefined : then.frames),
+                rebuilds: since(cascade.rebuilds, fresh ? undefined : then.rebuilds)
+              };
+            })
+          : null,
+        why_uncached: whyUncached
+      };
+    }),
     err: null
   };
 }

@@ -3370,6 +3370,18 @@ const BASE_TOOLS = [
     }
   },
   {
+    name: 'shadow_cache_stats',
+    description:
+      'How the cascades of each directional light are drawn for the active camera over the next frames frames while its shadow map is cached (ShadowCaching). Per cascade, frames counts the frames by mode: kept (only the shadows of moving objects drawn), scrolled (the cascade followed the view, drawing only where it moved to), updated (drawn only around cached objects that changed), rebuilt (drawn whole); rebuilds counts the rebuilt frames by reason: new (nothing cached yet), projection (the light turned or the cascade changed size, e.g. the camera field of view changed), depth (the view moved far toward or away from the light), move (the view jumped or turned too far at once), changes (cached objects changed over most of the cascade), history (the cascade went undrawn too long). A light without a cache for the camera has cascades null and why_uncached saying why. Use it to tell why caching does not save time, e.g. rebuilds every frame. Returns { frames, lights: [{ node_id, name, shadow_type, cascades: [{ last_mode, last_rebuild_reason, frames, rebuilds }] | null, why_uncached }], err }.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        frames: { type: 'integer', default: 60, minimum: 1, maximum: 1000 },
+        timeout_ms: { type: 'number', default: 60000 }
+      }
+    }
+  },
+  {
     name: 'sdf_debug_slice',
     description:
       'Show a horizontal slice of the scene signed distance field: a plane named __SDFDebugSlice with the SDF debug material (warm outside, cool inside, isolines every iso_spacing, white on the surface; magenta when the field is unavailable) at height, size metres across, centred on center [x, z] (default the camera). Calling again moves it; enabled false removes it. The plane is a normal scene node: remove it before saving the scene. Turns the scene SDF on. Returns { node_id, err }.',
@@ -3613,6 +3625,7 @@ const READONLY_TOOL_NAMES = new Set([
   'gi_stats',
   'gi_voxel_query',
   'editor_frame_timing',
+  'shadow_cache_stats',
   'editor_connect_info',
   'editor_wait_ready',
   'editor_status',
@@ -4820,6 +4833,9 @@ const handlers = {
       { frames: args.frames, warmup: args.warmup },
       Number(args.timeout_ms ?? 60000)
     );
+  },
+  async shadow_cache_stats(args) {
+    return bridge.send('shadow_cache_stats', { frames: args.frames }, Number(args.timeout_ms ?? 60000));
   },
   async sdf_debug_slice(args) {
     return bridge.send(

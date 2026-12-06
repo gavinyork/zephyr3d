@@ -1091,12 +1091,22 @@ export class FoliageSystem extends GraphNode {
         // impostors only once all of it is past the swap distance
         const impostors = !!chunk.impostorGroup && distSq >= chunk.impostorSwap * chunk.impostorSwap;
         if (visible !== chunk.visible || impostors !== chunk.showsImpostors) {
+          const swap = () => {
+            chunk.group.showState = visible && !impostors ? 'inherit' : 'hidden';
+            if (chunk.impostorGroup) {
+              chunk.impostorGroup.showState = visible && impostors ? 'inherit' : 'hidden';
+            }
+          };
+          // Swapping meshes and impostors is a change of level of detail: cached shadow maps keep
+          // the one they were drawn with. Coming into or going out of the cull distance adds or
+          // removes the chunk.
+          if (visible === chunk.visible && this.scene) {
+            this.scene.withoutShadowCasterTracking(swap);
+          } else {
+            swap();
+          }
           chunk.visible = visible;
           chunk.showsImpostors = impostors;
-          chunk.group.showState = visible && !impostors ? 'inherit' : 'hidden';
-          if (chunk.impostorGroup) {
-            chunk.impostorGroup.showState = visible && impostors ? 'inherit' : 'hidden';
-          }
         }
       }
     }

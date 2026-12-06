@@ -96,6 +96,8 @@ export class PBRBluePrintMaterial
   private _uniformTextures: BluePrintUniformTexture[];
   /** @internal */
   private _connectedOutputs: Set<PBRBlueprintOutputName>;
+  /** @internal Whether the vertex graph drives the position output */
+  private _displacesVertices: boolean;
   /** @internal */
   private _vertexUsesColor: boolean;
   /** @internal */
@@ -141,6 +143,7 @@ export class PBRBluePrintMaterial
     this._uniformValues = uniformValues ?? [];
     this._uniformTextures = uniformTextures ?? [];
     this._connectedOutputs = new Set();
+    this._displacesVertices = false;
     this._vertexUsesColor = false;
     this._vertexUsesUV = false;
     this.syncBlueprintMetadata();
@@ -210,6 +213,11 @@ export class PBRBluePrintMaterial
 
   hasConnectedOutput(name: PBRBlueprintOutputName) {
     return this._connectedOutputs.has(name);
+  }
+
+  /** {@inheritDoc Material.displacesVertices} */
+  displacesVertices(): boolean {
+    return this._displacesVertices;
   }
 
   /**
@@ -599,6 +607,9 @@ export class PBRBluePrintMaterial
 
   private syncBlueprintMetadata() {
     this._connectedOutputs = this.collectConnectedOutputs(this._irFrag, PBRBlockNode);
+    this._displacesVertices = (
+      this.collectConnectedOutputs(this._irVertex, VertexBlockNode) as Set<string>
+    ).has('Position');
     const fragmentUsesColor = this._irFrag.behaviors.useVertexColor;
     const fragmentUsesUV = this._irFrag.behaviors.useVertexUV;
     const vertexUsesColor = this._irVertex.behaviors.useVertexColor;

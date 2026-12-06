@@ -6,6 +6,7 @@ import type { DrawContext } from './drawable';
 import { ShaderHelper } from '../material/shader/helper';
 import type { Nullable } from '@zephyr3d/base';
 import type { Camera } from '../camera';
+import type { CullDrawnCallback, ShadowCasterFilter } from './cull_visitor';
 
 /**
  * Shadow map render pass
@@ -15,12 +16,44 @@ import type { Camera } from '../camera';
 export class ShadowMapPass extends RenderPass {
   /** @internal */
   protected _currentLight: Nullable<PunctualLight>;
+  /** @internal */
+  protected _casterFilter: Nullable<ShadowCasterFilter>;
+  /** @internal */
+  protected _casterDrawn: Nullable<CullDrawnCallback>;
   /**
    * Creates an instance of ShadowMapPass
    */
   constructor() {
     super(RENDER_PASS_TYPE_SHADOWMAP);
     this._currentLight = null;
+    this._casterFilter = null;
+    this._casterDrawn = null;
+  }
+  /**
+   * Picks the casters drawn among those that cast shadows, while a light caching its shadow map
+   * draws either the cached or the uncached ones; null for all.
+   * @internal
+   */
+  get casterFilter() {
+    return this._casterFilter;
+  }
+  set casterFilter(filter: Nullable<ShadowCasterFilter>) {
+    this._casterFilter = filter;
+  }
+  /** Told of every caster the pass draws; null for none. @internal */
+  get casterDrawn() {
+    return this._casterDrawn;
+  }
+  set casterDrawn(callback: Nullable<CullDrawnCallback>) {
+    this._casterDrawn = callback;
+  }
+  /** @internal */
+  protected getCasterFilter(_ctx: DrawContext): Nullable<ShadowCasterFilter> {
+    return this._casterFilter;
+  }
+  /** @internal */
+  protected getCullDrawnCallback(_ctx: DrawContext): Nullable<CullDrawnCallback> {
+    return this._casterDrawn;
   }
   /** The light that will be used to render shadow map */
   get light() {

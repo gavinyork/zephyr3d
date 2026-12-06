@@ -1,5 +1,5 @@
 import { SceneNode } from '../../../scene/scene_node';
-import type { SceneNodeVisible, SerializedMorphTargetGroup } from '../../../scene/scene_node';
+import type { SceneNodeVisible, SerializedMorphTargetGroup, ShadowMobility } from '../../../scene/scene_node';
 import { Scene } from '../../../scene/scene';
 import { defineProps, type SerializableClass } from '../types';
 import type { DiffPatch, DiffValue } from '@zephyr3d/base';
@@ -419,6 +419,34 @@ export function getSceneNodeClass(manager: ResourceManager): SerializableClass {
           },
           set(this: SceneNode, value) {
             this.showState = value.str[0] as SceneNodeVisible;
+          }
+        },
+        {
+          name: 'ShadowMobility',
+          description:
+            "How this object's shadow is drawn by lights with Shadow Caching on. Auto keeps the shadow while the object stays still and redraws it every frame while it moves; Static keeps it too, and when the object moves, redraws the shadows around where it was and where it is now, which suits large objects that move now and then; Movable redraws it every frame, for objects that keep moving. Meshes in a batch group take the group's setting",
+          type: 'string',
+          default: 'auto',
+          options: {
+            enum: {
+              labels: ['Auto', 'Static', 'Movable'],
+              values: ['auto', 'static', 'movable']
+            }
+          },
+          get(this: SceneNode, value) {
+            value.str[0] = this.shadowMobility;
+          },
+          set(this: SceneNode, value) {
+            this.shadowMobility = value.str[0] as ShadowMobility;
+          },
+          isValid(this: SceneNode) {
+            return (
+              this.isMesh() ||
+              this.isBatchGroup() ||
+              this.isHair() ||
+              this.isClipmapTerrain() ||
+              this.isMSDFText()
+            );
           }
         },
         {
