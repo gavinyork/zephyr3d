@@ -13,8 +13,9 @@
 - `mesh.castShadow` —— 控制单个网格是否投射阴影，**默认为 true**，通常只在需要排除某些
   物体时才显式设为 false。
 
-`shadow.depthBias`（默认 0.003）用来消除自遮挡产生的条纹（shadow acne）。值太小会有条纹，太大会让阴影
-和物体脱开（peter-panning），需要按场景尺度调。阴影贴图默认 1024×1024（`shadow.shadowMapSize`），
+`shadow.depthBias` 用来消除自遮挡产生的条纹（shadow acne）。值太小会有条纹，太大会让阴影
+和物体脱开（peter-panning）。平行光以阴影贴图纹素为单位，默认 2.5，与场景尺度无关；其余光源是阴影深度范围的比例，
+默认 0.003。阴影贴图默认 1024×1024（`shadow.shadowMapSize`），
 默认模式为 PCF。
 
 <div class="showcase" case="tut-16"></div>

@@ -16,10 +16,10 @@
     "batch-instance-culling": {
       "accepted": {
         "linux-x64": [
-          "378dc560b28b86b8859f3759c3a0251e"
+          "1ec6ff79d1019688a44c6207034accd7"
         ],
         "win32-x64": [
-          "378dc560b28b86b8859f3759c3a0251e"
+          "1ec6ff79d1019688a44c6207034accd7"
         ]
       },
       "size": 512
@@ -27,10 +27,10 @@
     "batch-instance-culling-growing": {
       "accepted": {
         "linux-x64": [
-          "620773d234a7041eb77e1fd0bced745d"
+          "52a83f2ed951fc9b3e4a0148c00ddbf7"
         ],
         "win32-x64": [
-          "620773d234a7041eb77e1fd0bced745d"
+          "52a83f2ed951fc9b3e4a0148c00ddbf7"
         ]
       },
       "size": 512
@@ -38,10 +38,10 @@
     "batch-instance-culling-growing-off": {
       "accepted": {
         "linux-x64": [
-          "620773d234a7041eb77e1fd0bced745d"
+          "52a83f2ed951fc9b3e4a0148c00ddbf7"
         ],
         "win32-x64": [
-          "620773d234a7041eb77e1fd0bced745d"
+          "52a83f2ed951fc9b3e4a0148c00ddbf7"
         ]
       },
       "size": 512
@@ -49,10 +49,10 @@
     "batch-instance-culling-off": {
       "accepted": {
         "linux-x64": [
-          "378dc560b28b86b8859f3759c3a0251e"
+          "1ec6ff79d1019688a44c6207034accd7"
         ],
         "win32-x64": [
-          "378dc560b28b86b8859f3759c3a0251e"
+          "1ec6ff79d1019688a44c6207034accd7"
         ]
       },
       "size": 512
@@ -269,10 +269,10 @@
     "physics-drop": {
       "accepted": {
         "linux-x64": [
-          "c834c8976f495664f6801e1d2e85c8f1"
+          "74870c53a57b59fe57be8e26236946ab"
         ],
         "win32-x64": [
-          "c834c8976f495664f6801e1d2e85c8f1"
+          "74870c53a57b59fe57be8e26236946ab"
         ]
       },
       "size": 512
@@ -280,10 +280,10 @@
     "physics-joints": {
       "accepted": {
         "linux-x64": [
-          "8e20253cb0df13510417effacc94df6a"
+          "5a51a7889157c8fe45a043320e0135ef"
         ],
         "win32-x64": [
-          "8e20253cb0df13510417effacc94df6a"
+          "5a51a7889157c8fe45a043320e0135ef"
         ]
       },
       "size": 512
@@ -291,10 +291,10 @@
     "physics-mesh-ground": {
       "accepted": {
         "linux-x64": [
-          "743f71c78fd40145d0cf20cf9893503a"
+          "0080ca160204513c00c27009a0826264"
         ],
         "win32-x64": [
-          "743f71c78fd40145d0cf20cf9893503a"
+          "0080ca160204513c00c27009a0826264"
         ]
       },
       "size": 512
@@ -302,10 +302,10 @@
     "physics-vehicle": {
       "accepted": {
         "linux-x64": [
-          "66d8801a4354a71ca9fc09ec60103fe4"
+          "0e5bc1aaa1d6a3ef9af0fb56d9dd15e3"
         ],
         "win32-x64": [
-          "66d8801a4354a71ca9fc09ec60103fe4"
+          "0e5bc1aaa1d6a3ef9af0fb56d9dd15e3"
         ]
       },
       "size": 512
@@ -522,10 +522,21 @@
     "shadow-csm": {
       "accepted": {
         "linux-x64": [
-          "f3f2272b3107f7cb0e2d6431baf1ea45"
+          "88c4215ebb5712668403614bdddde216"
         ],
         "win32-x64": [
-          "f3f2272b3107f7cb0e2d6431baf1ea45"
+          "88c4215ebb5712668403614bdddde216"
+        ]
+      },
+      "size": 512
+    },
+    "shadow-csm-transition": {
+      "accepted": {
+        "linux-x64": [
+          "b4d83e6f1e8cbd6745cb36aadd95d67a"
+        ],
+        "win32-x64": [
+          "b4d83e6f1e8cbd6745cb36aadd95d67a"
         ]
       },
       "size": 512
@@ -533,10 +544,10 @@
     "shadow-defaults": {
       "accepted": {
         "linux-x64": [
-          "4f25e14a7d235bd14f113bf63fd49d9e"
+          "961d9ccd3a6ccb5b28a768808e4f7669"
         ],
         "win32-x64": [
-          "4f25e14a7d235bd14f113bf63fd49d9e"
+          "961d9ccd3a6ccb5b28a768808e4f7669"
         ]
       },
       "size": 512
@@ -544,10 +555,10 @@
     "shadow-esm": {
       "accepted": {
         "linux-x64": [
-          "990c52411dace6c83e34222c63361d1f"
+          "f70b9737879c03b13fc968f76e70f938"
         ],
         "win32-x64": [
-          "990c52411dace6c83e34222c63361d1f"
+          "f70b9737879c03b13fc968f76e70f938"
         ]
       },
       "size": 512
@@ -555,10 +566,10 @@
     "shadow-hard": {
       "accepted": {
         "linux-x64": [
-          "d62483a8a7b0407186059c3647c23652"
+          "b218225f82c6351140666b7cb2f0d15b"
         ],
         "win32-x64": [
-          "d62483a8a7b0407186059c3647c23652"
+          "b218225f82c6351140666b7cb2f0d15b"
         ]
       },
       "size": 512
@@ -566,10 +577,10 @@
     "shadow-normal-offset": {
       "accepted": {
         "linux-x64": [
-          "14cf80493f01ff48c0c3a684e1408282"
+          "0b946658e75417e0cd982639fc941ded"
         ],
         "win32-x64": [
-          "14cf80493f01ff48c0c3a684e1408282"
+          "0b946658e75417e0cd982639fc941ded"
         ]
       },
       "size": 512
@@ -577,10 +588,10 @@
     "shadow-pcf": {
       "accepted": {
         "linux-x64": [
-          "c22dc486c69c9963a3e74fcdb5d9535b"
+          "0eaf53bf2052dcc95abce186e3981cc1"
         ],
         "win32-x64": [
-          "c22dc486c69c9963a3e74fcdb5d9535b"
+          "0eaf53bf2052dcc95abce186e3981cc1"
         ]
       },
       "size": 512
@@ -588,10 +599,10 @@
     "shadow-pcss": {
       "accepted": {
         "linux-x64": [
-          "73ea1c8405c4b388383afd1d56693fec"
+          "384e84886ce3fe83d78240afe21678ba"
         ],
         "win32-x64": [
-          "73ea1c8405c4b388383afd1d56693fec"
+          "384e84886ce3fe83d78240afe21678ba"
         ]
       },
       "size": 512
@@ -599,10 +610,10 @@
     "shadow-vsm": {
       "accepted": {
         "linux-x64": [
-          "0b949b05cda9945fb10ecaf6725c0377"
+          "71de7186ee69ace3a22720ba0d3d61d1"
         ],
         "win32-x64": [
-          "0b949b05cda9945fb10ecaf6725c0377"
+          "71de7186ee69ace3a22720ba0d3d61d1"
         ]
       },
       "size": 512
@@ -610,10 +621,10 @@
     "skin-animation-bank": {
       "accepted": {
         "linux-x64": [
-          "4055373c0f570acc72112a5f6e8aa32b"
+          "56a248f8a15c9a9439b835391bb68eeb"
         ],
         "win32-x64": [
-          "4055373c0f570acc72112a5f6e8aa32b"
+          "56a248f8a15c9a9439b835391bb68eeb"
         ]
       },
       "size": 512
@@ -621,10 +632,10 @@
     "skin-batch-instance-culling": {
       "accepted": {
         "linux-x64": [
-          "fc57d99ee7a6d8fd79c91820ca7fe5a6"
+          "1396af60e75a6a5e7c1b410cd7ddeff1"
         ],
         "win32-x64": [
-          "fc57d99ee7a6d8fd79c91820ca7fe5a6"
+          "1396af60e75a6a5e7c1b410cd7ddeff1"
         ]
       },
       "size": 512
@@ -632,10 +643,10 @@
     "skin-batch-instance-culling-off": {
       "accepted": {
         "linux-x64": [
-          "fc57d99ee7a6d8fd79c91820ca7fe5a6"
+          "1396af60e75a6a5e7c1b410cd7ddeff1"
         ],
         "win32-x64": [
-          "fc57d99ee7a6d8fd79c91820ca7fe5a6"
+          "1396af60e75a6a5e7c1b410cd7ddeff1"
         ]
       },
       "size": 512
@@ -643,10 +654,10 @@
     "skin-gpu-animation": {
       "accepted": {
         "linux-x64": [
-          "e4f4b7845ebc025781e202a30a70e218"
+          "8320e3b4ddeb3496e1140b7a8d5f9d55"
         ],
         "win32-x64": [
-          "e4f4b7845ebc025781e202a30a70e218"
+          "8320e3b4ddeb3496e1140b7a8d5f9d55"
         ]
       },
       "size": 512
@@ -654,10 +665,10 @@
     "skin-instanced-cpu": {
       "accepted": {
         "linux-x64": [
-          "da395dc1cffec807e20c247c6252b2c5"
+          "4ad1e008c80612ef59f41c68cc8ba064"
         ],
         "win32-x64": [
-          "da395dc1cffec807e20c247c6252b2c5"
+          "4ad1e008c80612ef59f41c68cc8ba064"
         ]
       },
       "size": 512
@@ -709,10 +720,10 @@
     "sss-shadow": {
       "accepted": {
         "linux-x64": [
-          "2aa81b393e426c4abda261d0cc69cc48"
+          "cfa21a5e1d1ed205d79b8c37a8c46dd7"
         ],
         "win32-x64": [
-          "2aa81b393e426c4abda261d0cc69cc48"
+          "cfa21a5e1d1ed205d79b8c37a8c46dd7"
         ]
       },
       "size": 512
@@ -753,10 +764,10 @@
     "water-caustics-crest": {
       "accepted": {
         "linux-x64": [
-          "7c18dd1c096b88ad06cc98212bcdc399"
+          "695b4c334c244f603aa0d193c091a50a"
         ],
         "win32-x64": [
-          "7c18dd1c096b88ad06cc98212bcdc399"
+          "695b4c334c244f603aa0d193c091a50a"
         ]
       },
       "size": 512
@@ -764,10 +775,10 @@
     "water-caustics-deep-bed": {
       "accepted": {
         "linux-x64": [
-          "6e15726d16027489bd666da330aa7705"
+          "26622f12ee75118b0da66dfc1ed36430"
         ],
         "win32-x64": [
-          "6e15726d16027489bd666da330aa7705"
+          "26622f12ee75118b0da66dfc1ed36430"
         ]
       },
       "size": 512
@@ -775,10 +786,10 @@
     "water-caustics-moving": {
       "accepted": {
         "linux-x64": [
-          "2c11a482660a3cc87a45917be51508ed"
+          "fa287f999a120d223f6eaf3604346218"
         ],
         "win32-x64": [
-          "2c11a482660a3cc87a45917be51508ed"
+          "fa287f999a120d223f6eaf3604346218"
         ]
       },
       "size": 512
@@ -786,10 +797,10 @@
     "water-caustics-off": {
       "accepted": {
         "linux-x64": [
-          "09851eb122f611cb93c796572b051d4d"
+          "96b7497bece6182788ac50b280a88430"
         ],
         "win32-x64": [
-          "09851eb122f611cb93c796572b051d4d"
+          "96b7497bece6182788ac50b280a88430"
         ]
       },
       "size": 512
@@ -797,10 +808,10 @@
     "water-caustics-on": {
       "accepted": {
         "linux-x64": [
-          "46d2094d4d954093f8e4fbc63ccca0cf"
+          "bac139644aa554360e56904720166eaa"
         ],
         "win32-x64": [
-          "46d2094d4d954093f8e4fbc63ccca0cf"
+          "bac139644aa554360e56904720166eaa"
         ]
       },
       "size": 512
@@ -819,10 +830,10 @@
     "water-caustics-two-pools": {
       "accepted": {
         "linux-x64": [
-          "1b2946aaf5d52326363f97c8d12eec6e"
+          "1a0e9a0cb38808d4ca2d3a74da3036db"
         ],
         "win32-x64": [
-          "1b2946aaf5d52326363f97c8d12eec6e"
+          "1a0e9a0cb38808d4ca2d3a74da3036db"
         ]
       },
       "size": 512
@@ -896,10 +907,10 @@
     "water-refraction-cheap": {
       "accepted": {
         "linux-x64": [
-          "3778c286aa62a97ca47b13ff276f0e93"
+          "c3868d150621b57b849c63b0429ba4c9"
         ],
         "win32-x64": [
-          "3778c286aa62a97ca47b13ff276f0e93"
+          "c3868d150621b57b849c63b0429ba4c9"
         ]
       },
       "size": 512
@@ -918,10 +929,10 @@
     "water-surface-grazing": {
       "accepted": {
         "linux-x64": [
-          "f54166f71f3d69d42f8304e6c5345d0c"
+          "caa959433c06d5c9012e245f1aff21c6"
         ],
         "win32-x64": [
-          "f54166f71f3d69d42f8304e6c5345d0c"
+          "caa959433c06d5c9012e245f1aff21c6"
         ]
       },
       "size": 512

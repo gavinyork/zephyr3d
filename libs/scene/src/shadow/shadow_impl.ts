@@ -93,6 +93,19 @@ export abstract class ShadowImpl {
     return true;
   }
   /**
+   * Whether a receiver can blend two cascades where one reaches into the next, see
+   * `ShadowMapper.cascadeTransition`.
+   *
+   * The second cascade is looked up only for the pixels in the band, so a technique whose lookup
+   * takes screen-space derivatives, which must run for every pixel alike, cannot; its cascades meet
+   * without blending.
+   *
+   * @returns True unless overridden.
+   */
+  blendsCascades(): boolean {
+    return true;
+  }
+  /**
    * Prepares state for the given geometry pass.
    *
    * Only called when {@link getGeometryPassCount} returns more than one. The

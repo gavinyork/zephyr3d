@@ -422,6 +422,8 @@ export class SSS extends AbstractPostEffect {
           depthBiasValues: shadowMapParams.depthBiasValues[0],
           shadowCameraParams: shadowMapParams.cameraParams,
           depthBiasScales: shadowMapParams.depthBiasScales,
+          normalBiasScales: shadowMapParams.normalBiasScales,
+          cascadeTransitions: shadowMapParams.cascadeTransitions,
           shadowMatrices: new Float32Array(shadowMapParams.shadowMatrices)
         });
         bindGroup.setTexture(
@@ -879,6 +881,8 @@ export class SSS extends AbstractPostEffect {
             pb.vec4('implParams'),
             pb.vec4('shadowCameraParams'),
             pb.vec4('depthBiasScales'),
+            pb.vec4('normalBiasScales'),
+            pb.vec4('cascadeTransitions'),
             pb.vec4[16]('shadowMatrices')
           ]);
           this.camera = cameraStruct().uniform(0);

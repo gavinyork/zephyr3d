@@ -31,8 +31,6 @@ myApp.ready().then(function () {
   dirLight.rotation.fromEulerAngle(-Math.PI / 4, Math.PI / 4, 0);
   // Enable shadowing
   dirLight.castShadow = true;
-  // Depth bias
-  dirLight.shadow.depthBias = 0.005;
 
   // Create several boxes
   const boxMaterial = new LambertMaterial();

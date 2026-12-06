@@ -1,6 +1,6 @@
 import { Vector3 } from '@zephyr3d/base';
 import type { ShadowMode } from '@zephyr3d/scene';
-import type { VisualScene } from '../types';
+import type { SceneContext, VisualScene } from '../types';
 import { bareScene, placeCamera, shadowKeyLight, shadowStage } from './common';
 
 const EYE = new Vector3(0.5, 5.2, 9);
@@ -65,11 +65,11 @@ export const shadowEsm = shadowScene(
  * explicit about what: **acne is the signal that depth bias is being tested at
  * all.** Bias changes show up as the acne pattern shifting, so a scene with no
  * acne cannot see them. Measured, not assumed - nudging the default `depthBias`
- * from 0.003 to 0.0035 was caught by six scenes before they were retuned, and by
- * none of them afterwards.
+ * by 17% was caught by six scenes before they were retuned, and by none of them
+ * afterwards.
  *
  * So this scene reconstructs the worst case on purpose: engine defaults (no
- * quality preset, so 1024 map / shadowDistance 2000 / depthBias 0.003), a
+ * quality preset, so 1024 map / shadowDistance 2000 / depthBias 2.5 texels), a
  * grazing light ~47 deg off vertical, and a ground plane far larger than the
  * subject. Every one of those choices makes the shadow map sparser and the acne
  * heavier, and together they make the frame sensitive to exactly the constants
@@ -134,35 +134,48 @@ export const shadowNormalOffset: VisualScene = {
  * would see the same geometry and a split regression would be invisible. So this
  * one keeps a long ground plane and looks down its length.
  */
-export const shadowCsm: VisualScene = {
-  name: 'shadow-csm',
-  description: '4-cascade CSM down a receding stage, so cascade splits and their seams are pinned.',
-  setup({ scene, camera }) {
-    bareScene(scene);
-    shadowStage(scene, 20);
-    const light = shadowKeyLight(scene, 'pcf', 4);
-    // The preset's shadowDistance of 120 is meant for an open scene; here it is
-    // twice the camera's far plane, so the cascades get fitted to a volume the
-    // stage never fills and the far ground picks up moire. Matching it to the
-    // stage puts the texels where the geometry actually is.
-    light.shadow.shadowDistance = 28;
-    // Four cascades over a receding plane need more depth bias than the
-    // preset's single-cascade default: each cascade is fitted tightly, and the
-    // bias is applied in that cascade's normalised depth, so a tighter cascade
-    // means a smaller world-space offset. The engine does scale bias per cascade
-    // (calcDepthBiasParams is called per split), but the starting value is still
-    // tuned for one cascade covering the whole range.
-    //
-    // normalBias needs no such bump: it is expressed in texels and scaled by the
-    // same per-cascade ratio, so it already tracks the cascade's texel size.
-    light.shadow.depthBias = 0.008;
-    // Looking down at the stage rather than along it. A near-horizontal view
-    // over a large flat plane is the worst case for perspective aliasing - one
-    // shadow texel smears across a huge screen area - and it banded the far
-    // ground even with four cascades. Tilting down trades a little of the
-    // receding depth for a readable image; the splits still land in different
-    // places, which is what this scene is for.
-    placeCamera(camera, new Vector3(0, 5.5, 10), new Vector3(0, 0.5, -5));
-    camera.far = 40;
-  }
-};
+function csmScene(name: string, description: string, cascadeTransition: number): VisualScene {
+  return {
+    name,
+    description,
+    setup(context) {
+      setupCsm(context, cascadeTransition);
+    }
+  };
+}
+
+export const shadowCsm = csmScene(
+  'shadow-csm',
+  '4-cascade CSM down a receding stage, so cascade splits and their seams are pinned.',
+  0
+);
+
+/** The same stage with each cascade reaching into the next and the two blending there */
+export const shadowCsmTransition = csmScene(
+  'shadow-csm-transition',
+  '4-cascade CSM blending neighbouring cascades over a tenth of each cascade past its split.',
+  0.1
+);
+
+function setupCsm({ scene, camera }: SceneContext, cascadeTransition: number) {
+  bareScene(scene);
+  shadowStage(scene, 20);
+  const light = shadowKeyLight(scene, 'pcf', 4);
+  light.shadow.cascadeTransition = cascadeTransition;
+  // The preset's shadowDistance of 120 is meant for an open scene; here it is
+  // twice the camera's far plane, so the cascades get fitted to a volume the
+  // stage never fills and the far ground picks up moire. Matching it to the
+  // stage puts the texels where the geometry actually is.
+  light.shadow.shadowDistance = 28;
+  // The preset's depth bias is in texels, so every cascade gets the same
+  // proportion of its own texel size and no cascade needs more than the
+  // single-cascade scenes do.
+  // Looking down at the stage rather than along it. A near-horizontal view
+  // over a large flat plane is the worst case for perspective aliasing - one
+  // shadow texel smears across a huge screen area - and it banded the far
+  // ground even with four cascades. Tilting down trades a little of the
+  // receding depth for a readable image; the splits still land in different
+  // places, which is what this scene is for.
+  placeCamera(camera, new Vector3(0, 5.5, 10), new Vector3(0, 0.5, -5));
+  camera.far = 40;
+}

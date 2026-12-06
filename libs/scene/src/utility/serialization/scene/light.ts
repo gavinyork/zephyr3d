@@ -223,7 +223,8 @@ export function getPunctualLightClass(): SerializableClass {
         },
         {
           name: 'ShadowDepthBias',
-          description: 'Shadow depth bias',
+          description:
+            'Keeps surfaces from shadowing themselves in stripes. Too small leaves stripes; too large lifts the shadows off where objects touch the ground. For directional lights it is in shadow map texels, 2.5 by default; for the others a fraction of the shadow depth range, 0.003 by default',
           type: 'float',
           phase: 1,
           default: 0.5,
@@ -321,6 +322,33 @@ export function getPunctualLightClass(): SerializableClass {
           },
           isValid(this: PunctualLight) {
             return !!this.castShadow;
+          }
+        },
+        {
+          name: 'ShadowCascadeTransition',
+          description:
+            'How far each cascade reaches into the next one, as a fraction of its length. Over that band the two blend, so the shadow does not turn abruptly softer and blurrier along a line at the split; 0 switches abruptly. Not for the PCSS shadow type',
+          type: 'float',
+          // After the cascade count and the shadow type, which decide whether it applies
+          phase: 2,
+          default: 0.1,
+          options: {
+            minValue: 0,
+            maxValue: 0.3
+          },
+          get(this: PunctualLight, value) {
+            value.num[0] = this.shadow.cascadeTransition;
+          },
+          set(this: PunctualLight, value) {
+            this.shadow.cascadeTransition = value.num[0];
+          },
+          isValid(this: PunctualLight) {
+            return (
+              !!this.castShadow &&
+              this.isDirectionLight() &&
+              this.shadow.numShadowCascades > 1 &&
+              this.shadow.mode !== 'pcss'
+            );
           }
         },
         {

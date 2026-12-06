@@ -183,6 +183,16 @@ dirLight.shadow.shadowDistance = 200;  // the cascades only cover up to this dis
 
 The cascades are split within `shadowDistance`, and the default of 2000 is too far for most scenes, leaving every cascade coarse. Lowering it to the shadow distance the scene actually needs is the most effective way to sharpen CSM.
 
+Neighbouring cascades differ in resolution, and switching straight from one to the next shows as a line: past it the shadow turns abruptly coarser and blurrier. So each cascade also covers part of its length beyond its split, and over that overlap the two blend with distance:
+
+```javascript
+dirLight.shadow.cascadeTransition = 0.1; // 0 to 0.3, default 0.1; 0 switches straight
+```
+
+Pixels in the overlap look the shadow up in both cascades, which costs a little more. The PCSS mode does not blend; its cascades switch straight. In the editor this is the light property **ShadowCascadeTransition**.
+
+A directional light's depth bias (`depthBias`) is in shadow map texels: every cascade moves its receivers by that many of its own texels, so a cascade whose texels are twice as large gets twice the bias, as with the normal offset. A bias that leaves one cascade free of stripes leaves them all free, and the shadow edges of neighbouring cascades line up.
+
 Example: use the buttons to switch between 4-cascade CSM and single-cascade hard shadows.
 
 <div class="showcase" case="tut-23" style="width:600px;height:500px;"></div>

@@ -139,7 +139,6 @@ async function createDemoShell(canvas: HTMLCanvasElement): Promise<DemoShell> {
   keyLight.setColor(new Vector4(1, 1, 1, 1)).setIntensity(6);
   keyLight.lookAt(new Vector3(3, 4, 4), new Vector3(0, 1, 0), Vector3.axisPY());
   keyLight.castShadow = true;
-  keyLight.shadow.depthBias = 0.02;
   keyLight.shadow.mode = 'pcf-opt';
 
   const fillLight = new DirectionalLight(scene);

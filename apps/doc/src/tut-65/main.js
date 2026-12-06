@@ -30,7 +30,6 @@ myApp.ready().then(function () {
   const dirLight = new DirectionalLight(scene);
   dirLight.rotation.fromEulerAngle(-Math.PI / 4, Math.PI / 4, 0);
   dirLight.castShadow = true;
-  dirLight.shadow.depthBias = 0.005;
   dirLight.shadow.shadowMapSize = 1024;
 
   // PCSS settings: larger light radius makes distant penumbrae visibly softer.

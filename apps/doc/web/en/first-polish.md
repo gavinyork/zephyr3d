@@ -15,9 +15,10 @@ Shadows are controlled from both the light and the mesh side:
 - `mesh.castShadow` — controls whether an individual mesh casts a shadow. It **defaults to true**, so
   you normally only set it explicitly to exclude something.
 
-`shadow.depthBias` (default 0.003) removes the self-shadowing stripes known as shadow acne. Too small
-leaves stripes, too large detaches the shadow from the object (peter-panning), so it needs tuning
-against your scene scale. The shadow map is 1024×1024 by default (`shadow.shadowMapSize`) and the
+`shadow.depthBias` removes the self-shadowing stripes known as shadow acne. Too small leaves stripes,
+too large detaches the shadow from the object (peter-panning). For a directional light it is in shadow
+map texels, 2.5 by default whatever the scene scale; for the other lights it is a fraction of the
+shadow depth range, 0.003 by default. The shadow map is 1024×1024 by default (`shadow.shadowMapSize`) and the
 default mode is PCF.
 
 <div class="showcase" case="tut-16"></div>

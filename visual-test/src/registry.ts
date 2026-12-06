@@ -12,6 +12,7 @@ import {
 import { pbrIbl, skyAtmosphere } from './scenes/env';
 import {
   shadowCsm,
+  shadowCsmTransition,
   shadowDefaults,
   shadowEsm,
   shadowHard,
@@ -146,6 +147,7 @@ export const SCENES: VisualScene[] = [
   shadowVsm,
   shadowEsm,
   shadowCsm,
+  shadowCsmTransition,
   shadowDefaults,
   shadowNormalOffset,
   // Lighting paths.

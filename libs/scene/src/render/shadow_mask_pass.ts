@@ -233,6 +233,8 @@ export class ShadowMaskRenderer {
       depthBiasValues: shadowMapParams.depthBiasValues[0],
       shadowCameraParams: shadowMapParams.cameraParams,
       depthBiasScales: shadowMapParams.depthBiasScales,
+      normalBiasScales: shadowMapParams.normalBiasScales,
+      cascadeTransitions: shadowMapParams.cascadeTransitions,
       implParams: implParams,
       shadowMatrices: new Float32Array(shadowMapParams.shadowMatrices),
       shadowStrength: light.shadow.shadowStrength,
@@ -339,6 +341,8 @@ export class ShadowMaskRenderer {
           pb.vec4('depthBiasValues'),
           pb.vec4('shadowCameraParams'),
           pb.vec4('depthBiasScales'),
+          pb.vec4('normalBiasScales'),
+          pb.vec4('cascadeTransitions'),
           pb.vec4('implParams'),
           pb.vec4[16]('shadowMatrices'),
           pb.float('shadowStrength'),
@@ -494,24 +498,13 @@ export class ShadowMaskRenderer {
                 pb.float(pb.greaterThan(this.light.shadowCascades, 3))
               );
               this.$l.split = pb.int(pb.dot(this.comparison, this.cascadeFlags));
-              this.$l.biasedPos = ShaderHelper.applyShadowNormalOffset(
-                shadowMapParams.lightType,
+              this.$l.shadow = ShaderHelper.computeCascadedShadow(
                 this,
+                shadowMapParams,
                 this.worldPos,
                 this.worldNormal,
                 this.NoL,
-                ShaderHelper.getShadowCascadeBiasScale(this, this.split)
-              );
-              this.$l.shadowVertex = ShaderHelper.calculateShadowSpaceVertex(
-                this,
-                pb.vec4(this.biasedPos, 1),
-                this.split
-              );
-              this.$l.shadow = shadowMapParams.impl!.computeShadowCSM(
-                shadowMapParams,
-                this,
-                this.shadowVertex,
-                this.NoL,
+                this.linearDepth,
                 this.split
               );
               this.$l.shadowDistance = this.light.shadowCameraParams.w;

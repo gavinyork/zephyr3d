@@ -31,8 +31,6 @@ myApp.ready().then(function () {
   dirLight.rotation.fromEulerAngle(-Math.PI / 4, Math.PI / 4, 0);
   // Enable shadowing
   dirLight.castShadow = true;
-  // depth bias
-  dirLight.shadow.depthBias = 0.005;
 
   // Create a torus
   const material = new LambertMaterial();

@@ -89,8 +89,6 @@ interface CachedCascadeView {
   near: number;
   far: number;
   anchorZ: number;
-  /** How much the wider depth range shrinks a depth bias that keeps its size in the world */
-  biasScale: number;
 }
 
 /** Whether two sizes are the same but for rounding */
@@ -182,6 +180,13 @@ export type ShadowMapParams = {
   cascadeDistances: Vector4;
   depthBiasValues: Vector4[];
   depthBiasScales: Vector4;
+  /** Normal offset of each cascade over that of the first, the ratio of their texel sizes */
+  normalBiasScales: Vector4;
+  /**
+   * How far past its split each cascade reaches into the next one, in view depth, where the two
+   * blend; zero for the last cascade and with no transition
+   */
+  cascadeTransitions: Vector4;
   cameraParams: Vector4;
   shadowMatrices: Float32Array;
   shadowMapFramebuffer: Nullable<FrameBuffer>;
@@ -225,6 +230,7 @@ export interface ShadowConfig {
   shadowMapSize: number;
   numCascades?: number;
   splitLambda?: number;
+  cascadeTransition?: number;
   depthBias?: number;
   normalBias?: number;
   nearClip?: number;
@@ -271,8 +277,7 @@ export class ShadowMapper extends Disposable {
     radius: 0,
     near: 0,
     far: 0,
-    anchorZ: 0,
-    biasScale: 1
+    anchorZ: 0
   };
   /** @internal */
   private static readonly _lightCameras: WeakMap<Scene, Camera[]> = new WeakMap();
@@ -349,7 +354,8 @@ export class ShadowMapper extends Disposable {
       shadowMapSize: 1024,
       numCascades: 1,
       splitLambda: 0.5,
-      depthBias: 0.003,
+      cascadeTransition: 0.1,
+      depthBias: ShadowMapper.getDefaultDepthBias(light),
       normalBias: 1.5,
       nearClip: ShadowMapper.getDefaultNearClip(light)
     };
@@ -518,7 +524,34 @@ export class ShadowMapper extends Disposable {
       this._config.splitLambda = val;
     }
   }
-  /** Depth bias for the shadow map */
+  /**
+   * How far each cascade reaches past its split into the next one, as a fraction of its own depth
+   * range, from 0 to 0.3. Over that band the two cascades blend, so the change in shadow
+   * resolution at the split does not show as a line. 0 switches cascades abruptly. Default 0.1.
+   *
+   * @remarks
+   * Pixels in a band look the shadow up in both cascades. Has no effect with the PCSS mode, whose
+   * lookup takes screen-space derivatives and so must run for every pixel alike.
+   */
+  get cascadeTransition() {
+    return this._config.cascadeTransition!;
+  }
+  set cascadeTransition(val: number) {
+    this._config.cascadeTransition = Math.min(Math.max(Number(val) || 0, 0), 0.3);
+  }
+  /**
+   * How far receivers are moved toward the light before they are compared with the shadow map, so
+   * that a surface does not shadow itself in stripes.
+   *
+   * @remarks
+   * For a directional light it is in shadow map texels: each cascade moves its receivers by that
+   * many of its own texels, so the offset in the world grows with the texel size of the cascade
+   * and keeps the same proportion to it in every cascade. Default 2.5.
+   *
+   * For the other lights it is a fraction of the depth range of the shadow map. Default 0.003.
+   *
+   * Too small leaves stripes; too large detaches the shadows from the objects casting them.
+   */
   get depthBias() {
     return this._config.depthBias;
   }
@@ -583,7 +616,7 @@ export class ShadowMapper extends Disposable {
       this.shadowMapSize = 2048;
       this.shadowDistance = 120;
       this.splitLambda = 0.75;
-      this.depthBias = 0.005;
+      this.depthBias = this._light.isDirectionLight() ? 2.5 : 0.005;
       this.normalBias = 2;
       // Tighter than the default for spot lights; point and rect lights are
       // already at their close-range default.
@@ -596,7 +629,7 @@ export class ShadowMapper extends Disposable {
     this.shadowMapSize = 2048;
     this.shadowDistance = 800;
     this.splitLambda = 0.6;
-    this.depthBias = 0.0035;
+    this.depthBias = this._light.isDirectionLight() ? 2.5 : 0.0035;
     this.normalBias = 1.5;
     this.nearClip = ShadowMapper.getDefaultNearClip(this._light);
     this.pcfKernelSize = 3;
@@ -1051,6 +1084,14 @@ export class ShadowMapper extends Disposable {
     return light.isPointLight() || light.isRectLight() ? 0.1 : 1;
   }
   /**
+   * Default depth bias of a light: in shadow map texels for a directional light, as a fraction of
+   * the depth range for the others, see {@link ShadowMapper.depthBias}
+   * @internal
+   */
+  static getDefaultDepthBias(light: PunctualLight) {
+    return light.isDirectionLight() ? 2.5 : 0.003;
+  }
+  /**
    * The projection a light's shadow map is rendered with, which is not always the light's own type.
    *
    * @internal
@@ -1378,9 +1419,6 @@ export class ShadowMapper extends Disposable {
     view.near = near;
     view.far = far;
     view.anchorZ = anchorZ;
-    // A depth bias is a fraction of the depth range: the uncached range is the cached one less the
-    // guard band either way
-    view.biasScale = (far - near - 2 * guard) / (far - near);
   }
   /**
    * Sets up a camera culling what draws into a rectangle of texels of a cached cascade's window,
@@ -1529,6 +1567,8 @@ export class ShadowMapper extends Disposable {
         cameraParams: new Vector4(),
         cascadeDistances: new Vector4(),
         depthBiasScales: new Vector4(),
+        normalBiasScales: new Vector4(),
+        cascadeTransitions: new Vector4(),
         depthBiasValues: [new Vector4(), new Vector4(), new Vector4(), new Vector4()],
         numShadowCascades: 1,
         shadowMatrices: new Float32Array(16 * 4),
@@ -1615,7 +1655,11 @@ export class ShadowMapper extends Disposable {
     // gets a proportionally smaller offset.
     const texelWorldSize = sizeNear / shadowMapSize;
     result.setXYZW(
-      depthBias * texelWorldSize * 2,
+      this._light.isDirectionLight()
+        ? // In texels: the depth that many texels make over the camera's depth range, which the
+          // receivers' depths span from 0 to 1
+          (depthBias * texelWorldSize) / Math.max(camera.getFarPlane() - camera.getNearPlane(), 1e-6)
+        : depthBias * texelWorldSize * 2,
       // Normal offset distance in world units. Unlike a depth bias this moves
       // the receiver sideways out of the texel that produces grazing-angle
       // acne, which no amount of depth bias can fix (the required depth offset
@@ -1904,6 +1948,9 @@ export class ShadowMapper extends Disposable {
     const device = getDevice();
     const fb = shadowMapParams.shadowMapFramebuffer!;
     shadowMapParams.depthClampEnabled = false;
+    // Set by the cascades, if any
+    shadowMapParams.cascadeTransitions.setXYZW(0, 0, 0, 0);
+    shadowMapParams.normalBiasScales.setXYZW(1, 1, 1, 1);
     renderPass.clearColor = this._impl!.getShadowMapClearColor(shadowMapParams);
     const depthScale = this._impl!.getDepthScale();
     const geometryPassCount = Math.max(1, this._impl!.getGeometryPassCount(shadowMapParams) >> 0);
@@ -1989,11 +2036,18 @@ export class ShadowMapper extends Disposable {
         cascadeCamera.parent = camera;
         shadowMapParams.depthClampEnabled = getDevice().getDeviceCaps().shaderCaps.supportFragmentDepth;
         for (let split = 0; split < numCascades; split++) {
+          // Every cascade but the last reaches past its split by a fraction of its length, and
+          // the shadow map covers that too: pixels there blend it with the next cascade
+          const transition =
+            split < numCascades - 1 && this._impl!.blendsCascades()
+              ? (distances[split + 1] - distances[split]) * this._config.cascadeTransition!
+              : 0;
+          shadowMapParams.cascadeTransitions[split] = transition;
           cascadeCamera.setPerspective(
             camera.getFOV(),
             camera.getAspect(),
             distances[split],
-            distances[split + 1]
+            distances[split + 1] + transition
           );
           const snapMatrix = ShadowMapper._snapMatrix;
           const border = shadowMapParams.impl!.getShadowMapBorder(shadowMapParams); //20 / this._config.shadowMapSize;
@@ -2027,13 +2081,13 @@ export class ShadowMapper extends Disposable {
             depthScale,
             shadowMapParams.depthBiasValues[split]
           );
-          if (cachedView) {
-            // The same bias in the world as without the cache
-            shadowMapParams.depthBiasValues[split].x *= cachedView.biasScale;
-          }
           shadowMapParams.depthBiasScales[split] =
             shadowMapParams.depthBiasValues[0].x !== 0
               ? shadowMapParams.depthBiasValues[split].x / shadowMapParams.depthBiasValues[0].x
+              : 1;
+          shadowMapParams.normalBiasScales[split] =
+            shadowMapParams.depthBiasValues[0].y !== 0
+              ? shadowMapParams.depthBiasValues[split].y / shadowMapParams.depthBiasValues[0].y
               : 1;
           shadowMapParams.cameraParams.setXYZW(
             shadowMapRenderCamera.getNearPlane(),
@@ -2145,8 +2199,6 @@ export class ShadowMapper extends Disposable {
           depthScale,
           shadowMapParams.depthBiasValues[0]
         );
-        // The same bias in the world as without the cache
-        shadowMapParams.depthBiasValues[0].x *= cachedView.biasScale;
         shadowMapParams.cameraParams.setXYZW(
           shadowMapRenderCamera.getNearPlane(),
           shadowMapRenderCamera.getFarPlane(),
