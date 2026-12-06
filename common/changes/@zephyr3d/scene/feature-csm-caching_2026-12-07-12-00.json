@@ -1,0 +1,15 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Shadow caching also works for directional lights with a single cascade and for shadows fitted to a shadow region, which are clamped as without caching. Add ShadowMapper.getCacheStats(camera), counting per cascade how it was drawn and why it was drawn whole, and Camera.shadowCacheView, a debug view tinting the screen by how the shadow was drawn this frame.",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Fix foliage and other batch groups losing their shadows for good once shadow caching had been on, even after turning it off; a batch group takes part in caching as a whole, drawn every frame if one of its meshes moves by itself. The caches of lights that no longer render shadows are released after 2 seconds instead of holding memory other lights could cache in.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}

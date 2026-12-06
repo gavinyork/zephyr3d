@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/editor",
+      "comment": "Add Shadow Cache to the View menu, tinting the view by how the shadow of a directional light caching it was drawn this frame, and the shadow_cache_stats MCP tool. ShadowCaching now also shows for lights with a single cascade.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@zephyr3d/editor"
+}
