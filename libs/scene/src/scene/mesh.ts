@@ -392,7 +392,10 @@ export class Mesh extends MeshBase implements BatchDrawable {
     return this._castShadow;
   }
   set castShadow(b) {
-    this._castShadow = b;
+    if (b !== this._castShadow) {
+      this._castShadow = b;
+      this.scene?.notifyShadowCasterChanged(this);
+    }
   }
   /** How the mesh takes part in the scene's signed distance field. */
   get sdfMode() {
@@ -409,17 +412,25 @@ export class Mesh extends MeshBase implements BatchDrawable {
     if (this._sdfMode !== 'auto') {
       return this._sdfMode;
     }
+    return this.movesOnItsOwn() ? 'dynamic' : 'static';
+  }
+  /**
+   * Whether the mesh changes its shape or place by itself: it is skinned or has morph targets, or
+   * a non-static rigid body or a character controller is on it or above it.
+   * @internal
+   */
+  movesOnItsOwn(): boolean {
     if (this._skinBindingName || this._morphData) {
-      return 'dynamic';
+      return true;
     }
     for (let node: Nullable<SceneNode> = this; node; node = node.parent) {
       const physics = node.physics;
       const body = physics?.body;
       if ((body && body.motionType !== 'static') || physics?.character) {
-        return 'dynamic';
+        return true;
       }
     }
-    return 'static';
+    return false;
   }
   /**
    * Level of detail to always draw, or -1 to select it by the projected size.
@@ -593,6 +604,7 @@ export class Mesh extends MeshBase implements BatchDrawable {
           : null;
       RenderBundleWrapper.drawableChanged(this);
       this._materialChangeTag = null;
+      this.scene?.notifyShadowCasterChanged(this);
       this.dispatchEvent('material_changed', m);
     }
   }

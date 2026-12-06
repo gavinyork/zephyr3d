@@ -84,6 +84,13 @@ export class Scene
    * Populated by {@link Scene.invalidateNodePlacement} and drained by {@link Scene.updateNodePlacement}.
    */
   protected _nodePlaceList: Set<GraphNode>;
+  /**
+   * @internal Told of every change that can alter a shadow caster, for lights caching their
+   * shadow maps; set by the first such light (see ShadowCasterTracker).
+   */
+  _shadowCasterTracker: Nullable<{ onNodeChanged(node: SceneNode): void }> = null;
+  /** @internal While above zero, changes are not passed on to the shadow caster tracker */
+  private _shadowCasterTrackingSuspended = 0;
   /** @internal Environment data (sky/light/IBL). */
   protected _env: Environment;
   /** @internal */
@@ -561,6 +568,33 @@ export class Scene
    */
   invalidateNodePlacement(node: GraphNode) {
     this._nodePlaceList.add(node);
+    this.notifyShadowCasterChanged(node);
+  }
+  /**
+   * Tells lights caching their shadow maps that a node may cast a different shadow now: it
+   * moved, changed its bounds, appeared or disappeared, or its shadow settings changed.
+   *
+   * @internal
+   */
+  notifyShadowCasterChanged(node: SceneNode) {
+    if (this._shadowCasterTracker && this._shadowCasterTrackingSuspended === 0) {
+      this._shadowCasterTracker.onNodeChanged(node);
+    }
+  }
+  /**
+   * Runs a function whose changes to nodes are not to reach cached shadow maps, like switching
+   * between representations of the same objects by distance: cached maps keep whichever was shown
+   * when they were drawn, as they keep the level of detail a mesh had then.
+   *
+   * @internal
+   */
+  withoutShadowCasterTracking(fn: () => void) {
+    this._shadowCasterTrackingSuspended++;
+    try {
+      fn();
+    } finally {
+      this._shadowCasterTrackingSuspended--;
+    }
   }
   /**
    * Synchronizes environment light maps (IBL, SH/FB) with the sky as needed.

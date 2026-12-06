@@ -169,6 +169,8 @@ export class BatchGroup extends GraphNode {
    */
   invalidate() {
     this._changeTag++;
+    // What the group draws changed, so may the shadow it casts
+    this._scene?.notifyShadowCasterChanged(this);
   }
   /** Bumped whenever the group's contents change, see {@link BatchGroup.invalidate}. @internal */
   get changeTag() {

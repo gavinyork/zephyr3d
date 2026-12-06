@@ -395,7 +395,10 @@ export class ClipmapTerrain extends applyMixins(GraphNode, mixinDrawable) implem
     return this._castShadow;
   }
   set castShadow(val) {
-    this._castShadow = !!val;
+    if (!!val !== this._castShadow) {
+      this._castShadow = !!val;
+      this.scene?.notifyShadowCasterChanged(this);
+    }
   }
   /** The terrain width. */
   get sizeX() {
@@ -428,6 +431,7 @@ export class ClipmapTerrain extends applyMixins(GraphNode, mixinDrawable) implem
       this.updateRegion();
       this.updateHeightPyramid();
       this._heightVersion++;
+      this.scene?.notifyShadowCasterChanged(this);
       this.readBackHeightData();
     }
   }
@@ -463,6 +467,7 @@ export class ClipmapTerrain extends applyMixins(GraphNode, mixinDrawable) implem
   setHeightData(data: Uint16Array, width: number, height: number) {
     this._heightData = { data, width, height };
     this._heightVersion++;
+    this.scene?.notifyShadowCasterChanged(this);
   }
   /**
    * Resolves once {@link ClipmapTerrain.heightData} is known, reading the heights back from the
@@ -738,6 +743,7 @@ export class ClipmapTerrain extends applyMixins(GraphNode, mixinDrawable) implem
     // Called after the heights changed on the GPU: a CPU copy is stale now.
     this._heightData = null;
     this._heightVersion++;
+    this.scene?.notifyShadowCasterChanged(this);
     this.readBackHeightData();
     const tmp = this.updateHeightPyramid();
     if (!tmp) {
@@ -992,20 +998,26 @@ export class ClipmapTerrain extends applyMixins(GraphNode, mixinDrawable) implem
       );
       mat.apply(ctx);
       const isShadowPass = ctx.renderPass!.type === RENDER_PASS_TYPE_SHADOWMAP;
-      let renderData = isShadowPass ? this._shadowRenderData : this._renderData;
-      const cullCamera = renderQueue?.cullCamera;
-      if (isShadowPass && renderData && cullCamera && this._shadowGatherContext) {
-        this._shadowGatherContext.camera = cullCamera;
-        renderData = this._shadowClipmap.cullInstances(renderData, this._shadowGatherContext);
-        for (const info of renderData) {
-          info.primitive.getVertexBuffer('texCoord1')!.bufferSubData(0, info.mipLevels, 0, info.numInstances);
+      // A cached shadow map holds the ground; the grass sways, so it is drawn afresh every frame
+      const casterSet = isShadowPass ? (ctx.shadowCasterSet ?? null) : null;
+      if (casterSet !== 'movable' || !ctx.shadowCasterCached?.(this)) {
+        let renderData = isShadowPass ? this._shadowRenderData : this._renderData;
+        const cullCamera = renderQueue?.cullCamera;
+        if (isShadowPass && renderData && cullCamera && this._shadowGatherContext) {
+          this._shadowGatherContext.camera = cullCamera;
+          renderData = this._shadowClipmap.cullInstances(renderData, this._shadowGatherContext);
+          for (const info of renderData) {
+            info.primitive
+              .getVertexBuffer('texCoord1')!
+              .bufferSubData(0, info.mipLevels, 0, info.numInstances);
+          }
+        }
+        for (const info of renderData ?? []) {
+          mat.draw(info.primitive, ctx, info.numInstances);
         }
       }
-      for (const info of renderData ?? []) {
-        mat.draw(info.primitive, ctx, info.numInstances);
-      }
       // In shadow map passes the grass renderer draws the blades that cast shadows only
-      if (ctx.renderPass!.type !== RENDER_PASS_TYPE_OBJECT_COLOR) {
+      if (ctx.renderPass!.type !== RENDER_PASS_TYPE_OBJECT_COLOR && casterSet !== 'static') {
         this.grassRenderer.draw(ctx);
       }
     }

@@ -296,8 +296,8 @@ export class DOM extends ShadowImpl {
     // it outright.
     return null;
   }
-  getShadowMapDepthFormat(_shadowMapParams: ShadowMapParams) {
-    return this.preferredShadowMapDepthFormat();
+  getShadowMapDepthFormat(shadowMapParams: ShadowMapParams) {
+    return this.preferredShadowMapDepthFormat(shadowMapParams);
   }
   useNativeShadowMap(_shadowMapParams: ShadowMapParams) {
     // The receiver needs the actual stored values - a depth to measure offsets

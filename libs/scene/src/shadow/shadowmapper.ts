@@ -30,7 +30,7 @@ import type { PCFPD } from './pcf_pd';
 import { PCFOPT } from './pcf_opt';
 import { PCSS } from './pcss';
 import { DOM } from './dom';
-import type { PunctualLight, SpotLight } from '../scene/light';
+import type { DirectionalLight, PunctualLight, SpotLight } from '../scene/light';
 import type { ShadowMapPass } from '../render/shadowmap_pass';
 import type { Scene } from '../scene/scene';
 import type { ShadowImpl } from './shadow_impl';
@@ -39,6 +39,14 @@ import { LIGHT_TYPE_DIRECTIONAL, LIGHT_TYPE_NONE, LIGHT_TYPE_POINT } from '../va
 import { getDevice } from '../app/api';
 import { ShadowRegion } from './shadow_region';
 import { warnUnsupported } from '../utility/unsupported';
+import type { SceneNode } from '../scene/scene_node';
+import {
+  CascadedShadowCache,
+  ShadowCasterTracker,
+  boxOverlapsCascade,
+  copyCachedShadowDepth,
+  extendCascadeScissor
+} from './shadow_cache';
 
 const tmpMatrix = new Matrix4x4();
 const tmpFrustum = new Frustum(Matrix4x4.identity());
@@ -109,6 +117,8 @@ export type ShadowMapParams = {
    * shadow map, whose casters store radial distance over the light's range.
    */
   depthRange?: number;
+  /** Whether depth attachments sampled as the shadow map are 16-bit, see {@link ShadowMapper.depth16} */
+  depth16?: boolean;
 };
 
 /** @internal */
@@ -205,6 +215,12 @@ export class ShadowMapper extends Disposable {
   protected _shadowStrength: number;
   /** @internal */
   protected _shadowRegion: ShadowRegion;
+  /** @internal */
+  protected _shadowCaching: boolean;
+  /** @internal */
+  protected _depth16: boolean;
+  /** Cached shadow maps of the static casters, per camera */
+  private _caches: Map<Camera, CascadedShadowCache>;
   /**
    * Creates an instance of ShadowMapper
    * @param light - The light that is used to generate shadow map
@@ -245,6 +261,9 @@ export class ShadowMapper extends Disposable {
     this._esmDepthScale = 200;
     this._shadowStrength = 1;
     this._shadowRegion = new ShadowRegion();
+    this._shadowCaching = false;
+    this._depth16 = false;
+    this._caches = new Map();
     this.applyMode(this._shadowMode);
   }
   /** The light that is used to generate shadow map */
@@ -302,6 +321,44 @@ export class ShadowMapper extends Disposable {
       }
     });
     return aabb.isValid() ? aabb : null;
+  }
+  /**
+   * Whether the cascades of a directional light keep what static casters draw from frame to
+   * frame, and redraw only the casters that move.
+   *
+   * @remarks
+   * How each caster takes part is set by its {@link SceneNode.shadowMobility}. A cascade is drawn
+   * whole again when the light turns, the view changes it, or a cached caster changes in it.
+   * Takes effect for directional lights with more than one cascade, with the hard and PCF modes;
+   * a cached map keeps the levels of detail its casters had when it was drawn. Each camera the
+   * light is cached for keeps two shadow maps, the cached one and the one rendered. Default false.
+   */
+  get shadowCaching() {
+    return this._shadowCaching;
+  }
+  set shadowCaching(val: boolean) {
+    val = !!val;
+    if (val !== this._shadowCaching) {
+      this._shadowCaching = val;
+      if (!val) {
+        this.releaseCaches();
+      }
+    }
+  }
+  /**
+   * Whether the shadow map stores depth in 16 bits rather than 32.
+   *
+   * @remarks
+   * Halves the memory the shadow map and its cache take, and the bandwidth drawing and caching it
+   * use, at the cost of depth precision: over the depth range of a directional light's shadow,
+   * steps of 1/65536 can show as acne or detached shadows that a larger depth bias hides. Applies
+   * to the modes sampling a depth attachment (hard, PCF, PCSS, DOM). Default false.
+   */
+  get depth16() {
+    return this._depth16;
+  }
+  set depth16(val: boolean) {
+    this._depth16 = !!val;
   }
   /** Maximum distance from the camera, shadow will not be rendered beyond this range */
   get shadowDistance() {
@@ -840,21 +897,24 @@ export class ShadowMapper extends Disposable {
     return fb;
   }
   /** @internal */
-  protected updateResources(shadowMapParams: ShadowMapParams) {
+  protected updateResources(shadowMapParams: ShadowMapParams, framebuffer?: Nullable<FrameBuffer>) {
     const colorFormat = shadowMapParams.impl!.getShadowMapColorFormat(shadowMapParams);
     const depthFormat = shadowMapParams.impl!.getShadowMapDepthFormat(shadowMapParams);
     const numCascades = shadowMapParams.numShadowCascades;
     const shadowMapWidth = this._config.shadowMapSize;
     const shadowMapHeight = this._config.shadowMapSize;
-    shadowMapParams.shadowMapFramebuffer = ShadowMapper.fetchTemporalFramebuffer(
-      true,
-      shadowMapParams.lightType,
-      numCascades,
-      shadowMapWidth,
-      shadowMapHeight,
-      colorFormat!,
-      depthFormat
-    );
+    // A light caching its cascades renders into the shadow map kept with the cache
+    shadowMapParams.shadowMapFramebuffer =
+      framebuffer ??
+      ShadowMapper.fetchTemporalFramebuffer(
+        true,
+        shadowMapParams.lightType,
+        numCascades,
+        shadowMapWidth,
+        shadowMapHeight,
+        colorFormat!,
+        depthFormat
+      );
     shadowMapParams.impl = this._impl;
     this._impl!.updateResources(shadowMapParams);
   }
@@ -912,7 +972,8 @@ export class ShadowMapper extends Disposable {
     sceneCamera: Camera,
     lightCamera: Camera,
     cropMatrix?: Nullable<Matrix4x4>,
-    border?: number
+    border?: number,
+    clampToRegion = true
   ) {
     let frustum = sceneCamera.frustumViewSpace;
     if (this._shadowDistance < sceneCamera.getFarPlane()) {
@@ -974,7 +1035,8 @@ export class ShadowMapper extends Disposable {
     );
     // An empty intersection means nothing within the shadow distance casts a
     // shadow. There is no tighter volume to move to, so the frustum stands.
-    if (clipMax.x >= clipMin.x && clipMax.y >= clipMin.y && clipMax.z >= clipMin.z) {
+    // A cached cascade keeps its radius, which the clamp would change as the camera moves
+    if (clampToRegion && clipMax.x >= clipMin.x && clipMax.y >= clipMin.y && clipMax.z >= clipMin.z) {
       const sceneRadius = Vector3.distance(clipMin, clipMax) * 0.5 * paddingScale;
       if (sceneRadius < radius) {
         radius = sceneRadius;
@@ -1075,6 +1137,56 @@ export class ShadowMapper extends Disposable {
   /** {@inheritDoc Disposable.onDispose} */
   protected onDispose(): void {
     this._shadowRegion.dispose();
+    this.releaseCaches();
+  }
+  /** @internal */
+  private releaseCaches() {
+    for (const cache of this._caches.values()) {
+      cache.dispose();
+    }
+    this._caches.clear();
+  }
+  /**
+   * The cache of a camera's cascades, null when the light does not cache them or the caches are
+   * out of budget. Releases the caches of cameras gone or unused for a while.
+   * @internal
+   */
+  private fetchCascadeCache(camera: Camera, shadowMapParams: ShadowMapParams) {
+    const now = getDevice().frameInfo.elapsedOverall;
+    for (const [cam, cache] of this._caches) {
+      if (cam !== camera && (cam.disposed || cache.expired(now))) {
+        cache.dispose();
+        this._caches.delete(cam);
+      }
+    }
+    const impl = this._impl!;
+    if (
+      !this._shadowCaching ||
+      shadowMapParams.lightType !== LIGHT_TYPE_DIRECTIONAL ||
+      shadowMapParams.numShadowCascades < 2 ||
+      impl.getGeometryPassCount(shadowMapParams) > 1 ||
+      !!impl.getShadowMapColorFormat(shadowMapParams) ||
+      !getDevice().getDeviceCaps().shaderCaps.supportFragmentDepth
+    ) {
+      return null;
+    }
+    const size = this._config.shadowMapSize;
+    const format = impl.getShadowMapDepthFormat(shadowMapParams);
+    let cache = this._caches.get(camera) ?? null;
+    if (cache && !cache.matches(size, shadowMapParams.numShadowCascades, format)) {
+      cache.dispose();
+      this._caches.delete(camera);
+      cache = null;
+    }
+    if (!cache) {
+      cache = CascadedShadowCache.create(size, shadowMapParams.numShadowCascades, format);
+      if (!cache) {
+        return null;
+      }
+      this._caches.set(camera, cache);
+    }
+    cache.lastUsed = now;
+    return cache;
   }
   /** @internal */
   private static fetchShadowMapParams() {
@@ -1085,6 +1197,7 @@ export class ShadowMapper extends Disposable {
       params.maskOrdinal = undefined;
       params.cubeFace = undefined;
       params.depthRange = undefined;
+      params.depth16 = false;
       return params;
     } else {
       return {
@@ -1194,6 +1307,110 @@ export class ShadowMapper extends Disposable {
   protected postRenderShadowMap(shadowMapParams: ShadowMapParams) {
     this._impl!.postRenderShadowMap(shadowMapParams);
   }
+  /**
+   * Draws a cascade from its cache: the cached casters are drawn into the cache first when the
+   * cascade's view changed or a cached caster changed in it, then the cache is copied into the
+   * shadow map and the casters not cached are drawn over it.
+   * @internal
+   */
+  private renderCachedCascade(
+    ctx: DrawContext,
+    renderPass: ShadowMapPass,
+    cache: CascadedShadowCache,
+    tracker: ShadowCasterTracker,
+    split: number,
+    framebuffer: FrameBuffer,
+    renderCamera: Camera,
+    drawCasters: () => void
+  ) {
+    const device = getDevice();
+    const cascade = cache.cascades[split];
+    const viewProjection = renderCamera.viewProjectionMatrix;
+    const reuse =
+      cascade.valid &&
+      cascade.viewProjection.equalsTo(viewProjection, 0) &&
+      !tracker.changedSince(cascade.serial, (box) => boxOverlapsCascade(box, cascade.viewProjection));
+    const isCached = (node: SceneNode) => tracker.isCached(node);
+    try {
+      if (!reuse) {
+        cache.framebuffer.setDepthAttachmentLayer(split);
+        device.setFramebuffer(cache.framebuffer);
+        device.setScissor(null);
+        renderPass.casterFilter = isCached;
+        renderPass.casterDrawn = (node) => tracker.markBaked(node);
+        ctx.shadowCasterSet = 'static';
+        ctx.shadowCasterCached = isCached;
+        drawCasters();
+        cascade.viewProjection.set(viewProjection);
+        cascade.valid = true;
+      }
+      cascade.serial = tracker.serial;
+      device.setFramebuffer(framebuffer);
+      // The frame map layer holds the cached map but where casters not cached were drawn over it
+      // last, unless the cached map was drawn again
+      const restore = !reuse || !cascade.frameValid ? null : cascade.frameDirty;
+      if (!reuse || !cascade.frameValid || restore) {
+        device.setScissor(restore);
+        copyCachedShadowDepth(cache.depth, split);
+        device.setScissor(null);
+      }
+      // Valid again once the casters drawn over it are known
+      cascade.frameValid = false;
+      const size = cache.size;
+      const flip = renderPass.isAutoFlip(ctx);
+      const light = this._light as DirectionalLight;
+      const bound = [size, size, 0, 0];
+      // Terrains pass both ways: their grass is never cached
+      renderPass.casterFilter = (node) => node.isClipmapTerrain() || !tracker.isCached(node);
+      renderPass.casterDrawn = (node) => {
+        // Where the frame map layer will no longer hold the cached map
+        if (node.isClipmapTerrain()) {
+          // Its blades and, when not cached, its tiles: taken as covering the whole map
+          if (!tracker.isCached(node) || node.grassRenderer.castsShadowInto(light, split)) {
+            bound[0] = 0;
+            bound[1] = 0;
+            bound[2] = size;
+            bound[3] = size;
+          }
+        } else {
+          const box = node.getWorldBoundingVolume()?.toAABB();
+          if (box) {
+            extendCascadeScissor(box, viewProjection, size, flip, bound);
+          } else {
+            bound[0] = 0;
+            bound[1] = 0;
+            bound[2] = size;
+            bound[3] = size;
+          }
+        }
+      };
+      ctx.shadowCasterSet = 'movable';
+      ctx.shadowCasterCached = isCached;
+      const clearColor = renderPass.clearColor;
+      const clearDepth = renderPass.clearDepth;
+      const clearStencil = renderPass.clearStencil;
+      renderPass.clearColor = null;
+      renderPass.clearDepth = null;
+      renderPass.clearStencil = null;
+      try {
+        drawCasters();
+      } finally {
+        renderPass.clearColor = clearColor;
+        renderPass.clearDepth = clearDepth;
+        renderPass.clearStencil = clearStencil;
+      }
+      cascade.frameDirty =
+        bound[2] > bound[0] && bound[3] > bound[1]
+          ? [bound[0], bound[1], bound[2] - bound[0], bound[3] - bound[1]]
+          : null;
+      cascade.frameValid = true;
+    } finally {
+      renderPass.casterFilter = null;
+      renderPass.casterDrawn = null;
+      ctx.shadowCasterSet = null;
+      ctx.shadowCasterCached = null;
+    }
+  }
   /** @internal */
   render(ctx: DrawContext, renderPass: ShadowMapPass) {
     if (!ctx.shadowMapInfo) {
@@ -1215,11 +1432,15 @@ export class ShadowMapper extends Disposable {
         ? (this._config.numCascades ?? 1)
         : 1;
     shadowMapParams.cascadeIndex = 0;
+    shadowMapParams.depth16 = this._depth16;
     ctx.shadowMapInfo.set(this.light, shadowMapParams);
     const scene = ctx.scene;
     const camera = ctx.camera;
     renderPass.light = this._light;
-    this.updateResources(shadowMapParams);
+    const cache = this.fetchCascadeCache(camera, shadowMapParams);
+    const tracker = cache ? ShadowCasterTracker.get(scene) : null;
+    tracker?.update();
+    this.updateResources(shadowMapParams, cache?.frameFramebuffer);
     shadowMapParams.shaderHash = this.getShaderHash(shadowMapParams);
     const device = getDevice();
     const fb = shadowMapParams.shadowMapFramebuffer!;
@@ -1317,9 +1538,17 @@ export class ShadowMapper extends Disposable {
             cascadeCamera,
             shadowMapRenderCamera,
             snapMatrix,
-            border
+            border,
+            !cache
           );
-          this.createLightCameraDirectional(shadowRegion, cascadeCamera, shadowMapCullCamera, null, border);
+          this.createLightCameraDirectional(
+            shadowRegion,
+            cascadeCamera,
+            shadowMapCullCamera,
+            null,
+            border,
+            !cache
+          );
           this.calcDepthBiasParams(
             shadowMapRenderCamera,
             this._config.shadowMapSize,
@@ -1380,10 +1609,16 @@ export class ShadowMapper extends Disposable {
               ];
             }
           }
-          device.setFramebuffer(fb);
-          device.setScissor(scissor);
           shadowMapParams.cascadeIndex = split;
-          renderGeometry(shadowMapRenderCamera, shadowMapCullCamera);
+          if (cache && tracker) {
+            this.renderCachedCascade(ctx, renderPass, cache, tracker, split, fb, shadowMapRenderCamera, () =>
+              renderGeometry(shadowMapRenderCamera, shadowMapCullCamera)
+            );
+          } else {
+            device.setFramebuffer(fb);
+            device.setScissor(scissor);
+            renderGeometry(shadowMapRenderCamera, shadowMapCullCamera);
+          }
           shadowMapParams.shadowMatrices.set(
             Matrix4x4.transpose(shadowMapRenderCamera.viewProjectionMatrix),
             split * 16

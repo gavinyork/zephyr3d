@@ -324,6 +324,41 @@ export function getPunctualLightClass(): SerializableClass {
           }
         },
         {
+          name: 'ShadowCaching',
+          description:
+            'If true, the shadows of objects that stay still are kept from frame to frame and only the shadows of moving objects are redrawn, so shadows cost much less while the view holds still. The shadows look the same. Works with more than one cascade and the Hard or PCF shadow types',
+          type: 'bool',
+          phase: 1,
+          default: false,
+          get(this: PunctualLight, value) {
+            value.bool[0] = this.shadow.shadowCaching;
+          },
+          set(this: PunctualLight, value) {
+            this.shadow.shadowCaching = value.bool[0];
+          },
+          isValid(this: PunctualLight) {
+            return !!this.castShadow && this.isDirectionLight();
+          }
+        },
+        {
+          name: 'ShadowDepth16',
+          description:
+            'If true, the shadow map stores depth with 16 bits instead of 32: it takes half the memory and draws and caches faster. Shadows may then show striped self-shadowing or float slightly off the surfaces casting them; raising Shadow Depth Bias hides that',
+          type: 'bool',
+          phase: 1,
+          default: false,
+          get(this: PunctualLight, value) {
+            value.bool[0] = this.shadow.depth16;
+          },
+          set(this: PunctualLight, value) {
+            this.shadow.depth16 = value.bool[0];
+          },
+          isValid(this: PunctualLight) {
+            const mode = this.shadow.mode;
+            return !!this.castShadow && mode !== 'vsm' && mode !== 'esm';
+          }
+        },
+        {
           name: 'ContactShadowLength',
           description:
             'Adds sharp, short shadows where objects touch or sit close to each other, such as feet on the ground or small surface details. Larger values stretch these shadows further from the contact point. 0 turns them off',

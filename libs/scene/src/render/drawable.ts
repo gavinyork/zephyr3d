@@ -187,6 +187,16 @@ export interface DrawContext {
   shadowMapInfo?: Nullable<Map<PunctualLight, ShadowMapParams>>;
   /** @internal The punctual light currently rendering shadows (shadow pass). */
   currentShadowLight?: Nullable<PunctualLight>;
+  /**
+   * @internal Which shadow casters a shadow map pass draws, when its light caches shadow maps:
+   * 'static' the ones cached, 'movable' the ones drawn afresh every frame; null for all.
+   */
+  shadowCasterSet?: Nullable<'static' | 'movable'>;
+  /**
+   * @internal Whether a caster is held by the cached shadow map, while shadowCasterSet is set: a
+   * node drawing parts of both sets draws the parts that belong to the pass.
+   */
+  shadowCasterCached?: Nullable<(node: SceneNode) => boolean>;
   /** Sun/directional light reference for passes that need it. */
   sunLight?: Nullable<DirectionalLight>;
   /** Primary directional light fallback when no explicit sun light is marked. */

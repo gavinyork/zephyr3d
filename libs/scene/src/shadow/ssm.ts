@@ -48,8 +48,8 @@ export class SSM extends ShadowImpl {
   getShadowMapColorFormat(_shadowMapParams: ShadowMapParams) {
     return null;
   }
-  getShadowMapDepthFormat(_shadowMapParams: ShadowMapParams) {
-    return this.preferredShadowMapDepthFormat();
+  getShadowMapDepthFormat(shadowMapParams: ShadowMapParams) {
+    return this.preferredShadowMapDepthFormat(shadowMapParams);
   }
   computeShadowMapDepth(
     shadowMapParams: ShadowMapParams,

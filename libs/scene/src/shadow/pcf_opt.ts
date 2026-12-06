@@ -63,8 +63,8 @@ export class PCFOPT extends ShadowImpl {
   getShadowMapColorFormat(_shadowMapParams: ShadowMapParams): Nullable<TextureFormat> {
     return null;
   }
-  getShadowMapDepthFormat(_shadowMapParams: ShadowMapParams): TextureFormat {
-    return this.preferredShadowMapDepthFormat();
+  getShadowMapDepthFormat(shadowMapParams: ShadowMapParams): TextureFormat {
+    return this.preferredShadowMapDepthFormat(shadowMapParams);
   }
   computeShadowMapDepth(
     shadowMapParams: ShadowMapParams,

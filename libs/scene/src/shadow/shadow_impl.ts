@@ -51,11 +51,11 @@ export abstract class ShadowImpl {
    * Depth format for shadow maps rendered into a native depth attachment.
    *
    * Float depth on every backend, so shadow maps share the near-uniform
-   * precision distribution of reverse-Z.
+   * precision distribution of reverse-Z, unless the light asks for 16-bit depth.
    * @internal
    */
-  protected preferredShadowMapDepthFormat(): TextureFormat {
-    return 'd32f';
+  protected preferredShadowMapDepthFormat(shadowMapParams: ShadowMapParams): TextureFormat {
+    return shadowMapParams.depth16 ? 'd16' : 'd32f';
   }
   abstract getParams(out?: Vector4): Vector4;
   /**

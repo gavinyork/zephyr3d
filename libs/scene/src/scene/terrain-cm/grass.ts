@@ -1130,6 +1130,14 @@ export class GrassLayer extends Disposable {
       this.drawGpu(ctx, shadowMap + 1);
     }
   }
+  /**
+   * Whether {@link GrassLayer.drawShadow} draws anything into a shadow map
+   * @param shadowMap - Index of the shadow map
+   * @internal
+   */
+  castsShadowInto(shadowMap: number) {
+    return shadowMap < this._numShadowTargets;
+  }
   /** @internal */
   setOcclusionDebug(val: boolean) {
     this._material.get()!.occlusionDebug = val;
@@ -1801,6 +1809,17 @@ export class GrassRenderer extends Disposable {
     } else {
       console.error(`Invalid grass layer: ${layer}`);
     }
+  }
+  /**
+   * Whether the blades draw into a cascade of a light's shadow map this frame
+   * @internal
+   */
+  castsShadowInto(light: DirectionalLight, cascade: number) {
+    return (
+      this._enabled &&
+      light === this._shadowLight.get() &&
+      this._layers.some((layer) => layer.castsShadowInto(cascade))
+    );
   }
   /** @internal */
   draw(ctx: DrawContext) {
