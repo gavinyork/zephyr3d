@@ -211,6 +211,7 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
   private _showTextureViewer: boolean;
   private _wireframe: boolean;
   private _lodColoration: boolean;
+  private _shadowCacheView: boolean;
   private _sdfView: Nullable<SceneSDFViewMode>;
   private _sdfViewExposure: number;
   private _showColliders: boolean;
@@ -282,6 +283,7 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
     this._showTextureViewer = false;
     this._wireframe = false;
     this._lodColoration = false;
+    this._shadowCacheView = false;
     this._sdfView = null;
     this._sdfViewExposure = 1;
     this._showColliders = false;
@@ -792,6 +794,14 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
                 return true;
               },
               checked: () => this._lodColoration
+            },
+            {
+              label: 'Shadow Cache',
+              action: () => {
+                this._shadowCacheView = !this._shadowCacheView;
+                return true;
+              },
+              checked: () => this._shadowCacheView
             },
             {
               label: 'Distance Field',
@@ -1494,6 +1504,7 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
       // Whichever camera views the scene shows the editor's wireframe setting
       camera.wireframe = this._wireframe;
       camera.lodColoration = this._lodColoration;
+      camera.shadowCacheView = this._shadowCacheView;
       if (this._previewWindowsOpen > 0) {
         // A preview window draws the scene meanwhile: drawing it here as well would
         // halve the GPU the preview gets, and it would not run as a build does

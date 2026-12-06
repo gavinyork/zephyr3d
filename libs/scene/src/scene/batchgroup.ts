@@ -241,10 +241,14 @@ export class BatchGroup extends GraphNode {
       queueInfo.queue.reset();
       const frustumCulling = cullVisitor.frustumCulling;
       const distanceCulling = cullVisitor.distanceCulling;
+      const casterFilter = cullVisitor.casterFilter;
       const renderQueue = cullVisitor.renderQueue;
       // Kept for every view: draw distances are applied by GPU culling, see Mesh.drawDistance
       cullVisitor.frustumCulling = false;
       cullVisitor.distanceCulling = false;
+      // Kept for every draw of the pass too, whichever casters it picks: the group was picked as a
+      // whole, and a queue built while a pass drew only some casters would lack the others for good
+      cullVisitor.casterFilter = null;
       cullVisitor.renderQueue = queueInfo.queue;
       for (const mesh of split.cached) {
         cullVisitor.visit(mesh);
@@ -252,6 +256,7 @@ export class BatchGroup extends GraphNode {
       queueInfo.queue.end(cullVisitor.camera, true, cullVisitor.lodCamera);
       cullVisitor.frustumCulling = frustumCulling;
       cullVisitor.distanceCulling = distanceCulling;
+      cullVisitor.casterFilter = casterFilter;
       cullVisitor.renderQueue = renderQueue;
     } else if (cullVisitor.camera?.getPickResultResolveFunc()) {
       // The queue is kept across frames and was built in one that did not pick, so its drawables

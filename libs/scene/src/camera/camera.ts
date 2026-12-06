@@ -280,6 +280,8 @@ export class Camera extends SceneNode {
   protected _wireframe: boolean;
   /** @internal Whether meshes are colored by their level of detail in this view. */
   protected _lodColoration: boolean;
+  /** @internal Whether the shadow cache debug view is drawn over this view. */
+  protected _shadowCacheView: boolean;
   /** @internal Hi-Z acceleration enable (primarily for SSR). */
   protected _HiZ: boolean;
   protected _HiZNearest: boolean;
@@ -684,6 +686,7 @@ export class Camera extends SceneNode {
     this._lodDistanceScale = 1;
     this._wireframe = false;
     this._lodColoration = false;
+    this._shadowCacheView = false;
     this._jitteredVPMatrix = new Matrix4x4();
     this._jitteredInvVPMatrix = new Matrix4x4();
     this._jitterValue = new Vector2(0, 0);
@@ -1987,6 +1990,22 @@ export class Camera extends SceneNode {
       checkDebugViews('Camera.lodColoration');
     }
     this._lodColoration = !!val;
+  }
+  /**
+   * Whether the view is tinted by how the shadow of the first directional light caching its shadow
+   * map was drawn there this frame, see {@link ShadowMapper.shadowCaching}: red where the cached
+   * casters were drawn again, blue where only the casters not cached were, green where the shadow
+   * came from the cache. Surfaces outside the cached cascades are left as they are. A debug view,
+   * not saved with the camera. Default false.
+   */
+  get shadowCacheView() {
+    return DEBUG_VIEWS && this._shadowCacheView;
+  }
+  set shadowCacheView(val) {
+    if (val) {
+      checkDebugViews('Camera.shadowCacheView');
+    }
+    this._shadowCacheView = !!val;
   }
   /** Whether this camera is adapted to screen settins */
   get adapted() {

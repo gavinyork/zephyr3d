@@ -326,9 +326,10 @@ export function getPunctualLightClass(): SerializableClass {
         {
           name: 'ShadowCaching',
           description:
-            'If true, the shadows of objects that stay still are kept from frame to frame and only the shadows of moving objects are redrawn, so shadows cost much less while the view holds still. The shadows look the same. Works with more than one cascade and the Hard or PCF shadow types',
+            "If true, shadows are kept from frame to frame and drawn again only where something moved or changed and where the view moves to, so they cost much less; they look the same. Turning the light, changing the camera's field of view, or a Shadow Region that keeps changing draws them all again. Only for the Hard or PCF shadow types",
           type: 'bool',
-          phase: 1,
+          // After the shadow type, which decides whether it applies
+          phase: 2,
           default: false,
           get(this: PunctualLight, value) {
             value.bool[0] = this.shadow.shadowCaching;
@@ -337,7 +338,12 @@ export function getPunctualLightClass(): SerializableClass {
             this.shadow.shadowCaching = value.bool[0];
           },
           isValid(this: PunctualLight) {
-            return !!this.castShadow && this.isDirectionLight();
+            const mode = this.shadow.mode;
+            return (
+              !!this.castShadow &&
+              this.isDirectionLight() &&
+              (mode === 'hard' || mode === 'pcf' || mode === 'pcf-opt' || mode === 'pcf-pd')
+            );
           }
         },
         {

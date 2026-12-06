@@ -5,11 +5,14 @@ import type {
   FrameBuffer,
   GPUProgram,
   RenderStateSet,
+  Texture2D,
   Texture2DArray,
   TextureFormat
 } from '@zephyr3d/device';
 import type { Scene } from '../scene/scene';
 import type { SceneNode } from '../scene/scene_node';
+import type { BatchGroup } from '../scene/batchgroup';
+import type { ShadowCacheDrawMode, ShadowCacheRebuildReason } from './shadowmapper';
 import { getDevice } from '../app/api';
 import { drawFullscreenQuad } from '../render/fullscreenquad';
 
@@ -145,15 +148,19 @@ export class ShadowCasterTracker {
       this._droppedSerial = this._dirty.shift()!.serial;
     }
   }
-  /** Whether the cached shadow maps hold the caster, or it is to be drawn afresh every frame */
+  /**
+   * Whether the cached shadow maps hold the caster, or it is to be drawn afresh every frame. A mesh
+   * of a batch group is drawn with the group, so the group decides for it.
+   */
   isCached(node: SceneNode) {
-    switch (node.shadowMobility) {
+    const caster = ShadowCasterTracker.casterOf(node);
+    switch (caster.shadowMobility) {
       case 'movable':
         return false;
       case 'static':
         return true;
       default:
-        return !ShadowCasterTracker.movesOnItsOwn(node) && !this._states.get(node)?.dynamic;
+        return !ShadowCasterTracker.movesOnItsOwn(caster) && !this._states.get(caster)?.dynamic;
     }
   }
   /** Told that a caster was drawn into a cached map */
@@ -224,12 +231,28 @@ export class ShadowCasterTracker {
     return false;
   }
   /** Whether the shape or place of a caster changes by itself, so that it is never cached under 'auto' */
-  private static movesOnItsOwn(node: SceneNode) {
+  private static movesOnItsOwn(node: SceneNode): boolean {
     if (node.isMesh()) {
       return node.movesOnItsOwn() || !!node.material?.coreMaterial.displacesVertices();
     }
+    if (node.isBatchGroup()) {
+      // The group is drawn as one: drawn every frame if any of its meshes moves by itself
+      let entry = ShadowCasterTracker._groupMoves.get(node);
+      if (!entry || entry.tag !== node.changeTag) {
+        let moves = false;
+        node.iterate((child) => {
+          moves ||= child.isMesh() && ShadowCasterTracker.movesOnItsOwn(child);
+          return moves;
+        });
+        entry = { tag: node.changeTag, moves };
+        ShadowCasterTracker._groupMoves.set(node, entry);
+      }
+      return entry.moves;
+    }
     return node.isHair();
   }
+  /** Whether a batch group holds a mesh moving by itself, as of the group's change tag */
+  private static readonly _groupMoves = new WeakMap<BatchGroup, { tag: number; moves: boolean }>();
 }
 
 /**
@@ -276,6 +299,26 @@ export interface CachedCascade {
    * map, null if none were
    */
   frameDirty: Nullable<number[]>;
+  /** Frame counter of the frame the cascade was drawn in the last time, -1 if never */
+  drawnFrame: number;
+  /** How it was drawn then */
+  drawnMode: ShadowCacheDrawMode;
+  /** Why it was drawn whole then, null if it was not */
+  drawnReason: Nullable<ShadowCacheRebuildReason>;
+  /**
+   * Rectangles of the window the cached casters were drawn into then, [minX, minY, maxX, maxY) in
+   * texels from its lower left corner
+   */
+  drawnCached: number[][];
+  /**
+   * Rectangles of the window the casters not cached were drawn into then, or the cached map was
+   * brought back into for them, likewise
+   */
+  drawnMovable: number[][];
+  /** Frames the cascade has been drawn in, by how */
+  readonly frames: Record<ShadowCacheDrawMode, number>;
+  /** Frames it has been drawn whole in, by why */
+  readonly rebuilds: Record<ShadowCacheRebuildReason, number>;
 }
 
 /**
@@ -291,16 +334,22 @@ export interface CachedCascade {
  */
 export class CascadedShadowCache {
   private static _totalBytes = 0;
+  /** Every cache not yet released, of every light */
+  private static readonly _live = new Set<CascadedShadowCache>();
   readonly size: number;
   readonly numCascades: number;
   readonly format: TextureFormat;
   readonly depth: Texture2DArray;
   readonly framebuffer: FrameBuffer;
-  /** The shadow map the light renders into for the camera */
-  readonly frame: Texture2DArray;
+  /**
+   * The shadow map the light renders into for the camera: a 2D texture for a single cascade, as
+   * an uncached light would render into
+   */
+  readonly frame: Texture2D | Texture2DArray;
   readonly frameFramebuffer: FrameBuffer;
   readonly cascades: CachedCascade[];
   private readonly _bytes: number;
+  private _disposed: boolean;
   lastUsed: number;
   private constructor(size: number, numCascades: number, format: TextureFormat, bytes: number) {
     const device = getDevice();
@@ -310,7 +359,10 @@ export class CascadedShadowCache {
     this.depth = device.createTexture2DArray(format, size, size, numCascades, { mipmapping: false })!;
     this.depth.name = 'CachedShadowMap';
     this.framebuffer = device.createFrameBuffer([], this.depth);
-    this.frame = device.createTexture2DArray(format, size, size, numCascades, { mipmapping: false })!;
+    this.frame =
+      numCascades > 1
+        ? device.createTexture2DArray(format, size, size, numCascades, { mipmapping: false })!
+        : device.createTexture2D(format, size, size, { mipmapping: false })!;
     this.frame.name = 'CachedShadowMapFrame';
     this.frameFramebuffer = device.createFrameBuffer([], this.frame);
     this.cascades = [];
@@ -329,21 +381,53 @@ export class CascadedShadowCache {
         windowY: 0,
         serial: 0,
         frameValid: false,
-        frameDirty: null
+        frameDirty: null,
+        drawnFrame: -1,
+        drawnMode: 'rebuilt',
+        drawnReason: null,
+        drawnCached: [],
+        drawnMovable: [],
+        frames: { kept: 0, scrolled: 0, updated: 0, rebuilt: 0 },
+        rebuilds: { new: 0, projection: 0, depth: 0, move: 0, changes: 0, history: 0 }
       });
     }
     this._bytes = bytes;
+    this._disposed = false;
     this.lastUsed = 0;
     CascadedShadowCache._totalBytes += bytes;
+    CascadedShadowCache._live.add(this);
   }
-  /** A cache of the given layout, or null if it would not fit the budget */
-  static create(size: number, numCascades: number, format: TextureFormat) {
+  /**
+   * A cache of the given layout, or null if it would not fit the budget
+   *
+   * @param now - Current time in milliseconds, against which the caches gone unused are found
+   */
+  static create(size: number, numCascades: number, format: TextureFormat, now: number) {
     // The cached map and the frame map
     const bytes = 2 * size * size * numCascades * (format === 'd16' ? 2 : 4);
+    CascadedShadowCache.releaseExpired(now);
     if (CascadedShadowCache._totalBytes + bytes > CACHE_BUDGET_BYTES) {
       return null;
     }
     return new CascadedShadowCache(size, numCascades, format, bytes);
+  }
+  /**
+   * Releases the caches of every light gone unused for a while. A light's own caches are not only
+   * released by the light: one that no longer renders shadows, having stopped casting them or left
+   * the scene, would otherwise keep them for good.
+   *
+   * @param now - Current time in milliseconds
+   */
+  static releaseExpired(now: number) {
+    for (const cache of CascadedShadowCache._live) {
+      if (cache.expired(now)) {
+        cache.dispose();
+      }
+    }
+  }
+  /** Whether the cache was released, by its light or to make room for another light's */
+  get disposed() {
+    return this._disposed;
   }
   /** Whether the cache has the given layout */
   matches(size: number, numCascades: number, format: TextureFormat) {
@@ -354,11 +438,16 @@ export class CascadedShadowCache {
     return now - this.lastUsed > CACHE_RELEASE_SECONDS * 1000;
   }
   dispose() {
+    if (this._disposed) {
+      return;
+    }
+    this._disposed = true;
     this.framebuffer.dispose();
     this.depth.dispose();
     this.frameFramebuffer.dispose();
     this.frame.dispose();
     CascadedShadowCache._totalBytes -= this._bytes;
+    CascadedShadowCache._live.delete(this);
   }
 }
 
@@ -492,27 +581,25 @@ export function boxOverlapsCascade(box: AABB, viewProjection: Matrix4x4) {
 }
 const tmpCorner = new Vector3();
 
-let copyProgram: Nullable<GPUProgram> = null;
-let copyBindGroup: Nullable<BindGroup> = null;
+/** Copying programs, reading from an array of maps and from a single map */
+const copyPrograms: [Nullable<CopyProgram>, Nullable<CopyProgram>] = [null, null];
 let copyRenderStates: Nullable<RenderStateSet> = null;
 const copyOffset = new Int32Array(4);
 
-/** Draws the copying quad: copies from a map with an offset, or writes a depth if fill is not negative */
-function drawShadowDepthQuad(
-  source: Texture2DArray,
-  layer: number,
-  offsetX: number,
-  offsetY: number,
-  size: number,
-  fill: number
-) {
+interface CopyProgram {
+  program: GPUProgram;
+  bindGroup: BindGroup;
+}
+
+function getCopyProgram(array: boolean): CopyProgram {
   const device = getDevice();
-  if (!copyProgram) {
+  let copy = copyPrograms[array ? 0 : 1];
+  if (!copy) {
     // WebGL2 has no depth sampler type that allows a non-comparison read: a depth texture bound
     // to a plain float sampler with compare mode off returns its depth in .r
     const webgpu = device.type === 'webgpu';
-    copyProgram = device.buildRenderProgram({
-      label: 'CachedShadowCopy',
+    const program = device.buildRenderProgram({
+      label: array ? 'CachedShadowCopy' : 'CachedShadowCopy2D',
       vertex(pb) {
         this.$inputs.pos = pb.vec2().attrib('position');
         pb.main(function () {
@@ -520,10 +607,16 @@ function drawShadowDepthQuad(
         });
       },
       fragment(pb) {
-        this.srcDepth = webgpu
-          ? pb.tex2DArrayShadow().uniform(0).noSampler()
-          : pb.tex2DArray().sampleType('unfilterable-float').uniform(0);
-        this.srcLayer = pb.int().uniform(0);
+        if (array) {
+          this.srcDepth = webgpu
+            ? pb.tex2DArrayShadow().uniform(0).noSampler()
+            : pb.tex2DArray().sampleType('unfilterable-float').uniform(0);
+          this.srcLayer = pb.int().uniform(0);
+        } else {
+          this.srcDepth = webgpu
+            ? pb.tex2DShadow().uniform(0).noSampler()
+            : pb.tex2D().sampleType('unfilterable-float').uniform(0);
+        }
         // (column copied to column 0, row copied to row 0, side of the maps, unused)
         this.srcOffset = pb.ivec4().uniform(0);
         // Depth written instead of a copy, negative to copy
@@ -537,28 +630,50 @@ function drawShadowDepthQuad(
               pb.add(pb.ivec2(this.$builtins.fragCoord.xy), this.srcOffset.xy),
               pb.ivec2(this.srcOffset.z)
             );
-            this.$l.depth = pb.textureArrayLoad(this.srcDepth, this.texel, this.srcLayer, 0);
+            this.$l.depth = array
+              ? pb.textureArrayLoad(this.srcDepth, this.texel, this.srcLayer, 0)
+              : pb.textureLoad(this.srcDepth, this.texel, 0);
             this.$builtins.fragDepth = webgpu ? this.depth : this.depth.x;
           });
           this.$outputs.color = pb.vec4(0);
         });
       }
     })!;
-    copyBindGroup = device.createBindGroup(copyProgram.bindGroupLayouts[0]);
+    copy = { program, bindGroup: device.createBindGroup(program.bindGroupLayouts[0]) };
+    copyPrograms[array ? 0 : 1] = copy;
+  }
+  return copy;
+}
+
+/** Draws the copying quad: copies from a map with an offset, or writes a depth if fill is not negative */
+function drawShadowDepthQuad(
+  source: Texture2D | Texture2DArray,
+  layer: number,
+  offsetX: number,
+  offsetY: number,
+  size: number,
+  fill: number
+) {
+  const device = getDevice();
+  const array = source.isTexture2DArray();
+  const { program, bindGroup } = getCopyProgram(array);
+  if (!copyRenderStates) {
     copyRenderStates = device.createRenderStateSet();
     copyRenderStates.useRasterizerState().setCullMode('none');
     copyRenderStates.useDepthState().enableTest(true).enableWrite(true).setCompareFunc('always');
   }
-  copyBindGroup!.setTexture('srcDepth', source);
-  copyBindGroup!.setValue('srcLayer', layer);
+  bindGroup.setTexture('srcDepth', source);
+  if (array) {
+    bindGroup.setValue('srcLayer', layer);
+  }
   copyOffset[0] = offsetX;
   copyOffset[1] = offsetY;
   copyOffset[2] = size;
-  copyBindGroup!.setValue('srcOffset', copyOffset);
-  copyBindGroup!.setValue('fillDepth', fill);
-  device.setProgram(copyProgram);
-  device.setBindGroup(0, copyBindGroup!);
-  drawFullscreenQuad(copyRenderStates!);
+  bindGroup.setValue('srcOffset', copyOffset);
+  bindGroup.setValue('fillDepth', fill);
+  device.setProgram(program);
+  device.setBindGroup(0, bindGroup);
+  drawFullscreenQuad(copyRenderStates);
 }
 
 /**
@@ -574,7 +689,7 @@ function drawShadowDepthQuad(
  * @internal
  */
 export function copyShadowDepth(
-  source: Texture2DArray,
+  source: Texture2D | Texture2DArray,
   layer: number,
   offsetX: number,
   offsetY: number,
@@ -592,6 +707,6 @@ export function copyShadowDepth(
  * @param depth - Depth to write, in [0, 1]
  * @internal
  */
-export function fillShadowDepth(unbound: Texture2DArray, depth: number) {
+export function fillShadowDepth(unbound: Texture2D | Texture2DArray, depth: number) {
   drawShadowDepthQuad(unbound, 0, 0, 0, 1, depth);
 }

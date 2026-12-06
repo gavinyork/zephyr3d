@@ -424,7 +424,7 @@ export function getSceneNodeClass(manager: ResourceManager): SerializableClass {
         {
           name: 'ShadowMobility',
           description:
-            "How this object's shadow is drawn by lights with Shadow Caching on. Auto keeps the shadow while the object stays still and redraws it every frame while it moves; Static always keeps it, so after moving the object the shadow catches up only once the object stops; Movable redraws it every frame, for objects that keep moving",
+            "How this object's shadow is drawn by lights with Shadow Caching on. Auto keeps the shadow while the object stays still and redraws it every frame while it moves; Static keeps it too, and when the object moves, redraws the shadows around where it was and where it is now, which suits large objects that move now and then; Movable redraws it every frame, for objects that keep moving. Meshes in a batch group take the group's setting",
           type: 'string',
           default: 'auto',
           options: {

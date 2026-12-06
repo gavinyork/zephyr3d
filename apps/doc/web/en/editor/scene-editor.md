@@ -99,6 +99,7 @@ The switches in the **View** menu only affect the editor viewport and are not sa
 - **Grid**: shows the ground grid
 - **Wireframe**: draws everything in the viewport as the edges of its triangles (meshes, particles, sprites, hair, terrain, water, grass), at the current level of detail. The edges of indexed geometry are built from data read back from the GPU and appear a few frames after turning it on
 - **LOD Coloration**: shades meshes by level of detail (white, red, green, blue, yellow, fuchsia, cyan and purple for levels 0 to 7); meshes without levels of detail are white
+- **Shadow Cache**: for a directional light with ShadowCaching on, tints the view by how its shadow was drawn this frame: red where cached objects were drawn again, blue where only moving objects were, green where the shadow came from the cache. See [Shadow Caching](en/shadow-intro.md#shadow-caching)
 
 ---
 

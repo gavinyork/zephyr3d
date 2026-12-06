@@ -1,5 +1,5 @@
 import type { Nullable } from '@zephyr3d/base';
-import { DEPTH_CLEAR_VALUE, DEPTH_COMPARE_DEFAULT, Vector4 } from '@zephyr3d/base';
+import { DEBUG_VIEWS, DEPTH_CLEAR_VALUE, DEPTH_COMPARE_DEFAULT, Vector4 } from '@zephyr3d/base';
 import type {
   AbstractDevice,
   BindGroup,
@@ -23,6 +23,7 @@ import { ShadowMapPass } from '../shadowmap_pass';
 import { DepthPass } from '../depthpass';
 import { ClusteredLight } from '../cluster_light';
 import { ShadowMaskRenderer } from '../shadow_mask_pass';
+import { drawShadowCacheDebug } from '../shadow_cache_debug';
 import { TransmissionThicknessRenderer } from '../transmission_thickness_pass';
 import { buildHiZ, getHiZFormat } from '../hzb';
 import { CopyBlitter } from '../../blitter';
@@ -1982,6 +1983,30 @@ const CompositeTailModule: RenderModule<FrameGraphContext> = {
             device.setViewport(null);
             device.setScissor(null);
             sky.drawCloudDebugView();
+          } finally {
+            device.popDeviceStates();
+          }
+        });
+        return out;
+      });
+    }
+    const shadowCacheDepth =
+      DEBUG_VIEWS && ctx.camera.shadowCacheView ? blackboard.get(FrameResources.LinearDepth) : null;
+    if (shadowCacheDepth) {
+      const presentedBeforeDebug = presentedBackbuffer;
+      presentedBackbuffer = graph.addPass('ShadowCacheDebug', (builder) => {
+        builder.read(shadowCacheDepth);
+        const out = builder.write(presentedBeforeDebug);
+        builder.sideEffect();
+        builder.setExecute((rgCtx) => {
+          const depthTex = rgCtx.getTexture<Texture2D>(shadowCacheDepth);
+          const device = ctx.device;
+          device.pushDeviceStates();
+          try {
+            device.setFramebuffer(ctx.finalFramebuffer ?? null);
+            device.setViewport(null);
+            device.setScissor(null);
+            drawShadowCacheDebug(ctx, depthTex, fg.renderQueue.shadowedLights);
           } finally {
             device.popDeviceStates();
           }

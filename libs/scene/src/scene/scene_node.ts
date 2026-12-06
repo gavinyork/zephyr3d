@@ -68,7 +68,8 @@ export type SceneNodeVisible = 'visible' | 'inherit' | 'hidden';
  *   disappears is drawn afresh every frame until it has stayed unchanged for a while, then cached
  *   again. Meshes that move or deform by themselves (skinning, morph targets, rigid bodies,
  *   character controllers, materials displacing their vertices) are always drawn afresh.
- * - 'static': always cached. Any change redraws the cached cascades it touches.
+ * - 'static': always cached. A change redraws the cached casters around where the node was and
+ *   where it is now.
  * - 'movable': never cached, drawn afresh every frame.
  *
  * @public
@@ -941,7 +942,9 @@ export class SceneNode
   }
   /**
    * How this node takes part in the shadow maps of lights that cache them, see
-   * {@link ShadowMobility}. Default 'auto'. Only meaningful for nodes that cast shadows.
+   * {@link ShadowMobility}. Default 'auto'. Only meaningful for nodes that cast shadows. A mesh in a
+   * batch group is drawn with the group, so the group's setting applies to it, and under 'auto' the
+   * whole group is drawn every frame if one of its meshes moves by itself.
    */
   get shadowMobility(): ShadowMobility {
     return this._shadowMobility;
