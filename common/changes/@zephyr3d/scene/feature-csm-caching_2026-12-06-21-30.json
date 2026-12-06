@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Shadow caching keeps working while the camera moves: a cascade's cached map slides with it, so only the strips a move uncovers are drawn, and a caster that changes redraws only the part of the cascade around it rather than the whole cascade.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}
