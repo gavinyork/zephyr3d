@@ -1,0 +1,15 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Add ShadowMapper.cascadeTransition (0 to 0.3, default 0.1, the ShadowCascadeTransition light property in the editor): each cascade but the last reaches past its split into the next one and the two blend over that band, so the change in shadow resolution no longer shows as a line. It applies to existing scenes too; the PCSS mode does not blend.",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "A directional light's shadow depthBias is now in shadow map texels, 2.5 by default and in both quality presets, so every cascade gets the same proportion of its own texel size and a bias free of stripes in one cascade is free of them in all. Values set for the old unit, a fraction of the depth range, give next to no bias now and need retuning, typically to 1 to 2.5. Other lights keep the old unit and defaults.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}
