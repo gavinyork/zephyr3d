@@ -1,5 +1,5 @@
-import type { Nullable } from '@zephyr3d/base';
-import { AABB, Matrix4x4, Vector3 } from '@zephyr3d/base';
+import type { Matrix4x4, Nullable } from '@zephyr3d/base';
+import { AABB, Vector3 } from '@zephyr3d/base';
 import type {
   BindGroup,
   FrameBuffer,
@@ -175,22 +175,23 @@ export class ShadowCasterTracker {
     }
   }
   /**
-   * Whether a region changed since a serial overlaps a cached map, or the regions reaching that
-   * far back have been dropped
+   * The regions changed since a serial that overlap a cached map, or null if the regions reaching
+   * that far back have been dropped
    *
    * @param serial - Serial the cached map was checked against last
    * @param overlaps - Whether a world box overlaps the cached map
    */
-  changedSince(serial: number, overlaps: (box: AABB) => boolean) {
+  changedSince(serial: number, overlaps: (box: AABB) => boolean): Nullable<AABB[]> {
     if (serial < this._droppedSerial) {
-      return true;
+      return null;
     }
+    const boxes: AABB[] = [];
     for (let i = this._dirty.length - 1; i >= 0 && this._dirty[i].serial > serial; i--) {
       if (overlaps(this._dirty[i].box)) {
-        return true;
+        boxes.push(this._dirty[i].box);
       }
     }
-    return false;
+    return boxes;
   }
   private markChangedAt(node: SceneNode) {
     if (ShadowCasterTracker.castsShadow(node) && node.attached && !node.hidden) {
@@ -231,18 +232,48 @@ export class ShadowCasterTracker {
   }
 }
 
-/** The cached state of one cascade */
-interface CachedCascade {
+/**
+ * The cached state of one cascade.
+ *
+ * @remarks
+ * A cascade covers a square window of the light's view, `size` texels a side, on a grid of texels
+ * fixed in the world: texel (i, j) spans light space x from i to i + 1 texel sizes and y likewise,
+ * so a window is named by the texel at its lower left corner. Depth is measured from a plane fixed
+ * across the light at the anchor depth, so a window can move without the depths it holds changing.
+ *
+ * The cached map is addressed toroidally: the texel at world (i, j) is kept at
+ * ((i - ringX) mod size, (j - ringY) mod size), so the part of the window a move keeps stays where it
+ * is and only what the move uncovers is drawn. The frame map holds the window as it is, the cached
+ * map with the casters not cached drawn over it.
+ *
+ * @internal
+ */
+export interface CachedCascade {
   valid: boolean;
-  /** View projection the cached map was drawn with */
-  viewProjection: Matrix4x4;
+  /** Light direction the cached map was drawn along */
+  readonly direction: Vector3;
+  /** Half the side of the window in world units */
+  halfExtent: number;
+  /** Radius of the cascade's bounds the window was sized for */
+  radius: number;
+  /** Near and far planes of the light's projection, measured from the anchor depth */
+  near: number;
+  far: number;
+  /** Light space depth of the plane depths are measured from */
+  anchorZ: number;
+  /** World texel held at texel (0, 0) of the cached map */
+  ringX: number;
+  ringY: number;
+  /** World texel at the lower left corner of the window the cached map and the frame map hold */
+  windowX: number;
+  windowY: number;
   /** Serial of the changed regions the cached map has been checked against */
   serial: number;
   /** Whether the layer of the frame map holds the cached map, but for {@link CachedCascade.frameDirty} */
   frameValid: boolean;
   /**
-   * Scissor rectangle of the frame map layer the casters not cached were drawn over last, null if
-   * none were
+   * World texels, [minX, minY, maxX, maxY) the casters not cached were drawn over last in the frame
+   * map, null if none were
    */
   frameDirty: Nullable<number[]>;
 }
@@ -286,7 +317,16 @@ export class CascadedShadowCache {
     for (let i = 0; i < numCascades; i++) {
       this.cascades.push({
         valid: false,
-        viewProjection: new Matrix4x4(),
+        direction: new Vector3(),
+        halfExtent: 0,
+        radius: 0,
+        near: 0,
+        far: 0,
+        anchorZ: 0,
+        ringX: 0,
+        ringY: 0,
+        windowX: 0,
+        windowY: 0,
         serial: 0,
         frameValid: false,
         frameDirty: null
@@ -322,24 +362,21 @@ export class CascadedShadowCache {
   }
 }
 
+/** Texels kept around the casters a rectangle is worked out for, for rounding and caster bias */
+const RECT_MARGIN_TEXELS = 2;
+
 /**
- * Extends a scissor bound, [minX, minY, maxX, maxY] in texels, to the texels a world box covers
- * in a cascade's map, with a margin of texels around
+ * Extends a bound, [minX, minY, maxX, maxY) in texels of a cascade's window counted from its lower
+ * left corner (light space x and y), to the texels a world box covers, with a margin of texels
+ * around, clamped to the window
  *
  * @param box - World box
  * @param viewProjection - View projection the cascade is drawn with
- * @param size - Size of the map in texels
- * @param flip - Whether the shadow pass flips clip space y, as rendering to a texture on WebGPU does
+ * @param size - Side of the window in texels
  * @param bound - Bound to extend
  * @internal
  */
-export function extendCascadeScissor(
-  box: AABB,
-  viewProjection: Matrix4x4,
-  size: number,
-  flip: boolean,
-  bound: number[]
-) {
+export function extendCascadeTexels(box: AABB, viewProjection: Matrix4x4, size: number, bound: number[]) {
   let minX = Infinity;
   let minY = Infinity;
   let maxX = -Infinity;
@@ -360,17 +397,72 @@ export function extendCascadeScissor(
   if (maxX < -1 || minX > 1 || maxY < -1 || minY > 1) {
     return;
   }
-  // Scissor rectangles count rows from the bottom; a flipped pass puts clip space +y there
-  const y0 = flip ? -maxY : minY;
-  const y1 = flip ? -minY : maxY;
-  const margin = SCISSOR_MARGIN_TEXELS;
+  const margin = RECT_MARGIN_TEXELS;
   bound[0] = Math.min(bound[0], Math.max(0, Math.floor(((minX + 1) / 2) * size) - margin));
-  bound[1] = Math.min(bound[1], Math.max(0, Math.floor(((y0 + 1) / 2) * size) - margin));
+  bound[1] = Math.min(bound[1], Math.max(0, Math.floor(((minY + 1) / 2) * size) - margin));
   bound[2] = Math.max(bound[2], Math.min(size, Math.ceil(((maxX + 1) / 2) * size) + margin));
-  bound[3] = Math.max(bound[3], Math.min(size, Math.ceil(((y1 + 1) / 2) * size) + margin));
+  bound[3] = Math.max(bound[3], Math.min(size, Math.ceil(((maxY + 1) / 2) * size) + margin));
 }
-/** Texels kept around the casters drawn over a frame map, for rounding and caster bias */
-const SCISSOR_MARGIN_TEXELS = 2;
+
+/**
+ * The scissor rectangle, [x, y, width, height], of a rectangle of texels of a cascade's window,
+ * [minX, minY, maxX, maxY) counted from its lower left corner
+ *
+ * @param rect - Rectangle of texels
+ * @param size - Side of the window in texels
+ * @param flip - Whether the shadow pass flips clip space y, as rendering to a texture on WebGPU
+ *   does: scissor rectangles count rows from the bottom, where a flipped pass puts the top of the
+ *   window
+ * @internal
+ */
+export function cascadeTexelsToScissor(rect: ArrayLike<number>, size: number, flip: boolean) {
+  return [rect[0], flip ? size - rect[3] : rect[1], rect[2] - rect[0], rect[3] - rect[1]];
+}
+
+/**
+ * Calls back with the pieces a rectangle of texels of a window falls into in a toroidally
+ * addressed map, the window's texel (x, y) being kept at ((x + offsetX) mod size, (y + offsetY) mod
+ * size): up to four rectangles [minX, minY, maxX, maxY) of the map
+ *
+ * @param rect - Rectangle of texels of the window, within it
+ * @param offsetX - Where column 0 of the window is kept, in [0, size)
+ * @param offsetY - Where row 0 of the window is kept, in [0, size)
+ * @param size - Side of the window and the map in texels
+ * @param callback - Called with each piece
+ * @internal
+ */
+export function forEachRingPiece(
+  rect: ArrayLike<number>,
+  offsetX: number,
+  offsetY: number,
+  size: number,
+  callback: (piece: number[]) => void
+) {
+  const spansX = ringSpans(rect[0], rect[2], offsetX, size);
+  const spansY = ringSpans(rect[1], rect[3], offsetY, size);
+  for (let i = 0; i < spansY.length; i += 2) {
+    for (let j = 0; j < spansX.length; j += 2) {
+      callback([spansX[j], spansY[i], spansX[j + 1], spansY[i + 1]]);
+    }
+  }
+}
+/** Where a span of a window, [min, max), is kept in a ring: one or two spans */
+function ringSpans(min: number, max: number, offset: number, size: number) {
+  if (max <= min) {
+    return [];
+  }
+  const start = (min + offset) % size;
+  const end = start + (max - min);
+  return end <= size ? [start, end] : [start, size, 0, end - size];
+}
+
+/**
+ * Integer modulo whose result is in [0, n) for negative operands too
+ * @internal
+ */
+export function modulo(a: number, n: number) {
+  return ((a % n) + n) % n;
+}
 
 /**
  * Whether a world box overlaps the area a cascade's map covers, seen from the light: along the
@@ -403,15 +495,17 @@ const tmpCorner = new Vector3();
 let copyProgram: Nullable<GPUProgram> = null;
 let copyBindGroup: Nullable<BindGroup> = null;
 let copyRenderStates: Nullable<RenderStateSet> = null;
+const copyOffset = new Int32Array(4);
 
-/**
- * Copies one layer of a cached shadow map to the same texels of the depth attachment of the
- * current framebuffer, which must have the cached map's size, within the current scissor
- * rectangle.
- *
- * @internal
- */
-export function copyCachedShadowDepth(source: Texture2DArray, layer: number) {
+/** Draws the copying quad: copies from a map with an offset, or writes a depth if fill is not negative */
+function drawShadowDepthQuad(
+  source: Texture2DArray,
+  layer: number,
+  offsetX: number,
+  offsetY: number,
+  size: number,
+  fill: number
+) {
   const device = getDevice();
   if (!copyProgram) {
     // WebGL2 has no depth sampler type that allows a non-comparison read: a depth texture bound
@@ -430,11 +524,22 @@ export function copyCachedShadowDepth(source: Texture2DArray, layer: number) {
           ? pb.tex2DArrayShadow().uniform(0).noSampler()
           : pb.tex2DArray().sampleType('unfilterable-float').uniform(0);
         this.srcLayer = pb.int().uniform(0);
+        // (column copied to column 0, row copied to row 0, side of the maps, unused)
+        this.srcOffset = pb.ivec4().uniform(0);
+        // Depth written instead of a copy, negative to copy
+        this.fillDepth = pb.float().uniform(0);
         this.$outputs.color = pb.vec4();
         pb.main(function () {
-          this.$l.texel = pb.ivec2(this.$builtins.fragCoord.xy);
-          this.$l.depth = pb.textureArrayLoad(this.srcDepth, this.texel, this.srcLayer, 0);
-          this.$builtins.fragDepth = webgpu ? this.depth : this.depth.x;
+          this.$if(pb.greaterThanEqual(this.fillDepth, 0), function () {
+            this.$builtins.fragDepth = this.fillDepth;
+          }).$else(function () {
+            this.$l.texel = pb.mod(
+              pb.add(pb.ivec2(this.$builtins.fragCoord.xy), this.srcOffset.xy),
+              pb.ivec2(this.srcOffset.z)
+            );
+            this.$l.depth = pb.textureArrayLoad(this.srcDepth, this.texel, this.srcLayer, 0);
+            this.$builtins.fragDepth = webgpu ? this.depth : this.depth.x;
+          });
           this.$outputs.color = pb.vec4(0);
         });
       }
@@ -446,7 +551,47 @@ export function copyCachedShadowDepth(source: Texture2DArray, layer: number) {
   }
   copyBindGroup!.setTexture('srcDepth', source);
   copyBindGroup!.setValue('srcLayer', layer);
+  copyOffset[0] = offsetX;
+  copyOffset[1] = offsetY;
+  copyOffset[2] = size;
+  copyBindGroup!.setValue('srcOffset', copyOffset);
+  copyBindGroup!.setValue('fillDepth', fill);
   device.setProgram(copyProgram);
   device.setBindGroup(0, copyBindGroup!);
   drawFullscreenQuad(copyRenderStates!);
+}
+
+/**
+ * Copies one layer of a cascade's shadow map to the depth attachment of the current framebuffer,
+ * a map of the same size, within the current scissor rectangle: texel (x, y) of the target takes
+ * texel ((x + offsetX) mod size, (y + offsetY) mod size) of the source.
+ *
+ * @param source - Map to copy from, not the target
+ * @param layer - Layer of the source to copy
+ * @param offsetX - Column of the source copied to column 0, in [0, size)
+ * @param offsetY - Row of the source copied to row 0, in [0, size)
+ * @param size - Side of the maps in texels
+ * @internal
+ */
+export function copyShadowDepth(
+  source: Texture2DArray,
+  layer: number,
+  offsetX: number,
+  offsetY: number,
+  size: number
+) {
+  drawShadowDepthQuad(source, layer, offsetX, offsetY, size, -1);
+}
+
+/**
+ * Sets the depth attachment of the current framebuffer to a depth within the current scissor
+ * rectangle, as clearing would but for the rectangle only: a render pass clears the whole
+ * attachment whatever the scissor rectangle.
+ *
+ * @param unbound - A shadow map that is not the target, bound but not read
+ * @param depth - Depth to write, in [0, 1]
+ * @internal
+ */
+export function fillShadowDepth(unbound: Texture2DArray, depth: number) {
+  drawShadowDepthQuad(unbound, 0, 0, 0, 1, depth);
 }

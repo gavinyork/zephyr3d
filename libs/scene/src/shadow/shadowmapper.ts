@@ -1,6 +1,7 @@
 import type { RequireOptionals, Nullable } from '@zephyr3d/base';
 import {
   retainObject,
+  DEPTH_CLEAR_VALUE,
   Matrix4x4,
   Vector3,
   Vector4,
@@ -40,16 +41,60 @@ import { getDevice } from '../app/api';
 import { ShadowRegion } from './shadow_region';
 import { warnUnsupported } from '../utility/unsupported';
 import type { SceneNode } from '../scene/scene_node';
+import type { CachedCascade } from './shadow_cache';
 import {
   CascadedShadowCache,
   ShadowCasterTracker,
   boxOverlapsCascade,
-  copyCachedShadowDepth,
-  extendCascadeScissor
+  cascadeTexelsToScissor,
+  copyShadowDepth,
+  extendCascadeTexels,
+  fillShadowDepth,
+  forEachRingPiece,
+  modulo
 } from './shadow_cache';
 
 const tmpMatrix = new Matrix4x4();
 const tmpFrustum = new Frustum(Matrix4x4.identity());
+
+/** Texels a cached cascade's window moves by at a time; the window takes half of it either way more */
+const CACHED_WINDOW_SNAP_TEXELS = 16;
+/**
+ * Depth a cached cascade keeps beyond its depth range either way along the light, in radii of its
+ * bounds, so the camera can move along the light before the depths it holds have to be measured
+ * from a new plane: for 32-bit depth, and for 16-bit depth, whose precision the wider range costs
+ * more
+ */
+const CACHED_DEPTH_GUARD_RADII = 9;
+const CACHED_DEPTH_GUARD_RADII_16 = 2;
+/** Fraction of the depth kept either way the camera may use up before the plane moves */
+const CACHED_DEPTH_GUARD_USE = 0.9;
+/**
+ * Fraction of a cached cascade's window a move has to keep, and that the regions changed in it
+ * may at most cover, for the rest to be drawn alone rather than the cascade whole
+ */
+const CACHED_KEEP_FRACTION = 0.75;
+
+/** Where a cached cascade's window is in a frame, see {@link ShadowMapper.setupCachedCascade} */
+interface CachedCascadeView {
+  /** World texel at the window's lower left corner */
+  windowX: number;
+  windowY: number;
+  /** Whether the cached map no longer matches the projection and is drawn whole */
+  redraw: boolean;
+  halfExtent: number;
+  radius: number;
+  near: number;
+  far: number;
+  anchorZ: number;
+  /** How much the wider depth range shrinks a depth bias that keeps its size in the world */
+  biasScale: number;
+}
+
+/** Whether two sizes are the same but for rounding */
+function nearlyEqual(a: number, b: number) {
+  return Math.abs(a - b) <= 1e-5 * Math.max(Math.abs(a), Math.abs(b));
+}
 
 /**
  * Shadow mapping mode
@@ -157,6 +202,24 @@ export class ShadowMapper extends Disposable {
   private static readonly _clipMax = new Vector3();
   /** @internal */
   private static readonly _cameraPos = new Vector3();
+  /** Distance of the bounds' center from the camera, set by {@link ShadowMapper.computeCascadeBounds} */
+  private static _boundsViewDistance = 0;
+  /** Light space axes of a cached cascade */
+  private static readonly _axisX = new Vector3();
+  private static readonly _axisY = new Vector3();
+  private static readonly _axisZ = new Vector3();
+  /** Where the cached cascade being drawn has its window */
+  private static readonly _cachedView: CachedCascadeView = {
+    windowX: 0,
+    windowY: 0,
+    redraw: true,
+    halfExtent: 0,
+    radius: 0,
+    near: 0,
+    far: 0,
+    anchorZ: 0,
+    biasScale: 1
+  };
   /** @internal */
   private static readonly _lightCameras: WeakMap<Scene, Camera[]> = new WeakMap();
   /** @internal */
@@ -975,24 +1038,61 @@ export class ShadowMapper extends Disposable {
     border?: number,
     clampToRegion = true
   ) {
+    const center = ShadowMapper._frustumCenter;
+    const target = ShadowMapper._target;
+    const up = ShadowMapper._up;
+    const radius = this.computeCascadeBounds(sceneAABB, sceneCamera, border, clampToRegion, center);
+    target.setXYZ(
+      center.x + this._light.directionAndCutoff.x,
+      center.y + this._light.directionAndCutoff.y,
+      center.z + this._light.directionAndCutoff.z
+    );
+    up.setXYZ(0, 1, 0);
+    lightCamera.lookAt(center, target, up);
+    lightCamera.position.set(center);
+    lightCamera.setOrtho(
+      -radius,
+      radius,
+      -radius,
+      radius,
+      -radius,
+      Math.max(Vector3.distance(center, sceneCamera.getWorldPosition()), sceneCamera.getFarPlane())
+    );
+    center.setXYZ(0, 0, 0);
+    lightCamera.viewProjectionMatrix.transformPointP(center, center);
+    if (cropMatrix) {
+      const tx = center.x * this.shadowMapSize * 0.5;
+      const ty = center.y * this.shadowMapSize * 0.5;
+      const rx = Math.round(tx);
+      const ry = Math.round(ty);
+      center.setXYZ(((rx - tx) * 2) / this.shadowMapSize, ((ry - ty) * 2) / this.shadowMapSize, 0);
+      cropMatrix.translation(center);
+    }
+  }
+  /**
+   * The sphere the shadow map of a view must cover: its center is written to `center`, its radius
+   * returned, widened for a border of texels kept around it
+   * @internal
+   */
+  private computeCascadeBounds(
+    sceneAABB: Nullable<AABB>,
+    sceneCamera: Camera,
+    border: Nullable<number> | undefined,
+    clampToRegion: boolean,
+    center: Vector3
+  ) {
     let frustum = sceneCamera.frustumViewSpace;
     if (this._shadowDistance < sceneCamera.getFarPlane()) {
       tmpMatrix.set(sceneCamera.getProjectionMatrix());
       tmpMatrix.setNearFar(tmpMatrix.getNearPlane(), this._shadowDistance);
-      //tmpMatrix.multiplyRight(sceneCamera.viewMatrix);
       tmpFrustum.initWithMatrix(tmpMatrix);
       frustum = tmpFrustum;
     }
     const borderSize = Number.isFinite(border ?? 0) ? Math.max(0, border ?? 0) : 0;
     const clampedBorderSize = Math.min(borderSize, (this.shadowMapSize - 1) * 0.5);
     const paddingScale = this.shadowMapSize / (this.shadowMapSize - 2 * clampedBorderSize);
-    //const frustum = sceneCamera.frustum;
     const frustumMin = ShadowMapper._frustumMin;
     const frustumMax = ShadowMapper._frustumMax;
-    const frustumCenter = ShadowMapper._frustumCenter;
-    const target = ShadowMapper._target;
-    const up = ShadowMapper._up;
-    // const frustum = new Frustum(sceneCamera.viewProjectionMatrix);
     frustumMin.setXYZ(Number.MAX_VALUE, Number.MAX_VALUE, Number.MAX_VALUE);
     frustumMax.setXYZ(-Number.MAX_VALUE, -Number.MAX_VALUE, -Number.MAX_VALUE);
     frustum.corners.forEach((p) => {
@@ -1000,10 +1100,13 @@ export class ShadowMapper extends Disposable {
       frustumMax.inplaceMax(p);
     });
     let radius = Vector3.distance(frustumMin, frustumMax) * 0.5 * paddingScale;
-    const center = sceneCamera.thisToWorld(
-      Vector3.add(frustumMin, frustumMax, frustumCenter).scaleBy(0.5),
-      frustumCenter
-    );
+    Vector3.add(frustumMin, frustumMax, center).scaleBy(0.5);
+    // How far the center is from the camera, as the projection alone sets it
+    ShadowMapper._boundsViewDistance = center.magnitude;
+    sceneCamera.thisToWorld(center, center);
+    if (!clampToRegion || !sceneAABB) {
+      return radius;
+    }
     // Clamp to the scene bounds, but only to the part of them that is within
     // the shadow distance of the camera. Clipping first is what makes the two
     // settings compose. The clamp replaces the centre as well as the radius, so
@@ -1035,40 +1138,14 @@ export class ShadowMapper extends Disposable {
     );
     // An empty intersection means nothing within the shadow distance casts a
     // shadow. There is no tighter volume to move to, so the frustum stands.
-    // A cached cascade keeps its radius, which the clamp would change as the camera moves
-    if (clampToRegion && clipMax.x >= clipMin.x && clipMax.y >= clipMin.y && clipMax.z >= clipMin.z) {
+    if (clipMax.x >= clipMin.x && clipMax.y >= clipMin.y && clipMax.z >= clipMin.z) {
       const sceneRadius = Vector3.distance(clipMin, clipMax) * 0.5 * paddingScale;
       if (sceneRadius < radius) {
         radius = sceneRadius;
         Vector3.add(clipMin, clipMax, center).scaleBy(0.5);
       }
     }
-    target.setXYZ(
-      center.x + this._light.directionAndCutoff.x,
-      center.y + this._light.directionAndCutoff.y,
-      center.z + this._light.directionAndCutoff.z
-    );
-    up.setXYZ(0, 1, 0);
-    lightCamera.lookAt(center, target, up);
-    lightCamera.position.set(center);
-    lightCamera.setOrtho(
-      -radius,
-      radius,
-      -radius,
-      radius,
-      -radius,
-      Math.max(Vector3.distance(center, sceneCamera.getWorldPosition()), sceneCamera.getFarPlane())
-    );
-    center.setXYZ(0, 0, 0);
-    lightCamera.viewProjectionMatrix.transformPointP(center, center);
-    if (cropMatrix) {
-      const tx = center.x * this.shadowMapSize * 0.5;
-      const ty = center.y * this.shadowMapSize * 0.5;
-      const rx = Math.round(tx);
-      const ry = Math.round(ty);
-      center.setXYZ(((rx - tx) * 2) / this.shadowMapSize, ((ry - ty) * 2) / this.shadowMapSize, 0);
-      cropMatrix.translation(center);
-    }
+    return radius;
 
     /*
     const minx = frustumMin.x;
@@ -1133,6 +1210,132 @@ export class ShadowMapper extends Disposable {
       cropMatrix.m13 = offsetY;
     }
     */
+  }
+  /**
+   * Sets up the cameras a cached cascade is drawn and culled with.
+   *
+   * @remarks
+   * The window is a square of the light's view on a grid of texels fixed in the world, moving by
+   * whole steps of texels so that what stays in it keeps its texels, and sized for the cascade's
+   * bounds wherever in a step they are. Depth is measured from a plane fixed across the light, kept
+   * while the bounds stay within a guard band of it, so a move leaves the depths held as they are.
+   * The light's axes are made from its direction alone, not from where the window is, so they are
+   * the same to the bit from frame to frame.
+   *
+   * @internal
+   */
+  private setupCachedCascade(
+    sceneCamera: Camera,
+    cascade: CachedCascade,
+    size: number,
+    depth16: boolean,
+    border: number,
+    renderCamera: Camera,
+    cullCamera: Camera,
+    view: CachedCascadeView
+  ) {
+    const center = ShadowMapper._frustumCenter;
+    let radius = this.computeCascadeBounds(null, sceneCamera, border, false, center);
+    const guardRadii = depth16 ? CACHED_DEPTH_GUARD_RADII_16 : CACHED_DEPTH_GUARD_RADII;
+    let halfExtent = (radius * size) / (size - CACHED_WINDOW_SNAP_TEXELS);
+    // The uncached depth range, from the bounds' radius toward the light to the cascade's far
+    // plane away from it, widened by the guard band either way
+    let near = -radius * (1 + guardRadii);
+    let far = Math.max(ShadowMapper._boundsViewDistance, sceneCamera.getFarPlane()) + radius * guardRadii;
+    const dir = this._light.directionAndCutoff;
+    const kept =
+      cascade.valid &&
+      cascade.direction.x === dir.x &&
+      cascade.direction.y === dir.y &&
+      cascade.direction.z === dir.z &&
+      nearlyEqual(cascade.radius, radius) &&
+      nearlyEqual(cascade.halfExtent, halfExtent) &&
+      nearlyEqual(cascade.near, near) &&
+      nearlyEqual(cascade.far, far);
+    if (kept) {
+      radius = cascade.radius;
+      halfExtent = cascade.halfExtent;
+      near = cascade.near;
+      far = cascade.far;
+    }
+    const origin = ShadowMapper._cameraPos.setXYZ(0, 0, 0);
+    const target = ShadowMapper._target.setXYZ(dir.x, dir.y, dir.z);
+    const up = ShadowMapper._up.setXYZ(0, 1, 0);
+    renderCamera.lookAt(origin, target, up);
+    const m = renderCamera.worldMatrix;
+    const ax = ShadowMapper._axisX.setXYZ(m[0], m[1], m[2]);
+    const ay = ShadowMapper._axisY.setXYZ(m[4], m[5], m[6]);
+    // Toward the light
+    const az = ShadowMapper._axisZ.setXYZ(m[8], m[9], m[10]);
+    const lx = center.x * ax.x + center.y * ax.y + center.z * ax.z;
+    const ly = center.x * ay.x + center.y * ay.y + center.z * ay.z;
+    const lz = center.x * az.x + center.y * az.y + center.z * az.z;
+    const texel = (2 * halfExtent) / size;
+    const snap = CACHED_WINDOW_SNAP_TEXELS;
+    const cx = Math.round(lx / texel / snap) * snap;
+    const cy = Math.round(ly / texel / snap) * snap;
+    let anchorZ = cascade.anchorZ;
+    let redraw = !kept;
+    const guard = radius * guardRadii;
+    if (redraw || Math.abs(lz - anchorZ) > CACHED_DEPTH_GUARD_USE * guard) {
+      anchorZ = lz;
+      redraw = true;
+    }
+    const px = cx * texel;
+    const py = cy * texel;
+    renderCamera.position.setXYZ(
+      ax.x * px + ay.x * py + az.x * anchorZ,
+      ax.y * px + ay.y * py + az.y * anchorZ,
+      ax.z * px + ay.z * py + az.z * anchorZ
+    );
+    renderCamera.setOrtho(-halfExtent, halfExtent, -halfExtent, halfExtent, near, far);
+    cullCamera.lookAt(origin, target, up);
+    cullCamera.position.set(renderCamera.position);
+    cullCamera.setOrtho(-halfExtent, halfExtent, -halfExtent, halfExtent, near, far);
+    view.windowX = cx - size / 2;
+    view.windowY = cy - size / 2;
+    view.redraw = redraw;
+    view.halfExtent = halfExtent;
+    view.radius = radius;
+    view.near = near;
+    view.far = far;
+    view.anchorZ = anchorZ;
+    // A depth bias is a fraction of the depth range: the uncached range is the cached one less the
+    // guard band either way
+    view.biasScale = (far - near - 2 * guard) / (far - near);
+  }
+  /**
+   * Sets up a camera culling what draws into a rectangle of texels of a cached cascade's window,
+   * [minX, minY, maxX, maxY) counted from its lower left corner
+   * @internal
+   */
+  private setupCascadeRectCullCamera(
+    renderCamera: Camera,
+    view: CachedCascadeView,
+    size: number,
+    rect: ArrayLike<number>,
+    cullCamera: Camera
+  ) {
+    const texel = (2 * view.halfExtent) / size;
+    const h = view.halfExtent;
+    cullCamera.lookAt(
+      ShadowMapper._cameraPos.setXYZ(0, 0, 0),
+      ShadowMapper._target.setXYZ(
+        this._light.directionAndCutoff.x,
+        this._light.directionAndCutoff.y,
+        this._light.directionAndCutoff.z
+      ),
+      ShadowMapper._up.setXYZ(0, 1, 0)
+    );
+    cullCamera.position.set(renderCamera.position);
+    cullCamera.setOrtho(
+      -h + rect[0] * texel,
+      -h + rect[2] * texel,
+      -h + rect[1] * texel,
+      -h + rect[3] * texel,
+      view.near,
+      view.far
+    );
   }
   /** {@inheritDoc Disposable.onDispose} */
   protected onDispose(): void {
@@ -1308,9 +1511,20 @@ export class ShadowMapper extends Disposable {
     this._impl!.postRenderShadowMap(shadowMapParams);
   }
   /**
-   * Draws a cascade from its cache: the cached casters are drawn into the cache first when the
-   * cascade's view changed or a cached caster changed in it, then the cache is copied into the
-   * shadow map and the casters not cached are drawn over it.
+   * Draws a cascade from its cache.
+   *
+   * @remarks
+   * - When the cached map no longer matches the projection, the window moved too far, or the
+   *   regions changed in it cover too much of it, the cached casters are drawn into it whole and
+   *   it is copied to the frame map.
+   * - Otherwise the frame map gets the cached map back where it no longer holds it: all of it
+   *   when the window moved, as the window's texels lie elsewhere in the cached map, which is
+   *   addressed toroidally; else where the casters not cached were drawn last. The cached casters
+   *   are then drawn into the frame map where the window uncovered texels and where cached
+   *   casters changed, each a rectangle drawn alone, and copied from there to the cached map.
+   *
+   * The casters not cached are drawn over the frame map last.
+   *
    * @internal
    */
   private renderCachedCascade(
@@ -1320,46 +1534,156 @@ export class ShadowMapper extends Disposable {
     tracker: ShadowCasterTracker,
     split: number,
     framebuffer: FrameBuffer,
+    view: CachedCascadeView,
     renderCamera: Camera,
-    drawCasters: () => void
+    cullCamera: Camera,
+    rectCullCamera: Camera,
+    drawCasters: (cullCamera: Camera) => void
   ) {
     const device = getDevice();
     const cascade = cache.cascades[split];
+    const size = cache.size;
     const viewProjection = renderCamera.viewProjectionMatrix;
-    const reuse =
-      cascade.valid &&
-      cascade.viewProjection.equalsTo(viewProjection, 0) &&
-      !tracker.changedSince(cascade.serial, (box) => boxOverlapsCascade(box, cascade.viewProjection));
     const isCached = (node: SceneNode) => tracker.isCached(node);
+    const clearColor = renderPass.clearColor;
+    const clearDepth = renderPass.clearDepth;
+    const clearStencil = renderPass.clearStencil;
+    const farDepth = clearDepth ?? DEPTH_CLEAR_VALUE;
+    // Rectangles of the window, [minX, minY, maxX, maxY) from its lower left corner, the cached
+    // casters are drawn into alone
+    const rects: number[][] = [];
+    const dx = view.windowX - cascade.windowX;
+    const dy = view.windowY - cascade.windowY;
+    let whole = view.redraw || !cascade.valid;
+    if (!whole) {
+      const keptX = size - Math.abs(dx);
+      const keptY = size - Math.abs(dy);
+      whole = keptX <= 0 || keptY <= 0 || keptX * keptY <= CACHED_KEEP_FRACTION * size * size;
+    }
+    if (!whole) {
+      const changed = tracker.changedSince(cascade.serial, (box) => boxOverlapsCascade(box, viewProjection));
+      if (!changed) {
+        whole = true;
+      } else {
+        // The columns the move uncovered, then the rows it uncovered beside them
+        if (dx !== 0) {
+          rects.push(dx > 0 ? [size - dx, 0, size, size] : [0, 0, -dx, size]);
+        }
+        if (dy !== 0) {
+          const minX = dx < 0 ? -dx : 0;
+          const maxX = dx > 0 ? size - dx : size;
+          rects.push(dy > 0 ? [minX, size - dy, maxX, size] : [minX, 0, maxX, -dy]);
+        }
+        if (changed.length > 0) {
+          const bound = [size, size, 0, 0];
+          for (const box of changed) {
+            extendCascadeTexels(box, viewProjection, size, bound);
+          }
+          if (bound[2] > bound[0] && bound[3] > bound[1]) {
+            if ((bound[2] - bound[0]) * (bound[3] - bound[1]) > CACHED_KEEP_FRACTION * size * size) {
+              whole = true;
+            } else {
+              rects.push(bound);
+            }
+          }
+        }
+      }
+    }
     try {
-      if (!reuse) {
+      renderPass.casterFilter = isCached;
+      renderPass.casterDrawn = (node) => tracker.markBaked(node);
+      ctx.shadowCasterSet = 'static';
+      ctx.shadowCasterCached = isCached;
+      let flip: boolean;
+      if (whole) {
+        // Window and cached map line up again
+        cascade.ringX = view.windowX;
+        cascade.ringY = view.windowY;
         cache.framebuffer.setDepthAttachmentLayer(split);
         device.setFramebuffer(cache.framebuffer);
         device.setScissor(null);
-        renderPass.casterFilter = isCached;
-        renderPass.casterDrawn = (node) => tracker.markBaked(node);
-        ctx.shadowCasterSet = 'static';
-        ctx.shadowCasterCached = isCached;
-        drawCasters();
-        cascade.viewProjection.set(viewProjection);
+        drawCasters(cullCamera);
         cascade.valid = true;
-      }
-      cascade.serial = tracker.serial;
-      device.setFramebuffer(framebuffer);
-      // The frame map layer holds the cached map but where casters not cached were drawn over it
-      // last, unless the cached map was drawn again
-      const restore = !reuse || !cascade.frameValid ? null : cascade.frameDirty;
-      if (!reuse || !cascade.frameValid || restore) {
-        device.setScissor(restore);
-        copyCachedShadowDepth(cache.depth, split);
+        cascade.direction.setXYZ(
+          this._light.directionAndCutoff.x,
+          this._light.directionAndCutoff.y,
+          this._light.directionAndCutoff.z
+        );
+        cascade.halfExtent = view.halfExtent;
+        cascade.radius = view.radius;
+        cascade.near = view.near;
+        cascade.far = view.far;
+        cascade.anchorZ = view.anchorZ;
+        device.setFramebuffer(framebuffer);
         device.setScissor(null);
+        copyShadowDepth(cache.depth, split, 0, 0, size);
+        flip = renderPass.isAutoFlip(ctx);
+      } else {
+        // Where column and row 0 of the window are kept in the cached map
+        const offsetX = modulo(view.windowX - cascade.ringX, size);
+        const offsetY = modulo(view.windowY - cascade.ringY, size);
+        device.setFramebuffer(framebuffer);
+        flip = renderPass.isAutoFlip(ctx);
+        // The frame map holds the cached map but where casters not cached were drawn over it last,
+        // unless the window moved
+        if (dx !== 0 || dy !== 0 || !cascade.frameValid) {
+          device.setScissor(null);
+          copyShadowDepth(cache.depth, split, offsetX, offsetY, size);
+        } else if (cascade.frameDirty) {
+          const dirty = cascade.frameDirty;
+          const rect = [
+            Math.max(0, dirty[0] - view.windowX),
+            Math.max(0, dirty[1] - view.windowY),
+            Math.min(size, dirty[2] - view.windowX),
+            Math.min(size, dirty[3] - view.windowY)
+          ];
+          if (rect[2] > rect[0] && rect[3] > rect[1]) {
+            device.setScissor(cascadeTexelsToScissor(rect, size, flip));
+            copyShadowDepth(cache.depth, split, offsetX, offsetY, size);
+          }
+        }
+        if (rects.length > 0) {
+          renderPass.clearColor = null;
+          renderPass.clearDepth = null;
+          renderPass.clearStencil = null;
+          for (const rect of rects) {
+            device.setFramebuffer(framebuffer);
+            device.setScissor(cascadeTexelsToScissor(rect, size, flip));
+            fillShadowDepth(cache.depth, farDepth);
+            this.setupCascadeRectCullCamera(renderCamera, view, size, rect, rectCullCamera);
+            drawCasters(rectCullCamera);
+          }
+          renderPass.clearColor = clearColor;
+          renderPass.clearDepth = clearDepth;
+          renderPass.clearStencil = clearStencil;
+          // Back to the cached map, where the rectangles may wrap around its edges
+          cache.framebuffer.setDepthAttachmentLayer(split);
+          device.setFramebuffer(cache.framebuffer);
+          const backX = modulo(-offsetX, size);
+          const backY = modulo(-offsetY, size);
+          for (const rect of rects) {
+            forEachRingPiece(rect, offsetX, offsetY, size, (piece) => {
+              device.setScissor(cascadeTexelsToScissor(piece, size, flip));
+              copyShadowDepth(cache.frame, split, backX, backY, size);
+            });
+          }
+          device.setFramebuffer(framebuffer);
+        }
       }
+      device.setScissor(null);
+      cascade.serial = tracker.serial;
+      cascade.windowX = view.windowX;
+      cascade.windowY = view.windowY;
       // Valid again once the casters drawn over it are known
       cascade.frameValid = false;
-      const size = cache.size;
-      const flip = renderPass.isAutoFlip(ctx);
       const light = this._light as DirectionalLight;
       const bound = [size, size, 0, 0];
+      const coverAll = () => {
+        bound[0] = 0;
+        bound[1] = 0;
+        bound[2] = size;
+        bound[3] = size;
+      };
       // Terrains pass both ways: their grass is never cached
       renderPass.casterFilter = (node) => node.isClipmapTerrain() || !tracker.isCached(node);
       renderPass.casterDrawn = (node) => {
@@ -1367,44 +1691,37 @@ export class ShadowMapper extends Disposable {
         if (node.isClipmapTerrain()) {
           // Its blades and, when not cached, its tiles: taken as covering the whole map
           if (!tracker.isCached(node) || node.grassRenderer.castsShadowInto(light, split)) {
-            bound[0] = 0;
-            bound[1] = 0;
-            bound[2] = size;
-            bound[3] = size;
+            coverAll();
           }
         } else {
           const box = node.getWorldBoundingVolume()?.toAABB();
           if (box) {
-            extendCascadeScissor(box, viewProjection, size, flip, bound);
+            extendCascadeTexels(box, viewProjection, size, bound);
           } else {
-            bound[0] = 0;
-            bound[1] = 0;
-            bound[2] = size;
-            bound[3] = size;
+            coverAll();
           }
         }
       };
       ctx.shadowCasterSet = 'movable';
       ctx.shadowCasterCached = isCached;
-      const clearColor = renderPass.clearColor;
-      const clearDepth = renderPass.clearDepth;
-      const clearStencil = renderPass.clearStencil;
       renderPass.clearColor = null;
       renderPass.clearDepth = null;
       renderPass.clearStencil = null;
-      try {
-        drawCasters();
-      } finally {
-        renderPass.clearColor = clearColor;
-        renderPass.clearDepth = clearDepth;
-        renderPass.clearStencil = clearStencil;
-      }
+      drawCasters(cullCamera);
       cascade.frameDirty =
         bound[2] > bound[0] && bound[3] > bound[1]
-          ? [bound[0], bound[1], bound[2] - bound[0], bound[3] - bound[1]]
+          ? [
+              bound[0] + view.windowX,
+              bound[1] + view.windowY,
+              bound[2] + view.windowX,
+              bound[3] + view.windowY
+            ]
           : null;
       cascade.frameValid = true;
     } finally {
+      renderPass.clearColor = clearColor;
+      renderPass.clearDepth = clearDepth;
+      renderPass.clearStencil = clearStencil;
       renderPass.casterFilter = null;
       renderPass.casterDrawn = null;
       ctx.shadowCasterSet = null;
@@ -1522,6 +1839,11 @@ export class ShadowMapper extends Disposable {
         const shadowMapRenderCamera = ShadowMapper.fetchCameraForScene(scene);
         const shadowMapCullCamera = ShadowMapper.fetchCameraForScene(scene);
         shadowMapCullCamera.clipMask = AABB.ClipLeft | AABB.ClipRight | AABB.ClipBottom | AABB.ClipTop;
+        const rectCullCamera = cache ? ShadowMapper.fetchCameraForScene(scene) : null;
+        if (rectCullCamera) {
+          rectCullCamera.clipMask = shadowMapCullCamera.clipMask;
+        }
+        const cachedView = cache ? ShadowMapper._cachedView : null;
         cascadeCamera.parent = camera;
         shadowMapParams.depthClampEnabled = getDevice().getDeviceCaps().shaderCaps.supportFragmentDepth;
         for (let split = 0; split < numCascades; split++) {
@@ -1533,22 +1855,27 @@ export class ShadowMapper extends Disposable {
           );
           const snapMatrix = ShadowMapper._snapMatrix;
           const border = shadowMapParams.impl!.getShadowMapBorder(shadowMapParams); //20 / this._config.shadowMapSize;
-          this.createLightCameraDirectional(
-            shadowRegion,
-            cascadeCamera,
-            shadowMapRenderCamera,
-            snapMatrix,
-            border,
-            !cache
-          );
-          this.createLightCameraDirectional(
-            shadowRegion,
-            cascadeCamera,
-            shadowMapCullCamera,
-            null,
-            border,
-            !cache
-          );
+          if (cache && cachedView) {
+            this.setupCachedCascade(
+              cascadeCamera,
+              cache.cascades[split],
+              cache.size,
+              cache.format === 'd16',
+              border,
+              shadowMapRenderCamera,
+              shadowMapCullCamera,
+              cachedView
+            );
+          } else {
+            this.createLightCameraDirectional(
+              shadowRegion,
+              cascadeCamera,
+              shadowMapRenderCamera,
+              snapMatrix,
+              border
+            );
+            this.createLightCameraDirectional(shadowRegion, cascadeCamera, shadowMapCullCamera, null, border);
+          }
           this.calcDepthBiasParams(
             shadowMapRenderCamera,
             this._config.shadowMapSize,
@@ -1557,6 +1884,10 @@ export class ShadowMapper extends Disposable {
             depthScale,
             shadowMapParams.depthBiasValues[split]
           );
+          if (cachedView) {
+            // The same bias in the world as without the cache
+            shadowMapParams.depthBiasValues[split].x *= cachedView.biasScale;
+          }
           shadowMapParams.depthBiasScales[split] =
             shadowMapParams.depthBiasValues[0].x !== 0
               ? shadowMapParams.depthBiasValues[split].x / shadowMapParams.depthBiasValues[0].x
@@ -1572,9 +1903,12 @@ export class ShadowMapper extends Disposable {
             fb.getColorAttachments()[0]?.isTexture2DArray() ||
             fb.getDepthAttachment()?.isTexture2DArray()
           ) {
-            shadowMapRenderCamera.setProjectionMatrix(
-              Matrix4x4.multiply(snapMatrix, shadowMapRenderCamera.getProjectionMatrix())
-            );
+            // A cached cascade's window is on the texel grid already
+            if (!cache) {
+              shadowMapRenderCamera.setProjectionMatrix(
+                Matrix4x4.multiply(snapMatrix, shadowMapRenderCamera.getProjectionMatrix())
+              );
+            }
             fb.setColorAttachmentLayer(0, split);
             fb.setDepthAttachmentLayer(split);
           } else {
@@ -1610,9 +1944,19 @@ export class ShadowMapper extends Disposable {
             }
           }
           shadowMapParams.cascadeIndex = split;
-          if (cache && tracker) {
-            this.renderCachedCascade(ctx, renderPass, cache, tracker, split, fb, shadowMapRenderCamera, () =>
-              renderGeometry(shadowMapRenderCamera, shadowMapCullCamera)
+          if (cache && tracker && cachedView && rectCullCamera) {
+            this.renderCachedCascade(
+              ctx,
+              renderPass,
+              cache,
+              tracker,
+              split,
+              fb,
+              cachedView,
+              shadowMapRenderCamera,
+              shadowMapCullCamera,
+              rectCullCamera,
+              (cullCamera) => renderGeometry(shadowMapRenderCamera, cullCamera)
             );
           } else {
             device.setFramebuffer(fb);
@@ -1628,6 +1972,9 @@ export class ShadowMapper extends Disposable {
         ShadowMapper.releaseCamera(cascadeCamera);
         ShadowMapper.releaseCamera(shadowMapRenderCamera);
         ShadowMapper.releaseCamera(shadowMapCullCamera);
+        if (rectCullCamera) {
+          ShadowMapper.releaseCamera(rectCullCamera);
+        }
       } else {
         const shadowMapRenderCamera = ShadowMapper.fetchCameraForScene(scene)!;
         const snapMatrix = ShadowMapper._snapMatrix;
