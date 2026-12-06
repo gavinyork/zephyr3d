@@ -123,6 +123,10 @@ export class PCSS extends ShadowImpl {
   getShaderHash() {
     return `${Number(this._temporalJitter)}`;
   }
+  /** The receiver plane is taken from screen-space derivatives of the lookup */
+  blendsCascades() {
+    return false;
+  }
   getShadowMapColorFormat(_shadowMapParams: ShadowMapParams): Nullable<TextureFormat> {
     const device = getDevice();
     return device.getDeviceCaps().textureCaps.supportHalfFloatColorBuffer

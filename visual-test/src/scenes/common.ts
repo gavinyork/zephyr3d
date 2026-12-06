@@ -106,7 +106,7 @@ export function keyLight(scene: Scene, castShadow = false, intensity = KEY_LIGHT
  *
  * 2. **The engine's own `character-small` preset** rather than hand-tuned bias
  *    numbers. It is what a user with a scene this size would actually reach for
- *    (2048 map, shadowDistance 120, depthBias 0.005, normalBias 0.3), it is
+ *    (2048 map, shadowDistance 120, depthBias 2.5 texels, normalBias 2), it is
  *    self-documenting, and it means these baselines pin the preset as well as
  *    the filters. It also happens to be what makes ESM work: at the engine
  *    default of a 1024 map with shadowDistance 2000 over a 16-unit stage, ESM's
@@ -131,11 +131,14 @@ export function shadowKeyLight(scene: Scene, mode: ShadowMode, cascades = 1, use
     light.shadow.applyQualityPreset('character-small');
   }
   // With usePreset false the shadow keeps the constructor defaults (1024 map,
-  // shadowDistance 2000, depthBias 0.003, normalBias 0.2) - there is no reset
+  // shadowDistance 2000, depthBias 2.5 texels, normalBias 1.5) - there is no reset
   // method, "default" simply means not calling the preset. See `shadowDefaults`
   // in shadows.ts for why one scene deliberately stays on them.
   light.shadow.mode = mode;
   light.shadow.numShadowCascades = cascades;
+  // Cascades meet without blending, so a scene with several pins the splits themselves;
+  // shadow-csm-transition covers the blend
+  light.shadow.cascadeTransition = 0;
   return light;
 }
 

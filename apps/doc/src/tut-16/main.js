@@ -31,8 +31,8 @@ myApp.ready().then(function () {
   dirLight.rotation.fromEulerAngle(-Math.PI / 4, Math.PI / 4, 0);
   // Enable shadowing (lights do not cast shadows by default)
   dirLight.castShadow = true;
-  // Depth bias (default 0.003)
-  dirLight.shadow.depthBias = 0.001;
+  // Depth bias, in shadow map texels for a directional light (default 2.5)
+  dirLight.shadow.depthBias = 2.5;
 
   // Create several boxes
   const boxMaterial = new LambertMaterial();

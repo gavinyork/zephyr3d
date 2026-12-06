@@ -35,7 +35,7 @@ A shadow map has limited resolution, so a surface easily shadows itself and show
 
 | Property | Default | Effect |
 | --- | --- | --- |
-| `depthBias` | `0.003` | Depth offset. Too small leaves stripes; too large detaches the shadow from the object (peter-panning) |
+| `depthBias` | `2.5` directional, `0.003` others | Depth offset. In shadow map texels for a directional light, a fraction of the shadow depth range for the others. Too small leaves stripes; too large detaches the shadow from the object (peter-panning) |
 | `normalBias` | `1.5` | How far the receiver is pushed out along its normal, in shadow map texels. It is what removes acne at grazing angles; 1 to 4 is typical, and too much detaches contact shadows from thin geometry |
 | `shadowStrength` | `1` | How dark the shadow is, from 0 (none) to 1 (fully blocked) |
 

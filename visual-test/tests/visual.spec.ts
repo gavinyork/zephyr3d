@@ -141,6 +141,7 @@ const REGRESSION_SCENE_NAMES = [
   'shadow-vsm',
   'shadow-esm',
   'shadow-csm',
+  'shadow-csm-transition',
   'shadow-defaults',
   'shadow-normal-offset',
   'cluster-many-lights',

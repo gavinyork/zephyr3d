@@ -52,8 +52,8 @@ const MUTATIONS = [
     description:
       "Nudge the engine's default shadow depthBias by 17%. Only scenes that stay on the engine defaults can see this - everything using a quality preset is immune by construction.",
     file: 'libs/scene/src/shadow/shadowmapper.ts',
-    find: 'depthBias: 0.003,',
-    replace: 'depthBias: 0.0035,',
+    find: 'return light.isDirectionLight() ? 2.5 : 0.003;',
+    replace: 'return light.isDirectionLight() ? 2.925 : 0.003;',
     expect: ['shadow-defaults']
   },
   {

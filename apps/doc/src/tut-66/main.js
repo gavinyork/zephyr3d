@@ -156,7 +156,6 @@ function buildOceanScene() {
   sun.rotation.fromEulerAngle(-Math.PI / 4, Math.PI / 4, 0);
   sun.intensity = 8;
   sun.castShadow = true;
-  sun.shadow.depthBias = 0.005;
   sun.shadow.normalBias = 3;
 
   // Shapes built in code have no baked distance field to read; these are

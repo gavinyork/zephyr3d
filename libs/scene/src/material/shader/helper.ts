@@ -51,6 +51,7 @@ import { calculateFog, getDefaultHeightFogParams, getHeightFogParamsStruct } fro
 import { getDevice } from '../../app/api';
 import type { Camera } from '../../camera';
 import type { ShadowMapPass } from '../../render/shadowmap_pass';
+import type { ShadowMapParams } from '../../shadow/shadowmapper';
 import { getShadowReceiverBiasFactor, getShadowReceiverNoL } from '../../shadow/receiver_bias';
 import {
   declareDynamicSDFUniforms,
@@ -160,6 +161,8 @@ export class ShaderHelper {
     depthBiasValues: new Vector4(),
     shadowCameraParams: new Vector4(),
     depthBiasScales: new Vector4(),
+    normalBiasScales: new Vector4(),
+    cascadeTransitions: new Vector4(),
     implParams: new Vector4(),
     shadowMatrices: new Float32Array(16 * 4),
     shadowStrength: 1,
@@ -367,6 +370,8 @@ export class ShaderHelper {
             pb.vec4('depthBiasValues'),
             pb.vec4('shadowCameraParams'),
             pb.vec4('depthBiasScales'),
+            pb.vec4('normalBiasScales'),
+            pb.vec4('cascadeTransitions'),
             pb.vec4('implParams'),
             pb.vec4[16]('shadowMatrices'),
             pb.float('shadowStrength'),
@@ -1982,6 +1987,8 @@ export class ShaderHelper {
     this._lightUniformShadow.depthBiasValues.set(shadowMapParams.depthBiasValues[0]);
     this._lightUniformShadow.shadowCameraParams.set(shadowMapParams.cameraParams);
     this._lightUniformShadow.depthBiasScales.set(shadowMapParams.depthBiasScales);
+    this._lightUniformShadow.normalBiasScales.set(shadowMapParams.normalBiasScales);
+    this._lightUniformShadow.cascadeTransitions.set(shadowMapParams.cascadeTransitions);
     shadowMapParams.impl!.getParams(this._lightUniformShadow.implParams);
     this._lightUniformShadow.shadowMatrices.set(shadowMapParams.shadowMatrices);
     this._lightUniformShadow.shadowStrength = light.shadow.shadowStrength;
@@ -2567,6 +2574,14 @@ export class ShaderHelper {
     return scope.light.depthBiasScales;
   }
   /** @internal */
+  static getNormalBiasScales(scope: PBInsideFunctionScope): PBShaderExp {
+    return scope.light.normalBiasScales;
+  }
+  /** @internal */
+  static getCascadeTransitions(scope: PBInsideFunctionScope): PBShaderExp {
+    return scope.light.cascadeTransitions;
+  }
+  /** @internal */
   static getNumLights(scope: PBInsideFunctionScope): PBShaderExp {
     return scope.light.numLights;
   }
@@ -2694,6 +2709,124 @@ export class ShaderHelper {
     return pb.dot(this.getDepthBiasScales(scope), splitFlags) as PBShaderExp;
   }
   /**
+   * The component of a per-cascade vec4 for a cascade
+   * @internal
+   */
+  static getCascadeComponent(scope: PBInsideFunctionScope, v: PBShaderExp, split: PBShaderExp): PBShaderExp {
+    const pb = scope.$builder;
+    return pb.dot(
+      v,
+      pb.vec4(
+        pb.float(pb.equal(split, 0)),
+        pb.float(pb.equal(split, 1)),
+        pb.float(pb.equal(split, 2)),
+        pb.float(pb.equal(split, 3))
+      )
+    ) as PBShaderExp;
+  }
+  /**
+   * Normal offset of a cascade over that of the first: the ratio of their texel sizes
+   * @internal
+   */
+  static getShadowCascadeNormalScale(scope: PBInsideFunctionScope, split: PBShaderExp): PBShaderExp {
+    return this.getCascadeComponent(scope, this.getNormalBiasScales(scope), split);
+  }
+  /**
+   * Shadow of a receiver from a directional light's cascades, before the fade with distance.
+   *
+   * @remarks
+   * Looked up in the cascade the view depth falls in. Where the cascade before it reaches past its
+   * split into this one, see `ShadowMapper.cascadeTransition`, the two are blended, the weight of
+   * the nearer one falling from 1 at the split to 0 where its reach ends, so that the change in
+   * resolution between them does not show as a line.
+   *
+   * @param linearDepth - View depth of the receiver
+   * @param split - Cascade the view depth falls in
+   * @internal
+   */
+  static computeCascadedShadow(
+    scope: PBInsideFunctionScope,
+    shadowMapParams: ShadowMapParams,
+    worldPos: PBShaderExp,
+    worldNormal: PBShaderExp,
+    NoL: PBShaderExp,
+    linearDepth: PBShaderExp,
+    split: PBShaderExp
+  ): PBShaderExp {
+    const pb = scope.$builder;
+    const that = this;
+    const funcNameLookup = 'Z_cascadeShadowLookup';
+    pb.func(
+      funcNameLookup,
+      [pb.vec3('worldPos'), pb.vec3('worldNormal'), pb.float('NoL'), pb.int('split')],
+      function () {
+        // Normal offset bias: move the receiver out of the shadow texel that would self-occlude it
+        // before projecting into shadow space. Scaled per cascade, because each cascade has its own
+        // texel world size.
+        this.$l.biasedPos = that.applyShadowNormalOffset(
+          shadowMapParams.lightType,
+          this,
+          this.worldPos,
+          this.worldNormal,
+          this.NoL,
+          that.getShadowCascadeNormalScale(this, this.split)
+        );
+        this.$l.shadowVertex = that.calculateShadowSpaceVertex(this, pb.vec4(this.biasedPos, 1), this.split);
+        this.$return(
+          shadowMapParams.impl!.computeShadowCSM(
+            shadowMapParams,
+            this,
+            this.shadowVertex,
+            this.NoL,
+            this.split
+          )
+        );
+      }
+    );
+    const funcName = 'Z_cascadedShadow';
+    pb.func(
+      funcName,
+      [
+        pb.vec3('worldPos'),
+        pb.vec3('worldNormal'),
+        pb.float('NoL'),
+        pb.float('linearDepth'),
+        pb.int('split')
+      ],
+      function () {
+        this.$l.shadow = pb
+          .getGlobalScope()
+          [funcNameLookup](this.worldPos, this.worldNormal, this.NoL, this.split);
+        if (shadowMapParams.impl!.blendsCascades()) {
+          this.$if(pb.greaterThan(this.split, 0), function () {
+            // The cascade before ends its reach this far past its split, where this one starts
+            this.$l.prev = pb.sub(this.split, 1);
+            this.$l.start = that.getCascadeComponent(this, that.getCascadeDistances(this), this.prev);
+            this.$l.transition = that.getCascadeComponent(this, that.getCascadeTransitions(this), this.prev);
+            this.$if(
+              pb.and(
+                pb.greaterThan(this.transition, 0),
+                pb.lessThan(this.linearDepth, pb.add(this.start, this.transition))
+              ),
+              function () {
+                this.$l.weight = pb.sub(
+                  1,
+                  pb.clamp(pb.div(pb.sub(this.linearDepth, this.start), this.transition), 0, 1)
+                );
+                this.$l.prevShadow = pb
+                  .getGlobalScope()
+                  [funcNameLookup](this.worldPos, this.worldNormal, this.NoL, this.prev);
+                this.shadow = pb.mix(this.shadow, this.prevShadow, this.weight);
+              }
+            );
+          });
+        }
+        this.$return(this.shadow);
+      }
+    );
+    return pb.getGlobalScope()[funcName](worldPos, worldNormal, NoL, linearDepth, split);
+  }
+  /**
    * Moves the receiver along its normal before the shadow lookup.
    *
    * @remarks
@@ -2807,23 +2940,13 @@ export class ShaderHelper {
           pb.float(pb.greaterThan(this.shadowCascades, 3))
         );
         this.$l.split = pb.int(pb.dot(this.comparison, this.cascadeFlags));
-        // Normal offset bias: move the receiver out of the shadow texel that
-        // would self-occlude it before projecting into shadow space. Scaled per
-        // cascade, because each cascade has its own texel world size.
-        this.$l.biasedPos = that.applyShadowNormalOffset(
-          shadowMapParams.lightType,
+        this.$l.shadow = that.computeCascadedShadow(
           this,
+          shadowMapParams,
           this.worldPos,
           this.worldNormal,
           this.NoL,
-          that.getShadowCascadeBiasScale(this, this.split)
-        );
-        this.$l.shadowVertex = that.calculateShadowSpaceVertex(this, pb.vec4(this.biasedPos, 1), this.split);
-        this.$l.shadow = shadowMapParams.impl!.computeShadowCSM(
-          shadowMapParams,
-          this,
-          this.shadowVertex,
-          this.NoL,
+          this.linearDepth,
           this.split
         );
         this.shadow = pb.clamp(this.shadow, 0, 1);

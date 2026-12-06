@@ -59,6 +59,8 @@ function sun(scene: Scene) {
   light.intensity = KEY_LIGHT_INTENSITY;
   light.castShadow = true;
   light.shadow.applyQualityPreset('character-small');
+  // Cascades meet without blending, as the shadow scenes pin the blend
+  light.shadow.cascadeTransition = 0;
   return light;
 }
 
@@ -83,6 +85,7 @@ function deepBed(scene: Scene, causticsEnabled: boolean) {
   light.intensity = KEY_LIGHT_INTENSITY;
   light.castShadow = true;
   light.shadow.applyQualityPreset('outdoor-large');
+  light.shadow.cascadeTransition = 0;
 
   const floor = new Mesh(scene, new PlaneShape({ size: 120 }), lambert(new Vector4(0.2, 0.34, 0.16, 1)));
   floor.position.setXYZ(0, -DEEP_BED_DEPTH, 0);
@@ -217,6 +220,7 @@ export const waterCausticsTwoPools: VisualScene = {
     light.intensity = KEY_LIGHT_INTENSITY;
     light.castShadow = true;
     light.shadow.applyQualityPreset('outdoor-large');
+    light.shadow.cascadeTransition = 0;
 
     const floorDepth = 5;
     const floor = new Mesh(scene, new PlaneShape({ size: 120 }), lambert(new Vector4(0.62, 0.6, 0.5, 1)));
@@ -360,6 +364,7 @@ export const waterCausticsRangeBorder: VisualScene = {
     light.intensity = KEY_LIGHT_INTENSITY;
     light.castShadow = true;
     light.shadow.applyQualityPreset('outdoor-large');
+    light.shadow.cascadeTransition = 0;
 
     const bedDepth = 2.5;
     const bed = new Mesh(scene, new PlaneShape({ size: 400 }), lambert(new Vector4(0.72, 0.69, 0.6, 1)));
@@ -505,6 +510,7 @@ export const waterFoamStorm: VisualScene = {
     light.intensity = 6;
     light.castShadow = true;
     light.shadow.applyQualityPreset('outdoor-large');
+    light.shadow.cascadeTransition = 0;
 
     const water = new Water(scene);
     water.scale.setXYZ(150, 1, 150);
@@ -570,6 +576,7 @@ export const waterFoamGerstner: VisualScene = {
     light.intensity = 6;
     light.castShadow = true;
     light.shadow.applyQualityPreset('outdoor-large');
+    light.shadow.cascadeTransition = 0;
 
     const water = new Water(scene);
     water.scale.setXYZ(200, 1, 200);
@@ -714,6 +721,7 @@ export const waterSurfaceGrazing: VisualScene = {
     light.color = new Vector4(1, 0.96, 0.88, 1);
     light.castShadow = true;
     light.shadow.applyQualityPreset('outdoor-large');
+    light.shadow.cascadeTransition = 0;
 
     const bedDepth = 3;
     const bed = new Mesh(scene, new PlaneShape({ size: 400 }), lambert(new Vector4(0.7, 0.66, 0.55, 1)));
@@ -974,6 +982,7 @@ export const waterRefractionCheap: VisualScene = {
     light.intensity = KEY_LIGHT_INTENSITY;
     light.castShadow = true;
     light.shadow.applyQualityPreset('character-small');
+    light.shadow.cascadeTransition = 0;
 
     const bedDepth = 2.2;
     // Checkered, so a displacement of the refracted sample is visible at all.
