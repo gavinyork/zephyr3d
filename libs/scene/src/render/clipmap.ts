@@ -82,6 +82,12 @@ export interface ClipmapGatherContext {
     outAABB: AABB,
     level: number
   ): void;
+  /**
+   * Whether something opaque hides the whole of a box from the camera, such as a terrain the
+   * water lies under. Asked of every instance inside the frustum, with the box calcAABB gave it;
+   * the hidden ones are dropped as well. Only consulted with frustumCulling on.
+   */
+  occluded?(userData: unknown, aabb: AABB, level: number): boolean;
 }
 
 /** @internal */
@@ -953,23 +959,24 @@ export class Clipmap extends Disposable {
     const minZ = (tmpAABB.minPoint.y * scale + offset.y) * gridScale + this._originZ;
     const maxZ = (tmpAABB.maxPoint.y * scale + offset.y) * gridScale + this._originZ;
     ctx.calcAABB(ctx.userData, minX, maxX, minZ, maxZ, tmpAABB, level);
+    let inFrustum: boolean;
     if (camera.clipMask) {
       // Shadow cull cameras test only some planes: a directional cascade keeps casters at any
       // depth along the light.
       const mask = ctx.skirt ? camera.clipMask & ALL_PLANES_EXCEPT_FAR : camera.clipMask;
-      return tmpAABB.getClipStateWithFrustumMask(camera.frustum, mask) !== ClipState.NOT_CLIPPED;
-    }
-    if (ctx.skirt) {
+      inFrustum = tmpAABB.getClipStateWithFrustumMask(camera.frustum, mask) !== ClipState.NOT_CLIPPED;
+    } else if (ctx.skirt) {
       // Every plane except the far one. A skirted clipmap deliberately reaches
       // past the far plane and pins the depth of whatever lands beyond it, so
       // culling against that plane here would throw away exactly the tiles the
       // skirt is there to lead up to - leaving a gap between the last surviving
       // tile and the ring, with the sky showing through it.
-      return (
-        tmpAABB.getClipStateWithFrustumMask(camera.frustum, ALL_PLANES_EXCEPT_FAR) !== ClipState.NOT_CLIPPED
-      );
+      inFrustum =
+        tmpAABB.getClipStateWithFrustumMask(camera.frustum, ALL_PLANES_EXCEPT_FAR) !== ClipState.NOT_CLIPPED;
+    } else {
+      inFrustum = tmpAABB.getClipStateWithFrustum(camera.frustum) !== ClipState.NOT_CLIPPED;
     }
-    return tmpAABB.getClipStateWithFrustum(camera.frustum) !== ClipState.NOT_CLIPPED;
+    return inFrustum && !ctx.occluded?.(ctx.userData, tmpAABB, level);
   }
   calcLevelAABB(
     camera: Camera,

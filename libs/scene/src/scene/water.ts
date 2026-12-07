@@ -57,6 +57,11 @@ const SHORE_FIELD_REBUILDS = 2;
  * rebuilding every cell would rebuild the finest level each frame while the camera moves fast.
  */
 const SHORE_FIELD_RECENTER = 8;
+/**
+ * Frames a scene without a terrain is left before it is searched for one again to hide tiles
+ * by, see findOccludingTerrain: the search walks the whole scene.
+ */
+const TERRAIN_SEARCH_INTERVAL = 60;
 /** No waterline grid: 0 cells. */
 const NO_REGIONS: readonly Vector4[] = [new Vector4(0, 0, 1, 0)];
 
@@ -955,6 +960,10 @@ export class Water extends applyMixins(GraphNode, mixinDrawable) implements Draw
         // The skirt's outer edge sits beyond the tessellated surface to hide its last ring.
         mat.setSkirtDistance(viewDistance * SKIRT_DISTANCE_FACTOR);
       }
+      // Tiles the terrain hides from this camera, such as the sea under an island, are not drawn:
+      // the surface writes its depth, so its fragments there would all be shaded before failing
+      // the depth test
+      const terrain = this.surfaceMesh ? null : this.findOccludingTerrain();
       // A mesh surface is drawn as it is
       this._renderData = this.surfaceMesh
         ? null
@@ -975,7 +984,8 @@ export class Water extends applyMixins(GraphNode, mixinDrawable) implements Draw
                 outAABB.minPoint.setXYZ(minX, p.y, minZ);
                 outAABB.maxPoint.setXYZ(maxX, p.y + 1, maxZ);
               }
-            }
+            },
+            occluded: terrain ? (_userData, aabb) => terrain.occludesBox(aabb, camera) : undefined
           });
       this.updateSubmergence(camera, mat);
       const interaction = mat.interaction;
@@ -1103,6 +1113,25 @@ export class Water extends applyMixins(GraphNode, mixinDrawable) implements Draw
   private _shoreField: Nullable<WaterlineField> = null;
   /** @internal */
   private _bathyTerrain: Nullable<ClipmapTerrain> = null;
+  /**
+   * The terrain that may hide tiles of the surface: the first terrain, as findTerrain finds it,
+   * but in a scene without one the search, which walks the whole scene, is only repeated every
+   * TERRAIN_SEARCH_INTERVAL frames.
+   * @internal
+   */
+  private findOccludingTerrain(): Nullable<ClipmapTerrain> {
+    const frame = getDevice().frameInfo.frameCounter;
+    if (frame < this._terrainSearchFrame) {
+      return null;
+    }
+    const terrain = this.findTerrain();
+    if (!terrain) {
+      this._terrainSearchFrame = frame + TERRAIN_SEARCH_INTERVAL;
+    }
+    return terrain;
+  }
+  /** @internal */
+  private _terrainSearchFrame = 0;
   /**
    * Decide whether `camera` is inside this body of water and publish the result.
    *

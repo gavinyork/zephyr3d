@@ -1,5 +1,5 @@
 import type { AABB, Immutable, Nullable } from '@zephyr3d/base';
-import { Disposable, PRNG, Vector2, Vector4 } from '@zephyr3d/base';
+import { Disposable, PRNG, Vector2, Vector3, Vector4 } from '@zephyr3d/base';
 import type { WaveGenerator } from './wavegenerator';
 import type {
   AbstractDevice,
@@ -67,6 +67,13 @@ const CASCADE_RATIO = 7.5;
 /** Sizes of the largest cascade are kept within, in meters. */
 const CASCADE_MIN_SIZE = 16;
 const CASCADE_MAX_SIZE = 16384;
+/**
+ * Standard deviations of each cascade's displacement the bounds of a clipmap tile allow for,
+ * summed over the cascades. The field is a sum of many waves of random phase, so normally
+ * distributed: read back, the highest crest of a cascade over seconds of motion stands at about
+ * 5 of them, and 8 are passed with a probability of the order of 1e-15.
+ */
+const DISPLACEMENT_BOUND_SIGMAS = 8;
 
 function getDefaultBuildParams(): OceanFieldBuildParams {
   return {
@@ -201,6 +208,13 @@ export class FFTWaveGenerator extends Disposable implements WaveGenerator {
   private readonly _slopeVariances!: Vector4[];
   /** Per cascade, two each: share of its slope variance mip levels 1-4 and 5-8 keep */
   private readonly _slopeRetained!: Float32Array<ArrayBuffer>;
+  /**
+   * Per cascade: standard deviation of the height, and of the sideways displacement along x and z
+   * before the croppiness scales it, in meters; see computeSlopeVariances
+   */
+  private readonly _displacementSigmas!: Vector3[];
+  /** Whether _displacementSigmas describe the spectrum built */
+  private _displacementSigmasKnown!: boolean;
   private _paramsChanged!: boolean;
   private _version!: number;
   private _resolutionChanged!: boolean;
@@ -308,6 +322,8 @@ export class FFTWaveGenerator extends Disposable implements WaveGenerator {
       this._cascades = [new Vector4(), new Vector4(), new Vector4(), new Vector4()];
       this._slopeVariances = [new Vector4(), new Vector4(), new Vector4()];
       this._slopeRetained = new Float32Array(6 * 4);
+      this._displacementSigmas = [new Vector3(), new Vector3(), new Vector3()];
+      this._displacementSigmasKnown = false;
       this._updateRenderStates = getDevice().createRenderStateSet();
       this._updateRenderStates.useRasterizerState().setCullMode('none');
       this._updateRenderStates.useDepthState().enableTest(false).enableWrite(false);
@@ -503,7 +519,10 @@ export class FFTWaveGenerator extends Disposable implements WaveGenerator {
    * a field's variance is the plain sum over the grid.
    *
    * Also how much of it each mip level of the cascade keeps: a level halving the
-   * texels keeps the wave numbers below its Nyquist along both axes.
+   * texels keeps the wave numbers below its Nyquist along both axes; and the
+   * variance of the height h(k) and of the sideways displacement i k / |k| h(k)
+   * before the croppiness, which bound the tiles of the surface (see
+   * calcClipmapTileAABB). Read back, the fields match these to within a percent.
    * @internal
    */
   private computeSlopeVariances() {
@@ -522,6 +541,9 @@ export class FFTWaveGenerator extends Disposable implements WaveGenerator {
       let xx = 0;
       let zz = 0;
       let xz = 0;
+      let hh = 0;
+      let dxx = 0;
+      let dzz = 0;
       // Variance whose wave numbers are cut first at level 1 + n
       const cut = new Array<number>(SLOPE_LOD_LEVELS + 1).fill(0);
       const nyquist = (Math.PI * N) / size;
@@ -545,6 +567,9 @@ export class FFTWaveGenerator extends Disposable implements WaveGenerator {
             xx += kx * kx * e;
             zz += kz * kz * e;
             xz += kx * kz * e;
+            hh += e;
+            dxx += ((kx * kx) / k2) * e;
+            dzz += ((kz * kz) / k2) * e;
             // Kept up to the level whose Nyquist nyquist / 2^level it still lies below
             const kept = Math.log2(nyquist / Math.max(Math.abs(kx), Math.abs(kz)));
             cut[Math.min(Math.max(Math.ceil(kept), 1), SLOPE_LOD_LEVELS + 1) - 1] += k2 * e;
@@ -552,6 +577,7 @@ export class FFTWaveGenerator extends Disposable implements WaveGenerator {
         }
       }
       this._slopeVariances[i].setXYZW(xx, zz, xz, size / N);
+      this._displacementSigmas[i].setXYZ(Math.sqrt(hh), Math.sqrt(dxx), Math.sqrt(dzz));
       const total = xx + zz;
       let kept = total;
       for (let level = 1; level <= SLOPE_LOD_LEVELS; level++) {
@@ -559,6 +585,7 @@ export class FFTWaveGenerator extends Disposable implements WaveGenerator {
         this._slopeRetained[i * SLOPE_LOD_LEVELS + level - 1] = total > 0 ? Math.max(kept / total, 0) : 0;
       }
     }
+    this._displacementSigmasKnown = true;
   }
   /** @internal */
   private getNoiseTexture(size: number, randomSeed: number) {
@@ -1416,9 +1443,28 @@ export class FFTWaveGenerator extends Disposable implements WaveGenerator {
   }
   /** {@inheritDoc WaveGenerator.calcClipmapTileAABB} */
   calcClipmapTileAABB(minX: number, maxX: number, minZ: number, maxZ: number, y: number, outAABB: AABB) {
-    const disturb = Math.max(Math.abs(this.wind.x), Math.abs(this.wind.y), 2);
-    outAABB.minPoint.setXYZ(minX - 8 * disturb, y - 8 * disturb, minZ - 8 * disturb);
-    outAABB.maxPoint.setXYZ(maxX + 8 * disturb, y + 8 * disturb, maxZ + 8 * disturb);
+    if (!this._displacementSigmasKnown || this._paramsChanged) {
+      // Until the spectrum of the current parameters is built, a loose bound from the wind alone
+      const disturb = Math.max(Math.abs(this.wind.x), Math.abs(this.wind.y), 2);
+      outAABB.minPoint.setXYZ(minX - 8 * disturb, y - 8 * disturb, minZ - 8 * disturb);
+      outAABB.maxPoint.setXYZ(maxX + 8 * disturb, y + 8 * disturb, maxZ + 8 * disturb);
+      return;
+    }
+    let height = 0;
+    let reachX = 0;
+    let reachZ = 0;
+    for (let i = 0; i < 3; i++) {
+      const sigma = this._displacementSigmas[i];
+      const croppiness = Math.abs(this._params.cascades[i].croppiness);
+      height += sigma.x;
+      reachX += croppiness * sigma.y;
+      reachZ += croppiness * sigma.z;
+    }
+    height *= DISPLACEMENT_BOUND_SIGMAS;
+    reachX *= DISPLACEMENT_BOUND_SIGMAS;
+    reachZ *= DISPLACEMENT_BOUND_SIGMAS;
+    outAABB.minPoint.setXYZ(minX - reachX, y - height, minZ - reachZ);
+    outAABB.maxPoint.setXYZ(maxX + reachX, y + height, maxZ + reachZ);
   }
   /** {@inheritDoc WaveGenerator.getHash} */
   getHash() {

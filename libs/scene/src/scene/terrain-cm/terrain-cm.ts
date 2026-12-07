@@ -156,6 +156,14 @@ export class ClipmapTerrain extends applyMixins(GraphNode, mixinDrawable) implem
     promise: Promise<Nullable<{ data: Uint16Array; width: number; height: number }>>;
   }>;
   private _heightVersion: number;
+  /**
+   * Min pyramid of {@link ClipmapTerrain.heightData} for occludesBox, built from the copy it is
+   * keyed by when first needed after the heights change
+   */
+  private _minHeightPyramid: Nullable<{
+    source: object;
+    levels: { data: Float32Array; width: number; height: number }[];
+  }>;
   private _tmpTexture: DRef<Texture2D>;
   private _virtualTexture: Nullable<TerrainVirtualTexture>;
   private _giAlbedo: Nullable<TerrainGIAlbedo>;
@@ -191,6 +199,7 @@ export class ClipmapTerrain extends applyMixins(GraphNode, mixinDrawable) implem
     this._maxHeight = 0;
     this._heightRangeSerial = 0;
     this._heightData = null;
+    this._minHeightPyramid = null;
     this._heightReadBack = null;
     this._heightVersion = 0;
     this._material = new DRef(
@@ -523,6 +532,130 @@ export class ClipmapTerrain extends applyMixins(GraphNode, mixinDrawable) implem
     out = out ?? new Vector3();
     out.setXYZ(-dx / (2 * du * rw), 1, -dz / (2 * dv * rh));
     return out.inplaceNormalize();
+  }
+  /**
+   * Whether the terrain hides the whole of a world-space box from a camera: every point of the
+   * surface the terrain draws over the box's footprint stands above the box, and the camera above
+   * the surface, so any line of sight to the box crosses the surface first.
+   *
+   * @remarks
+   * Conservative, false wherever that cannot be told: while the heights are not on the CPU (see
+   * {@link ClipmapTerrain.heightData}), for a footprint not wholly on the terrain, a box reaching
+   * past the camera's far plane, where the terrain is not drawn, or a camera that is not a
+   * perspective one above the surface. The surface is taken as low as the clipmap may draw it:
+   * away from the camera its coarser levels sample averaged mip levels of the height map some
+   * cells around each vertex (see ClipmapTerrainMaterial), so the footprint is widened by as many
+   * cells as the level drawing it reaches before the lowest height under it is looked up.
+   * @param box - World-space box
+   * @param camera - Camera the box would be seen from
+   * @internal
+   */
+  occludesBox(box: Immutable<AABB>, camera: Camera): boolean {
+    const sy = this.scale.y;
+    if (!this.attached || this.hidden || !this.material || sy < 0 || !camera.isPerspective()) {
+      return false;
+    }
+    const region = this.worldRegion;
+    const minX = box.minPoint.x;
+    const minZ = box.minPoint.z;
+    const maxX = box.maxPoint.x;
+    const maxZ = box.maxPoint.z;
+    if (minX < region.x || minZ < region.y || maxX > region.z || maxZ > region.w) {
+      return false;
+    }
+    const eye = camera.getWorldPosition();
+    // Above the surface by the near plane at least, so the near plane is too
+    const eyeHeight = this.getHeightAt(eye.x, eye.z);
+    if (eyeHeight === null || eye.y <= eyeHeight + camera.getNearPlane()) {
+      return false;
+    }
+    const dx = Math.max(eye.x - minX, maxX - eye.x);
+    const dy = Math.max(eye.y - box.minPoint.y, box.maxPoint.y - eye.y);
+    const dz = Math.max(eye.z - minZ, maxZ - eye.z);
+    if (Math.hypot(dx, dy, dz) >= camera.getFarPlane()) {
+      return false;
+    }
+    const pyramid = this.getMinHeightPyramid();
+    if (!pyramid) {
+      return false;
+    }
+    // Level of the clipmap drawing the footprint's farthest point: level l reaches 2T 2^l cells
+    // from the camera, less up to 2^l the snapping takes, T the tile resolution
+    const cells = Math.max(dx, dz) / this._gridScale;
+    const tileResolution = this._clipmap.tileResolution;
+    const level = Math.max(0, Math.ceil(Math.log2(Math.max(cells, 1) / (2 * tileResolution - 1))));
+    // A vertex of level l samples mip l, and across its morph band mip l + 1 a spacing away
+    // (see ClipmapTerrainMaterial): no farther than 3 * 2^l cells, the surface between vertices
+    // another 2^l
+    const widen = 8 * Math.pow(2, level) * this._gridScale;
+    const base = pyramid[0];
+    const sx = base.width / (region.z - region.x);
+    const sz = base.height / (region.w - region.y);
+    // Texel i holds the height at the centre of cell i: the texels around a position, and the
+    // widening, in texels
+    const x0 = Math.max(0, Math.floor((minX - widen - region.x) * sx - 0.5));
+    const x1 = Math.min(base.width - 1, Math.ceil((maxX + widen - region.x) * sx - 0.5));
+    const z0 = Math.max(0, Math.floor((minZ - widen - region.y) * sz - 0.5));
+    const z1 = Math.min(base.height - 1, Math.ceil((maxZ + widen - region.y) * sz - 0.5));
+    // The first level of the pyramid a few texels of which cover that
+    let k = 0;
+    while (k < pyramid.length - 1 && ((x1 >> k) - (x0 >> k) > 4 || (z1 >> k) - (z0 >> k) > 4)) {
+      k++;
+    }
+    const lv = pyramid[k];
+    let lowest = Number.POSITIVE_INFINITY;
+    for (let z = z0 >> k; z <= z1 >> k; z++) {
+      for (let x = x0 >> k; x <= x1 >> k; x++) {
+        lowest = Math.min(lowest, lv.data[z * lv.width + x]);
+      }
+    }
+    return lowest * sy + this.worldMatrix.m13 > box.maxPoint.y;
+  }
+  /**
+   * Min pyramid of the CPU heights, null while they are unknown: level k + 1 holds the lowest of
+   * the 2 x 2 texels of level k it covers, so texel j of level k the lowest of texels
+   * [j * 2^k, (j + 1) * 2^k) of the heights.
+   */
+  private getMinHeightPyramid() {
+    const source = this._heightData;
+    if (!source) {
+      return null;
+    }
+    if (this._minHeightPyramid?.source === source) {
+      return this._minHeightPyramid.levels;
+    }
+    let width = source.width;
+    let height = source.height;
+    let data = new Float32Array(width * height);
+    for (let i = 0; i < data.length; i++) {
+      data[i] = half2float(source.data[i]);
+    }
+    const levels = [{ data, width, height }];
+    while (width > 1 || height > 1) {
+      const w = Math.ceil(width / 2);
+      const h = Math.ceil(height / 2);
+      const next = new Float32Array(w * h);
+      for (let z = 0; z < h; z++) {
+        const z0 = z * 2;
+        const z1 = Math.min(z0 + 1, height - 1);
+        for (let x = 0; x < w; x++) {
+          const x0 = x * 2;
+          const x1 = Math.min(x0 + 1, width - 1);
+          next[z * w + x] = Math.min(
+            data[z0 * width + x0],
+            data[z0 * width + x1],
+            data[z1 * width + x0],
+            data[z1 * width + x1]
+          );
+        }
+      }
+      data = next;
+      width = w;
+      height = h;
+      levels.push({ data, width, height });
+    }
+    this._minHeightPyramid = { source, levels };
+    return levels;
   }
   private sampleHeightTexel(
     data: { data: Uint16Array; width: number; height: number },
