@@ -38,6 +38,7 @@ import type { ShadowImpl } from './shadow_impl';
 import type { DrawContext } from '../render';
 import { LIGHT_TYPE_DIRECTIONAL, LIGHT_TYPE_NONE, LIGHT_TYPE_POINT } from '../values';
 import { getDevice } from '../app/api';
+import { RenderGraphExecutor } from '../render/rendergraph/executor';
 import { ShadowRegion } from './shadow_region';
 import { warnUnsupported } from '../utility/unsupported';
 import type { SceneNode } from '../scene/scene_node';
@@ -2141,25 +2142,27 @@ export class ShadowMapper extends Disposable {
             }
           }
           shadowMapParams.cascadeIndex = split;
-          if (cache && tracker && cachedView && rectCullCamera) {
-            this.renderCachedCascade(
-              ctx,
-              renderPass,
-              cache,
-              tracker,
-              split,
-              fb,
-              cachedView,
-              shadowMapRenderCamera,
-              shadowMapCullCamera,
-              rectCullCamera,
-              (cullCamera) => renderGeometry(shadowMapRenderCamera, cullCamera)
-            );
-          } else {
-            device.setFramebuffer(fb);
-            device.setScissor(scissor);
-            renderGeometry(shadowMapRenderCamera, shadowMapCullCamera);
-          }
+          RenderGraphExecutor.profileScope(`ShadowCascade${split}`, () => {
+            if (cache && tracker && cachedView && rectCullCamera) {
+              this.renderCachedCascade(
+                ctx,
+                renderPass,
+                cache,
+                tracker,
+                split,
+                fb,
+                cachedView,
+                shadowMapRenderCamera,
+                shadowMapCullCamera,
+                rectCullCamera,
+                (cullCamera) => renderGeometry(shadowMapRenderCamera, cullCamera)
+              );
+            } else {
+              device.setFramebuffer(fb);
+              device.setScissor(scissor);
+              renderGeometry(shadowMapRenderCamera, shadowMapCullCamera);
+            }
+          });
           shadowMapParams.shadowMatrices.set(
             Matrix4x4.transpose(shadowMapRenderCamera.viewProjectionMatrix),
             split * 16

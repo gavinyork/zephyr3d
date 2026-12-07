@@ -265,6 +265,11 @@ const application = new Application({
   }
 });
 application.ready().then(async () => {
+  // With ?gpumarkers in the URL: the GPU commands are named by render graph pass and
+  // profile scope in frame captures (PIX, RenderDoc). WebGPU only.
+  if (new URL(location.href).searchParams.has('gpumarkers')) {
+    application.device.debugGroupsEnabled = true;
+  }
   getEngine().resourceManager.setModelLoader('model/gltf+json', new GLTFImporter());
   getEngine().resourceManager.setModelLoader('model/gltf-binary', new GLTFImporter());
   getEngine().resourceManager.setModelLoader('model/fbx', new FBXImporter());

@@ -210,6 +210,11 @@ editorApp.ready().then(async () => {
   if (editorMode !== 'editor') {
     await physicsLoading;
   }
+  // With ?gpumarkers in the URL: the GPU commands are named by render graph pass and
+  // profile scope in frame captures (PIX, RenderDoc). WebGPU only.
+  if (searchParams.has('gpumarkers')) {
+    getDevice().debugGroupsEnabled = true;
+  }
   if (editorMode === 'editor') {
     await initLeakDetector();
     const device = getDevice();

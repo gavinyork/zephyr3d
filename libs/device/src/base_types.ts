@@ -3045,6 +3045,25 @@ export interface AbstractDevice extends IEventTarget<DeviceEventMap> {
   /** End a GPU timestamp query scope. */
   endTimestampQuery(id: number): void;
   /**
+   * Whether {@link AbstractDevice.pushDebugGroup} names the GPU commands. Off by default.
+   *
+   * @remarks
+   * Meant for frame capture tools such as PIX and RenderDoc, which show the commands nested
+   * under the names. Only the WebGPU backend records them.
+   */
+  debugGroupsEnabled: boolean;
+  /**
+   * Opens a named group around the GPU commands recorded until the matching
+   * {@link AbstractDevice.popDebugGroup}. Groups nest.
+   *
+   * @remarks
+   * Does nothing unless {@link AbstractDevice.debugGroupsEnabled} is set. A render pass open
+   * when the group changes stays in the group it began in: the pass is not split for it.
+   */
+  pushDebugGroup(label: string): void;
+  /** Closes the group opened by the latest {@link AbstractDevice.pushDebugGroup}. */
+  popDebugGroup(): void;
+  /**
    * Poll a timestamp query result. Returns null when the query is still pending.
    *
    * @remarks

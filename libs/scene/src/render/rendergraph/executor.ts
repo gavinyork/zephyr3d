@@ -128,18 +128,39 @@ export class RenderGraphExecutor<TTexture = BaseTexture> {
   /**
    * Times GPU work `fn` records outside a graph pass (scene updates, simulations).
    * Outside execution it is reported before the next graph's passes; inside, it
-   * nests under the current pass. Only active while profiling; otherwise calls `fn`.
+   * nests under the current pass. Only times while profiling; with the device's
+   * debug groups enabled, the work is also named `name` in frame captures.
    */
   static profileScope<T>(name: string, fn: () => T): T {
-    const scope = RenderGraphExecutor._beginExternalScope(name);
-    if (!scope) {
-      return fn();
-    }
+    const debugDevice = RenderGraphExecutor._getDebugGroupDevice(
+      RenderGraphExecutor._executingFrame?.device ?? null
+    );
+    debugDevice?.pushDebugGroup(name);
     try {
-      return fn();
+      const scope = RenderGraphExecutor._beginExternalScope(name);
+      if (!scope) {
+        return fn();
+      }
+      try {
+        return fn();
+      } finally {
+        RenderGraphExecutor._endExternalScope(scope);
+      }
     } finally {
-      RenderGraphExecutor._endExternalScope(scope);
+      debugDevice?.popDebugGroup();
     }
+  }
+
+  /** The device to name GPU work on in frame captures, null when its debug groups are off */
+  private static _getDebugGroupDevice(device: AbstractDevice | null): AbstractDevice | null {
+    if (!device) {
+      try {
+        device = getDevice();
+      } catch {
+        return null;
+      }
+    }
+    return device?.debugGroupsEnabled ? device : null;
   }
 
   private static _beginExternalScope(name: string): RGProfileScopeInternal | null {
@@ -348,6 +369,9 @@ export class RenderGraphExecutor<TTexture = BaseTexture> {
       RenderGraphExecutor._executingFrame = profileFrame;
       RenderGraphExecutor._executingScope = profileFrame.root;
     }
+    // Frame captures show the graph's commands under its label, pass and subpass names
+    const debugDevice = RenderGraphExecutor._getDebugGroupDevice(this._profilingOptions.device ?? null);
+    debugDevice?.pushDebugGroup(this._profilingOptions.label);
     try {
       for (let i = 0; i < compiled.orderedPasses.length; i++) {
         const pass = compiled.orderedPasses[i];
@@ -386,6 +410,7 @@ export class RenderGraphExecutor<TTexture = BaseTexture> {
         if (profileFrame) {
           RenderGraphExecutor._executingScope = passProfile ?? profileFrame.root;
         }
+        debugDevice?.pushDebugGroup(pass.name);
         try {
           if (pass.subpasses.length > 0) {
             const accessScope = this._createAccessScope(pass);
@@ -400,11 +425,13 @@ export class RenderGraphExecutor<TTexture = BaseTexture> {
               if (profileFrame) {
                 RenderGraphExecutor._executingScope = subpassProfile ?? passProfile ?? profileFrame.root;
               }
+              debugDevice?.pushDebugGroup(subpass.name);
               try {
                 (subpass.executeFn as RGExecuteFn<unknown>)(ctx, pass.data);
               } catch (e) {
                 throw this._wrapSubpassError(pass.name, subpass.name, e);
               } finally {
+                debugDevice?.popDebugGroup();
                 this._endProfileScope(profileFrame, subpassProfile);
               }
             }
@@ -416,6 +443,7 @@ export class RenderGraphExecutor<TTexture = BaseTexture> {
         } catch (e) {
           passError = e;
         } finally {
+          debugDevice?.popDebugGroup();
           this._endProfileScope(profileFrame, passProfile);
         }
 
@@ -459,6 +487,7 @@ export class RenderGraphExecutor<TTexture = BaseTexture> {
     } catch (e) {
       executionError = e;
     } finally {
+      debugDevice?.popDebugGroup();
       RenderGraphExecutor._executingFrame = outerExecutingFrame;
       RenderGraphExecutor._executingScope = outerExecutingScope;
       this._finishProfileFrame(profileFrame);

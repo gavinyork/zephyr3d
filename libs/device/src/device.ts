@@ -273,6 +273,7 @@ export abstract class BaseDevice extends Observable<DeviceEventMap> {
   protected _poolMap: Map<string | symbol, Pool>;
   protected _defaultPoolKey: symbol;
   protected _temporalFramebuffer: boolean;
+  protected _debugGroupsEnabled: boolean;
   protected _vSync: boolean;
   private readonly _resizer: ResizeHandler;
   private readonly _stateStack: DeviceState[];
@@ -328,6 +329,7 @@ export abstract class BaseDevice extends Observable<DeviceEventMap> {
     this._programBuilder = new ProgramBuilder(this);
     this._cpuTimer = new CPUTimer();
     this._gpuTimer = null;
+    this._debugGroupsEnabled = false;
     this._runningLoop = null;
     this._fpsCounter = { time: 0, frame: 0 };
     this._stateStack = [];
@@ -719,6 +721,18 @@ export abstract class BaseDevice extends Observable<DeviceEventMap> {
     return 0;
   }
   endTimestampQuery(_id: number): void {
+    return;
+  }
+  get debugGroupsEnabled(): boolean {
+    return this._debugGroupsEnabled;
+  }
+  set debugGroupsEnabled(val: boolean) {
+    this._debugGroupsEnabled = !!val;
+  }
+  pushDebugGroup(_label: string): void {
+    return;
+  }
+  popDebugGroup(): void {
     return;
   }
   pollTimestampQuery(query: TimestampQueryHandle): Nullable<TimestampQueryResult> {

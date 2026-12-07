@@ -36,6 +36,10 @@ export class CommandQueueImmediate {
   private _drawcallCounter: number;
   private _readbackTempBuffers: GPUBuffer[];
   private _submitWaiters: Array<() => void>;
+  /** Debug groups pushed and not popped, outermost first: those the next command goes in */
+  private _debugGroups: string[];
+  /** Debug groups open on the encoder, outermost first, brought in line with _debugGroups between passes */
+  private _encoderDebugGroups: string[];
   constructor(device: WebGPUDevice) {
     this._device = device;
     this._encoder = null;
@@ -48,6 +52,8 @@ export class CommandQueueImmediate {
     this._drawcallCounter = 0;
     this._readbackTempBuffers = [];
     this._submitWaiters = [];
+    this._debugGroups = [];
+    this._encoderDebugGroups = [];
   }
   isBufferUploading(_buffer: WebGPUBuffer) {
     return false;
@@ -348,11 +354,51 @@ export class CommandQueueImmediate {
     const encoder = includePendingUploads ? this.getEncoder() : this.getOrCreateEncoder();
     this.encodeTimestampMarker(encoder, querySet, queryIndex);
   }
+  /**
+   * Opens a debug group for the commands recorded from now on. It reaches the encoder before the
+   * next command recorded outside a pass, so a pass open now stays in the group it began in.
+   */
+  pushDebugGroup(label: string): void {
+    this._debugGroups.push(label);
+  }
+  /** Closes the latest debug group, from the next command recorded outside a pass */
+  popDebugGroup(): void {
+    this._debugGroups.pop();
+  }
+  /** Drops every debug group pushed, as when they are turned off with some still open */
+  clearDebugGroups(): void {
+    this._debugGroups.length = 0;
+  }
   private getOrCreateEncoder() {
     if (!this._encoder) {
       this._encoder = this._device.device.createCommandEncoder();
     }
+    this.syncDebugGroups(this._encoder);
     return this._encoder;
+  }
+  /**
+   * Opens and closes groups on the encoder to match those pushed. An encoder takes no group
+   * commands while a pass is open on it; that pass's commands are left in the groups open
+   * when it began, and the groups catch up before the next command.
+   */
+  private syncDebugGroups(encoder: GPUCommandEncoder) {
+    const open = this._encoderDebugGroups;
+    const wanted = this._debugGroups;
+    if ((open.length === 0 && wanted.length === 0) || this._renderPass.active || this._computePass.active) {
+      return;
+    }
+    let common = 0;
+    while (common < open.length && common < wanted.length && open[common] === wanted[common]) {
+      common++;
+    }
+    while (open.length > common) {
+      encoder.popDebugGroup();
+      open.pop();
+    }
+    for (let i = common; i < wanted.length; i++) {
+      encoder.pushDebugGroup(wanted[i]);
+      open.push(wanted[i]);
+    }
   }
   private ensureRenderBodyReady() {
     if (this._computePass.active) {
@@ -384,6 +430,11 @@ export class CommandQueueImmediate {
     this.flushPendingUploads();
     const commandBuffers: GPUCommandBuffer[] = [];
     if (this._encoder) {
+      // An encoder must close the groups it opens; the next one opens those still pushed
+      while (this._encoderDebugGroups.length > 0) {
+        this._encoder.popDebugGroup();
+        this._encoderDebugGroups.pop();
+      }
       commandBuffers.push(this._encoder.finish());
       this._encoder = null;
     }

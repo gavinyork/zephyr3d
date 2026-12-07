@@ -557,6 +557,26 @@ export class WebGPUDevice extends BaseDevice {
   endTimestampQuery(id: number): void {
     this._timestampQueries.end(id);
   }
+  get debugGroupsEnabled(): boolean {
+    return this._debugGroupsEnabled;
+  }
+  set debugGroupsEnabled(val: boolean) {
+    this._debugGroupsEnabled = !!val;
+    if (!this._debugGroupsEnabled) {
+      // Pops are ignored from now on: groups still open would never close
+      this._commandQueue?.clearDebugGroups();
+    }
+  }
+  pushDebugGroup(label: string): void {
+    if (this._debugGroupsEnabled) {
+      this._commandQueue.pushDebugGroup(label);
+    }
+  }
+  popDebugGroup(): void {
+    if (this._debugGroupsEnabled) {
+      this._commandQueue.popDebugGroup();
+    }
+  }
   pollTimestampQuery(query: TimestampQueryHandle): Nullable<TimestampQueryResult> {
     return this._timestampQueries.poll(query);
   }
