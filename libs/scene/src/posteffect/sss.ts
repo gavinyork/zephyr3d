@@ -813,9 +813,9 @@ export class SSS extends AbstractPostEffect {
                         this.$if(
                           pb.greaterThan(pb.dot(this.sampleNormal, this.centerNormal), this.normalThreshold),
                           function () {
-                            this.$l.sampleColor = this.sampleColor(this.sampleUV).rgb;
+                            this.$l.sampleRgb = this.sampleColor(this.sampleUV).rgb;
                             this.$l.w = pb.mul(this.kernelWeight, this.sampleWeight);
-                            this.colorSum = pb.add(this.colorSum, pb.mul(this.sampleColor, this.w));
+                            this.colorSum = pb.add(this.colorSum, pb.mul(this.sampleRgb, this.w));
                             this.weightSum = pb.add(this.weightSum, this.w);
                           }
                         );

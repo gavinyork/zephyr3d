@@ -169,8 +169,8 @@ function validateHit(
       );
       this.$l.vignette = pb.mul(this.border.x, this.border.y);
       if (this.hit3d) {
-        this.$l.distance = pb.distance(this.viewSpaceSurface, this.hit3d);
-        this.$l.confidence = pb.sub(1, pb.smoothStep(0, this.thickness, this.distance));
+        this.$l.hitSurfaceDistance = pb.distance(this.viewSpaceSurface, this.hit3d);
+        this.$l.confidence = pb.sub(1, pb.smoothStep(0, this.thickness, this.hitSurfaceDistance));
         if (debugValidationOut) {
           this.debugValidation.z = this.confidence;
         }
