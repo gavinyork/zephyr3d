@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/device",
+      "comment": "Add AbstractDevice.debugGroupsEnabled, pushDebugGroup and popDebugGroup: named, nested groups around the GPU commands for frame capture tools such as PIX and RenderDoc. Off by default; only the WebGPU backend records them.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@zephyr3d/device"
+}

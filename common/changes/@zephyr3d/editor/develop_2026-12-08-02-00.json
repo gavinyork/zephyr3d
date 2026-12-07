@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/editor",
+      "comment": "Add the ?gpumarkers URL parameter to the editor, its previews and published pages, naming the GPU commands by render graph pass, profile scope and shadow cascade in frame captures (WebGPU only).",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@zephyr3d/editor"
+}

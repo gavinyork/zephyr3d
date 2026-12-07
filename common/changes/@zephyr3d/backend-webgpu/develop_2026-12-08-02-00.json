@@ -1,0 +1,15 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/backend-webgpu",
+      "comment": "Record the debug groups of AbstractDevice.pushDebugGroup on the command encoder when debugGroupsEnabled is set. A group changing while a pass is open takes effect after the pass, which is not split for it.",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/backend-webgpu",
+      "comment": "Generate the mipmaps of a render target once drawing to it is over, rather than each time its pass is split by a buffer upload, a dispatch or a clear, or the texture is drawn through another framebuffer, as fog does. A scene with refraction saved 4 to 8 full mip chains of the scene color copy a frame.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/backend-webgpu"
+}

@@ -1,0 +1,15 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Name the GPU commands of the render graph, its passes and subpasses, RenderGraphExecutor.profileScope and each directional shadow cascade with debug groups when the device's debugGroupsEnabled is set.",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Fix the SSR and SSS shaders failing to compile on WebGPU under Direct3D when shader symbols keep their names, as frame capture tools have them: a local shared its name with the function that set it.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}
