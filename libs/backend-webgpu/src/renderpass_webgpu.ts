@@ -123,7 +123,8 @@ export class WebGPURenderPass {
   }
   setFramebuffer(fb: WebGPUFrameBuffer) {
     if (this._frameBufferInfo.frameBuffer !== fb) {
-      this.end();
+      this.end(false);
+      this.flushDeferredMipmapsLeaving(fb);
       this._frameBufferInfo = this.createFrameBufferInfo(fb);
       this.setViewport(null);
       this.setScissor(null);
@@ -270,6 +271,9 @@ export class WebGPURenderPass {
     }
     if (validation & VALIDATION_NEED_NEW_PASS) {
       this.end();
+      // The attachment moved to another level, face or layer: mipmaps put off for it are made
+      // before it is drawn there, not after, when they would replace what is drawn
+      this.flushDeferredMipmaps();
     }
     if (!this.active) {
       this.begin();
@@ -306,6 +310,9 @@ export class WebGPURenderPass {
     }
     if (validation & VALIDATION_NEED_NEW_PASS) {
       this.end();
+      // The attachment moved to another level, face or layer: mipmaps put off for it are made
+      // before it is drawn there, not after, when they would replace what is drawn
+      this.flushDeferredMipmaps();
     }
     if (!this.active) {
       this.begin();
@@ -338,7 +345,8 @@ export class WebGPURenderPass {
     // operation, which like a WebGL clear takes no notice of the viewport. Only a real scissor
     // needs the quad, to keep the clear inside it.
     if (!this._currentScissor || this._currentScissor.default) {
-      this.end();
+      // The same target goes on being drawn to, its mipmaps are made when it is unbound
+      this.end(false);
       this.begin(color, depth, stencil);
     } else {
       if (!this._renderPassEncoder) {
@@ -474,6 +482,14 @@ export class WebGPURenderPass {
     this.setViewport(this._currentViewport);
     this.setScissor(this._currentScissor);
   }
+  /**
+   * Ends the open pass.
+   *
+   * @param generateMipmaps - Make the mipmaps of the color attachments now. False when the target
+   *   may go on being drawn to: the mipmaps are put off until drawing to the texture is over, a
+   *   command samples it, or the frame is submitted, so a texture drawn in a pass split by uploads
+   *   and dispatches, or through several targets, makes them once rather than at each split.
+   */
   end(generateMipmaps = true) {
     if (!this.active) {
       return;
@@ -788,6 +804,30 @@ export class WebGPURenderPass {
   private flushDeferredMipmap(texture: WebGPUBaseTexture): void {
     if (this.removeDeferredMipmap(texture) && !texture.disposed) {
       texture.generateMipmaps();
+    }
+  }
+  /**
+   * Makes the mipmaps put off for the textures the next target stops drawing to. One it goes on
+   * drawing whole, with mipmaps of its own, keeps them put off: a texture drawn through several
+   * targets in turn, as when fog draws to the scene color without its depth, makes them once
+   * when drawing to it is over. Kept, it stays a color attachment of the bound target, which no
+   * command samples.
+   */
+  private flushDeferredMipmapsLeaving(fb: Nullable<WebGPUFrameBuffer>): void {
+    if (this._deferredMipmapTextures.length === 0) {
+      return;
+    }
+    const attachments = fb?.getOptions().colorAttachments;
+    const textures = this._deferredMipmapTextures.splice(0);
+    for (const texture of textures) {
+      const kept = attachments?.some(
+        (attachment) => attachment.texture === texture && attachment.generateMipmaps && !attachment.level
+      );
+      if (kept) {
+        this._deferredMipmapTextures.push(texture);
+      } else if (!texture.disposed) {
+        texture.generateMipmaps();
+      }
     }
   }
   private removeDeferredMipmap(texture: WebGPUBaseTexture): boolean {

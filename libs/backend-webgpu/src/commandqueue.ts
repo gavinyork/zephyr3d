@@ -112,13 +112,13 @@ export class CommandQueueImmediate {
    * see the upload, so the open pass ends here, and the copy goes before the next command
    */
   bufferUpload(buffer: WebGPUBuffer, _offset: number, _size: number) {
-    this.endAllBodyPasses();
+    this.splitBodyPasses();
     if (this._pendingBuffers.indexOf(buffer) < 0) {
       this._pendingBuffers.push(buffer);
     }
   }
   textureUpload(tex: WebGPUBaseTexture) {
-    this.endAllBodyPasses();
+    this.splitBodyPasses();
     if (this._pendingTextures.indexOf(tex) < 0) {
       this._pendingTextures.push(tex);
     }
@@ -130,7 +130,7 @@ export class CommandQueueImmediate {
     dstOffset: number,
     bytes: number
   ) {
-    this.endAllBodyPasses();
+    this.splitBodyPasses();
     const encoder = this.getEncoder();
     encoder.copyBufferToBuffer(srcBuffer.object!, srcOffset, dstBuffer.object!, dstOffset, bytes);
   }
@@ -143,7 +143,9 @@ export class CommandQueueImmediate {
     height: number,
     depthOrArrayLayers: number
   ) {
+    // Either texture may be one whose mipmaps were put off
     this.endAllBodyPasses();
+    this._renderPass.flushDeferredMipmaps();
     const encoder = this.getEncoder();
     encoder.copyTextureToTexture(
       {
@@ -169,7 +171,9 @@ export class CommandQueueImmediate {
    * standalone `queue.submit()`. Temporary buffers are destroyed after the next submit.
    */
   encodeReadback(encode: (encoder: GPUCommandEncoder) => void, tempBuffers?: GPUBuffer[]): void {
+    // What is read back may be a texture whose mipmaps were put off
     this.endAllBodyPasses();
+    this._renderPass.flushDeferredMipmaps();
     const encoder = this.getEncoder();
     encode(encoder);
     if (tempBuffers) {
@@ -349,7 +353,7 @@ export class CommandQueueImmediate {
     return this._device.device.queue.onSubmittedWorkDone();
   }
   insertTimestampMarker(querySet: GPUQuerySet, queryIndex: number, includePendingUploads: boolean): void {
-    this.endAllBodyPasses(false);
+    this.splitBodyPasses();
     // Without the pending uploads, the marker goes before their copies
     const encoder = includePendingUploads ? this.getEncoder() : this.getOrCreateEncoder();
     this.encodeTimestampMarker(encoder, querySet, queryIndex);
@@ -407,7 +411,8 @@ export class CommandQueueImmediate {
   }
   private ensureComputeBodyReady() {
     if (this._renderPass.active) {
-      this._renderPass.end();
+      // The dispatch flushes the mipmaps it samples, see WebGPUComputePass
+      this._renderPass.end(false);
     }
   }
   flushDeferredMipmapsForBindGroups(bindGroups: WebGPUBindGroup[]): void {
@@ -423,6 +428,14 @@ export class CommandQueueImmediate {
     if (this._computePass.active) {
       this._computePass.end();
     }
+  }
+  /**
+   * Ends the open pass for a command that cannot be recorded in it, the render target staying
+   * bound: its mipmaps wait until drawing to it is over, so a pass split by uploads and dispatches
+   * does not make them once per split
+   */
+  private splitBodyPasses() {
+    this.endAllBodyPasses(false);
   }
   private submit() {
     this.endAllBodyPasses();
@@ -498,10 +511,10 @@ export class CommandQueueImmediate {
     if (this._pendingBuffers.length === 0 && this._pendingTextures.length === 0) {
       return;
     }
-    // Taken first: ending a pass may generate mipmaps, which records commands and comes back here
+    // Taken first, so what is queued while these are recorded waits for the next flush
     const buffers = this._pendingBuffers.splice(0);
     const textures = this._pendingTextures.splice(0);
-    this.endAllBodyPasses();
+    this.splitBodyPasses();
     const encoder = this.getOrCreateEncoder();
     for (const buffer of buffers) {
       buffer.beginSyncChanges(encoder);
