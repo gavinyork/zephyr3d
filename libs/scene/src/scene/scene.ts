@@ -25,6 +25,7 @@ import type { ScenePhysicsSettings } from './physics_settings';
 import type { PhysicsWorld } from '../physics/world';
 import { getPhysicsWorldFactory } from '../physics/world';
 import type { VirtualTextureClient } from '../render/virtualtexture/virtual_texture_client';
+import type { ClipmapTerrain } from './terrain-cm/terrain-cm';
 import { SceneSDF } from '../render/sdf/scene_sdf';
 import { SceneGI } from '../render/gi/scene_gi';
 import { RenderGraphExecutor } from '../render/rendergraph/executor';
@@ -125,6 +126,8 @@ export class Scene
   private _scripts: ScriptAttachment[];
   /** @internal Virtual texture users updated by every camera rendering this scene. */
   private _virtualTextureClients: VirtualTextureClient[];
+  /** @internal Terrains attached under the root, in the order they were attached; see terrains. */
+  private _terrains: ClipmapTerrain[];
   /**
    * Creates an instance of Scene.
    *
@@ -169,6 +172,7 @@ export class Scene
     this._metersPerUnit = 1;
     this._scripts = [];
     this._virtualTextureClients = [];
+    this._terrains = [];
     this._mainCamera = new DRef();
   }
   /** Virtual texture users updated by every camera rendering this scene. */
@@ -189,6 +193,56 @@ export class Scene
     const index = this._virtualTextureClients.indexOf(client);
     if (index >= 0) {
       this._virtualTextureClients.splice(index, 1);
+    }
+  }
+  /**
+   * The terrains attached under the root, in the order they were attached.
+   *
+   * @remarks
+   * A terrain enters the list when it is attached and leaves it when it is detached, so the list
+   * only ever holds terrains of this scene that are alive, and holds them by plain reference.
+   * Code keeping one beyond the current frame holds it as its needs are: by a DRef to keep it
+   * alive, or a DWeakRef not to.
+   *
+   * Systems that read every terrain, such as water tiles hidden under any of them, go through
+   * this list; systems that work from a single terrain take {@link Scene.getTerrain}.
+   */
+  get terrains(): readonly ClipmapTerrain[] {
+    return this._terrains;
+  }
+  /**
+   * The terrain a position is on, for systems that work from a single terrain, such as the
+   * shore waves or the global distance field around the camera.
+   *
+   * @remarks
+   * The first attached terrain whose region holds the position in XZ; with no position, or none
+   * holding it, the first attached terrain; null when the scene has none. Regions may overlap,
+   * the earlier attached terrain then wins.
+   * @param x - World X of the position
+   * @param z - World Z of the position
+   */
+  getTerrain(x?: number, z?: number): Nullable<ClipmapTerrain> {
+    if (x !== undefined && z !== undefined) {
+      for (const terrain of this._terrains) {
+        const region = terrain.worldRegion;
+        if (x >= region.x && x <= region.z && z >= region.y && z <= region.w) {
+          return terrain;
+        }
+      }
+    }
+    return this._terrains[0] ?? null;
+  }
+  /** @internal Called by a terrain as it is attached under the root. */
+  _addTerrain(terrain: ClipmapTerrain) {
+    if (!this._terrains.includes(terrain)) {
+      this._terrains.push(terrain);
+    }
+  }
+  /** @internal Called by a terrain as it is detached. */
+  _removeTerrain(terrain: ClipmapTerrain) {
+    const index = this._terrains.indexOf(terrain);
+    if (index >= 0) {
+      this._terrains.splice(index, 1);
     }
   }
   /**

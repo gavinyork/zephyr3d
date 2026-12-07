@@ -57,11 +57,6 @@ const SHORE_FIELD_REBUILDS = 2;
  * rebuilding every cell would rebuild the finest level each frame while the camera moves fast.
  */
 const SHORE_FIELD_RECENTER = 8;
-/**
- * Frames a scene without a terrain is left before it is searched for one again to hide tiles
- * by, see findOccludingTerrain: the search walks the whole scene.
- */
-const TERRAIN_SEARCH_INTERVAL = 60;
 /** No waterline grid: 0 cells. */
 const NO_REGIONS: readonly Vector4[] = [new Vector4(0, 0, 1, 0)];
 
@@ -960,10 +955,10 @@ export class Water extends applyMixins(GraphNode, mixinDrawable) implements Draw
         // The skirt's outer edge sits beyond the tessellated surface to hide its last ring.
         mat.setSkirtDistance(viewDistance * SKIRT_DISTANCE_FACTOR);
       }
-      // Tiles the terrain hides from this camera, such as the sea under an island, are not drawn:
+      // Tiles a terrain hides from this camera, such as the sea under an island, are not drawn:
       // the surface writes its depth, so its fragments there would all be shaded before failing
-      // the depth test
-      const terrain = this.surfaceMesh ? null : this.findOccludingTerrain();
+      // the depth test. Any terrain will do, each hides what lies under it.
+      const terrains = this.surfaceMesh ? null : this.scene?.terrains;
       // A mesh surface is drawn as it is
       this._renderData = this.surfaceMesh
         ? null
@@ -985,7 +980,9 @@ export class Water extends applyMixins(GraphNode, mixinDrawable) implements Draw
                 outAABB.maxPoint.setXYZ(maxX, p.y + 1, maxZ);
               }
             },
-            occluded: terrain ? (_userData, aabb) => terrain.occludesBox(aabb, camera) : undefined
+            occluded: terrains?.length
+              ? (_userData, aabb) => terrains.some((terrain) => terrain.occludesBox(aabb, camera))
+              : undefined
           });
       this.updateSubmergence(camera, mat);
       const interaction = mat.interaction;
@@ -1012,7 +1009,7 @@ export class Water extends applyMixins(GraphNode, mixinDrawable) implements Draw
         );
       }
       if (interaction) {
-        interaction.setBathymetry(wantsDepth ? this.findBathymetry() : null);
+        interaction.setBathymetry(wantsDepth ? this.findBathymetry(camera) : null);
       }
       if (interaction && interaction.followMode === 'camera') {
         const focus = this.viewFocus(camera, interaction.windowSize * 0.5);
@@ -1026,11 +1023,11 @@ export class Water extends applyMixins(GraphNode, mixinDrawable) implements Draw
   }
   /**
    * Where the interaction field reads the depth of the water: the scene
-   * field's waterline grid when there is one, else the first terrain's height
-   * map, else nothing.
+   * field's waterline grid when there is one, else the height map of the
+   * terrain under the camera (see {@link Scene.getTerrain}), else nothing.
    * @internal
    */
-  private findBathymetry(): Nullable<WaterBathymetry> {
+  private findBathymetry(camera: Camera): Nullable<WaterBathymetry> {
     const level = this.worldMatrix.m13;
     const waterline = this.scene?.sdf.enabled ? this.scene.sdf.global?.waterline : null;
     if (waterline?.ready && waterline.texture) {
@@ -1042,7 +1039,7 @@ export class Water extends applyMixins(GraphNode, mixinDrawable) implements Draw
         level
       };
     }
-    let terrain = this.findTerrain();
+    const terrain = this.shoreTerrain(camera);
     const heightMap = terrain?.heightMap;
     if (!terrain || !heightMap) {
       return null;
@@ -1057,21 +1054,14 @@ export class Water extends applyMixins(GraphNode, mixinDrawable) implements Draw
       heightOffset: terrain.worldMatrix.m13
     };
   }
-  /** The first terrain in the scene, cached while it stays in it. @internal */
-  private findTerrain(): Nullable<ClipmapTerrain> {
-    let terrain =
-      this._bathyTerrain?.attached && this._bathyTerrain.scene === this.scene ? this._bathyTerrain : null;
-    if (!terrain && this.scene) {
-      this.scene.rootNode.iterate((node) => {
-        if (node.isClipmapTerrain()) {
-          terrain = node;
-          return true;
-        }
-        return false;
-      });
-      this._bathyTerrain = terrain;
-    }
-    return terrain;
+  /**
+   * The terrain the shore waves and the interaction's depth are read from: the one under the
+   * camera, which the shore field is built around, else the first (see {@link Scene.getTerrain}).
+   * @internal
+   */
+  private shoreTerrain(camera: Camera): Nullable<ClipmapTerrain> {
+    const eye = camera.getWorldPosition();
+    return this.scene?.getTerrain(eye.x, eye.z) ?? null;
   }
   /**
    * Rebuilds the shore field, the waterline of the terrain alone in levels
@@ -1080,9 +1070,11 @@ export class Water extends applyMixins(GraphNode, mixinDrawable) implements Draw
    * @internal
    */
   private updateShoreField(camera: Camera): Nullable<WaterlineField> {
-    const terrain = this.findTerrain();
+    const terrain = this.shoreTerrain(camera);
     const device = getDevice();
     if (!terrain?.heightMap || device.type !== 'webgpu') {
+      // Not to hold on to a terrain gone from the scene
+      this._shoreSource?.setTerrain(null);
       return null;
     }
     if (!this._shoreField) {
@@ -1111,27 +1103,6 @@ export class Water extends applyMixins(GraphNode, mixinDrawable) implements Draw
   private _shoreSource: Nullable<TerrainWaterlineSource> = null;
   /** @internal */
   private _shoreField: Nullable<WaterlineField> = null;
-  /** @internal */
-  private _bathyTerrain: Nullable<ClipmapTerrain> = null;
-  /**
-   * The terrain that may hide tiles of the surface: the first terrain, as findTerrain finds it,
-   * but in a scene without one the search, which walks the whole scene, is only repeated every
-   * TERRAIN_SEARCH_INTERVAL frames.
-   * @internal
-   */
-  private findOccludingTerrain(): Nullable<ClipmapTerrain> {
-    const frame = getDevice().frameInfo.frameCounter;
-    if (frame < this._terrainSearchFrame) {
-      return null;
-    }
-    const terrain = this.findTerrain();
-    if (!terrain) {
-      this._terrainSearchFrame = frame + TERRAIN_SEARCH_INTERVAL;
-    }
-    return terrain;
-  }
-  /** @internal */
-  private _terrainSearchFrame = 0;
   /**
    * Decide whether `camera` is inside this body of water and publish the result.
    *

@@ -137,6 +137,10 @@ export class SceneSDF extends makeObservable(Disposable)<SceneSDFEvents>() {
   private _atlas: Nullable<MeshSDFAtlas>;
   private _global: Nullable<GlobalSDF>;
   private _globalFailed: boolean;
+  /**
+   * The terrain the global field holds, the scene's terrain under the camera (see
+   * Scene.getTerrain) as of the last update
+   */
   private _terrain: Nullable<ClipmapTerrain>;
   /** Nodes attached since the last update, tracked then. */
   private readonly _pendingAttach: Set<SceneNode>;
@@ -410,9 +414,7 @@ export class SceneSDF extends makeObservable(Disposable)<SceneSDFEvents>() {
     for (const key of atlas.flush(this.uploadBudget)) {
       this.dirtyAsset(key as MeshSDFAsset);
     }
-    if (this._terrain && (!this._terrain.attached || this._terrain.scene !== this._scene)) {
-      this._terrain = null;
-    }
+    this._terrain = this._scene.getTerrain(cameraPos.x, cameraPos.z);
     if (!this._globalFailed) {
       try {
         this.global?.update(cameraPos, this._terrain);
@@ -516,8 +518,6 @@ export class SceneSDF extends makeObservable(Disposable)<SceneSDFEvents>() {
     root.iterate((node) => {
       if (node.isMesh()) {
         this.track(node);
-      } else if (node.isClipmapTerrain() && !this._terrain) {
-        this._terrain = node;
       }
       return false;
     });

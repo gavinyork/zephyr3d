@@ -803,6 +803,20 @@ export class ClipmapTerrain extends applyMixins(GraphNode, mixinDrawable) implem
     return null;
   }
   /**
+   * Enters the scene's terrains (see {@link Scene.terrains}). Called from the base constructor
+   * when the terrain is made with a scene, before the fields of this class are set.
+   * @internal
+   */
+  protected _onAttached() {
+    super._onAttached();
+    this.scene!._addTerrain(this);
+  }
+  /** Leaves the scene's terrains. @internal */
+  protected _onDetached() {
+    super._onDetached();
+    this.scene?._removeTerrain(this);
+  }
+  /**
    * {@inheritDoc SceneNode.isClipmapTerrain}
    */
   isClipmapTerrain(): this is ClipmapTerrain {
