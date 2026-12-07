@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Water with shore waves and a foam field no longer evaluates the shore waves for fragments hidden behind the opaque scene, such as the sea under an island, which made up most of the cost of the water (about 2 ms at 1080p in a coastal scene).",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}
