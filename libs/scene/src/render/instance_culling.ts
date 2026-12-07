@@ -9,36 +9,27 @@ import { ShaderHelper } from '../material/shader/helper';
 import type { Drawable } from './drawable';
 import type { Primitive } from './primitive';
 import type { CachedBindGroup, RenderQueue, RenderQueueItem } from './render_queue';
+import {
+  ARGS_U32,
+  BATCH_VEC4S,
+  BOUNDS_BYTES,
+  BOUNDS_VEC4S,
+  INSTANCE_DATA_BYTES,
+  INSTANCE_DATA_VEC4S,
+  MAX_BOUNDS_SLOTS,
+  MAX_LODS,
+  MIN_INSTANCE_VEC4S,
+  WINDOW_ARGS,
+  WINDOW_BATCHES
+} from './instance_culling_pool';
+import type { CullBatchRun, CullPage, CullWindow } from './instance_culling_pool';
 
 const tmpViewPos = new Vector3();
 
 /** Threads of one workgroup, culling the instances of one batch */
 const WORKGROUP_SIZE = 64;
-/** vec4s in the instance data uniform buffer */
-const INSTANCE_DATA_VEC4S = 65536 >> 4;
-/**
- * Fewest vec4s an instance takes in the instance data, its world and previous world matrices and
- * framestamp. Instances start at least this far apart, so their vec4 offset divided by it numbers
- * them, which indexes their bounds.
- */
-const MIN_INSTANCE_VEC4S = ShaderHelper.MATERIAL_INSTANCE_DATA_OFFSET;
-const MAX_BOUNDS_SLOTS = Math.ceil(INSTANCE_DATA_VEC4S / MIN_INSTANCE_VEC4S);
 /** Most instances one batch can hold */
 const MAX_BATCH_INSTANCES = MAX_BOUNDS_SLOTS;
-/**
- * Most batches one instance bind group holds, each instance taking at least MIN_INSTANCE_VEC4S.
- * Batch descriptors are read from a uniform buffer, since loop bounds around workgroup barriers
- * must be uniform, which values read from storage buffers are not.
- */
-const MAX_BATCHES = 512;
-/** uint32 in the indirect arguments of one draw: indexCount, instanceCount, firstIndex, baseVertex, firstInstance */
-const ARGS_U32 = 5;
-/** vec4s describing one batch, see CullGroup.batches */
-const BATCH_VEC4S = 4;
-/** Most levels of detail a batch selects among, MAX_MESH_LODS */
-const MAX_LODS = 8;
-/** Sets of arguments: the solid ones, and with debug views those of the wireframe edges */
-const EDGE_ARGS_SETS = DEBUG_VIEWS ? 2 : 1;
 /**
  * vec4s of the view instances are culled for: the 6 planes of the cull camera, the level of detail
  * view (position, 1 if perspective) and its parameters (screen multiple, distance scale, 0, 0)
@@ -46,6 +37,11 @@ const EDGE_ARGS_SETS = DEBUG_VIEWS ? 2 : 1;
 const VIEW_VEC4S = 8;
 const VIEW_LOD = 6;
 const VIEW_LOD_PARAMS = 7;
+/**
+ * Worklist buffers kept, used in turn by the dispatches of a frame: a frame dispatching the same
+ * worklists as the last one in the same order uploads none
+ */
+const MAX_DISPATCH_SLOTS = 64;
 
 /**
  * Draw arguments of a batch whose instances are culled on the GPU.
@@ -74,28 +70,32 @@ export interface InstanceCullingDraw {
   edgeArgsOffset: number;
 }
 
-/** Culling resources for the batches whose instance data lives in one instance bind group */
+/** Culling resources of a block of instance data, which the queue's batches draw from */
 interface CullGroup {
   source: CachedBindGroup;
-  /** Instance data left after culling, bound as the instance data uniform buffer when drawing */
-  output: DRef<GPUDataBuffer>;
+  /** Page the block lives in, its instances culled into the same block of the page's output */
+  page: CullPage;
+  slot: number;
+  /** The block of the page's output, bound as the instance data uniform buffer when drawing */
   outputBindGroup: DRef<BindGroup>;
   /**
    * Local bounds of the instances by slot: (center, always visible), (half extent, level of
    * detail limit: the finest level allowed, or -(level + 1) for a forced level)
    */
-  bounds: DRef<GPUDataBuffer>;
   boundsData: Float32Array<ArrayBuffer>;
   boundsDirty: boolean;
-  /**
-   * Per batch, BATCH_VEC4S vec4s: (first vec4 of the instances, instance count, vec4s per
-   * instance, index of the arguments of the first level), (level count, squared nearest draw
-   * distance, squared farthest draw distance or -1 for none, draw distance fade width), then the screen
-   * sizes of levels 1 to 7, the last component unused
-   */
-  batches: DRef<GPUDataBuffer>;
-  batchCount: number;
-  computeBindGroup: DRef<BindGroup>;
+}
+
+/** Worklist of one dispatch of a frame, see InstanceCuller.cull */
+interface CullDispatch {
+  /** Batch slots of a window culled by the dispatch, one per workgroup */
+  worklist: DRef<GPUDataBuffer>;
+  /** What the worklist buffer holds */
+  uploaded: Uint32Array<ArrayBuffer>;
+  uploadedLength: number;
+  window: Nullable<CullWindow>;
+  view: Nullable<GPUDataBuffer>;
+  bindGroup: DRef<BindGroup>;
 }
 
 /**
@@ -111,6 +111,11 @@ interface CullGroup {
  * same way {@link CullVisitor} tests bounding boxes on the CPU, and the instances left are packed,
  * in order, into a copy of the instance data. Vertex shaders and materials read it as usual.
  *
+ * The instance data, its copy, the bounds, the batch descriptors and the draw arguments of all
+ * culled queues live in the shared pages of the culling pool (see CullPage). One dispatch culls the
+ * batches in one window of a page of every queue a view draws, rather than one dispatch per queue
+ * and block of instance data, each waiting for the last.
+ *
  * WebGPU only.
  *
  * @internal
@@ -118,26 +123,30 @@ interface CullGroup {
 export class InstanceCuller {
   private static _program: Nullable<GPUProgram> = null;
   /**
-   * The view every culler culls for, shared: the cullers of a view run one after another before
-   * it draws, and only the first of them uploads. An upload after commands have been recorded starts
-   * a new command segment, so per culler uploads would split the frame once per culler and view.
+   * The view every dispatch culls for, shared: the dispatches of a view run one after another
+   * before it draws, after it is uploaded. An upload after commands have been recorded starts a new
+   * command segment, so the uploads of a view all come before its dispatches.
    */
   private static readonly _view = new DRef<GPUDataBuffer>();
   private static readonly _viewData = new Float32Array(VIEW_VEC4S * 4);
   /** What the view buffer holds, NaN until first written */
   private static readonly _viewUploaded = new Float32Array(VIEW_VEC4S * 4).fill(NaN);
-  private static readonly _params = new Float32Array(4);
+  private static readonly _dispatches: CullDispatch[] = [];
+  /** Dispatches made in the frame, the next one taking the worklist slot after theirs */
+  private static _dispatchCount = 0;
+  private static _dispatchFrame = -1;
+  /** Windows with batches to cull for the view being culled */
+  private static readonly _windows: CullWindow[] = [];
   private readonly _groups: Map<CachedBindGroup, CullGroup>;
-  private readonly _args: DRef<GPUDataBuffer>;
-  private _argsCapacity: number;
+  /** Batch slots of the queue's batches */
+  private readonly _runs: CullBatchRun[];
   /** Bounds slot of each instance, by drawable */
   private readonly _slots: Map<Drawable, { group: CullGroup; slot: number }>;
   private _lastParent: Nullable<RenderQueue>;
   private _lastFrame: number;
   constructor() {
     this._groups = new Map();
-    this._args = new DRef();
-    this._argsCapacity = 0;
+    this._runs = [];
     this._slots = new Map();
     this._lastParent = null;
     this._lastFrame = -1;
@@ -171,96 +180,44 @@ export class InstanceCuller {
     items: RenderQueueItem[],
     instanceInfo: Map<Drawable, { bindGroup: CachedBindGroup; offset: number }>
   ) {
-    const device = getDevice();
     this._slots.clear();
     this._lastParent = null;
+    this.releaseRuns();
     const used = new Set<CullGroup>();
-    const batchData = new Map<CullGroup, number[]>();
-    const lodCounts = items.map((item) =>
-      InstanceCuller.selectsLod(item.drawable) ? item.drawable.getPrimitive()!.lodCount : 1
-    );
-    const argsCount = lodCounts.reduce((sum, n) => sum + n, 0);
-    // Also allocated with no batches, the arguments of a group whose meshes are not batched yet
-    if (!this._args.get() || argsCount > this._argsCapacity) {
-      this._argsCapacity = Math.max(argsCount, this._argsCapacity * 2, 16);
-      // Solid arguments, then with debug views the edge arguments of wireframe draws at the same
-      // index plus capacity
-      this._args.set(
-        device.createBuffer(this._argsCapacity * EDGE_ARGS_SETS * ARGS_U32 * 4, {
-          usage: 'indirect',
-          storage: true
-        })
-      );
-      // Groups bind the arguments buffer, so they are rebound below
-      for (const group of this._groups.values()) {
-        group.computeBindGroup.dispose();
-      }
-    }
-    const args = new Uint32Array(this._argsCapacity * EDGE_ARGS_SETS * ARGS_U32);
-    let argsBase = 0;
-    items.forEach((item, index) => {
+    // The batches of a page take runs of slots in its windows, which only cull blocks of the page
+    const pageItems = new Map<CullPage, RenderQueueItem[]>();
+    for (const item of items) {
       const data = item.instanceData!;
-      const primitive = item.drawable.getPrimitive();
-      const lodCount = lodCounts[index];
-      const base = argsBase;
-      argsBase += lodCount;
-      if (!primitive) {
-        data.culled = null;
-        return;
+      data.culled = null;
+      const group = item.drawable.getPrimitive() ? this.getGroup(data.bindGroup) : null;
+      if (!group) {
+        continue;
       }
-      const group = this.getGroup(data.bindGroup);
       used.add(group);
-      // The one level chosen on the CPU, or every level of the primitive for culling to choose from
-      for (let level = 0; level < lodCount; level++) {
-        const [first, count] = primitive.getLodRange(lodCount > 1 ? level : (item.lod ?? 0));
-        args[(base + level) * ARGS_U32] = count;
-        args[(base + level) * ARGS_U32 + 2] = first;
+      let list = pageItems.get(group.page);
+      if (!list) {
+        list = [];
+        pageItems.set(group.page, list);
       }
-      let batches = batchData.get(group);
-      if (!batches) {
-        batches = [];
-        batchData.set(group, batches);
+      list.push(item);
+    }
+    for (const [page, list] of pageItems) {
+      let next = 0;
+      while (next < list.length) {
+        const run = page.allocateBatches(list.length - next);
+        this._runs.push(run);
+        for (let i = 0; i < run.count; i++) {
+          this.describeBatch(list[next + i], run.window, run.start + i);
+        }
+        // Only the slots of this queue: the other slots of the window hold the instance counts
+        // their last culling wrote, which draws still to come in the frame may read
+        run.window.upload(run.start, run.count);
+        next += run.count;
       }
-      const sizes = new Array<number>(MAX_LODS).fill(0);
-      if (lodCount > 1) {
-        primitive.lods.forEach((lod, i) => (sizes[i] = lod.screenSize));
-      }
-      // Meshes of different draw distances are not batched together, see Mesh.getInstanceId
-      const node = item.drawable.getNode();
-      const [near, far] = node.isMesh() ? node.drawDistance : [0, Infinity];
-      const fade = node.isMesh() ? node.drawDistanceFade : 0;
-      batches.push(
-        data.offset >> 2,
-        data.numInstances,
-        data.stride >> 2,
-        base,
-        lodCount,
-        near * near,
-        far === Infinity ? -1 : far * far,
-        fade,
-        ...sizes
-      );
-      data.culled = {
-        bindGroup: group.outputBindGroup.get()!,
-        argsBuffer: this._args.get()!,
-        argsOffset: base * ARGS_U32 * 4,
-        lodCount,
-        primitive,
-        edgeArgsOffset: DEBUG_VIEWS ? (this._argsCapacity + base) * ARGS_U32 * 4 : -1
-      };
-    });
-    this._args.get()!.bufferSubData(0, args);
-    for (const [group, batches] of batchData) {
-      group.batchCount = batches.length / (BATCH_VEC4S * 4);
-      if (!group.batches.get()) {
-        group.batches.set(device.createBuffer(MAX_BATCHES * BATCH_VEC4S * 16, { usage: 'uniform' }));
-        group.computeBindGroup.dispose();
-      }
-      group.batches.get()!.bufferSubData(0, new Float32Array(batches));
     }
     for (const [key, group] of this._groups) {
       if (!used.has(group)) {
-        this.releaseGroup(group);
+        group.outputBindGroup.dispose();
         this._groups.delete(key);
       }
     }
@@ -281,79 +238,157 @@ export class InstanceCuller {
     }
   }
   /**
-   * Cull the batches for the view a queue was culled for, unless they were last culled for it.
-   * Levels of detail are selected for the queue's level of detail camera, the main camera in a
-   * shadow view.
+   * Cull the batches of queues for the view of the queue they were pushed to, those last culled
+   * for it excepted. Levels of detail are selected for the view queue's level of detail camera, the
+   * main camera in a shadow view.
    *
-   * @param parent - Queue of the view, which this queue was pushed to
+   * @param parent - Queue of the view
+   * @param cullers - Cullers of the queues pushed to it
    */
-  cull(parent: RenderQueue) {
+  static cull(parent: RenderQueue, cullers: InstanceCuller[]) {
     const camera = parent.cullCamera;
-    if (!camera || this._groups.size === 0) {
+    if (!camera) {
       return;
     }
     const frame = getDevice().frameInfo.frameCounter;
-    if (this._lastParent === parent && this._lastFrame === frame) {
-      return;
-    }
-    this._lastParent = parent;
-    this._lastFrame = frame;
-    this.setPlanes(camera);
-    this.setLodView(parent.lodCamera ?? camera);
-    const view = InstanceCuller.uploadView();
-    const device = getDevice();
-    const program = InstanceCuller.getProgram();
+    const windows = this._windows;
     // Uploads before any dispatch: one made after commands were recorded starts a new command
-    // segment, which per group would split the frame once per group and view
-    for (const group of this._groups.values()) {
-      if (group.batchCount === 0) {
+    // segment
+    for (const culler of cullers) {
+      if (culler._runs.length === 0 || (culler._lastParent === parent && culler._lastFrame === frame)) {
         continue;
       }
-      if (group.boundsDirty) {
-        group.bounds.get()!.bufferSubData(0, group.boundsData);
-        group.boundsDirty = false;
+      culler._lastParent = parent;
+      culler._lastFrame = frame;
+      for (const group of culler._groups.values()) {
+        if (group.boundsDirty) {
+          group.page.bounds.bufferSubData(group.slot * BOUNDS_BYTES, group.boundsData);
+          group.boundsDirty = false;
+        }
       }
-      if (!group.computeBindGroup.get()) {
+      for (const run of culler._runs) {
+        const window = run.window;
+        if (window.worklistLength === 0) {
+          windows.push(window);
+        }
+        for (let i = 0; i < run.count; i++) {
+          window.worklist[window.worklistLength++] = run.start + i;
+        }
+      }
+    }
+    if (windows.length === 0) {
+      return;
+    }
+    this.setPlanes(camera);
+    this.setLodView(parent.lodCamera ?? camera);
+    const view = this.uploadView();
+    const device = getDevice();
+    const program = this.getProgram();
+    if (this._dispatchFrame !== frame) {
+      this._dispatchFrame = frame;
+      this._dispatchCount = 0;
+    }
+    const first = this._dispatchCount;
+    for (const window of windows) {
+      const dispatch = this.getDispatch(this._dispatchCount++ % MAX_DISPATCH_SLOTS);
+      const n = window.worklistLength;
+      let same = dispatch.uploadedLength === n;
+      for (let i = 0; same && i < n; i++) {
+        same = dispatch.uploaded[i] === window.worklist[i];
+      }
+      if (!same) {
+        dispatch.worklist.get()!.bufferSubData(0, window.worklist, 0, n);
+        dispatch.uploaded.set(window.worklist.subarray(0, n));
+        dispatch.uploadedLength = n;
+      }
+      if (!dispatch.bindGroup.get() || dispatch.window !== window || dispatch.view !== view) {
+        const page = window.page;
         const bindGroup = device.createBindGroup(program.bindGroupLayouts[0]);
-        bindGroup.setBuffer(
-          'src',
-          group.source.bindGroup.getBuffer(ShaderHelper.getInstanceDataUniformName())!
-        );
-        bindGroup.setBuffer('dst', group.output.get()!);
-        bindGroup.setBuffer('bounds', group.bounds.get()!);
-        bindGroup.setBuffer('batches', group.batches.get()!);
-        bindGroup.setBuffer('args', this._args.get()!);
         bindGroup.setBuffer('cullView', view);
-        // Written once: the arguments capacity only changes with a new arguments buffer, which
-        // has the bind groups made again
-        InstanceCuller._params[0] = 0;
-        InstanceCuller._params[1] = this._argsCapacity;
-        bindGroup.setValue('params', InstanceCuller._params);
-        group.computeBindGroup.set(bindGroup);
+        bindGroup.setBuffer('worklist', dispatch.worklist.get()!);
+        bindGroup.setBuffer('batches', window.batches);
+        bindGroup.setBuffer('args', window.args);
+        bindGroup.setBuffer('src', page.src);
+        bindGroup.setBuffer('dst', page.dst);
+        bindGroup.setBuffer('bounds', page.bounds);
+        dispatch.bindGroup.set(bindGroup);
+        dispatch.window = window;
+        dispatch.view = view;
       }
     }
     device.setProgram(program);
-    for (const group of this._groups.values()) {
-      if (group.batchCount === 0) {
-        continue;
-      }
-      device.setBindGroup(0, group.computeBindGroup.get()!);
-      device.compute(group.batchCount, 1, 1);
+    for (let i = 0; i < windows.length; i++) {
+      const dispatch = this._dispatches[(first + i) % MAX_DISPATCH_SLOTS];
+      device.setBindGroup(0, dispatch.bindGroup.get()!);
+      device.compute(windows[i].worklistLength, 1, 1);
+      windows[i].worklistLength = 0;
     }
+    windows.length = 0;
   }
   /** Release all GPU resources */
   dispose() {
+    this.releaseRuns();
     for (const group of this._groups.values()) {
-      this.releaseGroup(group);
+      group.outputBindGroup.dispose();
     }
     this._groups.clear();
     this._slots.clear();
-    this._args.dispose();
-    this._argsCapacity = 0;
+  }
+  /** Gives the batch slots back to their windows */
+  private releaseRuns() {
+    for (const run of this._runs) {
+      run.window.release(run.start, run.count);
+    }
+    this._runs.length = 0;
+  }
+  /** Writes the descriptor and draw arguments of a batch to its slot, and points its draw at them */
+  private describeBatch(item: RenderQueueItem, window: CullWindow, batchSlot: number) {
+    const data = item.instanceData!;
+    const primitive = item.drawable.getPrimitive()!;
+    const group = this._groups.get(data.bindGroup)!;
+    const lodCount = InstanceCuller.selectsLod(item.drawable) ? primitive.lodCount : 1;
+    const argsBase = batchSlot * MAX_LODS;
+    const args = window.argsData;
+    // The one level chosen on the CPU, or every level of the primitive for culling to choose from
+    for (let level = 0; level < lodCount; level++) {
+      const [first, count] = primitive.getLodRange(lodCount > 1 ? level : (item.lod ?? 0));
+      const a = (argsBase + level) * ARGS_U32;
+      args[a] = count;
+      args[a + 1] = 0;
+      args[a + 2] = first;
+      args[a + 3] = 0;
+      args[a + 4] = 0;
+    }
+    // Meshes of different draw distances are not batched together, see Mesh.getInstanceId
+    const node = item.drawable.getNode();
+    const [near, far] = node.isMesh() ? node.drawDistance : [0, Infinity];
+    const fade = node.isMesh() ? node.drawDistanceFade : 0;
+    const batch = window.batchData;
+    const b = batchSlot * BATCH_VEC4S * 4;
+    batch[b] = data.offset >> 2;
+    batch[b + 1] = data.numInstances;
+    batch[b + 2] = data.stride >> 2;
+    batch[b + 3] = group.slot;
+    batch[b + 4] = lodCount;
+    batch[b + 5] = near * near;
+    batch[b + 6] = far === Infinity ? -1 : far * far;
+    batch[b + 7] = fade;
+    batch.fill(0, b + 8, b + 16);
+    if (lodCount > 1) {
+      primitive.lods.forEach((lod, i) => (batch[b + 8 + i] = lod.screenSize));
+    }
+    data.culled = {
+      bindGroup: group.outputBindGroup.get()!,
+      argsBuffer: window.args,
+      argsOffset: argsBase * ARGS_U32 * 4,
+      lodCount,
+      primitive,
+      edgeArgsOffset: DEBUG_VIEWS ? (WINDOW_ARGS + argsBase) * ARGS_U32 * 4 : -1
+    };
   }
   /** Planes of the cull camera, those masked out by it made ones everything is inside of */
-  private setPlanes(camera: Camera) {
-    const planes = InstanceCuller._viewData;
+  private static setPlanes(camera: Camera) {
+    const planes = this._viewData;
     const frustumPlanes = camera.frustum.planes;
     const mask = camera.clipMask || 0x3f;
     for (let i = 0; i < 6; i++) {
@@ -366,10 +401,10 @@ export class InstanceCuller {
     }
   }
   /** View position and projection scale the levels of detail are measured with, as computeBoundsScreenRadiusSquared */
-  private setLodView(camera: Camera) {
+  private static setLodView(camera: Camera) {
     const pos = camera.getWorldPosition(tmpViewPos);
     const proj = camera.getProjectionMatrix();
-    const data = InstanceCuller._viewData;
+    const data = this._viewData;
     const view = VIEW_LOD * 4;
     data[view] = pos.x;
     data[view + 1] = pos.y;
@@ -400,11 +435,27 @@ export class InstanceCuller {
     }
     return buffer;
   }
+  /** Worklist slot of a dispatch of the frame */
+  private static getDispatch(index: number) {
+    let dispatch = this._dispatches[index];
+    if (!dispatch) {
+      dispatch = {
+        worklist: new DRef(getDevice().createBuffer(WINDOW_BATCHES * 4, { usage: 'uniform' })),
+        uploaded: new Uint32Array(WINDOW_BATCHES),
+        uploadedLength: 0,
+        window: null,
+        view: null,
+        bindGroup: new DRef()
+      };
+      this._dispatches[index] = dispatch;
+    }
+    return dispatch;
+  }
   private writeBounds(drawable: Drawable, entry: { group: CullGroup; slot: number }) {
     const node = drawable.getNode();
     const bv = node.clipTestEnabled ? (node.getBoundingVolume()?.toAABB() ?? null) : null;
     const data = entry.group.boundsData;
-    const o = entry.slot * 8;
+    const o = entry.slot * BOUNDS_VEC4S * 4;
     if (bv) {
       const min = bv.minPoint;
       const max = bv.maxPoint;
@@ -424,35 +475,30 @@ export class InstanceCuller {
     data[o + 7] = forcedLod >= 0 ? -(forcedLod + 1) : (mesh?.minLod ?? 0);
     entry.group.boundsDirty = true;
   }
+  /** Culling resources of a block of the queue's instance data, null if it is not in the culling pool */
   private getGroup(source: CachedBindGroup) {
-    let group = this._groups.get(source);
-    if (!group) {
-      const device = getDevice();
-      const output = device.createBuffer(INSTANCE_DATA_VEC4S * 16, { usage: 'uniform', storage: true });
-      const outputBindGroup = device.createBindGroup(source.bindGroup.getLayout());
-      outputBindGroup.setBuffer(ShaderHelper.getInstanceDataUniformName(), output);
-      const boundsData = new Float32Array(MAX_BOUNDS_SLOTS * 8);
+    let group = this._groups.get(source) ?? null;
+    if (!group && source.cullSlot) {
+      const { page, slot } = source.cullSlot;
+      const outputBindGroup = getDevice().createBindGroup(source.bindGroup.getLayout());
+      outputBindGroup.setBuffer(
+        ShaderHelper.getInstanceDataUniformName(),
+        page.dst,
+        0,
+        slot * INSTANCE_DATA_BYTES,
+        INSTANCE_DATA_BYTES
+      );
       group = {
         source,
-        output: new DRef(output),
+        page,
+        slot,
         outputBindGroup: new DRef(outputBindGroup),
-        bounds: new DRef(device.createBuffer(boundsData.byteLength, { usage: 'uniform', storage: true })),
-        boundsData,
-        boundsDirty: true,
-        batches: new DRef(),
-        batchCount: 0,
-        computeBindGroup: new DRef()
+        boundsData: new Float32Array(MAX_BOUNDS_SLOTS * BOUNDS_VEC4S * 4),
+        boundsDirty: true
       };
       this._groups.set(source, group);
     }
     return group;
-  }
-  private releaseGroup(group: CullGroup) {
-    group.output.dispose();
-    group.outputBindGroup.dispose();
-    group.bounds.dispose();
-    group.batches.dispose();
-    group.computeBindGroup.dispose();
   }
   private static getProgram() {
     if (!this._program) {
@@ -460,27 +506,28 @@ export class InstanceCuller {
         label: 'InstanceCulling',
         workgroupSize: [WORKGROUP_SIZE, 1, 1],
         compute(pb) {
-          // (unused, index of the edge arguments of the first draw, unused, unused)
-          this.params = pb.vec4().uniform(0);
-          // Shared by all cullers, see InstanceCuller._view
+          // Shared by all dispatches, see InstanceCuller._view
           this.cullView = pb.vec4[VIEW_VEC4S]().uniformBuffer(0);
-          this.src = pb.vec4[INSTANCE_DATA_VEC4S]().uniformBuffer(0);
+          // Batch slots of the window, one per workgroup, 4 to a vector: uniform like the batch
+          // descriptors they index
+          this.worklist = pb.uvec4[WINDOW_BATCHES >> 2]().uniformBuffer(0);
+          this.batches = pb.vec4[WINDOW_BATCHES * BATCH_VEC4S]().uniformBuffer(0);
+          this.args = pb.uint[0]().storageBuffer(0);
+          // Instance data, its culled copy and the bounds of every block of the page
+          this.src = pb.vec4[0]().storageBufferReadonly(0);
           this.dst = pb.vec4[0]().storageBuffer(0);
           this.bounds = pb.vec4[0]().storageBufferReadonly(0);
-          this.batches = pb.vec4[MAX_BATCHES * BATCH_VEC4S]().uniformBuffer(0);
-          this.args = pb.uint[0]().storageBuffer(0);
           this.visibility = pb.uint[MAX_BATCH_INSTANCES]().workgroup();
           this.position = pb.uint[MAX_BATCH_INSTANCES]().workgroup();
           // Visible instances per level, then where the next instance of each level goes
           this.levelCount = pb.uint[MAX_LODS]().workgroup();
           this.levelNext = pb.uint[MAX_LODS]().workgroup();
-          pb.func('classify', [pb.uint('base'), pb.uint('batchIndex')], function () {
+          pb.func('classify', [pb.uint('base'), pb.uint('slot'), pb.uint('batchIndex')], function () {
             this.$l.lodView = this.cullView.at(VIEW_LOD);
             this.$l.lodParams = this.cullView.at(VIEW_LOD_PARAMS);
-            this.$l.slot = pb.div(this.base, MIN_INSTANCE_VEC4S);
-            this.$l.center = this.bounds.at(pb.mul(this.slot, 2));
+            this.$l.center = this.bounds.at(pb.mul(this.slot, BOUNDS_VEC4S));
             this.$l.visible = true;
-            this.$l.extent4 = this.bounds.at(pb.add(pb.mul(this.slot, 2), 1));
+            this.$l.extent4 = this.bounds.at(pb.add(pb.mul(this.slot, BOUNDS_VEC4S), 1));
             this.$l.extent = this.extent4.xyz;
             // World matrix by columns, the first four vec4s of the instance
             this.$l.c0 = this.src.at(this.base).xyz;
@@ -629,12 +676,18 @@ export class InstanceCuller {
           });
           pb.main(function () {
             this.$l.lid = this.$builtins.localInvocationId.x;
-            this.$l.batchIndex = pb.mul(this.$builtins.workGroupId.x, BATCH_VEC4S);
+            this.$l.wid = this.$builtins.workGroupId.x;
+            this.$l.batchSlot = this.worklist.at(pb.div(this.wid, 4)).at(pb.mod(this.wid, 4));
+            this.$l.batchIndex = pb.mul(this.batchSlot, BATCH_VEC4S);
             this.$l.batch = this.batches.at(this.batchIndex);
-            this.$l.first = pb.uint(this.batch.x);
+            // First instance in its block, then in the page
+            this.$l.localFirst = pb.uint(this.batch.x);
             this.$l.count = pb.uint(this.batch.y);
             this.$l.stride = pb.uint(this.batch.z);
-            this.$l.argsBase = pb.uint(this.batch.w);
+            this.$l.blockSlot = pb.uint(this.batch.w);
+            this.$l.first = pb.add(pb.mul(this.blockSlot, INSTANCE_DATA_VEC4S), this.localFirst);
+            this.$l.boundsBase = pb.mul(this.blockSlot, MAX_BOUNDS_SLOTS);
+            this.$l.argsBase = pb.mul(this.batchSlot, MAX_LODS);
             this.$l.batchRange = this.batches.at(pb.add(this.batchIndex, 1));
             this.$l.lodCount = pb.uint(this.batchRange.x);
             this.$l.nearSq = this.batchRange.y;
@@ -646,9 +699,14 @@ export class InstanceCuller {
             this.$for(pb.uint('c'), 0, this.chunks, function () {
               this.$l.k = pb.add(pb.mul(this.c, WORKGROUP_SIZE), this.lid);
               this.$if(pb.lessThan(this.k, this.count), function () {
+                this.$l.rel = pb.mul(this.k, this.stride);
                 this.visibility.setAt(
                   this.k,
-                  this.classify(pb.add(this.first, pb.mul(this.k, this.stride)), this.batchIndex)
+                  this.classify(
+                    pb.add(this.first, this.rel),
+                    pb.add(this.boundsBase, pb.div(pb.add(this.localFirst, this.rel), MIN_INSTANCE_VEC4S)),
+                    this.batchIndex
+                  )
                 );
               });
             });
@@ -675,7 +733,7 @@ export class InstanceCuller {
                 if (DEBUG_VIEWS) {
                   // The same instances for the wireframe edges, whose index buffer holds 6 edge
                   // indices per triangle, twice the triangle indices
-                  this.$l.e = pb.add(this.a, pb.mul(pb.uint(this.params.y), ARGS_U32));
+                  this.$l.e = pb.add(this.a, WINDOW_ARGS * ARGS_U32);
                   this.args.setAt(this.e, pb.mul(this.args.at(this.a), 2));
                   this.args.setAt(pb.add(this.e, 1), this.levelCount.at(this.l));
                   this.args.setAt(pb.add(this.e, 2), pb.mul(this.args.at(pb.add(this.a, 2)), 2));
