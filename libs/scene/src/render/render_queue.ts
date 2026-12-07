@@ -14,6 +14,8 @@ import { RenderBundleWrapper } from './renderbundle_wrapper';
 import { getDevice } from '../app/api';
 import { InstanceCuller } from './instance_culling';
 import type { InstanceCullingDraw } from './instance_culling';
+import { allocateCullSlot, INSTANCE_DATA_BYTES, releaseCullSlot } from './instance_culling_pool';
+import type { CullSlot } from './instance_culling_pool';
 
 /** @public */
 export type CachedBindGroup = {
@@ -21,6 +23,8 @@ export type CachedBindGroup = {
   buffer: Float32Array;
   offset: number;
   dirty: boolean;
+  /** @internal Block of the culling pool the instance data lives in, see InstanceCuller */
+  cullSlot?: Nullable<CullSlot>;
 };
 
 const maxBufferSizeInFloats = 65536 / 4;
@@ -33,10 +37,16 @@ export class InstanceBindGroupAllocator extends Disposable {
   private static _instanceBindGroupLayout: Nullable<BindGroupLayout> = null;
   _bindGroupList: CachedBindGroup[] = [];
   private _allocFrameStamp: number;
-  constructor() {
+  private readonly _pooled: boolean;
+  /**
+   * @param pooled - Whether the instance data lives in the shared blocks GPU instance culling
+   *   reads, see InstanceCuller. Internal.
+   */
+  constructor(pooled = false) {
     super();
     this._allocFrameStamp = -1;
     this._bindGroupList = [];
+    this._pooled = pooled;
   }
   allocateInstanceBindGroup(framestamp: number, sizeInFloats: number) {
     // Reset if render frame changed
@@ -64,12 +74,26 @@ export class InstanceBindGroupAllocator extends Disposable {
       });
       InstanceBindGroupAllocator._instanceBindGroupLayout = buildInfo[2][3];
     }
-    const bindGroup = {
+    const bindGroup: CachedBindGroup = {
       bindGroup: getDevice().createBindGroup(InstanceBindGroupAllocator._instanceBindGroupLayout),
       buffer: new Float32Array(maxBufferSizeInFloats),
       offset: 0,
-      dirty: true
+      dirty: true,
+      cullSlot: null
     };
+    if (this._pooled) {
+      // Next to the blocks taken before, so the batches of the queue are culled together
+      const last = this._bindGroupList[this._bindGroupList.length - 1];
+      const cullSlot = allocateCullSlot(last?.cullSlot?.page);
+      bindGroup.bindGroup.setBuffer(
+        ShaderHelper.getInstanceDataUniformName(),
+        cullSlot.page.src,
+        0,
+        cullSlot.slot * INSTANCE_DATA_BYTES,
+        INSTANCE_DATA_BYTES
+      );
+      bindGroup.cullSlot = cullSlot;
+    }
     this._bindGroupList.push(bindGroup);
     return bindGroup;
   }
@@ -86,6 +110,10 @@ export class InstanceBindGroupAllocator extends Disposable {
     super.onDispose();
     for (const allocation of this._bindGroupList) {
       allocation.bindGroup.dispose();
+      if (allocation.cullSlot) {
+        releaseCullSlot(allocation.cullSlot);
+        allocation.cullSlot = null;
+      }
     }
     this._bindGroupList.length = 0;
   }
@@ -93,6 +121,7 @@ export class InstanceBindGroupAllocator extends Disposable {
 
 const defaultInstanceBindGroupAlloator = new InstanceBindGroupAllocator();
 const tmpDrawablePos = new Vector3();
+const tmpCullers: InstanceCuller[] = [];
 
 /**
  * Instance data
@@ -214,6 +243,8 @@ export class RenderQueue extends Disposable {
   private _waterList: Water[];
   /** @internal */
   private readonly _bindGroupAllocator: InstanceBindGroupAllocator;
+  /** @internal The allocator the queue made itself, disposed with it */
+  private readonly _ownBindGroupAllocator: Nullable<InstanceBindGroupAllocator>;
   /** @internal */
   private _ref: RenderQueueRef;
   /** @internal */
@@ -243,7 +274,9 @@ export class RenderQueue extends Disposable {
    * @param renderPass - The render pass to which the render queue belongs
    * @param bindGroupAllocator - Allocator of instance data, default the shared one
    * @param instanceCulling - Whether the instances of the batches are frustum culled on the GPU
-   *   for each view the queue is pushed to, where supported. For queues built once and replayed
+   *   for each view the queue is pushed to, where supported. For queues built once and replayed.
+   *   The queue then keeps its instance data in blocks of its own, see InstanceCuller, and does not
+   *   use bindGroupAllocator
    */
   constructor(
     renderPass: RenderPass,
@@ -251,7 +284,12 @@ export class RenderQueue extends Disposable {
     instanceCulling?: boolean
   ) {
     super();
-    this._bindGroupAllocator = bindGroupAllocator ?? defaultInstanceBindGroupAlloator;
+    const culling = !!instanceCulling && InstanceCuller.isSupported();
+    // Blocks culled into the same blocks of the pool for every view of the queue, which another
+    // queue culling them too would overwrite with what its views see
+    this._ownBindGroupAllocator = culling ? new InstanceBindGroupAllocator(true) : null;
+    this._bindGroupAllocator =
+      this._ownBindGroupAllocator ?? bindGroupAllocator ?? defaultInstanceBindGroupAlloator;
     this._itemList = null;
     this._renderPass = renderPass;
     this._shadowedLightList = [];
@@ -272,7 +310,7 @@ export class RenderQueue extends Disposable {
     this._objectColorsRegistered = false;
     this._cullCamera = null;
     this._lodCamera = null;
-    this._instanceCuller = instanceCulling && InstanceCuller.isSupported() ? new InstanceCuller() : null;
+    this._instanceCuller = culling ? new InstanceCuller() : null;
     this._childQueues = [];
   }
   /**
@@ -281,8 +319,15 @@ export class RenderQueue extends Disposable {
    * @internal
    */
   cullInstances() {
-    for (const child of this._childQueues) {
-      child._instanceCuller?.cull(this);
+    if (this._childQueues.length > 0) {
+      const cullers = tmpCullers;
+      for (const child of this._childQueues) {
+        if (child._instanceCuller) {
+          cullers.push(child._instanceCuller);
+        }
+      }
+      InstanceCuller.cull(this, cullers);
+      cullers.length = 0;
     }
   }
   /**
@@ -939,6 +984,7 @@ export class RenderQueue extends Disposable {
     this._lodCamera = null;
     this._instanceCuller?.dispose();
     this._instanceCuller = null;
+    this._ownBindGroupAllocator?.dispose();
   }
 
   private drawableDistanceToCamera(drawable: Drawable, cameraPos: Vector3) {

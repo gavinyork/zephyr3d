@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/device",
+      "comment": "Document that BindGroup.setRawData() writes relative to the range of the buffer setBuffer() binds.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/device"
+}

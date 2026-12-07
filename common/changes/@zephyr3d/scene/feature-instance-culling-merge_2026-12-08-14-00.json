@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Cull the instances of all the batch groups a view draws in one dispatch per window of the shared culling pool, rather than one per group and block of instance data, each waiting for the last; the draws of a pass also read their arguments from a few buffers, which the browser checks once per buffer.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}
