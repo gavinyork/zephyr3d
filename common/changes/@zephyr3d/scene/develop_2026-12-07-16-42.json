@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Add Scene.terrains, the terrains attached under the root in the order they were attached, and Scene.getTerrain(x, z), the first attached terrain whose region holds a position, else the first one. Water and the scene distance field take their terrain from these instead of searching the scene; with several terrains the shore waves, the interaction depth and the global distance field follow the terrain under the camera, and water tiles are hidden by any terrain.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}
