@@ -1589,6 +1589,15 @@ export interface BindGroup extends GPUObject<unknown> {
     bindSize?: number
   ): void;
   setValue(name: string, value: StructuredValue): void;
+  /**
+   * Writes raw bytes to a buffer of the bind group.
+   *
+   * @param name - Name of the buffer
+   * @param byteOffset - Offset in bytes from the start of the range bound by setBuffer()
+   * @param data - Data to write
+   * @param srcPos - First element of data to write
+   * @param srcLength - Number of elements of data to write
+   */
   setRawData(name: string, byteOffset: number, data: TypedArray, srcPos?: number, srcLength?: number): void;
   setTexture(name: string, texture: BaseTexture, sampler?: Nullable<TextureSampler>): void;
   setTextureView(

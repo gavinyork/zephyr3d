@@ -191,13 +191,15 @@ export class WebGPUBindGroup extends WebGPUObject<GPUObjectBase> implements Bind
     if (mappedName) {
       this.setRawData(mappedName, byteOffset, data, srcPos, srcLength);
     } else {
-      const buffer = this._getBuffer(
+      const info = this._getBufferInfo(
         name,
         GPUResourceUsageFlags.BF_UNIFORM | GPUResourceUsageFlags.BF_STORAGE,
         false
       );
-      if (buffer) {
-        buffer.bufferSubData(byteOffset, data, srcPos, srcLength);
+      if (info?.[0]) {
+        // Relative to the bound range, so a bind group over a slice of a shared buffer is
+        // written like one that owns its buffer
+        info[0].bufferSubData(info[1] + byteOffset, data, srcPos, srcLength);
       } else {
         console.error(`set(): no uniform buffer named '${name}'`);
       }
