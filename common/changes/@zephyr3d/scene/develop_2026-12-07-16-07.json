@@ -1,0 +1,15 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Water clipmap tiles lying wholly under a terrain, such as the sea under an island, are no longer drawn while the camera is above the terrain; ClipmapTerrain gains occludesBox for the test, which keeps a min pyramid of the CPU heights.",
+      "type": "patch"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "FFTWaveGenerator bounds the tiles of the surface by 8 standard deviations of the height and sideways displacement its spectrum gives, rather than eight times the wind speed, so far fewer tiles outside the view are drawn and bounded water gets a tight bounding box.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}
