@@ -1453,14 +1453,26 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
       }
       // Vertical wave displacement, interpolated from the vertices. Zero on the skirt.
       scope.$l.crestHeight = pb.sub(scope.$inputs.worldPos.y, scope.$inputs.restPos.y);
+      const revealSwash =
+        this.debugOutput === 'foamField' ||
+        this.debugOutput === 'swashVisibility' ||
+        this.debugOutput === 'swashGroundSupport';
+      // The sheet's coverage and thickness each evaluate the shore waves in full, and on the
+      // fragments the scene hides, such as the whole sea under an island, were most of the cost
+      // of the water. Where the depth written can be told without them (see sheetHidden), they
+      // are left to the fragments that may show. Not when debugging the swash, whose views draw
+      // the dry carrier onto the ground.
+      const deferSheet = !!(this._shoreWaveGenerator && this._foamFieldGenerator) && !revealSwash;
       const surfaceCoverage = this.waveGenerator?.calcSurfaceCoverage;
-      scope.$l.surfaceCoverage = surfaceCoverage
-        ? surfaceCoverage.call(this.waveGenerator, scope, scope.$inputs.restPos.xz)
-        : pb.float(1);
+      scope.$l.surfaceCoverage =
+        surfaceCoverage && !deferSheet
+          ? surfaceCoverage.call(this.waveGenerator, scope, scope.$inputs.restPos.xz)
+          : pb.float(1);
       const sheetThickness = this.waveGenerator?.calcSheetThickness;
-      scope.$l.sheetThickness = sheetThickness
-        ? sheetThickness.call(this.waveGenerator, scope, scope.$inputs.restPos.xz)
-        : pb.float(-1);
+      scope.$l.sheetThickness =
+        sheetThickness && !deferSheet
+          ? sheetThickness.call(this.waveGenerator, scope, scope.$inputs.restPos.xz)
+          : pb.float(-1);
       // Reconstruct the opaque surface before the swash's discard. Deposited
       // foam is projected onto this ground, independently of the raised mesh.
       scope.$l.scenePos = ShaderHelper.samplePositionFromDepth(
@@ -1495,6 +1507,30 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
           pb.add(pb.mul(scope.groundCross, pb.sign(scope.groundCross.y)), pb.vec3(0, 1e-8, 0))
         );
         scope.$l.groundMask = this._shoreWaveGenerator.calcFoamGroundMask(scope, scope.scenePos.xyz);
+        if (deferSheet) {
+          // With no ground foam here the depth written is the fragment's own, unless the sheet
+          // leaves it uncovered, and then the swash's discard drops it. Behind the depth prepass
+          // the fragment is therefore hidden (see waterHidden) or dropped whatever the sheet is:
+          // left at full coverage it comes out hidden, and draws nothing as before.
+          scope.$l.sheetHidden = pb.and(
+            pb.lessThanEqual(scope.groundMask, 0),
+            pb.greaterThan(
+              ShaderHelper.nonLinearDepthToLinearNormalized(scope, scope.$builtins.fragCoord.z),
+              pb.add(
+                scope.scenePos.w,
+                pb.div(HIDDEN_WATER_DEPTH_MARGIN, ShaderHelper.getCameraParams(scope).y)
+              )
+            )
+          );
+          scope.$if(pb.not(scope.sheetHidden), function () {
+            if (surfaceCoverage) {
+              this.surfaceCoverage = surfaceCoverage.call(that.waveGenerator, this, scope.$inputs.restPos.xz);
+            }
+            if (sheetThickness) {
+              this.sheetThickness = sheetThickness.call(that.waveGenerator, this, scope.$inputs.restPos.xz);
+            }
+          });
+        }
         const field = this._foamField;
         const shore = this._shoreWaveGenerator;
         const debugOutput = this.debugOutput;
@@ -1570,10 +1606,6 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
           pb.add(scope.scenePos.w, pb.div(HIDDEN_WATER_DEPTH_MARGIN, ShaderHelper.getCameraParams(scope).y))
         );
       }
-      const revealSwash =
-        this.debugOutput === 'foamField' ||
-        this.debugOutput === 'swashVisibility' ||
-        this.debugOutput === 'swashGroundSupport';
       if (revealSwash && this._shoreWaveGenerator && this._foamFieldGenerator) {
         if (this.debugOutput === 'swashVisibility') {
           scope.visibilityDepthFail = scope.$choice(
