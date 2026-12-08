@@ -56,15 +56,8 @@ const SSGI_REPAIR_MAX_RADIUS_TEXELS = 16;
 /**
  * Specular occlusion of the sky's reflection at a world position, from the probe
  * volume's sky visibility. The probe uniforms must be declared in the program.
- *
- * @remarks
- * The one definition both the light pass and the screen-space reflection resolve
- * use, so a reflection ray that misses falls back to exactly what the surface
- * reflects with SSR off.
- *
- * @internal
  */
-export function probeSkySpecularOcclusion(
+function probeSkySpecularOcclusion(
   scope: PBInsideFunctionScope,
   normal: PBShaderExp,
   worldPos: PBShaderExp,

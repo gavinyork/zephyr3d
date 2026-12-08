@@ -659,6 +659,10 @@ export function mixinPBRBluePrint<T extends typeof MeshMaterial>(BaseCls: T) {
             // twice. That also needs the term to be written at all: a caller passing
             // no `outRoughness` stores none, so its surface keeps the reflection.
             const ssrResolvesSpecular = !!outRoughness && that.receivesSSR(ctx, that.pass);
+            if (ssrResolvesSpecular && probes) {
+              // The environment SSR falls back to where its rays miss is darkened alike
+              that.setSSRSpecularOcclusion(this, this.skySpecularOcclusion);
+            }
             if (!ssrResolvesSpecular && ctx.env!.light.envLight.hasRadiance()) {
               this.$l.radiance = ctx.env!.light.envLight.getRadiance(
                 this,

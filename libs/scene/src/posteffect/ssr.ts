@@ -27,9 +27,6 @@ import { ShaderHelper } from '../material';
 import { RGHistoryResources } from '../render/rendergraph/history_resources';
 import { FrameResources } from '../render/rendergraph/blackboard';
 import type { RGExecuteContext, RGHandle, RGPassBuilder, RGTextureDesc } from '../render/rendergraph/types';
-import { getActiveProbeVolume } from '../render/gi/probe_volume';
-import { declareProbeUniforms } from '../shaders/probes';
-import { probeSkySpecularOcclusion } from '../render/envlight';
 import { STENCIL_BIT_SSR_RECEIVER } from '../values';
 import { BLUE_NOISE_SIZE, getBlueNoiseTexture } from '../utility/textures/bluenoise';
 
@@ -92,41 +89,27 @@ function getReceiverRenderState(ctx: DrawContext): RenderStateSet {
 const SSR_ROUGHNESS_FADE = 0.1;
 
 /**
- * Whether the light pass darkens the sky's reflection with probe visibility, which
- * the reflection fallback must then do too.
- */
-function ssrFallbackUsesProbes(ctx: DrawContext) {
-  return !!getActiveProbeVolume(ctx.scene);
-}
-
-/**
  * Declares what {@link ssrEnvFallback} reads beyond the uniforms every SSR resolve
  * program has (`depthTex`, `normalTex`, `cameraNearFar`, `invProjMatrix`,
  * `invViewMatrix`).
  */
-function declareEnvFallback(scope: PBGlobalScope, ctx: DrawContext, probes: boolean) {
+function declareEnvFallback(scope: PBGlobalScope, ctx: DrawContext) {
   const pb = scope.$builder;
   const envLight = ctx.env!.light.envLight;
   if (envLight?.hasRadiance()) {
     scope.envLightStrength = pb.float().uniform(0);
     scope.envLightSpecularStrength = pb.float().uniform(0);
     envLight.initShaderBindings(pb);
-    if (probes) {
-      declareProbeUniforms(scope, 0);
-    }
   }
 }
 
 /** Binds what {@link declareEnvFallback} declared. */
-function bindEnvFallback(bindGroup: BindGroup, ctx: DrawContext, probes: boolean) {
+function bindEnvFallback(bindGroup: BindGroup, ctx: DrawContext) {
   const envLight = ctx.env!.light.envLight;
   if (envLight?.hasRadiance()) {
     bindGroup.setValue('envLightStrength', ShaderHelper.getEnvLightLuminance(ctx));
     bindGroup.setValue('envLightSpecularStrength', ctx.env!.light.specularStrength ?? 1);
     envLight.updateBindGroup(bindGroup);
-    if (probes) {
-      getActiveProbeVolume(ctx.scene)?.applyBindGroup(bindGroup);
-    }
   }
 }
 
@@ -154,12 +137,13 @@ function ssrViewPosition(scope: PBInsideFunctionScope, uv: PBShaderExp): PBShade
 /**
  * Radiance the surface at `uv` reflects where no ray hit: the environment along the
  * mirror direction at its roughness, scaled and occluded exactly as the light pass
- * would have added it, so a miss looks as it does with SSR off.
+ * would have added it, so a miss looks as it does with SSR off. The occlusion is the
+ * one the light pass left in the scene normal's alpha, see
+ * MeshMaterial.setSSRSpecularOcclusion.
  */
 function ssrEnvFallback(
   scope: PBInsideFunctionScope,
   ctx: DrawContext,
-  probes: boolean,
   uv: PBShaderExp,
   roughnessInfo: PBShaderExp
 ): PBShaderExp {
@@ -174,26 +158,20 @@ function ssrEnvFallback(
     this.$if(pb.greaterThanEqual(this.pos.w, 1), function () {
       this.$return(pb.vec3(0));
     });
-    this.$l.N = pb.normalize(
-      pb.sub(pb.mul(pb.textureSampleLevel(this.normalTex, this.uv, 0).rgb, 2), pb.vec3(1))
-    );
+    this.$l.normalInfo = pb.textureSampleLevel(this.normalTex, this.uv, 0);
+    this.$l.N = pb.normalize(pb.sub(pb.mul(this.normalInfo.rgb, 2), pb.vec3(1)));
     this.$l.worldPos = pb.mul(this.invViewMatrix, pb.vec4(this.pos.xyz, 1)).xyz;
     this.$l.eyePos = pb.mul(this.invViewMatrix, pb.vec4(0, 0, 0, 1)).xyz;
     this.$l.V = pb.normalize(pb.sub(this.eyePos, this.worldPos));
     this.$l.roughness = pb.clamp(this.roughnessInfo.a, 0, 1);
-    this.$l.env = pb.mul(
-      envLight.getRadiance(this, pb.reflect(pb.neg(this.V), this.N), this.roughness)!,
-      this.envLightStrength,
-      this.envLightSpecularStrength
+    this.$return(
+      pb.mul(
+        envLight.getRadiance(this, pb.reflect(pb.neg(this.V), this.N), this.roughness)!,
+        this.envLightStrength,
+        this.envLightSpecularStrength,
+        this.normalInfo.a
+      )
     );
-    if (probes) {
-      this.$l.NoV = pb.clamp(pb.dot(this.N, this.V), 0.0001, 1);
-      this.env = pb.mul(
-        this.env,
-        probeSkySpecularOcclusion(this, this.N, this.worldPos, this.eyePos, this.NoV, this.roughness)
-      );
-    }
-    this.$return(this.env);
   });
   return scope.SSR_envFallback(uv, roughnessInfo);
 }
@@ -702,9 +680,9 @@ export class SSR extends AbstractPostEffect {
    * Program cache key of the resolve and combine programs, which embed the
    * environment fallback.
    */
-  private fallbackHash(ctx: DrawContext, probes: boolean) {
+  private fallbackHash(ctx: DrawContext) {
     const hasEnvRadiance = !!ctx.env!.light.envLight?.hasRadiance();
-    return `${hasEnvRadiance ? ctx.env!.light.getHash() : ''}:${probes ? 1 : 0}`;
+    return hasEnvRadiance ? ctx.env!.light.getHash() : '';
   }
   /** @internal */
   combine(
@@ -715,11 +693,10 @@ export class SSR extends AbstractPostEffect {
     forHistory: boolean
   ) {
     const device = ctx.device;
-    const probes = ssrFallbackUsesProbes(ctx);
-    const hash = this.fallbackHash(ctx, probes);
+    const hash = this.fallbackHash(ctx);
     let program = SSR._combineProgram[hash];
     if (program === undefined) {
-      program = this._createCombineProgrm(ctx, probes);
+      program = this._createCombineProgrm(ctx);
       SSR._combineProgram[hash] = program;
     }
     // A bind group of its own for each draw in the frame, so neither sees the
@@ -749,7 +726,7 @@ export class SSR extends AbstractPostEffect {
         inputColorTexture.height
       )
     );
-    bindEnvFallback(bindGroup, ctx, probes);
+    bindEnvFallback(bindGroup, ctx);
     bindGroup.setValue('flip', this.needFlip(device) ? 1 : 0);
     bindGroup.setValue('srgbOut', srgbOut ? 1 : 0);
     device.setProgram(program);
@@ -767,12 +744,11 @@ export class SSR extends AbstractPostEffect {
     motionVectorTexture: Nullable<Texture2D>
   ) {
     const device = ctx.device;
-    const probes = ssrFallbackUsesProbes(ctx);
     const hasHistory = !!sceneHistoryTexture && !!motionVectorTexture;
-    const hash = `${this.fallbackHash(ctx, probes)}:${hasHistory ? 1 : 0}`;
+    const hash = `${this.fallbackHash(ctx)}:${hasHistory ? 1 : 0}`;
     let program = SSR._resolveProgram[hash];
     if (program === undefined) {
-      program = this._createResolveProgram(ctx, probes, hasHistory);
+      program = this._createResolveProgram(ctx, hasHistory);
       SSR._resolveProgram[hash] = program;
     }
     let bindGroup = this._resolveBindGroup[hash];
@@ -809,7 +785,7 @@ export class SSR extends AbstractPostEffect {
     bindGroup.setValue('invProjMatrix', Matrix4x4.invert(ctx.camera.getProjectionMatrix()));
     bindGroup.setValue('viewMatrix', ctx.camera.viewMatrix);
     bindGroup.setValue('invViewMatrix', ctx.camera.worldMatrix);
-    bindEnvFallback(bindGroup, ctx, probes);
+    bindEnvFallback(bindGroup, ctx);
     bindGroup.setValue('flip', this.needFlip(device) ? 1 : 0);
     device.clearFrameBuffer(SSR_CLEAR_COLOR, null, null);
     device.setProgram(program);
@@ -921,7 +897,7 @@ export class SSR extends AbstractPostEffect {
     this.drawFullscreenQuad(getReceiverRenderState(ctx));
   }
   /** @internal */
-  private _createCombineProgrm(ctx: DrawContext, probes: boolean) {
+  private _createCombineProgrm(ctx: DrawContext) {
     const program = ctx.device.buildRenderProgram({
       vertex(pb) {
         this.flip = pb.int().uniform(0);
@@ -953,7 +929,7 @@ export class SSR extends AbstractPostEffect {
         this.invProjMatrix = pb.mat4().uniform(0);
         this.ssrMaxRoughness = pb.float().uniform(0);
         this.srgbOut = pb.int().uniform(0);
-        declareEnvFallback(this, ctx, probes);
+        declareEnvFallback(this, ctx);
         this.$outputs.outColor = pb.vec4();
         pb.main(function () {
           this.$l.screenUV = pb.div(pb.vec2(this.$builtins.fragCoord.xy), this.targetSize.xy);
@@ -964,7 +940,7 @@ export class SSR extends AbstractPostEffect {
           this.$l.specular = pb.clamp(this.roughnessInfo.rgb, pb.vec3(0), pb.vec3(1));
           this.$l.combined = this.sceneColor;
           this.$if(pb.greaterThan(ssrMax3(this, this.specular), 0), function () {
-            this.$l.reflection = ssrEnvFallback(this, ctx, probes, this.screenUV, this.roughnessInfo);
+            this.$l.reflection = ssrEnvFallback(this, ctx, this.screenUV, this.roughnessInfo);
             this.$l.traced = ssrRoughnessFade(this, this.roughnessInfo.a, this.ssrMaxRoughness);
             // Alpha is non-zero where the resolve ran (one plus the hit distance); a
             // pixel the receiver passes never reached reads zero and keeps the
@@ -988,7 +964,7 @@ export class SSR extends AbstractPostEffect {
     return program;
   }
   /** @internal */
-  private _createResolveProgram(ctx: DrawContext, probes: boolean, hasHistory: boolean) {
+  private _createResolveProgram(ctx: DrawContext, hasHistory: boolean) {
     const program = ctx.device.buildRenderProgram({
       vertex(pb) {
         this.flip = pb.int().uniform(0);
@@ -1027,7 +1003,7 @@ export class SSR extends AbstractPostEffect {
         this.invViewMatrix = pb.mat4().uniform(0);
         this.invProjMatrix = pb.mat4().uniform(0);
         this.ssrMaxRoughness = pb.float().uniform(0);
-        declareEnvFallback(this, ctx, probes);
+        declareEnvFallback(this, ctx);
         this.$outputs.outColor = pb.vec4();
         pb.func('SSR_loadTrace', [pb.vec2('texel')], function () {
           this.$l.dims = pb.ivec2(pb.textureDimensions(this.traceTex, 0));
@@ -1073,7 +1049,7 @@ export class SSR extends AbstractPostEffect {
           this.$l.reflectance = pb.vec3(0);
           this.$l.hitDistance = pb.float(SSR_MISS_DISTANCE);
           this.$if(pb.greaterThan(ssrMax3(this, this.roughnessInfo.rgb), 0), function () {
-            this.$l.env = ssrEnvFallback(this, ctx, probes, this.screenUV, this.roughnessInfo);
+            this.$l.env = ssrEnvFallback(this, ctx, this.screenUV, this.roughnessInfo);
             this.reflectance = this.env;
             this.$if(pb.lessThan(this.roughnessInfo.a, this.ssrMaxRoughness), function () {
               this.$l.pos = ssrViewPosition(this, this.screenUV).xyz;

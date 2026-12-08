@@ -1750,7 +1750,7 @@ export function mixinPBRCommon<T extends typeof MeshMaterial>(BaseCls: T) {
           this.$l.NoV = pb.clamp(pb.dot(this.normal, this.viewVec), 0.0001, 1);
           // The probes sampled once, for the sky's specular occlusion and the irradiance below
           const probes = ctx.env!.light.envLight.sampleProbes(this, this.normal, ctx);
-          // Darkens sky reflection where probes see little sky; not applied to SSR
+          // Darkens sky reflection where probes see little sky; not what SSR rays hit
           this.$l.skySpecularOcclusion = ctx.env!.light.envLight.getSkySpecularOcclusion(
             this,
             this.normal,
@@ -1826,6 +1826,10 @@ export function mixinPBRCommon<T extends typeof MeshMaterial>(BaseCls: T) {
             // twice. That also needs the term to be written at all: a caller passing
             // no `outRoughness` stores none, so its surface keeps the reflection.
             const ssrResolvesSpecular = !!outRoughness && that.receivesSSR(ctx, that.pass);
+            if (ssrResolvesSpecular && probes) {
+              // The environment SSR falls back to where its rays miss is darkened alike
+              that.setSSRSpecularOcclusion(this, this.skySpecularOcclusion);
+            }
             if (!ssrResolvesSpecular && ctx.env!.light.envLight.hasRadiance()) {
               this.$l.radiance = ctx.env!.light.envLight.getRadiance(
                 this,

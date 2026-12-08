@@ -87,6 +87,9 @@ let FEATURE_DISABLE_TAA = 0;
 let FEATURE_TRANSPARENT_MOTION_VECTOR = 0;
 let FEATURE_RECEIVE_SSR = 0;
 
+/** The global holding what {@link MeshMaterial.setSSRSpecularOcclusion} sets */
+const SSR_SPECULAR_OCCLUSION = 'zSSRSpecularOcclusion';
+
 /**
  * Instance uniform data type
  * @public
@@ -752,6 +755,24 @@ export class MeshMaterial extends Material implements Clonable<MeshMaterial> {
       !this.needSceneColor() &&
       !this.isTransparentPass(pass, ctx)
     );
+  }
+  /**
+   * Hands screen-space reflections the occlusion of the environment's specular
+   * reflection at the fragment, which a receiver (see {@link MeshMaterial.receivesSSR})
+   * leaves out of the scene colour together with the reflection: the effect darkens the
+   * environment it falls back to where its rays miss alike. Carried in the alpha of the
+   * scene normal, 1 (no occlusion) unless set. Call it anywhere in the fragment shader
+   * before {@link MeshMaterial.outputFragmentColor}, inside the lighting functions too.
+   * @internal
+   */
+  setSSRSpecularOcclusion(scope: PBInsideFunctionScope, occlusion: PBShaderExp) {
+    const pb = scope.$builder;
+    const global = pb.getGlobalScope();
+    if (!global[SSR_SPECULAR_OCCLUSION]) {
+      // Global declarations precede every function in the generated source
+      global[SSR_SPECULAR_OCCLUSION] = pb.float(1);
+    }
+    scope[SSR_SPECULAR_OCCLUSION] = occlusion;
   }
   /**
    * Material opacity in [0, 1].
@@ -1717,11 +1738,16 @@ export class MeshMaterial extends Material implements Clonable<MeshMaterial> {
               : pb.vec4(0, 0, 0, ssrRoughness.a);
         }
         if (writeSceneNormal) {
-          scope.$outputs.zSSRNormal = ssrNormal
+          const sceneNormal = ssrNormal
             ? ssrNormal
             : scope.$inputs.wNorm
               ? pb.vec4(pb.add(pb.mul(pb.normalize(scope.$inputs.wNorm), 0.5), pb.vec3(0.5)), 1)
               : pb.vec4(0.5, 0.5, 1, 1);
+          // The alpha carries the specular occlusion to SSR, see setSSRSpecularOcclusion
+          const specularOcclusion = pb.getGlobalScope()[SSR_SPECULAR_OCCLUSION] as Nullable<PBShaderExp>;
+          scope.$outputs.zSSRNormal = specularOcclusion
+            ? pb.vec4(sceneNormal.rgb, specularOcclusion)
+            : sceneNormal;
         }
       }
     }
