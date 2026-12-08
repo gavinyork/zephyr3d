@@ -328,7 +328,6 @@ export class WebGPURenderPass {
       0,
       0,
       1,
-      undefined,
       indirect
     );
   }
@@ -561,8 +560,9 @@ export class WebGPURenderPass {
     if (validation & VALIDATION_FAILED) {
       return;
     }
+    // Into the bundle only: the device has drawn it into the pass already
     this.drawInternal(
-      this._renderPassEncoder!,
+      renderBundleEncoder,
       program,
       vertexData,
       stateSet,
@@ -571,8 +571,7 @@ export class WebGPURenderPass {
       primitiveType,
       first,
       count,
-      numInstances,
-      renderBundleEncoder
+      numInstances
     );
   }
   captureIndirect(
@@ -590,7 +589,7 @@ export class WebGPURenderPass {
       return;
     }
     this.drawInternal(
-      this._renderPassEncoder!,
+      renderBundleEncoder,
       program,
       vertexData,
       stateSet,
@@ -600,12 +599,15 @@ export class WebGPURenderPass {
       0,
       0,
       1,
-      renderBundleEncoder,
       indirect
     );
   }
+  /**
+   * Encodes a draw into the pass, or into a render bundle being captured. The device draws into the
+   * pass and captures into the bundle separately, so each encoder takes the draw once.
+   */
   private drawInternal(
-    renderPassEncoder: GPURenderPassEncoder,
+    encoder: GPURenderPassEncoder | GPURenderBundleEncoder,
     program: WebGPUProgram,
     vertexData: Nullable<WebGPUVertexLayout>,
     stateSet: WebGPURenderStateSet,
@@ -615,18 +617,9 @@ export class WebGPURenderPass {
     first: number,
     count: number,
     numInstances: number,
-    renderBundleEncoder?: GPURenderBundleEncoder,
     indirect?: WebGPUIndirectDrawParams
   ) {
-    if (
-      this.setBindGroupsForRender(
-        renderPassEncoder,
-        program,
-        bindGroups,
-        bindGroupOffsets,
-        renderBundleEncoder
-      )
-    ) {
+    if (this.setBindGroupsForRender(encoder, program, bindGroups, bindGroupOffsets)) {
       const pipeline = this._device.pipelineCache.fetchRenderPipeline(
         program,
         vertexData,
@@ -635,52 +628,43 @@ export class WebGPURenderPass {
         this._frameBufferInfo
       );
       if (pipeline) {
-        renderPassEncoder.setPipeline(pipeline);
-        renderBundleEncoder?.setPipeline(pipeline);
+        encoder.setPipeline(pipeline);
         const stencilState = stateSet?.stencilState;
-        if (stencilState) {
-          renderPassEncoder.setStencilReference(stencilState.ref);
+        // A bundle takes the reference of the pass it is executed in, see WebGPUDevice.captureStencilRef
+        if (stencilState && encoder === this._renderPassEncoder) {
+          this._renderPassEncoder.setStencilReference(stencilState.ref);
         }
         if (vertexData) {
           const vertexBuffers = vertexData.getLayouts(program.vertexAttributes)?.buffers;
           vertexBuffers?.forEach((val, index) => {
-            renderPassEncoder.setVertexBuffer(index, val.buffer.object as GPUBuffer, val.drawOffset);
-            renderBundleEncoder?.setVertexBuffer(index, val.buffer.object as GPUBuffer, val.drawOffset);
+            encoder.setVertexBuffer(index, val.buffer.object as GPUBuffer, val.drawOffset);
           });
           const indexBuffer = vertexData.getIndexBuffer() as unknown as WebGPUIndexBuffer;
           if (indexBuffer) {
-            renderPassEncoder.setIndexBuffer(
-              indexBuffer.object!,
-              indexBuffer.indexType === typeU16 ? 'uint16' : 'uint32'
-            );
-            renderBundleEncoder?.setIndexBuffer(
+            encoder.setIndexBuffer(
               indexBuffer.object!,
               indexBuffer.indexType === typeU16 ? 'uint16' : 'uint32'
             );
             if (indirect) {
-              this.drawIndirectInternal(renderPassEncoder, renderBundleEncoder, indirect, true);
+              this.drawIndirectInternal(encoder, indirect, true);
             } else {
-              renderPassEncoder.drawIndexed(count, numInstances, first);
-              renderBundleEncoder?.drawIndexed(count, numInstances, first);
+              encoder.drawIndexed(count, numInstances, first);
             }
           } else if (indirect) {
-            this.drawIndirectInternal(renderPassEncoder, renderBundleEncoder, indirect, false);
+            this.drawIndirectInternal(encoder, indirect, false);
           } else {
-            renderPassEncoder.draw(count, numInstances, first);
-            renderBundleEncoder?.draw(count, numInstances, first);
+            encoder.draw(count, numInstances, first);
           }
         } else if (indirect) {
-          this.drawIndirectInternal(renderPassEncoder, renderBundleEncoder, indirect, false);
+          this.drawIndirectInternal(encoder, indirect, false);
         } else {
-          renderPassEncoder.draw(count, numInstances, first);
-          renderBundleEncoder?.draw(count, numInstances, first);
+          encoder.draw(count, numInstances, first);
         }
       }
     }
   }
   private drawIndirectInternal(
-    renderPassEncoder: GPURenderPassEncoder,
-    renderBundleEncoder: Nullable<GPURenderBundleEncoder> | undefined,
+    encoder: GPURenderPassEncoder | GPURenderBundleEncoder,
     indirect: WebGPUIndirectDrawParams,
     hasIndexBuffer: boolean
   ) {
@@ -693,11 +677,9 @@ export class WebGPURenderPass {
       return;
     }
     if (indirect.indexed) {
-      renderPassEncoder.drawIndexedIndirect(indirect.buffer, indirect.offset);
-      renderBundleEncoder?.drawIndexedIndirect(indirect.buffer, indirect.offset);
+      encoder.drawIndexedIndirect(indirect.buffer, indirect.offset);
     } else {
-      renderPassEncoder.drawIndirect(indirect.buffer, indirect.offset);
-      renderBundleEncoder?.drawIndirect(indirect.buffer, indirect.offset);
+      encoder.drawIndirect(indirect.buffer, indirect.offset);
     }
   }
   private validateDraw(
@@ -839,11 +821,10 @@ export class WebGPURenderPass {
     return false;
   }
   private setBindGroupsForRender(
-    renderPassEncoder: GPURenderPassEncoder,
+    encoder: GPURenderPassEncoder | GPURenderBundleEncoder,
     program: WebGPUProgram,
     bindGroups: WebGPUBindGroup[],
-    bindGroupOffsets: Nullable<Nullable<Iterable<number>>[]>,
-    renderBundleEncoder?: GPURenderBundleEncoder
+    bindGroupOffsets: Nullable<Nullable<Iterable<number>>[]>
   ) {
     if (bindGroups) {
       for (let i = 0; i < 4; i++) {
@@ -854,15 +835,12 @@ export class WebGPURenderPass {
           }
           const bindGroupOffset = bindGroups[i].getDynamicOffsets() ?? bindGroupOffsets?.[i];
           if (bindGroupOffset) {
-            renderPassEncoder.setBindGroup(i, bindGroup, bindGroupOffset);
-            renderBundleEncoder?.setBindGroup(i, bindGroup, bindGroupOffset);
+            encoder.setBindGroup(i, bindGroup, bindGroupOffset);
           } else {
-            renderPassEncoder.setBindGroup(i, bindGroup);
-            renderBundleEncoder?.setBindGroup(i, bindGroup);
+            encoder.setBindGroup(i, bindGroup);
           }
         } else {
-          renderPassEncoder.setBindGroup(i, this._device.emptyBindGroup);
-          renderBundleEncoder?.setBindGroup(i, this._device.emptyBindGroup);
+          encoder.setBindGroup(i, this._device.emptyBindGroup);
         }
       }
     }
