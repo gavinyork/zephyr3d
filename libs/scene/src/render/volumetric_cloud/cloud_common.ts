@@ -348,6 +348,15 @@ export function cloudSampleDensity(
   return pb.getGlobalScope()[funcName](cloud, pos) as PBShaderExp;
 }
 
+/** Textures the cloud passes sample */
+type CloudTextures = {
+  weatherMap: PBShaderExp;
+  baseNoise: PBShaderExp;
+  detailNoise: PBShaderExp;
+  transmittanceLut: PBShaderExp;
+  multiScatteringLut: PBShaderExp;
+};
+
 /**
  * Traces the clouds along one view ray from the cloud eye position.
  *
@@ -369,18 +378,67 @@ export function cloudTrace(
   jitter: PBShaderExp,
   stepScale: PBShaderExp,
   ambient: PBShaderExp,
-  textures: {
-    weatherMap: PBShaderExp;
-    baseNoise: PBShaderExp;
-    detailNoise: PBShaderExp;
-    transmittanceLut: PBShaderExp;
-    multiScatteringLut: PBShaderExp;
-  }
+  textures: CloudTextures
+) {
+  const pb = scope.$builder;
+  scope.$l.zCloudDepthSums = pb.vec2(0);
+  const light = cloudTraceSegment(
+    scope,
+    msCount,
+    atmosphere,
+    cloud,
+    dir,
+    jitter,
+    stepScale,
+    ambient,
+    textures,
+    pb.int(0),
+    1,
+    scope.zCloudDepthSums as PBShaderExp
+  );
+  return cloudTraceResolve(
+    scope,
+    atmosphere,
+    cloud,
+    dir,
+    light,
+    scope.zCloudDepthSums as PBShaderExp,
+    textures
+  );
+}
+
+/**
+ * Traces one of `segments` consecutive parts of the steps along a view ray, as
+ * {@link cloudTrace} does all of them: the parts of a ray can be traced side by side and joined in
+ * order by {@link cloudTraceResolve}, each lit as if nothing stood before it.
+ *
+ * Returns (scattered luminance, transmittance) over the part, before the aerial perspective, and
+ * in `depthSums` the sums the depth of the aerial perspective is the ratio of: the step distances
+ * weighted by the transmittance to them over the part, and the weights.
+ *
+ * @param segment - Index of the part, from the eye
+ * @param segments - Parts the steps are split into, compile time
+ * @param depthSums - vec2 receiving the depth sums
+ * @internal
+ */
+export function cloudTraceSegment(
+  scope: PBInsideFunctionScope,
+  msCount: number,
+  atmosphere: PBShaderExp,
+  cloud: PBShaderExp,
+  dir: PBShaderExp,
+  jitter: PBShaderExp,
+  stepScale: PBShaderExp,
+  ambient: PBShaderExp,
+  textures: CloudTextures,
+  segment: PBShaderExp,
+  segments: number,
+  depthSums: PBShaderExp
 ) {
   const pb = scope.$builder;
   const AtmosphereParams = getAtmosphereParamsStruct(pb);
   const CloudParams = getCloudParamsStruct(pb);
-  const funcName = `Z_cloudTrace${msCount}`;
+  const funcName = `Z_cloudTraceSegment${msCount}_${segments}`;
   const density = (s: PBInsideFunctionScope, p: PBShaderExp, edgeWidth = CLOUD_EDGE_WIDTH) =>
     cloudSampleDensity(
       s,
@@ -400,9 +458,12 @@ export function cloudTrace(
       pb.vec3('dir'),
       pb.float('jitter'),
       pb.float('stepScale'),
-      pb.vec3('ambient')
+      pb.vec3('ambient'),
+      pb.int('segment'),
+      pb.vec2('depthSums').out()
     ],
     function () {
+      this.depthSums = pb.vec2(0);
       this.$l.eye = this.cloud.eye.xyz;
       this.$l.tTop2 = raySphereSolutions(this, this.eye, this.dir, this.cloud.layer.y);
       this.$l.tBottom2 = raySphereSolutions(this, this.eye, this.dir, this.cloud.layer.x);
@@ -461,6 +522,14 @@ export function cloudTrace(
       );
       this.$l.stepT = pb.div(pb.sub(this.tMax, this.tMin), this.stepCount);
       this.$l.iStepCount = pb.int(this.stepCount);
+      // This part's steps
+      this.$l.iFirst = pb.int(0);
+      this.$l.iEnd = this.iStepCount;
+      if (segments > 1) {
+        this.$l.perSegment = pb.div(pb.add(this.iStepCount, segments - 1), segments);
+        this.iFirst = pb.mul(this.segment, this.perSegment);
+        this.iEnd = pb.min(this.iStepCount, pb.add(this.iFirst, this.perSegment));
+      }
 
       this.$l.msScatt = this.cloud.ms.x;
       this.$l.msExtin = pb.clamp(this.cloud.ms.y, 0, 1);
@@ -495,10 +564,10 @@ export function cloudTrace(
       this.$l.transmittanceToView = pb.float(1);
       this.$l.tAPWeightedSum = pb.float(0);
       this.$l.tAPWeightsSum = pb.float(0);
-      this.$l.t = pb.add(this.tMin, pb.mul(this.jitter, this.stepT));
+      this.$l.t = pb.add(this.tMin, pb.mul(pb.add(this.jitter, pb.float(this.iFirst)), this.stepT));
       this.$l.shadowCount = this.cloud.march.y;
       this.$l.shadowLength = this.cloud.march.z;
-      this.$for(pb.int('i'), 0, this.iStepCount, function () {
+      this.$for(pb.int('i'), this.iFirst, this.iEnd, function () {
         this.$l.samplePos = pb.add(this.eye, pb.mul(this.dir, this.t));
         this.$l.medium = density(this, this.samplePos);
         // Conservative density 0 or outside the layer: skip (StepSizeOnZeroConservativeDensity 1)
@@ -609,28 +678,62 @@ export function cloudTrace(
         });
         this.t = pb.add(this.t, this.stepT);
       });
+      this.depthSums = pb.vec2(this.tAPWeightedSum, this.tAPWeightsSum);
+      this.$return(pb.vec4(this.luminance, this.transmittanceToView));
+    }
+  );
+  return pb
+    .getGlobalScope()
+    [funcName](atmosphere, cloud, dir, jitter, stepScale, ambient, segment, depthSums) as PBShaderExp;
+}
+
+/**
+ * The clouds along a view ray from what {@link cloudTraceSegment} traced of it: the scattered
+ * luminance and transmittance of all of it, and the depth sums (step distances weighted by the
+ * transmittance to them, and the weights), with the aerial perspective applied. Returns what
+ * {@link cloudTrace} does.
+ * @internal
+ */
+export function cloudTraceResolve(
+  scope: PBInsideFunctionScope,
+  atmosphere: PBShaderExp,
+  cloud: PBShaderExp,
+  dir: PBShaderExp,
+  light: PBShaderExp,
+  depthSums: PBShaderExp,
+  textures: CloudTextures
+) {
+  const pb = scope.$builder;
+  const AtmosphereParams = getAtmosphereParamsStruct(pb);
+  const CloudParams = getCloudParamsStruct(pb);
+  const funcName = 'Z_cloudTraceResolve';
+  pb.func(
+    funcName,
+    [AtmosphereParams('atmo'), CloudParams('cloud'), pb.vec3('dir'), pb.vec4('light'), pb.vec2('depthSums')],
+    function () {
+      this.$l.luminance = this.light.rgb;
       // Aerial perspective at the mean cloud depth, integrated along the direction since
       // the cache covers directions outside any camera's AP froxel volume
-      this.$if(pb.greaterThan(this.tAPWeightsSum, 0), function () {
-        this.$l.tAP = pb.div(this.tAPWeightedSum, pb.max(this.tAPWeightsSum, 1e-10));
+      this.$if(pb.greaterThan(this.depthSums.y, 0), function () {
+        this.$l.tAP = pb.div(this.depthSums.x, pb.max(this.depthSums.y, 1e-10));
         this.$l.ap = getSkyView(
           this,
           this.atmo,
-          this.eye,
+          this.cloud.eye.xyz,
           this.dir,
           this.tAP,
           textures.transmittanceLut,
           textures.multiScatteringLut
         );
         this.luminance = pb.add(
-          pb.mul(this.ap.rgb, pb.sub(1, this.transmittanceToView)),
+          pb.mul(this.ap.rgb, pb.sub(1, this.light.a)),
           pb.mul(this.luminance, this.ap.a)
         );
       });
-      this.$return(pb.vec4(this.luminance, this.transmittanceToView));
+      this.$return(pb.vec4(this.luminance, this.light.a));
     }
   );
-  return pb.getGlobalScope()[funcName](atmosphere, cloud, dir, jitter, stepScale, ambient) as PBShaderExp;
+  return pb.getGlobalScope()[funcName](atmosphere, cloud, dir, light, depthSums) as PBShaderExp;
 }
 
 /**

@@ -1,6 +1,15 @@
 import type { Immutable, Nullable } from '@zephyr3d/base';
 import { Disposable, DRef, Matrix4x4, Vector2, Vector3, Vector4 } from '@zephyr3d/base';
-import type { BindGroup, FrameBuffer, GPUProgram, Texture2D } from '@zephyr3d/device';
+import type {
+  BindGroup,
+  FrameBuffer,
+  GPUProgram,
+  PBGlobalScope,
+  PBInsideFunctionScope,
+  PBShaderExp,
+  ProgramBuilder,
+  Texture2D
+} from '@zephyr3d/device';
 import { getDevice } from '../../app/api';
 import type { AtmosphereParams } from '../../shaders/atmosphere';
 import {
@@ -20,6 +29,8 @@ import {
   cloudCoverageThreshold,
   cloudDistantSkyLight,
   cloudTrace,
+  cloudTraceResolve,
+  cloudTraceSegment,
   getCloudParamsStruct
 } from './cloud_common';
 import type { VolumetricCloudResources } from './resources';
@@ -50,6 +61,14 @@ import type { VolumetricCloud } from './volumetric_cloud';
 const REBUILD_STEP_SCALE = 0.5;
 /** Margin added below the horizon dip, radians */
 const HORIZON_MARGIN = Math.PI / 180;
+/**
+ * Threads sharing a ray of the cache on the compute path, each tracing a part of its steps (see
+ * cloudTraceSegment): a frame's rays alone are a few thousand threads, each a long chain of
+ * dependent noise reads, too few for the GPU to hide their latency.
+ */
+const TRACE_SEGMENTS = 4;
+/** Texels along each side of a workgroup of the compute path */
+const TRACE_GROUP = 8;
 
 let traceProgram: Nullable<GPUProgram>[] = [null, null, null];
 let ambientProgram: Nullable<GPUProgram> = null;
@@ -67,69 +86,169 @@ function getTraceProgram(msOctaves: number) {
   let program = traceProgram[msOctaves];
   if (!program) {
     const msCount = 1 + msOctaves;
-    program = buildTexelProgram({
-      label: `VolumetricCloudSkyCache${msCount}`,
-      workgroupSize: [8, 8, 1],
-      storage: (pb) => pb.texStorage2D.rgba16float().storage(0),
-      declare(pb) {
-        const AtmosphereParams = getAtmosphereParamsStruct(pb);
-        const CloudParams = getCloudParamsStruct(pb);
-        this.atmo = AtmosphereParams().uniform(0);
-        this.cloud = CloudParams().uniform(0);
-        // (texel offset x, y, cache size, step scale)
-        this.block = pb.vec4().uniform(0);
-        // (delta, texel stride, 0, 0)
-        this.cacheParams = pb.vec4().uniform(0);
-        this.weatherMap = pb.tex2D().uniform(0);
-        this.baseNoise = pb.tex3D().uniform(0);
-        this.detailNoise = pb.tex3D().uniform(0);
-        this.tLut = pb.tex2D().uniform(0);
-        this.msLut = pb.tex2D().uniform(0);
-        this.ambientTex = pb.tex2D().sampleType('unfilterable-float').uniform(0);
-      },
-      main(pb, id, emit) {
-        // Every stride-th texel in both axes from the offset: each frame traces a sparse grid
-        // over the whole sky, so near-horizon and zenith rays share every frame's work evenly.
-        // On the fragment path `id` is a texel of the compact target.
-        this.$l.texel = pb.add(pb.uvec2(this.block.xy), pb.mul(id.xy, pb.uint(this.cacheParams.y)));
-        this.$if(
-          pb.or(
-            pb.greaterThanEqual(this.texel.x, pb.uint(this.block.z)),
-            pb.greaterThanEqual(this.texel.y, pb.uint(this.block.z))
-          ),
-          function () {
-            this.$return();
+    const label = `VolumetricCloudSkyCache${msCount}`;
+    program = cloudPassesUseCompute()
+      ? buildSegmentedTraceProgram(label, msCount)
+      : buildTexelProgram({
+          label,
+          workgroupSize: [8, 8, 1],
+          storage: (pb) => pb.texStorage2D.rgba16float().storage(0),
+          declare: declareTraceUniforms,
+          main(pb, id, emit) {
+            // On the fragment path `id` is a texel of the compact target
+            this.$l.texel = traceTexel(this, pb, id);
+            this.$if(pb.not(traceTexelInCache(this, pb, this.texel)), function () {
+              this.$return();
+            });
+            this.$l.dir = traceDirection(this, pb, this.texel);
+            this.$l.result = cloudTrace(
+              this,
+              msCount,
+              this.atmo,
+              this.cloud,
+              this.dir,
+              // Every cache texel is traced once per round, so a fixed screen-space noise phase
+              // survives the map blend as a visible grid. Sample each segment at its midpoint.
+              pb.float(0.5),
+              this.block.w,
+              pb.textureLoad(this.ambientTex, pb.ivec2(0), 0).rgb,
+              traceTextures(this)
+            );
+            emit(this, this.texel, this.result);
           }
-        );
-        this.$l.uv = pb.div(pb.add(pb.vec2(this.texel), pb.vec2(0.5)), this.block.z);
-        this.$l.dir = cloudCacheDecode(this, this.uv, this.cacheParams.x);
-        this.$l.ambient = pb.textureLoad(this.ambientTex, pb.ivec2(0), 0).rgb;
-        // Every cache texel is traced once per round, so a fixed screen-space noise phase
-        // survives the map blend as a visible grid. Sample each segment at its midpoint.
-        this.$l.jitter = pb.float(0.5);
-        this.$l.result = cloudTrace(
-          this,
-          msCount,
-          this.atmo,
-          this.cloud,
-          this.dir,
-          this.jitter,
-          this.block.w,
-          this.ambient,
-          {
-            weatherMap: this.weatherMap,
-            baseNoise: this.baseNoise,
-            detailNoise: this.detailNoise,
-            transmittanceLut: this.tLut,
-            multiScatteringLut: this.msLut
-          }
-        );
-        emit(this, this.texel, this.result);
-      }
-    });
+        });
     traceProgram[msOctaves] = program;
   }
   return program;
+}
+
+function declareTraceUniforms(this: PBGlobalScope, pb: ProgramBuilder) {
+  const AtmosphereParams = getAtmosphereParamsStruct(pb);
+  const CloudParams = getCloudParamsStruct(pb);
+  this.atmo = AtmosphereParams().uniform(0);
+  this.cloud = CloudParams().uniform(0);
+  // (texel offset x, y, cache size, step scale)
+  this.block = pb.vec4().uniform(0);
+  // (delta, texel stride, 0, 0)
+  this.cacheParams = pb.vec4().uniform(0);
+  this.weatherMap = pb.tex2D().uniform(0);
+  this.baseNoise = pb.tex3D().uniform(0);
+  this.detailNoise = pb.tex3D().uniform(0);
+  this.tLut = pb.tex2D().uniform(0);
+  this.msLut = pb.tex2D().uniform(0);
+  this.ambientTex = pb.tex2D().sampleType('unfilterable-float').uniform(0);
+}
+
+function traceTextures(scope: PBInsideFunctionScope) {
+  return {
+    weatherMap: scope.weatherMap as PBShaderExp,
+    baseNoise: scope.baseNoise as PBShaderExp,
+    detailNoise: scope.detailNoise as PBShaderExp,
+    transmittanceLut: scope.tLut as PBShaderExp,
+    multiScatteringLut: scope.msLut as PBShaderExp
+  };
+}
+
+/**
+ * Cache texel of a frame's grid point: every stride-th texel in both axes from the offset, so each
+ * frame traces a sparse grid over the whole sky and near-horizon and zenith rays share every
+ * frame's work evenly
+ */
+function traceTexel(scope: PBInsideFunctionScope, pb: ProgramBuilder, id: PBShaderExp) {
+  return pb.add(pb.uvec2(scope.block.xy), pb.mul(id.xy, pb.uint(scope.cacheParams.y)));
+}
+
+function traceTexelInCache(scope: PBInsideFunctionScope, pb: ProgramBuilder, texel: PBShaderExp) {
+  return pb.all(pb.lessThan(texel, pb.uvec2(pb.uint(scope.block.z))));
+}
+
+/** View direction of a cache texel */
+function traceDirection(scope: PBInsideFunctionScope, pb: ProgramBuilder, texel: PBShaderExp) {
+  return cloudCacheDecode(
+    scope,
+    pb.div(pb.add(pb.vec2(texel), pb.vec2(0.5)), scope.block.z),
+    scope.cacheParams.x
+  );
+}
+
+/**
+ * Compute path: TRACE_SEGMENTS threads trace the parts of a texel's ray side by side, z of the
+ * workgroup telling which, and the first joins them through workgroup memory and stores the texel.
+ */
+function buildSegmentedTraceProgram(label: string, msCount: number) {
+  const texels = TRACE_GROUP * TRACE_GROUP;
+  return getDevice().buildComputeProgram({
+    label,
+    workgroupSize: [TRACE_GROUP, TRACE_GROUP, TRACE_SEGMENTS],
+    compute(pb) {
+      declareTraceUniforms.call(this, pb);
+      this.dst = pb.texStorage2D.rgba16float().storage(0);
+      // (luminance, transmittance) and depth sums of each part, the parts of a texel a group
+      // of texels apart
+      this.partLight = pb.vec4[texels * TRACE_SEGMENTS]().workgroup();
+      this.partDepth = pb.vec2[texels * TRACE_SEGMENTS]().workgroup();
+      pb.main(function () {
+        this.$l.texel = traceTexel(this, pb, this.$builtins.globalInvocationId);
+        this.$l.inCache = traceTexelInCache(this, pb, this.texel);
+        this.$l.dir = traceDirection(this, pb, this.texel);
+        this.$l.local = this.$builtins.localInvocationId;
+        this.$l.slot = pb.add(pb.mul(this.local.y, TRACE_GROUP), this.local.x);
+        this.$l.light = pb.vec4(0, 0, 0, 1);
+        this.$l.depthSums = pb.vec2(0);
+        // No return before the barrier, which the whole workgroup is to reach
+        this.$if(this.inCache, function () {
+          this.light = cloudTraceSegment(
+            this,
+            msCount,
+            this.atmo,
+            this.cloud,
+            this.dir,
+            // See the fragment path
+            pb.float(0.5),
+            this.block.w,
+            pb.textureLoad(this.ambientTex, pb.ivec2(0), 0).rgb,
+            traceTextures(this),
+            pb.int(this.local.z),
+            TRACE_SEGMENTS,
+            this.depthSums
+          );
+        });
+        this.$l.partSlot = pb.add(pb.mul(this.local.z, texels), this.slot);
+        this.partLight.setAt(this.partSlot, this.light);
+        this.partDepth.setAt(this.partSlot, this.depthSums);
+        pb.workgroupBarrier();
+        this.$if(pb.and(this.inCache, pb.equal(this.local.z, 0)), function () {
+          // In order from the eye, each part dimmed by the transmittance of those before it
+          this.$l.luminance = pb.vec3(0);
+          this.$l.transmittance = pb.float(1);
+          this.$l.sums = pb.vec2(0);
+          this.$l.part = pb.vec4(0);
+          for (let k = 0; k < TRACE_SEGMENTS; k++) {
+            this.part = this.partLight.at(pb.add(this.slot, k * texels));
+            this.luminance = pb.add(this.luminance, pb.mul(this.part.rgb, this.transmittance));
+            this.sums = pb.add(
+              this.sums,
+              pb.mul(this.partDepth.at(pb.add(this.slot, k * texels)), this.transmittance)
+            );
+            this.transmittance = pb.mul(this.transmittance, this.part.a);
+          }
+          pb.textureStore(
+            this.dst,
+            this.texel,
+            cloudTraceResolve(
+              this,
+              this.atmo,
+              this.cloud,
+              this.dir,
+              pb.vec4(this.luminance, this.transmittance),
+              this.sums,
+              traceTextures(this)
+            )
+          );
+        });
+      });
+    }
+  })!;
 }
 
 function getAmbientProgram() {
