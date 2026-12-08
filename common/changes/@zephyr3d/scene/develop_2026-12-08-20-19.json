@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Screen-space reflections take the sky specular occlusion of a receiving surface from the light pass, through the alpha of the scene normal, instead of sampling the probe volume again for their environment fallback in the resolve and in both combines.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}
