@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Sample the probe volume once for both the irradiance and the sky specular occlusion of a PBR surface, rather than once for each: the two read the same probes with the same weights. EnvironmentLighting.getIrradiance() takes the probe irradiance a caller has sampled already as an optional last parameter.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}
