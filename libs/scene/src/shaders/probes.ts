@@ -313,7 +313,9 @@ export function probeMaturity(scope: PBInsideFunctionScope, data: PBShaderExp) {
  * wrap-facing and Chebyshev visibility (DDGI), and by their maturity, see {@link probeMaturity}.
  * Returns (irradiance, maturity): the maturity is the weighted mean of the probes', 0 when outside
  * the window or no probe is active. With `axis` the probes' fast feedback irradiance along that
- * axis of {@link PROBE_FEEDBACK_AXES} is read instead of their maps.
+ * axis of {@link PROBE_FEEDBACK_AXES} is read instead of their maps. The `sky` channel reads the
+ * sky visibility in place of the irradiance; `both` reads the irradiance and also gives the sky
+ * visibility, weighted alike, in `skyVisibility`.
  * @internal
  */
 function sampleProbeLevel(
@@ -322,19 +324,30 @@ function sampleProbeLevel(
   p: PBShaderExp,
   biased: PBShaderExp,
   n: PBShaderExp,
-  sky: boolean,
-  axis: Nullable<PBShaderExp> = null
+  channel: 'irradiance' | 'sky' | 'both',
+  axis: Nullable<PBShaderExp> = null,
+  skyVisibility: Nullable<PBShaderExp> = null
 ) {
   const pb = scope.$builder;
   const feedback = !!axis;
+  const sky = channel === 'sky';
+  const both = channel === 'both';
+  if (both && (feedback || !skyVisibility)) {
+    throw new Error('sampleProbeLevel(): both channels are read from the maps into skyVisibility');
+  }
   const funcName = feedback
     ? 'Z_sampleProbeLevelFeedback'
     : sky
       ? 'Z_sampleProbeLevelSky'
-      : 'Z_sampleProbeLevel';
+      : both
+        ? 'Z_sampleProbeLevelAndSky'
+        : 'Z_sampleProbeLevel';
   const params = [pb.int('level'), pb.vec3('p'), pb.vec3('biased'), pb.vec3('n')];
   if (feedback) {
     params.push(pb.int('axis'));
+  }
+  if (both) {
+    params.push(pb.float('skyVisibility').out());
   }
   pb.func(funcName, params, function () {
     this.$l.p0 = this[PROBE_PARAMS].at(0);
@@ -346,6 +359,9 @@ function sampleProbeLevel(
     this.$l.n3 = pb.ivec3(this.lg.xyz);
     this.$l.g = pb.sub(pb.div(this.biased, this.spacing), pb.vec3(this.origin));
     this.$l.sum = pb.vec3(0);
+    if (both) {
+      this.$l.skySum = pb.float(0);
+    }
     this.$l.wsum = pb.float(0);
     this.$l.wfull = pb.float(0);
     this.$l.inside = pb.and(
@@ -403,10 +419,16 @@ function sampleProbeLevel(
           this.wfull = pb.add(this.wfull, this.w);
           this.w = pb.mul(this.w, probeMaturity(this, this[`d${i}`]));
           this.sum = pb.add(this.sum, pb.mul(sky ? pb.vec3(this.irr.a) : this.irr.rgb, this.w));
+          if (both) {
+            this.skySum = pb.add(this.skySum, pb.mul(this.irr.a, this.w));
+          }
           this.wsum = pb.add(this.wsum, this.w);
         });
       }
     });
+    if (both) {
+      this.skyVisibility = pb.div(this.skySum, pb.max(this.wsum, 1e-5));
+    }
     this.$return(
       pb.vec4(
         pb.div(this.sum, pb.max(this.wsum, 1e-5)),
@@ -415,7 +437,11 @@ function sampleProbeLevel(
     );
   });
   return (
-    feedback ? scope[funcName](level, p, biased, n, axis) : scope[funcName](level, p, biased, n)
+    feedback
+      ? scope[funcName](level, p, biased, n, axis)
+      : both
+        ? scope[funcName](level, p, biased, n, skyVisibility)
+        : scope[funcName](level, p, biased, n)
   ) as PBShaderExp;
 }
 
@@ -448,20 +474,55 @@ export function sampleProbeIrradiance(
   mode: 'surface' | 'feedback' | 'sky' = 'surface',
   axis?: number
 ) {
-  const pb = scope.$builder;
-  const feedback = mode === 'feedback';
-  if (feedback && (axis === undefined || axis < 0 || axis >= PROBE_FEEDBACK_AXES.length)) {
+  if (mode === 'feedback' && (axis === undefined || axis < 0 || axis >= PROBE_FEEDBACK_AXES.length)) {
     throw new Error('sampleProbeIrradiance(): feedback mode needs an axis');
   }
+  return probeSample(scope, worldPos, normal, toViewer, mode, axis ?? 0, null);
+}
+
+/**
+ * Probe volume irradiance at a surface as {@link sampleProbeIrradiance} returns it in `surface`
+ * mode, and in `skyVisibility` (a float variable) the sky visibility its `sky` mode does, from one
+ * walk over the probes: the two read the same texels with the same weights, and sampling the
+ * volume is most of the cost of shading a surface it covers.
+ * @internal
+ */
+export function sampleProbeIrradianceAndSky(
+  scope: PBInsideFunctionScope,
+  worldPos: PBShaderExp,
+  normal: PBShaderExp,
+  toViewer: PBShaderExp,
+  skyVisibility: PBShaderExp
+) {
+  return probeSample(scope, worldPos, normal, toViewer, 'surfaceAndSky', 0, skyVisibility);
+}
+
+function probeSample(
+  scope: PBInsideFunctionScope,
+  worldPos: PBShaderExp,
+  normal: PBShaderExp,
+  toViewer: PBShaderExp,
+  mode: 'surface' | 'feedback' | 'sky' | 'surfaceAndSky',
+  axis: number,
+  skyVisibility: Nullable<PBShaderExp>
+) {
+  const pb = scope.$builder;
+  const feedback = mode === 'feedback';
+  const both = mode === 'surfaceAndSky';
   const funcName =
     mode === 'surface'
       ? 'Z_sampleProbeIrradiance'
       : feedback
         ? 'Z_sampleProbeIrradianceFeedback'
-        : 'Z_sampleProbeSkyVisibility';
+        : both
+          ? 'Z_sampleProbeIrradianceAndSky'
+          : 'Z_sampleProbeSkyVisibility';
   const params = [pb.vec3('p'), pb.vec3('n'), pb.vec3('toViewer')];
   if (feedback) {
     params.push(pb.int('axis'));
+  }
+  if (both) {
+    params.push(pb.float('skyVisibility').out());
   }
   pb.func(funcName, params, function () {
     this.$l.p0 = this[PROBE_PARAMS].at(0);
@@ -472,6 +533,9 @@ export function sampleProbeIrradiance(
     this.$l.v = pb.div(this.toViewer, pb.max(this.viewDist, 1e-6));
     this.$l.acc = pb.vec3(0);
     this.$l.accW = pb.float(0);
+    if (both) {
+      this.$l.accSky = pb.float(0);
+    }
     this.$for(pb.int('l'), 0, PROBE_MAX_LEVELS, function () {
       this.$if(
         pb.or(pb.greaterThanEqual(this.l, this.levels), pb.greaterThanEqual(this.accW, 0.999)),
@@ -485,14 +549,18 @@ export function sampleProbeIrradiance(
         this.p,
         pb.mul(pb.add(pb.mul(this.n, this.p2.y), pb.mul(this.v, this.p2.z, this.viewFade)), this.lo.w)
       );
+      if (both) {
+        this.$l.levelSky = pb.float(0);
+      }
       this.$l.s = sampleProbeLevel(
         this,
         this.l,
         this.p,
         this.biased,
         this.n,
-        mode === 'sky',
-        feedback ? this.axis : null
+        mode === 'sky' ? 'sky' : both ? 'both' : 'irradiance',
+        feedback ? this.axis : null,
+        both ? this.levelSky : null
       );
       this.$if(pb.greaterThan(this.s.a, 1e-5), function () {
         // Distance in probes to the edge of the window centred on the anchor, (n - 1) / 2 - 0.5
@@ -512,13 +580,23 @@ export function sampleProbeIrradiance(
         this.$l.maturity = this.$choice(pb.equal(this.l, pb.sub(this.levels, 1)), pb.float(1), this.s.a);
         this.$l.share = pb.mul(this.t, this.maturity, pb.sub(1, this.accW));
         this.acc = pb.add(this.acc, pb.mul(this.s.rgb, this.share));
+        if (both) {
+          this.accSky = pb.add(this.accSky, pb.mul(this.levelSky, this.share));
+        }
         this.accW = pb.add(this.accW, this.share);
       });
     });
     this.$l.e = pb.div(this.acc, pb.max(this.accW, 1e-4));
-    this.$return(pb.vec4(mode === 'surface' ? pb.mul(this.e, this.p2.x) : this.e, this.accW));
+    if (both) {
+      this.skyVisibility = pb.div(this.accSky, pb.max(this.accW, 1e-4));
+    }
+    this.$return(pb.vec4(mode === 'surface' || both ? pb.mul(this.e, this.p2.x) : this.e, this.accW));
   });
   return (
-    feedback ? scope[funcName](worldPos, normal, toViewer, axis) : scope[funcName](worldPos, normal, toViewer)
+    feedback
+      ? scope[funcName](worldPos, normal, toViewer, axis)
+      : both
+        ? scope[funcName](worldPos, normal, toViewer, skyVisibility)
+        : scope[funcName](worldPos, normal, toViewer)
   ) as PBShaderExp;
 }

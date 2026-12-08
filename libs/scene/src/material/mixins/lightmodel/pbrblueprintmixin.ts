@@ -626,13 +626,16 @@ export function mixinPBRBluePrint<T extends typeof MeshMaterial>(BaseCls: T) {
             pb.vec4(1)
           );
           this.$l.f_ab = this.ggxLutSample.rg;
+          // The probes sampled once, for the sky's specular occlusion and the irradiance below
+          const probes = ctx.env!.light.envLight.sampleProbes(this, this.data.normal, ctx);
           // The sky's reflection darkened where the probes see little of the sky
           this.$l.skySpecularOcclusion = ctx.env!.light.envLight.getSkySpecularOcclusion(
             this,
             this.data.normal,
             this.NoV,
             this.data.roughness,
-            ctx
+            ctx,
+            probes
           );
           this.$l.Fr = pb.sub(
             pb.max(pb.vec3(pb.sub(1, this.data.roughness)), this.data.f0.rgb),
@@ -674,7 +677,12 @@ export function mixinPBRBluePrint<T extends typeof MeshMaterial>(BaseCls: T) {
             }
           }
           if (ctx.env!.light.envLight.hasIrradiance()) {
-            this.$l.irradiance = ctx.env!.light.envLight.getIrradiance(this, this.data.normal, ctx);
+            this.$l.irradiance = ctx.env!.light.envLight.getIrradiance(
+              this,
+              this.data.normal,
+              ctx,
+              probes?.irradiance
+            );
             this.$l.mixedF0 = this.data.f0.rgb;
             this.$l.FssEss = pb.add(pb.mul(this.k_S, this.f_ab.x), pb.vec3(this.f_ab.y));
             this.$l.Ems = pb.sub(1, pb.add(this.f_ab.x, this.f_ab.y));

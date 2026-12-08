@@ -1748,13 +1748,16 @@ export function mixinPBRCommon<T extends typeof MeshMaterial>(BaseCls: T) {
           // Irradiance already carries the environment strength; only specular takes it here
           this.$l.diffuseOcclusion = this.ambientOcclusion;
           this.$l.NoV = pb.clamp(pb.dot(this.normal, this.viewVec), 0.0001, 1);
+          // The probes sampled once, for the sky's specular occlusion and the irradiance below
+          const probes = ctx.env!.light.envLight.sampleProbes(this, this.normal, ctx);
           // Darkens sky reflection where probes see little sky; not applied to SSR
           this.$l.skySpecularOcclusion = ctx.env!.light.envLight.getSkySpecularOcclusion(
             this,
             this.normal,
             this.NoV,
             this.data.roughness,
-            ctx
+            ctx,
+            probes
           );
           if (that.sheen) {
             this.$l.sheenLutSample = pb.clamp(
@@ -1841,7 +1844,12 @@ export function mixinPBRCommon<T extends typeof MeshMaterial>(BaseCls: T) {
             }
           }
           if (ctx.env!.light.envLight.hasIrradiance()) {
-            this.$l.irradiance = ctx.env!.light.envLight.getIrradiance(this, this.normal, ctx);
+            this.$l.irradiance = ctx.env!.light.envLight.getIrradiance(
+              this,
+              this.normal,
+              ctx,
+              probes?.irradiance
+            );
             if (that.iridescence) {
               this.$l.iridescenceF0Max = pb.vec3(
                 pb.max(
