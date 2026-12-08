@@ -354,6 +354,69 @@ function hasSurfaceMRT(ctx: DrawContext): boolean {
   return !!(ctx.materialFlags & SURFACE_MRT_FLAGS);
 }
 
+/**
+ * Whether the light pass writes surface targets beside the scene colour (see
+ * LightPassModule), from the options alone, before any of them exists.
+ */
+function lightPassWritesSurfaceTargets(ctx: DrawContext, options: ForwardPlusOptions): boolean {
+  return (
+    options.sceneRoughness ||
+    options.sceneNormal ||
+    options.postSSS ||
+    (options.sss && (shouldStoreSSSDiffuse(ctx) || shouldStoreSSSTransmission(ctx)))
+  );
+}
+
+/**
+ * Whether the light pass copies the refraction background off its own target once the
+ * opaque scene, the sky and the fog are in it, in place of the SceneColorGrab pass
+ * rendering them ahead of it. Taken where the light pass writes surface targets: the
+ * copy has none, so the light pass would otherwise draw the whole opaque scene a second
+ * time to fill them. The background then has the opaque surfaces as the light pass
+ * shades them, which is without the reflections SSR adds back afterwards.
+ *
+ * Not where SSR has put the transmission surfaces into the depth buffer ahead of the
+ * light pass: the background is what lies behind them, which the grab pass renders
+ * against a depth of its own.
+ */
+function grabsSceneColorInLightPass(ctx: DrawContext, options: ForwardPlusOptions): boolean {
+  return (
+    options.needSceneColor &&
+    !options.needsTransmissionDepthForSSR &&
+    lightPassWritesSurfaceTargets(ctx, options)
+  );
+}
+
+/**
+ * Declares the refraction background texture, see FrameResources.SceneColorCopy.
+ *
+ * @remarks
+ * A few mip levels, because the refraction background is sampled at a LOD and not
+ * only at mip 0: water picks one from how deep and how turbid the column is, so a
+ * stone under clear shallows stays sharp while the same stone under metres of silt
+ * smears. With a single-level texture the sampler returned mip 0 whatever LOD was
+ * asked for, and the blur did nothing.
+ *
+ * Nothing here generates the chain - both backends do it when the framebuffer is
+ * unbound, for any colour attachment with more than one level (WebGL
+ * `framebuffer_webgl.ts` unbind, WebGPU `renderpass_webgpu.ts` end), and
+ * `generateMipmaps` defaults to true on colour attachments. The level count is the
+ * whole precondition.
+ *
+ * Not the full chain down to 1x1. The consumer clamps its LOD, and the coarsest
+ * levels of a full chain average across the whole frame - a sample from one stops
+ * being "what is behind the water" and becomes the mean of the image. Generating them
+ * would cost bandwidth every frame to produce levels nothing may read.
+ */
+function createSceneColorCopy(builder: RGPassBuilder, ctx: DrawContext) {
+  return builder.createTexture({
+    format: ctx.colorFormat!,
+    label: 'sceneColorCopy',
+    mipLevels: getSceneColorMipLevelCount(ctx.renderWidth, ctx.renderHeight),
+    allocationKey: 'ForwardPlus.SceneColorCopy'
+  });
+}
+
 function getLightPassColorAttachments(
   ctx: DrawContext,
   colorAttachment: TextureFormat | Texture2D
@@ -1308,7 +1371,10 @@ const SSSProfileModule: RenderModule<FrameGraphContext> = {
 /** @internal */
 const SceneColorGrabModule: RenderModule<FrameGraphContext> = {
   type: 'SceneColorGrab',
-  prepare: ({ options }) => ({ enabled: options.needSceneColor }),
+  // Unless the light pass takes the background off its own target
+  prepare: ({ ctx, options }) => ({
+    enabled: options.needSceneColor && !grabsSceneColorInLightPass(ctx, options)
+  }),
   setup(fg: FrameGraphContext) {
     // Refraction samples this non-transmission scene copy.
     const { graph, ctx, frame, blackboard, options } = fg;
@@ -1337,30 +1403,7 @@ const SceneColorGrabModule: RenderModule<FrameGraphContext> = {
         // from recycling it while this pass is still sampling it.
         builder.read(waterCausticsHandle);
       }
-      // A few mip levels, because the refraction background is sampled at a LOD
-      // and not only at mip 0: water picks one from how deep and how turbid the
-      // column is, so a stone under clear shallows stays sharp while the same
-      // stone under metres of silt smears. With a single-level texture the
-      // sampler returned mip 0 whatever LOD was asked for, and the blur did
-      // nothing.
-      //
-      // Nothing here generates the chain - both backends do it when the
-      // framebuffer is unbound, for any colour attachment with more than one
-      // level (WebGL `framebuffer_webgl.ts` unbind, WebGPU `renderpass_webgpu.ts`
-      // end), and `generateMipmaps` defaults to true on colour attachments. The
-      // level count is the whole precondition.
-      //
-      // Not the full chain down to 1x1. The consumer clamps its LOD, and the
-      // coarsest levels of a full chain average across the whole frame - a
-      // sample from one stops being "what is behind the water" and becomes the
-      // mean of the image. Generating them would cost bandwidth every frame to
-      // produce levels nothing may read.
-      const copyHandle = builder.createTexture({
-        format: ctx.colorFormat!,
-        label: 'sceneColorCopy',
-        mipLevels: getSceneColorMipLevelCount(ctx.renderWidth, ctx.renderHeight),
-        allocationKey: 'ForwardPlus.SceneColorCopy'
-      });
+      const copyHandle = createSceneColorCopy(builder, ctx);
       // Isolate depth when SSR inserts transmission depth before LightPass.
       const copyFramebufferHandle = !options.needsTransmissionDepthForSSR
         ? builder.createFramebuffer({
@@ -1409,6 +1452,7 @@ const LightPassModule: RenderModule<FrameGraphContext> = {
     const sssParamHandle = blackboard.get(FrameResources.SSSParam);
     const sssProfileIdHandle = blackboard.get(FrameResources.SSSProfileId);
     const sceneColorCopyHandle = blackboard.get(FrameResources.SceneColorCopy);
+    const grabSceneColor = grabsSceneColorInLightPass(ctx, options);
     const useFinalFramebufferAsIntermediate = fg.state.useFinalFramebufferAsIntermediate;
     const renderDepthAttachment = fg.state.renderDepthAttachment;
     const historyManager = fg.history;
@@ -1484,6 +1528,8 @@ const LightPassModule: RenderModule<FrameGraphContext> = {
       if (sceneColorCopyHandle) {
         builder.read(sceneColorCopyHandle);
       }
+      // The refraction background, taken off the target once the opaque scene is in it
+      const grabbedCopyHandle = grabSceneColor ? createSceneColorCopy(builder, ctx) : undefined;
       if (sssProfileHandle) {
         builder.read(sssProfileHandle);
       }
@@ -1562,9 +1608,8 @@ const LightPassModule: RenderModule<FrameGraphContext> = {
 
       builder.setExecute((rgCtx) => {
         const sceneColorTex = rgCtx.getTexture<Texture2D>(sceneColorHandle);
-        const sceneColorCopyTex = sceneColorCopyHandle
-          ? rgCtx.getTexture<Texture2D>(sceneColorCopyHandle)
-          : null;
+        const copyHandle = sceneColorCopyHandle ?? grabbedCopyHandle;
+        const sceneColorCopyTex = copyHandle ? rgCtx.getTexture<Texture2D>(copyHandle) : null;
         // Legacy effects still read resolved MRT textures from DrawContext.
         ctx.shadowMaskTexture = shadowMaskHandle ? rgCtx.getTexture<Texture2DArray>(shadowMaskHandle) : null;
         ctx.transmissionThicknessTexture = thicknessHandle
@@ -1584,7 +1629,14 @@ const LightPassModule: RenderModule<FrameGraphContext> = {
         ctx.SSSMaskTexture = postSSSHandle ? rgCtx.getTexture<Texture2D>(postSSSHandle) : null;
         ctx.SSSProfileIdTexture = sssProfileIdHandle ? rgCtx.getTexture<Texture2D>(sssProfileIdHandle) : null;
         const renderLightPass = () =>
-          renderOpaqueScenePass(frame, sceneColorTex, sceneColorCopyTex, rgCtx, sceneColorFramebufferHandle);
+          renderOpaqueScenePass(
+            frame,
+            sceneColorTex,
+            sceneColorCopyTex,
+            rgCtx,
+            sceneColorFramebufferHandle,
+            !!grabbedCopyHandle
+          );
         if (historyManager && lightHistoryReadBindings.length > 0) {
           const ssgiIrradianceBinding = lightHistoryReadBindings.find(
             (binding) => binding.name === RGHistoryResources.SSGI_IRRADIANCE
@@ -1623,11 +1675,16 @@ const LightPassModule: RenderModule<FrameGraphContext> = {
         sceneNormalHandle,
         sssDiffuseHandle,
         sssTransmissionHandle,
-        postSSSHandle: postSSSHandle
+        postSSSHandle: postSSSHandle,
+        grabbedCopyHandle
       };
     });
-    const lightPassResult: LightPassResult = opaquePassResult;
+    const { grabbedCopyHandle, ...lightPassResult } = opaquePassResult;
     fg.state.lightPass = lightPassResult;
+    if (grabbedCopyHandle) {
+      // For the passes after this one, as from the grab pass
+      blackboard.set(FrameResources.SceneColorCopy, grabbedCopyHandle);
+    }
     blackboard.set(FrameResources.SceneColor, lightPassResult.sceneColorHandle);
     if (lightPassResult.sceneRoughnessHandle) {
       blackboard.set(FrameResources.SceneRoughness, lightPassResult.sceneRoughnessHandle);
@@ -2628,13 +2685,20 @@ function renderSceneColorGrab(
   }
 }
 
-/** @internal */
+/**
+ * Renders the opaque scene, then the transmission surfaces over it where any need the
+ * refraction background `sceneColorCopyTex`. With `grabSceneColor` it takes the
+ * background off the target itself, see grabsSceneColorInLightPass; otherwise the grab
+ * pass rendered it.
+ * @internal
+ */
 export function renderOpaqueScenePass(
   frame: FrameState,
   sceneColorTex: Texture2D,
   sceneColorCopyTex: Nullable<Texture2D>,
   rgCtx: RGExecuteContext,
-  sceneColorFramebufferHandle?: RGHandle
+  sceneColorFramebufferHandle?: RGHandle,
+  grabSceneColor = false
 ): void {
   const { ctx, renderQueue } = frame;
 
@@ -2699,7 +2763,26 @@ export function renderOpaqueScenePass(
     _scenePass.clearDepth = depthTex ? null : DEPTH_CLEAR_VALUE;
     _scenePass.clearStencil = depthTex ? null : 0;
 
-    if (renderQueue.needSceneColor() && sceneColorCopyTex) {
+    if (grabSceneColor && sceneColorCopyTex) {
+      // The opaque scene once, with the sky and the fog over it as the grab pass would
+      // have drawn them, then the background copied off the target. The sky pass has
+      // nothing left to draw, the background being there.
+      _scenePass.renderSky = true;
+      _scenePass.renderOpaque = true;
+      _scenePass.renderTransparent = false;
+      _scenePass.render(ctx, null, null, renderQueue);
+      _scenePass.renderSky = false;
+      new CopyBlitter().blit(sceneColorTex, sceneColorCopyTex, fetchSampler('clamp_nearest_nomip'));
+      ctx.sceneColorTexture = sceneColorCopyTex;
+      ctx.device.setFramebuffer(ctx.intermediateFramebuffer);
+      ctx.device.setViewport(null);
+      ctx.device.setScissor(null);
+      // Keeps the surface targets too, which hold the opaque scene's
+      _scenePass.transmission = true;
+      _scenePass.clearColor = null;
+      _scenePass.clearDepth = null;
+      _scenePass.clearStencil = null;
+    } else if (renderQueue.needSceneColor() && sceneColorCopyTex) {
       // Seed the main target with the refraction background.
       ctx.sceneColorTexture = sceneColorCopyTex;
       blitToCurrentColorAttachment(ctx, ctx.sceneColorTexture);
