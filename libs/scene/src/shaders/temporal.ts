@@ -137,15 +137,22 @@ export function temporalResolve(
     this.$l.closestUV = this.uv;
     this.$l.tmpDepth = pb.float();
     this.$l.tmpUV = pb.vec2();
-    for (let i = -1; i <= 1; i++) {
-      for (let j = -1; j <= 1; j++) {
-        this.tmpUV = pb.add(this.uv, pb.div(pb.vec2(i, j), this.texSize));
-        this.tmpDepth = pb.textureSampleLevel(currentDepthTex, this.tmpUV, 0).r;
-        this.$if(pb.lessThan(this.tmpDepth, this.minDepth), function () {
-          this.minDepth = this.tmpDepth;
-          this.closestUV = this.tmpUV;
-        });
-      }
+    // The centre and the diagonal corners of the 3x3 block, as UE's TemporalAA.usf does (AA_CROSS):
+    // a silhouette crossing the block crosses one of them too, and the resolve is bound by its
+    // texture reads. The centre goes first, so it wins ties.
+    for (const [i, j] of [
+      [0, 0],
+      [-1, -1],
+      [1, -1],
+      [-1, 1],
+      [1, 1]
+    ]) {
+      this.tmpUV = pb.add(this.uv, pb.div(pb.vec2(i, j), this.texSize));
+      this.tmpDepth = pb.textureSampleLevel(currentDepthTex, this.tmpUV, 0).r;
+      this.$if(pb.lessThan(this.tmpDepth, this.minDepth), function () {
+        this.minDepth = this.tmpDepth;
+        this.closestUV = this.tmpUV;
+      });
     }
     this.$l.motionVector = pb.textureSampleLevel(motionVectorTex, this.closestUV, 0);
     this.$return(this.motionVector.xyz);
@@ -226,21 +233,29 @@ export function temporalResolve(
     this.texPos3 = pb.div(this.texPos3, this.texSize);
     this.texPos12 = pb.div(this.texPos12, this.texSize);
     this.$l.result = pb.vec3(0);
+    this.$l.weightSum = pb.float(0);
     this.$l.tapMin = pb.vec3(1e30);
     this.$l.tapMax = pb.vec3(-1e30);
-    const rows: [string, string][] = [
-      ['texPos0', 'w0'],
-      ['texPos12', 'w12'],
-      ['texPos3', 'w3']
+    // The cross of the 3x3 bilinear taps (Jimenez, "Filmic SMAA", SIGGRAPH 2016): the four corners
+    // weigh a product of two negative lobes, under 0.006 each, and are left out with the rest
+    // renormalized, as the resolve is bound by its texture reads.
+    const taps: [string, string, string, string][] = [
+      ['texPos12', 'w12', 'texPos0', 'w0'],
+      ['texPos0', 'w0', 'texPos12', 'w12'],
+      ['texPos12', 'w12', 'texPos12', 'w12'],
+      ['texPos3', 'w3', 'texPos12', 'w12'],
+      ['texPos12', 'w12', 'texPos3', 'w3']
     ];
-    for (const [py, wy] of rows) {
-      for (const [px, wx] of rows) {
-        this.$l.tap = pb.textureSampleLevel(historyColorTex, pb.vec2(this[px].x, this[py].y), 0).rgb;
-        this.result = pb.add(this.result, pb.mul(this.tap, this[wx].x, this[wy].y));
-        this.tapMin = pb.min(this.tapMin, this.tap);
-        this.tapMax = pb.max(this.tapMax, this.tap);
-      }
+    this.$l.tapWeight = pb.float(0);
+    for (const [px, wx, py, wy] of taps) {
+      this.$l.tap = pb.textureSampleLevel(historyColorTex, pb.vec2(this[px].x, this[py].y), 0).rgb;
+      this.tapWeight = pb.mul(this[wx].x, this[wy].y);
+      this.result = pb.add(this.result, pb.mul(this.tap, this.tapWeight));
+      this.weightSum = pb.add(this.weightSum, this.tapWeight);
+      this.tapMin = pb.min(this.tapMin, this.tap);
+      this.tapMax = pb.max(this.tapMax, this.tap);
     }
+    this.result = pb.div(this.result, this.weightSum);
     // Anti-ringing: Catmull-Rom's negative lobes scale with the contrast they straddle. Beside a
     // texel at the sky's output clamp (the sun disk, ~32256) a lobe of -0.07 subtracts thousands
     // from a sky pixel near 1; the result is floored to black, the clip box of a pixel whose
