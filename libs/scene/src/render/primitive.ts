@@ -21,6 +21,7 @@ import {
   type GPUDataBuffer,
   type BufferCreationOptions,
   PBPrimitiveType,
+  getVertexBufferStride,
   matchVertexBuffer
 } from '@zephyr3d/device';
 import type { BoundingVolume } from '../utility/bounding_volume';
@@ -167,6 +168,8 @@ export class Primitive
   private _edges: Nullable<PrimitiveEdges>;
   /** @internal Change tag the wireframe was built or is being built for, -1 for none */
   private _edgesTag: number;
+  /** @internal Instance the draws start at, see setFirstInstance() */
+  private _firstInstance: number;
   /**
    * Create an empty primitive.
    *
@@ -191,6 +194,7 @@ export class Primitive
     this._lods = [];
     this._edges = null;
     this._edgesTag = -1;
+    this._firstInstance = 0;
   }
   /**
    * Unique runtime identifier of this primitive.
@@ -507,6 +511,32 @@ export class Primitive
       this._vertexLayout?.drawInstanced(this._primitiveType, start, count, numInstances);
     }
   }
+  /**
+   * Makes the draws start at an instance of the instance-rate vertex buffers, for a range of the
+   * instances they hold: a direct draw has no first instance of its own. 0 restores the default.
+   *
+   * @param first - Index of the instance the draws start at.
+   * @internal
+   */
+  setFirstInstance(first: number) {
+    this._firstInstance = first;
+    this.checkVertexLayout();
+    this.applyFirstInstance();
+  }
+  /** @internal Sets the draw offsets of the instance-rate vertex buffers for _firstInstance */
+  private applyFirstInstance() {
+    const layout = this._vertexLayout;
+    if (layout) {
+      for (const info of this._vertexLayoutOptions.vertexBuffers) {
+        if (info.stepMode === 'instance') {
+          layout.setDrawOffset(
+            info.buffer,
+            this._firstInstance * getVertexBufferStride(info.buffer.structure)
+          );
+        }
+      }
+    }
+  }
   /** @internal Draw range of a level of detail as [indexStart, indexCount] */
   getLodRange(lod: number): [number, number] {
     if (lod > 0 && this._lods.length > 0) {
@@ -657,7 +687,8 @@ export class Primitive
       return true;
     }
     const primitive = edges.primitive;
-    primitive.checkVertexLayout();
+    // The edges share the vertex buffers, and the instances drawn
+    primitive.setFirstInstance(this._firstInstance);
     const layout = primitive._vertexLayout;
     if (!layout) {
       return true;
@@ -772,6 +803,9 @@ export class Primitive
       const device = getDevice();
       this._vertexLayout = device.createVertexLayout(this._vertexLayoutOptions);
       this._vertexLayoutDirty = false;
+      if (this._firstInstance !== 0) {
+        this.applyFirstInstance();
+      }
     }
   }
   /** @internal */

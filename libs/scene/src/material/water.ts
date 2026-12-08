@@ -7,7 +7,7 @@ import type {
   Texture2DArray
 } from '@zephyr3d/device';
 import { applyMaterialMixins, MeshMaterial } from './meshmaterial';
-import type { DrawContext, WaveGenerator } from '../render';
+import type { DrawContext, Primitive, WaveGenerator } from '../render';
 import type { WaterInteraction } from '../render/water_interaction';
 import { InteractiveWaveGenerator } from '../render/water_interaction';
 import { ShoreWaveGenerator } from '../render/shore_wave_generator';
@@ -279,6 +279,8 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
   private static readonly FEATURE_INFINITE = this.defineFeature();
   private static readonly FEATURE_DEBUG_OUTPUT = this.defineFeature();
   private static readonly FEATURE_SURFACE = this.defineFeature();
+  /** The pass drawing the open water, see {@link WaterMaterial.splitsOpenWater} */
+  static readonly OPEN_WATER_PASS = 1;
   private static readonly _waveUpdateState: WeakMap<WaveGenerator, number> = new WeakMap();
   private static readonly _interactionUpdateState: WeakMap<WaterInteraction, number> = new WeakMap();
   private readonly _region: Vector4;
@@ -480,6 +482,7 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
     this.useFeature(WaterMaterial.FEATURE_INFINITE, false);
     this.useFeature(WaterMaterial.FEATURE_DEBUG_OUTPUT, 'none' as WaterDebugOutput);
     this.useFeature(WaterMaterial.FEATURE_SURFACE, 'clipmap');
+    this.numPasses = 2;
   }
   /** {@inheritDoc Material.onDispose} */
   protected onDispose() {
@@ -1162,6 +1165,51 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
     return true;
   }
   /**
+   * Whether a clipmap surface is drawn in two parts where its color is: the tiles near the shore
+   * with the shore waves' discard and the depth they write, and in
+   * {@link WaterMaterial.OPEN_WATER_PASS} those of the open water, which no shore wave cuts nor
+   * thins to a sheet, without either. Writing the depth turns off early depth testing for the
+   * whole draw: the sea a terrain hides from view would be shaded before failing the depth test,
+   * where the hardware drops it first otherwise. The open water draws the same either way.
+   * @internal
+   */
+  get splitsOpenWater() {
+    return (
+      !!(this._shoreWaveGenerator && this._foamFieldGenerator) &&
+      this.surfaceMode === 'clipmap' &&
+      this.debugOutput === 'none'
+    );
+  }
+  /**
+   * Whether {@link Material.apply} prepares the open water's pass in a context and the surface
+   * is to be drawn in two parts, see {@link WaterMaterial.splitsOpenWater}.
+   * @internal
+   */
+  drawsOpenWaterApart(ctx: DrawContext) {
+    return this.splitsOpenWater && this.needFragmentColor(ctx);
+  }
+  /** {@inheritDoc Material.getNumPassesForRender} */
+  protected getNumPassesForRender(ctx: DrawContext) {
+    return this.drawsOpenWaterApart(ctx) ? 2 : 1;
+  }
+  /**
+   * Draws a primitive in one of the passes {@link Material.apply} prepared.
+   * @internal
+   */
+  drawPass(pass: number, primitive: Primitive, ctx: DrawContext, numInstances: number) {
+    this.bind(ctx.device, pass);
+    this.drawPrimitive(pass, primitive, ctx, numInstances);
+  }
+  /**
+   * {@inheritDoc Material.draw}
+   *
+   * All of it as near the shore: only the water node tells the open water apart, see
+   * {@link WaterMaterial.splitsOpenWater}.
+   */
+  draw(primitive: Primitive, ctx: DrawContext, numInstances = 0) {
+    this.drawPass(0, primitive, ctx, numInstances);
+  }
+  /**
    * {@inheritDoc IMixinLight.receivesWaterCaustics}
    *
    * Always false: the submersion test would read a water fragment as submerged
@@ -1457,18 +1505,23 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
         this.debugOutput === 'foamField' ||
         this.debugOutput === 'swashVisibility' ||
         this.debugOutput === 'swashGroundSupport';
+      // The open water (see splitsOpenWater) lies farther from any waterline than the shore waves
+      // reach: they cover the surface in full there, with no sheet over a bed (see
+      // ShoreWaveGenerator.calcSurfaceCoverage and calcSheetThickness), and write no depth.
+      const openWater = this.pass === WaterMaterial.OPEN_WATER_PASS;
       // The sheet's coverage and thickness each evaluate the shore waves in full, and on the
       // fragments the scene hides, such as the whole sea under an island, were most of the cost
       // of the water. Where the depth written can be told without them (see sheetHidden), they
       // are left to the fragments that may show. Not when debugging the swash, whose views draw
       // the dry carrier onto the ground.
-      const deferSheet = !!(this._shoreWaveGenerator && this._foamFieldGenerator) && !revealSwash;
-      const surfaceCoverage = this.waveGenerator?.calcSurfaceCoverage;
+      const deferSheet =
+        !!(this._shoreWaveGenerator && this._foamFieldGenerator) && !revealSwash && !openWater;
+      const surfaceCoverage = openWater ? undefined : this.waveGenerator?.calcSurfaceCoverage;
       scope.$l.surfaceCoverage =
         surfaceCoverage && !deferSheet
           ? surfaceCoverage.call(this.waveGenerator, scope, scope.$inputs.restPos.xz)
           : pb.float(1);
-      const sheetThickness = this.waveGenerator?.calcSheetThickness;
+      const sheetThickness = openWater ? undefined : this.waveGenerator?.calcSheetThickness;
       scope.$l.sheetThickness =
         sheetThickness && !deferSheet
           ? sheetThickness.call(this.waveGenerator, scope, scope.$inputs.restPos.xz)
@@ -1585,24 +1638,29 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
             );
           }
         );
-        // The thin-film foam and its depth use the same ground transition.
-        // Otherwise a wet carrier can still clip the projected foam against
-        // the terrain right where the two layers meet.
-        scope.$builtins.fragDepth = pb.mix(
-          scope.$builtins.fragCoord.z,
-          ShaderHelper.linearNormalizedToNonLinearDepth(
-            scope,
-            pb.max(pb.sub(scope.scenePos.w, pb.div(0.001, ShaderHelper.getCameraParams(scope).y)), 0),
-            ShaderHelper.getCameraParams(scope).xy
-          ),
-          scope.$choice(pb.lessThanEqual(scope.surfaceCoverage, 1e-3), pb.float(1), scope.groundFoamWeight)
-        );
+        if (!openWater) {
+          // The thin-film foam and its depth use the same ground transition.
+          // Otherwise a wet carrier can still clip the projected foam against
+          // the terrain right where the two layers meet.
+          scope.$builtins.fragDepth = pb.mix(
+            scope.$builtins.fragCoord.z,
+            ShaderHelper.linearNormalizedToNonLinearDepth(
+              scope,
+              pb.max(pb.sub(scope.scenePos.w, pb.div(0.001, ShaderHelper.getCameraParams(scope).y)), 0),
+              ShaderHelper.getCameraParams(scope).xy
+            ),
+            scope.$choice(pb.lessThanEqual(scope.surfaceCoverage, 1e-3), pb.float(1), scope.groundFoamWeight)
+          );
+        }
         // Writing the depth turns off early depth testing for all of the water: the parts the
         // scene hides, such as the whole sea under an island, would be shaded in full before
         // the depth test drops them. Those are skipped below, judged by the depth prepass: the
         // depth buffer the test runs against can only be nearer.
         scope.$l.waterHidden = pb.greaterThan(
-          ShaderHelper.nonLinearDepthToLinearNormalized(scope, scope.$builtins.fragDepth as PBShaderExp),
+          ShaderHelper.nonLinearDepthToLinearNormalized(
+            scope,
+            (openWater ? scope.$builtins.fragCoord.z : scope.$builtins.fragDepth) as PBShaderExp
+          ),
           pb.add(scope.scenePos.w, pb.div(HIDDEN_WATER_DEPTH_MARGIN, ShaderHelper.getCameraParams(scope).y))
         );
       }

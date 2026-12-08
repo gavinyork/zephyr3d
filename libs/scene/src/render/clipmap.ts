@@ -2,8 +2,8 @@
  * copy from http://git.mikejsavage.co.uk/medfall/file/clipmap.cc.html#l197
  */
 
-import type { Nullable, Vector4 } from '@zephyr3d/base';
-import { AABB, BoxSide, ClipState, Disposable, Matrix4x4, Vector2, Vector3 } from '@zephyr3d/base';
+import type { Nullable } from '@zephyr3d/base';
+import { AABB, BoxSide, ClipState, Disposable, Matrix4x4, Vector2, Vector3, Vector4 } from '@zephyr3d/base';
 import type { Camera } from '../camera';
 import { Primitive } from './primitive';
 import {
@@ -17,6 +17,7 @@ import {
 
 const tmpAABB = new AABB();
 const tmpV3 = new Vector3();
+const tmpRect = new Vector4();
 // Scratch vectors for gather() and calcLevelAABB(), which run per camera every frame
 const tmpSnappedPos = new Vector2();
 const tmpTileSize = new Vector2();
@@ -148,6 +149,9 @@ export class Clipmap extends Disposable {
     Primitive,
     { instanceDatas: Float32Array<ArrayBuffer>; mipLevels: Float32Array<ArrayBuffer> }
   >;
+  /** The instances partitionInstances() moves, and their levels */
+  private _partitionScratch: Float32Array<ArrayBuffer>;
+  private _partitionLevelScratch: Float32Array<ArrayBuffer>;
 
   constructor(resolution: number, extraInstanceBuffers: VertexAttribFormat[], maxMipLevels = 64) {
     super();
@@ -180,6 +184,8 @@ export class Clipmap extends Disposable {
     this._originX = 0;
     this._originZ = 0;
     this._cullScratch = new Map();
+    this._partitionScratch = new Float32Array(0);
+    this._partitionLevelScratch = new Float32Array(0);
     this.generateCrossMesh();
     this.generateFillerMesh();
     this.generateSeamMesh();
@@ -938,6 +944,30 @@ export class Clipmap extends Disposable {
       outAABB.maxPoint.z = maxZ;
     }
   }
+  /**
+   * World rectangle (min x, min z, max x, max z) an instance of a mesh with local bounds `aabb`
+   * covers at rest, in a scratch vector valid until the next call
+   */
+  private instanceRect(
+    aabb: AABB,
+    rotation: Nullable<number>,
+    offset: Vector2,
+    scale: number,
+    gridScale: number
+  ) {
+    if (!rotation) {
+      tmpAABB.minPoint.set(aabb.minPoint);
+      tmpAABB.maxPoint.set(aabb.maxPoint);
+    } else {
+      AABB.transform(aabb, Matrix4x4.rotationZ(rotation), tmpAABB);
+    }
+    return tmpRect.setXYZW(
+      (tmpAABB.minPoint.x * scale + offset.x) * gridScale + this._originX,
+      (tmpAABB.minPoint.y * scale + offset.y) * gridScale + this._originZ,
+      (tmpAABB.maxPoint.x * scale + offset.x) * gridScale + this._originX,
+      (tmpAABB.maxPoint.y * scale + offset.y) * gridScale + this._originZ
+    );
+  }
   private visible(
     ctx: ClipmapGatherContext,
     aabb: AABB,
@@ -948,17 +978,8 @@ export class Clipmap extends Disposable {
     gridScale: number,
     level: number
   ) {
-    if (!rotation) {
-      tmpAABB.minPoint.set(aabb.minPoint);
-      tmpAABB.maxPoint.set(aabb.maxPoint);
-    } else {
-      AABB.transform(aabb, Matrix4x4.rotationZ(rotation), tmpAABB);
-    }
-    const minX = (tmpAABB.minPoint.x * scale + offset.x) * gridScale + this._originX;
-    const maxX = (tmpAABB.maxPoint.x * scale + offset.x) * gridScale + this._originX;
-    const minZ = (tmpAABB.minPoint.y * scale + offset.y) * gridScale + this._originZ;
-    const maxZ = (tmpAABB.maxPoint.y * scale + offset.y) * gridScale + this._originZ;
-    ctx.calcAABB(ctx.userData, minX, maxX, minZ, maxZ, tmpAABB, level);
+    const rect = this.instanceRect(aabb, rotation, offset, scale, gridScale);
+    ctx.calcAABB(ctx.userData, rect.x, rect.z, rect.y, rect.w, tmpAABB, level);
     let inFrustum: boolean;
     if (camera.clipMask) {
       // Shadow cull cameras test only some planes: a directional cascade keeps casters at any
@@ -1387,6 +1408,77 @@ export class Clipmap extends Disposable {
           maxMiplevel
         });
       }
+    }
+    return result;
+  }
+  /**
+   * Puts the instances of a set returned by {@link Clipmap.gather} that `accept` takes after the
+   * others, per primitive, and uploads them in that order: an entry's instances [0, n) are the
+   * others and [n, numInstances) the accepted ones, n returned for it. Draw the latter with
+   * Primitive.setFirstInstance(n), for a draw of their own. `accept` is given the world
+   * rectangle an instance covers at rest; the skirt, whose outer edge the vertex shader moves,
+   * is never accepted. Instance buffers of the caller's own (see the constructor) are to be
+   * filled from the set after this.
+   *
+   * @param renderData - A set returned by gather() for this clipmap in the current frame
+   * @param context - The gather context it was returned for
+   * @param accept - Whether an instance covering the world rectangle (minX, minZ) - (maxX, maxZ)
+   *   goes after the others
+   * @returns For each entry of renderData, how many instances come first
+   */
+  partitionInstances(
+    renderData: PrimitiveInstanceInfo[],
+    context: ClipmapGatherContext,
+    accept: (minX: number, minZ: number, maxX: number, maxZ: number) => boolean
+  ) {
+    this._originX = context.gridOriginX ?? 0;
+    this._originZ = context.gridOriginZ ?? 0;
+    const result: number[] = [];
+    for (const info of renderData) {
+      const primitive = info.primitive;
+      const meshAABB =
+        this.getInstancedMeshAABB(primitive) ??
+        (primitive === this._crossMesh || primitive === this._crossMeshLines ? this._crossMeshAABB : null);
+      if (!meshAABB) {
+        result.push(info.numInstances);
+        continue;
+      }
+      if (this._partitionLevelScratch.length < info.numInstances) {
+        this._partitionScratch = new Float32Array(info.numInstances * 4);
+        this._partitionLevelScratch = new Float32Array(info.numInstances);
+      }
+      const datas = info.instanceDatas;
+      const levels = info.mipLevels;
+      // In order: the others move up over the accepted, which follow them
+      let first = 0;
+      let numAccepted = 0;
+      for (let i = 0; i < info.numInstances; i++) {
+        tmpOffset.setXY(datas[i * 4 + 2], datas[i * 4 + 3]);
+        const rect = this.instanceRect(
+          meshAABB,
+          datas[i * 4],
+          tmpOffset,
+          datas[i * 4 + 1],
+          context.gridScale
+        );
+        if (accept(rect.x, rect.y, rect.z, rect.w)) {
+          this._partitionScratch.set(datas.subarray(i * 4, i * 4 + 4), numAccepted * 4);
+          this._partitionLevelScratch[numAccepted] = levels[i];
+          numAccepted++;
+        } else {
+          if (first !== i) {
+            datas.copyWithin(first * 4, i * 4, i * 4 + 4);
+            levels[first] = levels[i];
+          }
+          first++;
+        }
+      }
+      if (first > 0 && numAccepted > 0) {
+        datas.set(this._partitionScratch.subarray(0, numAccepted * 4), first * 4);
+        levels.set(this._partitionLevelScratch.subarray(0, numAccepted), first);
+        primitive.getVertexBuffer('texCoord0')!.bufferSubData(0, datas, 0, info.numInstances * 4);
+      }
+      result.push(first);
     }
     return result;
   }

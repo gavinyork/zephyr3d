@@ -4,7 +4,14 @@ import { applyMixins, Vector3, DRef } from '@zephyr3d/base';
 import type { Scene } from './scene';
 import { GraphNode } from './graph_node';
 import { mixinDrawable } from '../render/drawable_mixin';
-import type { Drawable, DrawContext, PickTarget, PrimitiveInstanceInfo, RenderQueue } from '../render';
+import type {
+  ClipmapGatherContext,
+  Drawable,
+  DrawContext,
+  PickTarget,
+  PrimitiveInstanceInfo,
+  RenderQueue
+} from '../render';
 import { Primitive } from '../render';
 import { Clipmap, FBMWaveGenerator } from '../render';
 import { setWaterSubmergence } from '../render/underwater';
@@ -59,6 +66,12 @@ const SHORE_FIELD_REBUILDS = 2;
 const SHORE_FIELD_RECENTER = 8;
 /** No waterline grid: 0 cells. */
 const NO_REGIONS: readonly Vector4[] = [new Vector4(0, 0, 1, 0)];
+/**
+ * Cells of a waterline field by which its distance to the waterline can fall short of the
+ * nearest ground above the water: half a cell to a seed's edge, one between the texels a sample
+ * blends, and the smoothing's four either side (see WaterlineField), rounded up.
+ */
+const OPEN_WATER_FIELD_CELLS = 6;
 
 /**
  * One evaluated point of a water surface, in world space.
@@ -91,6 +104,11 @@ export class Water extends applyMixins(GraphNode, mixinDrawable) implements Draw
   private readonly _pickTarget: PickTarget;
   private _clipmap: Clipmap;
   private _renderData: Nullable<PrimitiveInstanceInfo[]>;
+  /**
+   * For each entry of _renderData, how many of its instances lie near the shore, ahead of the
+   * open water's (see WaterMaterial.splitsOpenWater); null to draw them all as near it
+   */
+  private _openWaterFirst: Nullable<number[]>;
   private _gridScale: number;
   private _viewDistance: number;
   private _animationSpeed: number;
@@ -138,6 +156,7 @@ export class Water extends applyMixins(GraphNode, mixinDrawable) implements Draw
     this._pickTarget = { node: this };
     this._clipmap = new Clipmap(32, []);
     this._renderData = null;
+    this._openWaterFirst = null;
     this._gridScale = 1;
     this._viewDistance = 0;
     this._animationSpeed = 1;
@@ -168,6 +187,7 @@ export class Water extends applyMixins(GraphNode, mixinDrawable) implements Draw
     this._shoreField = null;
     this._shoreSource = null;
     this._renderData = null;
+    this._openWaterFirst = null;
     this._feedbackBindGroup.dispose();
     this._feedbackPrimitive.dispose();
     this._feedbackProgram.dispose();
@@ -959,31 +979,31 @@ export class Water extends applyMixins(GraphNode, mixinDrawable) implements Draw
       // the surface writes its depth, so its fragments there would all be shaded before failing
       // the depth test. Any terrain will do, each hides what lies under it.
       const terrains = this.surfaceMesh ? null : this.scene?.terrains;
+      const gatherContext: ClipmapGatherContext = {
+        camera,
+        // An unbounded surface is not clipped to the node's region.
+        minMaxWorldPos: infinite ? WHOLE_DOMAIN : mat.region,
+        gridScale: Math.max(0.01, this._gridScale),
+        userData: this,
+        frustumCulling: true,
+        viewDistance: infinite ? viewDistance : undefined,
+        skirt: infinite,
+        calcAABB(userData: unknown, minX, maxX, minZ, maxZ, outAABB) {
+          const p = that.worldMatrix.transformPointAffine(Vector3.zero());
+          if (mat.waveGenerator) {
+            mat.waveGenerator.calcClipmapTileAABB(minX, maxX, minZ, maxZ, p.y, outAABB);
+          } else {
+            outAABB.minPoint.setXYZ(minX, p.y, minZ);
+            outAABB.maxPoint.setXYZ(maxX, p.y + 1, maxZ);
+          }
+        },
+        occluded: terrains?.length
+          ? (_userData, aabb) => terrains.some((terrain) => terrain.occludesBox(aabb, camera))
+          : undefined
+      };
       // A mesh surface is drawn as it is
-      this._renderData = this.surfaceMesh
-        ? null
-        : this._clipmap.gather({
-            camera,
-            // An unbounded surface is not clipped to the node's region.
-            minMaxWorldPos: infinite ? WHOLE_DOMAIN : mat.region,
-            gridScale: Math.max(0.01, this._gridScale),
-            userData: this,
-            frustumCulling: true,
-            viewDistance: infinite ? viewDistance : undefined,
-            skirt: infinite,
-            calcAABB(userData: unknown, minX, maxX, minZ, maxZ, outAABB) {
-              const p = that.worldMatrix.transformPointAffine(Vector3.zero());
-              if (mat.waveGenerator) {
-                mat.waveGenerator.calcClipmapTileAABB(minX, maxX, minZ, maxZ, p.y, outAABB);
-              } else {
-                outAABB.minPoint.setXYZ(minX, p.y, minZ);
-                outAABB.maxPoint.setXYZ(maxX, p.y + 1, maxZ);
-              }
-            },
-            occluded: terrains?.length
-              ? (_userData, aabb) => terrains.some((terrain) => terrain.occludesBox(aabb, camera))
-              : undefined
-          });
+      this._renderData = this.surfaceMesh ? null : this._clipmap.gather(gatherContext);
+      this._openWaterFirst = null;
       this.updateSubmergence(camera, mat);
       const interaction = mat.interaction;
       const wantsDepth = !!interaction && interaction.shallowDepth > 0;
@@ -1007,6 +1027,14 @@ export class Water extends applyMixins(GraphNode, mixinDrawable) implements Draw
           wall?.region ?? NO_REGIONS[0],
           this.worldMatrix.m13
         );
+        if (this._renderData && mat.splitsOpenWater) {
+          this._openWaterFirst = this.findOpenWater(
+            gatherContext,
+            mat,
+            shore,
+            shore && shore === terrainField ? (this._shoreSource?.terrain ?? null) : null
+          );
+        }
       }
       if (interaction) {
         interaction.setBathymetry(wantsDepth ? this.findBathymetry(camera) : null);
@@ -1098,6 +1126,42 @@ export class Water extends applyMixins(GraphNode, mixinDrawable) implements Draw
       device.popDeviceStates();
     }
     return this._shoreField;
+  }
+  /**
+   * Puts the gathered instances of the open water after those near the shore, see
+   * WaterMaterial.splitsOpenWater, and returns how many of each entry come first. The open water
+   * lies farther from any waterline of the shore field than the shore waves reach, their zone, by
+   * what the field's distance can fall short (OPEN_WATER_FIELD_CELLS of its coarsest cells) to
+   * spare: off the field there is no waterline; on a field built from a terrain, none where the
+   * terrain stays below the water; on one built from the scene, unknown to the CPU, it cannot be
+   * told. Without a field the shore waves are off, and all of the water is open.
+   * @internal
+   */
+  private findOpenWater(
+    context: ClipmapGatherContext,
+    mat: WaterMaterial,
+    field: Nullable<WaterlineField>,
+    terrain: Nullable<ClipmapTerrain>
+  ) {
+    const regions = field?.regions.filter((r) => r.z > 0 && r.w > 0) ?? [];
+    const cell = regions.reduce((size, r) => Math.max(size, r.z), 0);
+    const reach = mat.shoreWaveZone + OPEN_WATER_FIELD_CELLS * cell;
+    const level = this.worldMatrix.m13;
+    return this._clipmap.partitionInstances(this._renderData!, context, (minX, minZ, maxX, maxZ) => {
+      if (!field) {
+        return true;
+      }
+      const x0 = minX - reach;
+      const z0 = minZ - reach;
+      const x1 = maxX + reach;
+      const z1 = maxZ + reach;
+      // A region is (min x, min z, cell size, cells)
+      if (!regions.some((r) => x1 > r.x && x0 < r.x + r.z * r.w && z1 > r.y && z0 < r.y + r.z * r.w)) {
+        return true;
+      }
+      const highest = terrain?.highestOver(x0, z0, x1, z1) ?? null;
+      return highest !== null && highest < level;
+    });
   }
   /** @internal */
   private _shoreSource: Nullable<TerrainWaterlineSource> = null;
@@ -1383,8 +1447,20 @@ export class Water extends applyMixins(GraphNode, mixinDrawable) implements Draw
         this._clipmap.tileResolution
       );
       mat.apply(ctx);
-      for (const info of this._renderData!) {
-        mat.draw(info.primitive, ctx, info.numInstances);
+      const renderData = this._renderData!;
+      // See WaterMaterial.splitsOpenWater
+      const openWaterFirst = mat.drawsOpenWaterApart(ctx) ? this._openWaterFirst : null;
+      for (let i = 0; i < renderData.length; i++) {
+        const info = renderData[i];
+        const first = openWaterFirst?.[i] ?? info.numInstances;
+        if (first > 0) {
+          mat.drawPass(0, info.primitive, ctx, first);
+        }
+        if (first < info.numInstances) {
+          info.primitive.setFirstInstance(first);
+          mat.drawPass(WaterMaterial.OPEN_WATER_PASS, info.primitive, ctx, info.numInstances - first);
+          info.primitive.setFirstInstance(0);
+        }
       }
     }
   }

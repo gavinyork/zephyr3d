@@ -103,6 +103,66 @@ class HeightBoundingGenerator extends RenderMipmap {
   }
 }
 
+/** A level of a pyramid of the CPU heights, see ClipmapTerrain.getHeightPyramid */
+type HeightPyramidLevel = { data: Float32Array; width: number; height: number };
+
+/** Levels reducing the 2 x 2 texels of the one below by `reduce`, from `base` to a single texel */
+function buildHeightPyramid(base: HeightPyramidLevel, reduce: (...values: number[]) => number) {
+  const levels = [base];
+  let { data, width, height } = base;
+  while (width > 1 || height > 1) {
+    const w = Math.ceil(width / 2);
+    const h = Math.ceil(height / 2);
+    const next = new Float32Array(w * h);
+    for (let z = 0; z < h; z++) {
+      const z0 = z * 2;
+      const z1 = Math.min(z0 + 1, height - 1);
+      for (let x = 0; x < w; x++) {
+        const x0 = x * 2;
+        const x1 = Math.min(x0 + 1, width - 1);
+        next[z * w + x] = reduce(
+          data[z0 * width + x0],
+          data[z0 * width + x1],
+          data[z1 * width + x0],
+          data[z1 * width + x1]
+        );
+      }
+    }
+    data = next;
+    width = w;
+    height = h;
+    levels.push({ data, width, height });
+  }
+  return levels;
+}
+
+/**
+ * Texels [x0, x1] x [z0, z1] of the heights reduced by `reduce`, the pyramid's own, from the
+ * first of its levels a few texels of which cover them
+ */
+function reduceHeightPyramid(
+  pyramid: HeightPyramidLevel[],
+  x0: number,
+  z0: number,
+  x1: number,
+  z1: number,
+  reduce: (a: number, b: number) => number,
+  initial: number
+) {
+  let k = 0;
+  while (k < pyramid.length - 1 && ((x1 >> k) - (x0 >> k) > 4 || (z1 >> k) - (z0 >> k) > 4)) {
+    k++;
+  }
+  const lv = pyramid[k];
+  let result = initial;
+  for (let z = z0 >> k; z <= z1 >> k; z++) {
+    for (let x = x0 >> k; x <= x1 >> k; x++) {
+      result = reduce(result, lv.data[z * lv.width + x]);
+    }
+  }
+  return result;
+}
+
 /**
  * ClipmapTerrain implements an efficient terrain rendering system using clipmaps.
  *
@@ -157,12 +217,13 @@ export class ClipmapTerrain extends applyMixins(GraphNode, mixinDrawable) implem
   }>;
   private _heightVersion: number;
   /**
-   * Min pyramid of {@link ClipmapTerrain.heightData} for occludesBox, built from the copy it is
-   * keyed by when first needed after the heights change
+   * Min and max pyramids of {@link ClipmapTerrain.heightData} for occludesBox and highestOver,
+   * built from the copy they are keyed by when first needed after the heights change
    */
-  private _minHeightPyramid: Nullable<{
+  private _heightPyramid: Nullable<{
     source: object;
-    levels: { data: Float32Array; width: number; height: number }[];
+    min: HeightPyramidLevel[];
+    max: HeightPyramidLevel[];
   }>;
   private _tmpTexture: DRef<Texture2D>;
   private _virtualTexture: Nullable<TerrainVirtualTexture>;
@@ -199,7 +260,7 @@ export class ClipmapTerrain extends applyMixins(GraphNode, mixinDrawable) implem
     this._maxHeight = 0;
     this._heightRangeSerial = 0;
     this._heightData = null;
-    this._minHeightPyramid = null;
+    this._heightPyramid = null;
     this._heightReadBack = null;
     this._heightVersion = 0;
     this._material = new DRef(
@@ -575,7 +636,7 @@ export class ClipmapTerrain extends applyMixins(GraphNode, mixinDrawable) implem
     if (Math.hypot(dx, dy, dz) >= camera.getFarPlane()) {
       return false;
     }
-    const pyramid = this.getMinHeightPyramid();
+    const pyramid = this.getHeightPyramid()?.min;
     if (!pyramid) {
       return false;
     }
@@ -597,65 +658,68 @@ export class ClipmapTerrain extends applyMixins(GraphNode, mixinDrawable) implem
     const x1 = Math.min(base.width - 1, Math.ceil((maxX + widen - region.x) * sx - 0.5));
     const z0 = Math.max(0, Math.floor((minZ - widen - region.y) * sz - 0.5));
     const z1 = Math.min(base.height - 1, Math.ceil((maxZ + widen - region.y) * sz - 0.5));
-    // The first level of the pyramid a few texels of which cover that
-    let k = 0;
-    while (k < pyramid.length - 1 && ((x1 >> k) - (x0 >> k) > 4 || (z1 >> k) - (z0 >> k) > 4)) {
-      k++;
-    }
-    const lv = pyramid[k];
-    let lowest = Number.POSITIVE_INFINITY;
-    for (let z = z0 >> k; z <= z1 >> k; z++) {
-      for (let x = x0 >> k; x <= x1 >> k; x++) {
-        lowest = Math.min(lowest, lv.data[z * lv.width + x]);
-      }
-    }
+    const lowest = reduceHeightPyramid(pyramid, x0, z0, x1, z1, Math.min, Number.POSITIVE_INFINITY);
     return lowest * sy + this.worldMatrix.m13 > box.maxPoint.y;
   }
   /**
-   * Min pyramid of the CPU heights, null while they are unknown: level k + 1 holds the lowest of
-   * the 2 x 2 texels of level k it covers, so texel j of level k the lowest of texels
-   * [j * 2^k, (j + 1) * 2^k) of the heights.
+   * Highest the height map raises the terrain over a world-space rectangle: what the surface
+   * drawn there, or anything sampling the height map between its texels, can reach.
+   *
+   * @param minX - Minimum world x of the rectangle
+   * @param minZ - Minimum world z of the rectangle
+   * @param maxX - Maximum world x of the rectangle
+   * @param maxZ - Maximum world z of the rectangle
+   * @returns The world height, -Infinity for a rectangle off the terrain, null while the heights
+   *   are not on the CPU (see {@link ClipmapTerrain.heightData}) or with the terrain upside down
+   * @internal
    */
-  private getMinHeightPyramid() {
+  highestOver(minX: number, minZ: number, maxX: number, maxZ: number): Nullable<number> {
+    const sy = this.scale.y;
+    if (sy < 0) {
+      return null;
+    }
+    const region = this.worldRegion;
+    if (maxX < region.x || maxZ < region.y || minX > region.z || minZ > region.w) {
+      return Number.NEGATIVE_INFINITY;
+    }
+    const pyramid = this.getHeightPyramid()?.max;
+    if (!pyramid) {
+      return null;
+    }
+    const base = pyramid[0];
+    const sx = base.width / (region.z - region.x);
+    const sz = base.height / (region.w - region.y);
+    // Texel i holds the height at the centre of cell i: the texels around the rectangle
+    const x0 = Math.max(0, Math.floor((minX - region.x) * sx - 0.5));
+    const x1 = Math.min(base.width - 1, Math.ceil((maxX - region.x) * sx - 0.5));
+    const z0 = Math.max(0, Math.floor((minZ - region.y) * sz - 0.5));
+    const z1 = Math.min(base.height - 1, Math.ceil((maxZ - region.y) * sz - 0.5));
+    const highest = reduceHeightPyramid(pyramid, x0, z0, x1, z1, Math.max, Number.NEGATIVE_INFINITY);
+    return highest * sy + this.worldMatrix.m13;
+  }
+  /**
+   * Min and max pyramids of the CPU heights, null while they are unknown: level k + 1 holds the
+   * lowest (highest) of the 2 x 2 texels of level k it covers, so texel j of level k the lowest
+   * (highest) of texels [j * 2^k, (j + 1) * 2^k) of the heights. Level 0, the heights, is shared.
+   */
+  private getHeightPyramid() {
     const source = this._heightData;
     if (!source) {
       return null;
     }
-    if (this._minHeightPyramid?.source === source) {
-      return this._minHeightPyramid.levels;
-    }
-    let width = source.width;
-    let height = source.height;
-    let data = new Float32Array(width * height);
-    for (let i = 0; i < data.length; i++) {
-      data[i] = half2float(source.data[i]);
-    }
-    const levels = [{ data, width, height }];
-    while (width > 1 || height > 1) {
-      const w = Math.ceil(width / 2);
-      const h = Math.ceil(height / 2);
-      const next = new Float32Array(w * h);
-      for (let z = 0; z < h; z++) {
-        const z0 = z * 2;
-        const z1 = Math.min(z0 + 1, height - 1);
-        for (let x = 0; x < w; x++) {
-          const x0 = x * 2;
-          const x1 = Math.min(x0 + 1, width - 1);
-          next[z * w + x] = Math.min(
-            data[z0 * width + x0],
-            data[z0 * width + x1],
-            data[z1 * width + x0],
-            data[z1 * width + x1]
-          );
-        }
+    if (this._heightPyramid?.source !== source) {
+      const data = new Float32Array(source.width * source.height);
+      for (let i = 0; i < data.length; i++) {
+        data[i] = half2float(source.data[i]);
       }
-      data = next;
-      width = w;
-      height = h;
-      levels.push({ data, width, height });
+      const base = { data, width: source.width, height: source.height };
+      this._heightPyramid = {
+        source,
+        min: buildHeightPyramid(base, Math.min),
+        max: buildHeightPyramid(base, Math.max)
+      };
     }
-    this._minHeightPyramid = { source, levels };
-    return levels;
+    return this._heightPyramid;
   }
   private sampleHeightTexel(
     data: { data: Uint16Array; width: number; height: number },
