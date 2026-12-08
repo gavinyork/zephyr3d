@@ -816,41 +816,46 @@ export class ClipmapBladeGrassMaterial
     this.emitBladeVertex(scope, scope.zBladeViewPos, scope.inst1.x, scope.inst1.z, scope.zWindTime.x, '');
     scope.$outputs.worldPos = scope.worldPos;
     scope.$outputs.worldNorm = scope.flatNormal;
-    // For the rounded normals: which way is across the blade, and how far across this vertex is
-    scope.$outputs.zBladeWidthDir = scope.widthDir;
-    scope.$outputs.zBladeSide = scope.side;
-    // Normal shared by the clump: the terrain normal leaned toward the clump's facing by the tilt
-    scope.$l.clumpFacing = pb.vec3(pb.cos(scope.inst2.x), 0, pb.sin(scope.inst2.x));
-    scope.$l.packedX = pb.floor(pb.div(scope.inst2.z, 4096));
-    scope.$l.terrainXZ = pb.sub(
-      pb.mul(pb.div(pb.vec2(scope.packedX, pb.sub(scope.inst2.z, pb.mul(scope.packedX, 4096))), 4095), 2),
-      pb.vec2(1)
-    );
-    scope.$l.terrainNormal = pb.vec3(
-      scope.terrainXZ.x,
-      pb.sqrt(pb.max(0, pb.sub(1, pb.dot(scope.terrainXZ, scope.terrainXZ)))),
-      scope.terrainXZ.y
-    );
-    scope.$outputs.zBladeClumpNormal = pb.normalize(
-      pb.add(scope.terrainNormal, pb.mul(scope.clumpFacing, pb.mul(pb.sin(scope.tiltAngle), 0.5)))
-    );
-    // (blend toward the clump normal and the far roughness, far roughness)
-    scope.$outputs.zBladeFar = pb.vec2(
-      pb.smoothStep(
-        scope.zBladeLook.z,
-        pb.max(scope.zBladeLook.w, pb.add(scope.zBladeLook.z, 1e-3)),
-        pb.distance(scope.zBladeViewPos, scope.worldPos)
-      ),
-      scope.zBladeLook2.x
-    );
-    scope.$outputs.zBladeT = scope.t;
-    scope.$outputs.zBladeClumpColor = scope.inst2.y;
-    // Per-clump brightness, and ambient occlusion darkening toward the root
-    scope.$outputs.zBladeBrightness = pb.max(
-      0,
-      pb.add(1, pb.mul(scope.zBladeShape.z, pb.sub(pb.mul(scope.inst2.y, 2), 1)))
-    );
-    scope.$outputs.zBladeAO = pb.sub(1, pb.mul(scope.zBladeShape.w, pb.sub(1, scope.t)));
+    // What the shading takes besides the position and normal: the depth, shadow and other passes
+    // without fragment color read none of it, and computing and passing it along there only adds
+    // to the vertex work and the vertex output storage that bound the blades' draws
+    if (this.needFragmentColor()) {
+      // For the rounded normals: which way is across the blade, and how far across this vertex is
+      scope.$outputs.zBladeWidthDir = scope.widthDir;
+      scope.$outputs.zBladeSide = scope.side;
+      // Normal shared by the clump: the terrain normal leaned toward the clump's facing by the tilt
+      scope.$l.clumpFacing = pb.vec3(pb.cos(scope.inst2.x), 0, pb.sin(scope.inst2.x));
+      scope.$l.packedX = pb.floor(pb.div(scope.inst2.z, 4096));
+      scope.$l.terrainXZ = pb.sub(
+        pb.mul(pb.div(pb.vec2(scope.packedX, pb.sub(scope.inst2.z, pb.mul(scope.packedX, 4096))), 4095), 2),
+        pb.vec2(1)
+      );
+      scope.$l.terrainNormal = pb.vec3(
+        scope.terrainXZ.x,
+        pb.sqrt(pb.max(0, pb.sub(1, pb.dot(scope.terrainXZ, scope.terrainXZ)))),
+        scope.terrainXZ.y
+      );
+      scope.$outputs.zBladeClumpNormal = pb.normalize(
+        pb.add(scope.terrainNormal, pb.mul(scope.clumpFacing, pb.mul(pb.sin(scope.tiltAngle), 0.5)))
+      );
+      // (blend toward the clump normal and the far roughness, far roughness)
+      scope.$outputs.zBladeFar = pb.vec2(
+        pb.smoothStep(
+          scope.zBladeLook.z,
+          pb.max(scope.zBladeLook.w, pb.add(scope.zBladeLook.z, 1e-3)),
+          pb.distance(scope.zBladeViewPos, scope.worldPos)
+        ),
+        scope.zBladeLook2.x
+      );
+      scope.$outputs.zBladeT = scope.t;
+      scope.$outputs.zBladeClumpColor = scope.inst2.y;
+      // Per-clump brightness, and ambient occlusion darkening toward the root
+      scope.$outputs.zBladeBrightness = pb.max(
+        0,
+        pb.add(1, pb.mul(scope.zBladeShape.z, pb.sub(pb.mul(scope.inst2.y, 2), 1)))
+      );
+      scope.$outputs.zBladeAO = pb.sub(1, pb.mul(scope.zBladeShape.w, pb.sub(1, scope.t)));
+    }
     ShaderHelper.setClipSpacePosition(
       scope,
       pb.mul(ShaderHelper.getViewProjectionMatrix(scope), pb.vec4(scope.worldPos, 1))
