@@ -1,0 +1,25 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Leave the color-only varyings of the blade grass out of its depth and shadow passes.",
+      "type": "patch"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Find the closest depth and sample the Catmull-Rom history of the temporal AA in 5 taps rather than 9.",
+      "type": "patch"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Draw the water tiles beyond the reach of any waterline of the shore waves in a second pass writing no fragment depth, so that early depth testing drops the parts of the open water the scene hides.",
+      "type": "patch"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Trace each ray of the volumetric cloud sky cache in 4 parts side by side on the compute path, joined front to back in workgroup memory, for the few thousand rays of a frame to keep more of the GPU busy.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}
