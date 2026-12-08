@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "When the light pass writes surface targets (SSR, SSGI, SSS) and materials need the refraction background, the opaque scene is drawn once and the background copied off the light pass target, instead of drawn a second time ahead of it. The background no longer has the environment reflection of SSR receivers, and visible opaque surfaces get the height fog they lost in that case.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}
