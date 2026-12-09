@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Give the serialized SSR max roughness, max distance, max steps and thickness the defaults a new camera has (0.55, 64, 96 and 0.9), so the editor's defaults and the code's agree.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}
