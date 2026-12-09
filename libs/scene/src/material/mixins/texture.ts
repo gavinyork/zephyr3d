@@ -10,6 +10,7 @@ import type {
 import type { MeshMaterial, applyMaterialMixins } from '../meshmaterial';
 import type { Matrix4x4, Nullable } from '@zephyr3d/base';
 import { DRef } from '@zephyr3d/base';
+import { ShaderHelper } from '../shader/helper';
 import type { DrawContext } from '../../render';
 
 function getMaterialAutoSamplerKey(
@@ -209,7 +210,8 @@ export function mixinTextureProps<U extends string>(name: U) {
         const tex = this[`get${capName}TextureUniform`](scope);
         // @ts-ignore
         const coord = texCoord ?? this[`get${capName}TexCoord`](scope);
-        return scope.$builder.textureSample(tex, coord);
+        // With the mip bias of a reduced render resolution, see ShaderHelper.getTextureMipBias
+        return ShaderHelper.sampleMaterialTexture(scope, tex, coord);
       }
       [`has${capName}Texture`]() {
         const textureEnabled =

@@ -12,6 +12,7 @@ import type {
   Texture2D,
   TextureFormat
 } from '@zephyr3d/device';
+import { ShaderHelper } from '../../material/shader/helper';
 
 /**
  * One level of the virtual space: an independent grid of pages
@@ -572,10 +573,21 @@ export class VirtualTexture extends Disposable {
     const info = scope.zVT_params.at(pb.add(pb.uint(level), 4)) as PBShaderExp;
     return pb.mul(pb.vec2(pb.float(info.y), pb.float(info.z)), this._pageSize) as PBShaderExp;
   }
-  /** Mip level from the screen derivatives of a virtual uv, fragment shaders only */
+  /**
+   * Mip level from the screen derivatives of a virtual uv, fragment shaders only. Takes the mip
+   * bias of a reduced render resolution where the pass declares it, see
+   * ShaderHelper.getTextureMipBias; a compute shader marking the pages is to scale its footprint
+   * to match.
+   */
   computeLevel(scope: PBInsideFunctionScope, uv: PBShaderExp) {
     const pb = scope.$builder;
-    return this.levelFromFootprint(scope, pb.dpdx(uv), pb.dpdy(uv));
+    const bias = ShaderHelper.getMipBias(scope);
+    if (!bias) {
+      return this.levelFromFootprint(scope, pb.dpdx(uv), pb.dpdy(uv));
+    }
+    // A mip bias of b levels is a footprint 2^b times the size
+    const scale = pb.exp2(bias);
+    return this.levelFromFootprint(scope, pb.mul(pb.dpdx(uv), scale), pb.mul(pb.dpdy(uv), scale));
   }
   /**
    * Mip level from the change of the virtual uv across one pixel in x and in y, for marking in

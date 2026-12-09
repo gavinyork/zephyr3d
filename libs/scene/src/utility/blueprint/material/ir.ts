@@ -1194,19 +1194,17 @@ class IRSampleTexture extends IRExpression {
       throw new Error('Invalid texture coordinate');
     }
     let exp: PBShaderExp;
+    const scope = pb.getCurrentScope() as PBInsideFunctionScope;
+    // Material textures take the mip bias of a reduced render resolution, see
+    // ShaderHelper.getTextureMipBias
     if (pb.getDevice().type === 'webgpu') {
       let sampler = (pb as any).getDefaultSampler(texExp, false) as PBShaderExp | null;
       if (!sampler && texExp.$str) {
-        sampler = (pb.getCurrentScope() as PBInsideFunctionScope)[`${texExp.$str}__sampler`] as PBShaderExp;
+        sampler = scope[`${texExp.$str}__sampler`] as PBShaderExp;
       }
-      if (sampler) {
-        // @ts-ignore ProgramBuilder runtime supports the explicit WebGPU sampler overload.
-        exp = pb.textureSample(texExp, sampler, coordExp);
-      } else {
-        exp = pb.textureSample(texExp, coordExp);
-      }
+      exp = ShaderHelper.sampleMaterialTexture(scope, texExp, coordExp, sampler ?? null);
     } else {
-      exp = pb.textureSample(texExp, coordExp);
+      exp = ShaderHelper.sampleMaterialTexture(scope, texExp, coordExp);
     }
     if (this.samplerType === 'Normal') {
       exp = pb.sub(pb.mul(exp, pb.vec4(2, 2, 2, 1)), pb.vec4(1, 1, 1, 0));

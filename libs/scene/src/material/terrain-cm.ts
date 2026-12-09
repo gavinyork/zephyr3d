@@ -499,10 +499,29 @@ export class ClipmapTerrainMaterial extends applyMaterialMixins(
     ddx: PBShaderExp | null = null,
     ddy: PBShaderExp | null = null
   ) {
+    return this.sampleDetailMap(scope, scope.detailNormalMap, index, texCoord, ddx, ddy).rgb;
+  }
+  /**
+   * Samples a layer of a detail texture array, with the gradients of hex tiling if given, else
+   * the implicit ones, either way under the mip bias of a reduced render resolution (see
+   * ShaderHelper.getTextureMipBias), which hexTilingInputs() folds into the gradients
+   */
+  private sampleDetailMap(
+    scope: PBInsideFunctionScope,
+    tex: PBShaderExp,
+    index: number,
+    texCoord: PBShaderExp,
+    ddx: PBShaderExp | null,
+    ddy: PBShaderExp | null
+  ): PBShaderExp {
     const pb = scope.$builder;
-    return ddx && ddy
-      ? pb.textureArraySampleGrad(scope.detailNormalMap, texCoord, index, ddx, ddy).rgb
-      : pb.textureArraySample(scope.detailNormalMap, texCoord, index).rgb;
+    if (ddx && ddy) {
+      return pb.textureArraySampleGrad(tex, texCoord, index, ddx, ddy);
+    }
+    const bias = ShaderHelper.getMipBias(scope);
+    return bias
+      ? pb.textureArraySampleBias(tex, texCoord, index, bias)
+      : pb.textureArraySample(tex, texCoord, index);
   }
   /**
    * Gradients of the terrain uv and the hex tiled layers, for the blend functions; null when no
@@ -514,8 +533,13 @@ export class ClipmapTerrainMaterial extends applyMaterialMixins(
       return [null, null];
     }
     const pb = scope.$builder;
+    // A mip bias of b levels is a footprint 2^b times the size
+    const bias = ShaderHelper.getMipBias(scope);
+    const scale = bias ? pb.exp2(bias) : null;
+    const ddx = pb.dpdx(scope.$inputs.uv);
+    const ddy = pb.dpdy(scope.$inputs.uv);
     return [
-      { ddx: pb.dpdx(scope.$inputs.uv), ddy: pb.dpdy(scope.$inputs.uv) },
+      { ddx: scale ? pb.mul(ddx, scale) : ddx, ddy: scale ? pb.mul(ddy, scale) : ddy },
       { mask, params: scope.detailHexParams }
     ];
   }
@@ -626,10 +650,7 @@ export class ClipmapTerrainMaterial extends applyMaterialMixins(
           that.splatMaskLocals(this, numDetailMaps),
           this.$inputs.uv,
           this.detailParams,
-          (scope, i, uv, ddx, ddy) =>
-            ddx && ddy
-              ? pb.textureArraySampleGrad(scope.detailAlbedoMap, uv, i, ddx, ddy)
-              : pb.textureArraySample(scope.detailAlbedoMap, uv, i),
+          (scope, i, uv, ddx, ddy) => that.sampleDetailMap(scope, scope.detailAlbedoMap, i, uv, ddx, ddy),
           ...that.hexTilingInputs(this)
         );
         this.$return(pb.vec4(this.color, 1));

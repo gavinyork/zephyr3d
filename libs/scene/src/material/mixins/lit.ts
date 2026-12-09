@@ -236,7 +236,10 @@ export function mixinLight<T extends typeof MeshMaterial>(BaseCls: T) {
         if (usesNormalTexture(that.drawContext.renderPass!.type) && that.hasNormalTexture()) {
           if (that.normalMapMode === 'object-space') {
             const pixel = pb.sub(
-              pb.mul(pb.textureSample(that.getNormalTextureUniform(this), this.uv).rgb, 2),
+              pb.mul(
+                ShaderHelper.sampleMaterialTexture(this, that.getNormalTextureUniform(this), this.uv).rgb,
+                2
+              ),
               pb.vec3(1)
             );
             const normalTex = pb.mul(
@@ -246,7 +249,10 @@ export function mixinLight<T extends typeof MeshMaterial>(BaseCls: T) {
             this.$return(pb.normalize(normalTex));
           } else {
             const pixel = pb.sub(
-              pb.mul(pb.textureSample(that.getNormalTextureUniform(this), this.uv).rgb, 2),
+              pb.mul(
+                ShaderHelper.sampleMaterialTexture(this, that.getNormalTextureUniform(this), this.uv).rgb,
+                2
+              ),
               pb.vec3(1)
             );
             const normalTex = pb.mul(
@@ -313,7 +319,10 @@ export function mixinLight<T extends typeof MeshMaterial>(BaseCls: T) {
         if (usesNormalTexture(that.drawContext.renderPass!.type) && that.hasNormalTexture()) {
           if (that.normalMapMode === 'object-space') {
             const pixel = pb.sub(
-              pb.mul(pb.textureSample(that.getNormalTextureUniform(this), this.uv).rgb, 2),
+              pb.mul(
+                ShaderHelper.sampleMaterialTexture(this, that.getNormalTextureUniform(this), this.uv).rgb,
+                2
+              ),
               pb.vec3(1)
             );
             const normalTex = pb.mul(
@@ -323,7 +332,10 @@ export function mixinLight<T extends typeof MeshMaterial>(BaseCls: T) {
             this.$return(NormalStruct(this.TBN, pb.normalize(normalTex)));
           } else {
             const pixel = pb.sub(
-              pb.mul(pb.textureSample(that.getNormalTextureUniform(this), this.uv).rgb, 2),
+              pb.mul(
+                ShaderHelper.sampleMaterialTexture(this, that.getNormalTextureUniform(this), this.uv).rgb,
+                2
+              ),
               pb.vec3(1)
             );
             const normalTex = pb.mul(

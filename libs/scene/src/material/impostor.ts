@@ -451,14 +451,17 @@ export class ImpostorMaterial extends PBRMetallicRoughnessMaterial implements Cl
     shadowAtlasUVs.set(scope, uv);
     return uv;
   }
-  /** Blends a texture sampled at the three frames by their weights */
+  /**
+   * Blends a texture sampled at the three frames by their weights, under the mip bias of a reduced
+   * render resolution (see ShaderHelper.getTextureMipBias)
+   */
   private blendFrames(scope: PBInsideFunctionScope, tex: PBShaderExp, uvs: PBShaderExp[]) {
     const pb = scope.$builder;
     const w = scope.$inputs.zImpostorWeights;
     return pb.add(
-      pb.mul(pb.textureSample(tex, uvs[0]), w.x),
-      pb.mul(pb.textureSample(tex, uvs[1]), w.y),
-      pb.mul(pb.textureSample(tex, uvs[2]), w.z)
+      pb.mul(ShaderHelper.sampleMaterialTexture(scope, tex, uvs[0]), w.x),
+      pb.mul(ShaderHelper.sampleMaterialTexture(scope, tex, uvs[1]), w.y),
+      pb.mul(ShaderHelper.sampleMaterialTexture(scope, tex, uvs[2]), w.z)
     );
   }
   /**

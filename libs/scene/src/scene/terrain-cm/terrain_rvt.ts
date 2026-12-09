@@ -152,9 +152,15 @@ export class TerrainVirtualTexture extends Disposable implements VirtualTextureC
     bindGroup.setValue('nearFar', new Vector2(camera.getNearPlane(), camera.getFarPlane()));
     bindGroup.setValue('depthSize', new Vector2(linearDepth.width, linearDepth.height));
     bindGroup.setValue('region', region);
+    // The pages are those the material samples, under the mip bias of a reduced render resolution
     bindGroup.setValue(
       'markParams',
-      new Vector4(this._terrain.worldMatrix.m13, material.terrainScale.y, cell * TOLERANCE_MIN_CELLS, 0)
+      new Vector4(
+        this._terrain.worldMatrix.m13,
+        material.terrainScale.y,
+        cell * TOLERANCE_MIN_CELLS,
+        Math.pow(2, ShaderHelper.getTextureMipBias(ctx))
+      )
     );
     bindGroup.setValue('markOffset', new Vector2(offsetX, offsetY));
     bindGroup.setValue('cameraPos', cameraPos);
@@ -303,7 +309,8 @@ export class TerrainVirtualTexture extends Disposable implements VirtualTextureC
         this.nearFar = pb.vec2().uniform(0);
         this.depthSize = pb.vec2().uniform(0);
         this.region = pb.vec4().uniform(0);
-        // (terrain origin y, height scale, minimum height tolerance, 0)
+        // (terrain origin y, height scale, minimum height tolerance, footprint scale of the mip
+        // bias, see ShaderHelper.getTextureMipBias)
         this.markParams = pb.vec4().uniform(0);
         // Pixel of each 2x2 block marked this frame, see MARK_OFFSETS
         this.markOffset = pb.vec2().uniform(0);
@@ -389,7 +396,15 @@ export class TerrainVirtualTexture extends Disposable implements VirtualTextureC
           });
           this.$l.dx = pb.select(this.ay.xy, this.ax.xy, pb.notEqual(this.ax.z, 0));
           this.$l.dy = pb.select(this.ax.xy, this.ay.xy, pb.notEqual(this.ay.z, 0));
-          this.$l.level = pb.uint(pb.floor(vt.levelFromFootprint(this, this.dx, this.dy)));
+          this.$l.level = pb.uint(
+            pb.floor(
+              vt.levelFromFootprint(
+                this,
+                pb.mul(this.dx, this.markParams.w),
+                pb.mul(this.dy, this.markParams.w)
+              )
+            )
+          );
           vt.request(this as PBInsideFunctionScope, this.level as PBShaderExp, this.c.xy as PBShaderExp);
         });
       }

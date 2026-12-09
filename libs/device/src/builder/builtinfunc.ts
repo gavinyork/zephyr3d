@@ -2809,7 +2809,7 @@ const builtinFunctionsAll = {
       ])
     ],
     normalizeFunc(pb: ProgramBuilder, name: string, ...args: ExpValueType[]) {
-      if (args.length !== 3) {
+      if (args.length !== 3 && args.length !== 4) {
         throw new PBParamLengthError('textureSampleBias');
       }
       const tex = args[0];
@@ -2820,12 +2820,22 @@ const builtinFunctionsAll = {
       if (!texType.isTextureType()) {
         throw new PBParamTypeError('textureSampleBias', 'texture');
       }
+      // With four arguments the second is an explicit sampler, see textureSample
+      const explicitSampler = args.length === 4;
+      if (explicitSampler) {
+        const exp = args[1];
+        if (!(exp instanceof PBShaderExp) || !exp.$ast.getType().isSamplerType()) {
+          throw new PBParamTypeError('textureSampleBias', 'sampler');
+        }
+      }
+      const coords = explicitSampler ? args[2] : args[1];
+      const bias = explicitSampler ? args[3] : args[2];
       if (pb.getDevice().type === 'webgpu') {
-        const sampler = pb.getDefaultSampler(tex, false);
-        return callBuiltin(pb, name, tex, sampler!, args[1], args[2]);
+        const sampler = explicitSampler ? (args[1] as PBShaderExp) : pb.getDefaultSampler(tex, false)!;
+        return callBuiltin(pb, name, tex, sampler, coords, bias);
       } else {
         pb.getDefaultSampler(tex, false);
-        return callBuiltin(pb, name, ...args);
+        return callBuiltin(pb, name, tex, coords, bias);
       }
     }
   },

@@ -1008,6 +1008,13 @@ export interface ProgramBuilder {
   textureArraySample(tex: PBShaderExp, coords: PBShaderExp, arrayIndex: number | PBShaderExp): PBShaderExp;
   /** Same as textureSampleBias builtin function in WebGPU and texture/texture2D/textureCube builtin function in GLSL */
   textureSampleBias(tex: PBShaderExp, coords: PBShaderExp, bias: number | PBShaderExp): PBShaderExp;
+  /** Same as textureSampleBias builtin function in WebGPU with explicit sampler, which WebGL2 ignores */
+  textureSampleBias(
+    tex: PBShaderExp,
+    sampler: PBShaderExp,
+    coords: PBShaderExp,
+    bias: number | PBShaderExp
+  ): PBShaderExp;
   /** Same as textureSampleBias builtin function in WebGPU and texture builtin function in GLSL, only valid for WebGL2 and WebGPU device */
   textureArraySampleBias(
     tex: PBShaderExp,

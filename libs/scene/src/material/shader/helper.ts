@@ -292,7 +292,9 @@ export class ShaderHelper {
       pb.float('frameDeltaTime'),
       pb.float('elapsedTime'),
       pb.float('preExposure'),
-      pb.int('framestamp')
+      pb.int('framestamp'),
+      // See getTextureMipBias
+      pb.float('mipBias')
     ]);
     if (ctx.renderPass!.type === RENDER_PASS_TYPE_SHADOWMAP) {
       const lightStruct = pb.defineStruct([
@@ -1236,7 +1238,9 @@ export class ShaderHelper {
       frameDeltaTime: ctx.device.frameInfo.elapsedFrame * 0.001,
       elapsedTime: ctx.device.frameInfo.elapsedOverall * 0.001,
       preExposure: this.getPreExposure(ctx),
-      framestamp: ctx.device.frameInfo.frameCounter
+      framestamp: ctx.device.frameInfo.frameCounter,
+      // The depth prepass and the light pass alike, so alpha tested coverage matches between them
+      mipBias: useJitter ? this.getTextureMipBias(ctx) : 0
     } as any;
     if (ctx.motionVectors && ctx.renderPass!.type === RENDER_PASS_TYPE_DEPTH) {
       cameraStruct.prevUnjitteredVPMatrix = camera.prevVPMatrix;
@@ -2264,6 +2268,61 @@ export class ShaderHelper {
    */
   static getFramestamp(scope: PBInsideFunctionScope): PBShaderExp {
     return scope.camera.framestamp;
+  }
+  /**
+   * Mip bias of material textures in the passes of a frame.
+   *
+   * @remarks
+   * When the camera renders at a reduced resolution (Camera.resolutionScale) and TAA reconstructs
+   * the output from the jittered frames, textures are to keep the detail of the output, not of
+   * the rendered pixels: each one covers 1 / scale output pixels across, so the mip the hardware
+   * picks from the rendered pixel's footprint is log2(1 / scale) levels too coarse, and the
+   * reconstruction would recover geometry edges at full sharpness over textures blurred to the
+   * render resolution. The texture aliasing the finer mip brings is what the jitter and the
+   * history average out, as they do at 1:1. Zero without TAA, where nothing would average it.
+   *
+   * @param ctx - The drawing context
+   * @returns The bias, in mip levels: log2(render width / output width), or 0
+   */
+  static getTextureMipBias(ctx: DrawContext): number {
+    return ctx.camera?.TAA && ctx.motionVectors && ctx.outputWidth > ctx.renderWidth
+      ? Math.log2(ctx.renderWidth / ctx.outputWidth)
+      : 0;
+  }
+  /**
+   * Gets the mip bias of material textures, see {@link ShaderHelper.getTextureMipBias}
+   * @param scope - Current shader scope
+   * @returns The float bias, or null outside fragment shaders and the passes that declare it
+   */
+  static getMipBias(scope: PBInsideFunctionScope): Nullable<PBShaderExp> {
+    if (scope.$builder.shaderKind !== 'fragment') {
+      return null;
+    }
+    // Absent from passes with programs of their own, whose camera struct leaves it out
+    const camera = scope.$builder.getGlobalScope().camera as PBShaderExp | undefined;
+    return (camera?.mipBias as PBShaderExp | undefined) ?? null;
+  }
+  /**
+   * Samples a material texture with the frame's mip bias, see {@link ShaderHelper.getTextureMipBias}.
+   * Like textureSample, fragment shaders only, in uniform control flow.
+   * @param scope - Current shader scope
+   * @param tex - The 2D texture
+   * @param coord - Texture coordinates
+   * @param sampler - Explicit sampler, WebGPU only
+   * @returns The sampled vec4
+   */
+  static sampleMaterialTexture(
+    scope: PBInsideFunctionScope,
+    tex: PBShaderExp,
+    coord: PBShaderExp,
+    sampler: Nullable<PBShaderExp> = null
+  ): PBShaderExp {
+    const pb = scope.$builder;
+    const bias = this.getMipBias(scope);
+    if (sampler) {
+      return bias ? pb.textureSampleBias(tex, sampler, coord, bias) : pb.textureSample(tex, sampler, coord);
+    }
+    return bias ? pb.textureSampleBias(tex, coord, bias) : pb.textureSample(tex, coord);
   }
   /**
    * Gets the clip plane flag

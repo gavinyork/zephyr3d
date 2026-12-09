@@ -1,5 +1,6 @@
 import type { PBInsideFunctionScope, PBShaderExp } from '@zephyr3d/device';
 import type { MeshMaterial } from '../meshmaterial';
+import { ShaderHelper } from '../shader/helper';
 
 /**
  * Interface for foliage mixin
@@ -39,7 +40,11 @@ function mixinFoliage<T extends typeof MeshMaterial>(BaseCls: T) {
         this.$l.dx = pb.dpdx(this.coord);
         this.$l.dy = pb.dpdy(this.coord);
         this.$l.deltaMaxSqr = pb.max(pb.dot(this.dx, this.dx), pb.dot(this.dy, this.dy));
-        this.$return(pb.max(0, pb.mul(pb.log2(this.deltaMaxSqr), 0.5)));
+        // The level the albedo is sampled at, with the mip bias of a reduced render resolution
+        // (see ShaderHelper.getTextureMipBias)
+        const bias = ShaderHelper.getMipBias(this);
+        const level = pb.mul(pb.log2(this.deltaMaxSqr), 0.5);
+        this.$return(pb.max(0, bias ? pb.add(level, bias) : level));
       });
       const funcNameCalcFoliageAlbedo = 'Z_calcFoliageAlbedo';
       pb.func(funcNameCalcFoliageAlbedo, [pb.vec4('albedo'), pb.vec2('coord')], function () {
