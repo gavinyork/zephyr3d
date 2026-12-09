@@ -21,6 +21,21 @@ Only what is drawn gets recorded, so play through what matters: walk to each are
 
 The file keeps one recording per backend. A WebGPU session does not record what WebGL2 needs, so if a build may fall back to WebGL2, record once on each.
 
+**Recording for other browsers (WebGPU only).** Browsers differ in the WebGPU features and limits they offer, and the engine takes different rendering paths accordingly, using different pipelines. A cache recorded only in Chrome misses pipelines Firefox or Safari use. Clicking the record button first brings up the **Record Pipelines** dialog, where **Device** chooses the browser to record for:
+
+- **This browser**: records the pipelines the current browser uses.
+- An imported device profile: during the recording, the preview is restricted to that browser's features and limits, so it takes the paths that browser takes and records the pipelines it uses.
+
+To import a device profile:
+
+1. Click **Copy Capture Script** in the dialog to copy the capture script.
+2. In the target browser, open any page that uses WebGPU, such as a published build, open the developer tools console (F12), paste the script and run it. It copies the browser's name, features and limits to the clipboard.
+3. Back in the editor, click **Import from Clipboard**.
+
+The dialog lists how the chosen profile differs from the current browser: the features it lacks and the limits that are lower. The imported profiles and the last choice are kept per project.
+
+All recordings go into the same `/pipeline-cache.json`, each pipeline noting the profiles it was recorded under. At startup, a device compiles only the pipelines of the profile closest to it: the fewest features it lacks, then the fewest extra features, then the fewest limits that differ. Pipelines needing a feature the device lacks are skipped in any case. Record once for each target browser, and one cache serves them all.
+
 **Warmup cameras.** Places the player only reaches later are easy to miss. Right-click a camera other than the active one in the scene hierarchy and check `Pipeline Warmup Camera`. While recording, the first time a scene is shown, each of its warmup cameras renders a few frames behind the scenes, so what it sees is recorded too. What is on screen does not change.
 
 **Preload lists.** While recording, each scene loaded also records the assets it fetches into its preload list. When the project is built, the editor loads every scene once more to record the assets it needs from the start, and ships each list with the size of every file, so the loading progress is weighted by bytes.
@@ -85,10 +100,23 @@ A growing `onDemand` during play means the recording missed something: record ag
 
 The device records pipelines itself. `getDevice().getPipelineRecorder()` returns the recorder (or null when the device has nothing to record); call `begin()` before the first frame, render, then `export(tag)` gives the `PipelineCacheData` to store. `pushTag()`/`popTag()` group pipelines, for example one tag per level. Start recording before the first frame: render bundles replay their draws without asking for pipelines again, so pipelines used only inside bundles recorded earlier are missed.
 
+To record for another browser, pass `deviceProfile` when creating the `Application`. It is a `DeviceProfile` (from `@zephyr3d/device`): `name` is its name, `features` the features that may be enabled, and `limits` caps on the values of limits, in the same format the editor's capture script prints. It applies to the WebGPU backend only.
+
+```ts
+const app = new Application({
+  backend: backendWebGPU,
+  canvas,
+  // The JSON the capture script printed in the target browser
+  deviceProfile: JSON.parse(firefoxProfileJson)
+});
+```
+
 ## Limits and pitfalls
 
 - A recording only matches the shaders it was made with. After upgrading the engine or changing materials, shaders change and the old entries no longer match; they are skipped, compiled for nothing, or take time without helping. Record again before releasing.
-- WebGPU recordings list the device features they relied on. On a device lacking one of them, a warning is printed and the pipelines that depend on it may fail to compile; those draws still work, compiled on demand.
+- A cache recorded on a device with more features holds pipelines a device with fewer cannot create, such as those using a shader extension or a storage texture format it lacks. Precompiling checks each one, skips these, and counts them in the progress's `skipped`. On such devices the engine takes another path anyway, and the pipelines it needs can only be recorded under its profile; see [Recording for other browsers](#recording-in-the-editor) above.
+- A device profile can only take features away and lower limits; it cannot add features the current browser lacks. The dialog lists the features the target browser has and the current one lacks; the pipelines needing them have to be recorded in a browser that supports them.
+- A device profile only stands in for features and limits. Differences between browsers that features do not express (behaviour detected at run time) are not reproduced, so a few pipelines may still not match; in the target browser they compile on demand, which `getStats()` shows.
 - On WebGL2 the cache compiles shader programs; the remaining state is cheap to set and is not cached.
 - Fetches made with options that cannot be stored, such as callbacks or a custom VFS, are not recorded in preload lists; those assets load when the scene asks for them.
 - Preloaded assets stay in memory until `release()`. A list recorded long ago may include assets the scene no longer uses; they cost loading time and are freed on release.
