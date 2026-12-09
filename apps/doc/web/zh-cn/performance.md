@@ -2,7 +2,74 @@
 
 > 本页代码仅作示意，省略了 import 和应用初始化。
 
-本页介绍 Zephyr3D 中用来提升渲染速度、缩短加载时间、降低内存占用的几种手段：**实例化渲染**、**BatchGroup 合批**、**纹理压缩**、**顶点压缩**、**网格 LOD**和**降低渲染分辨率**。对每一项，分别说明它能节省什么、有什么代价和局限，以及在编辑器和代码中怎么使用。
+本页先介绍如何找出性能瓶颈，再介绍 Zephyr3D 中用来提升渲染速度、缩短加载时间、降低内存占用的几种手段：**实例化渲染**、**BatchGroup 合批**、**纹理压缩**、**顶点压缩**、**网格 LOD**和**降低渲染分辨率**。对每一项，分别说明它能节省什么、有什么代价和局限，以及在编辑器和代码中怎么使用。
+
+## 性能诊断
+
+优化之前先确认时间花在哪里：CPU（draw call、剔除、脚本）还是 GPU；如果是 GPU，又是哪个 pass。下面几种工具由浅入深。
+
+### 调试浮层
+
+任何基于 `Application` 的页面都内置一个调试浮层：帧率、帧时间、CPU 和 GPU 时间，以及最耗 GPU 时间的 10 个 render pass 和其中的主要部分，每半秒按平均值刷新一次。在页面 URL 后加上 `?debugOverlayHotkey=<键>`，或者在创建应用时设置热键，之后按这个键切换显示：
+
+```ts
+const app = new Application({
+  backend: backendWebGPU,
+  canvas,
+  // KeyboardEvent.key 的值，如 'F2'
+  runtimeOptions: { debugOverlayHotkey: 'F2' }
+});
+```
+
+编辑器发布的页面同样支持 URL 参数。本文档中的示例已设置为 `` ` `` 键（在 URL 中写作 `%60`）。
+
+GPU 时间来自 WebGPU 的时间戳查询；在 WebGL2 或不支持时间戳查询的设备上，只显示帧率和 CPU 时间。浮层显示期间会打开 render graph 的逐 pass 计时，本身有少量开销。
+
+读法：
+
+- **GPU 时间接近帧时间**：瓶颈在 GPU。看排在前面的 pass，对照本页后面的手段，例如[降低渲染分辨率](#降低渲染分辨率)，或关掉对应的后处理、降低阴影设置。
+- **CPU 时间接近帧时间，GPU 时间明显更短**：瓶颈在 CPU，通常是 draw call 和剔除，见[实例化渲染](#实例化渲染)和 [BatchGroup 合批](#batchgroup-合批)。
+- **偶发的长帧**：多半是首次使用的管线在当场编译，见[管线预编译与资源预加载](zh-cn/pipeline-cache.md)，用 `getEngine().pipelineCache.getStats()` 的 `onDemand` 确认。
+
+### 编辑器中的工具
+
+- **View > Profiler**：逐 pass 的 GPU 时间表，比浮层更详细，包括每个 pass 下的子范围。需要 WebGPU。
+- **View > Shadow Cache**：按本帧阴影的绘制方式给画面着色，红色多说明阴影缓存没有起作用，见[阴影缓存](zh-cn/shadow-intro.md#阴影缓存)。
+- **View > LOD Coloration**、**Wireframe**：检查 LOD 的切换距离和三角形密度，见[细节层次（LOD）](zh-cn/mesh-lod.md)。
+
+### 遮挡了多少
+
+`camera.measureVisibilityAsync()` 统计相机下一帧画了多少东西、其中多少真正出现在画面上：通过剔除的物体按渲染分辨率画进一张物体 ID 缓冲，读回后检查每个物体有没有至少一个像素可见。
+
+```ts
+const stats = await camera.measureVisibilityAsync();
+if (stats) {
+  console.log(`画了 ${stats.drawnDrawables} 个物体、${stats.drawnTriangles} 个三角形，` +
+    `其中可见 ${stats.visibleDrawables} 个、${stats.visibleTriangles} 个三角形`);
+  // 被完全挡住、三角形最多的节点
+  console.table(stats.hidden);
+}
+```
+
+可见比例很低时，说明大量几何体画了却被挡住：考虑用 LOD 降低远处的面数，或把被墙挡住的内容按区域显示和隐藏。这次测量要多画一个全分辨率的 pass 并读回，只在诊断时调用。只有 `gpuPickable` 为 true（默认）的节点参与统计；GPU 实例剔除之后才丢弃的实例仍计为已绘制。
+
+### 帧捕获与 GPU 资源
+
+- **`?gpumarkers`**：在编辑器或发布页面的 URL 中加上它，GPU 命令会按 render graph pass、性能计时范围和阴影级联分组命名，在 PIX、RenderDoc 等工具的帧捕获中一眼就能看出每段命令属于哪里。只对 WebGPU 有效。自己的应用中设置 `device.debugGroupsEnabled = true` 即可。
+- **`?gpustats`**：仅编辑器。每 10 秒在控制台输出 WebGPU 后端的 GPU 对象计数：各类缓冲区的数量和大小、纹理、绑定组（按标签和创建位置）、等待中的映射、在途帧数。用来查显存持续增长或设备丢失。
+
+### 通过 MCP 测量
+
+桌面编辑器的 [MCP 服务](zh-cn/editor/desktop.md#mcp-服务)提供几个测量工具，适合让 AI 助手做 A/B 对比（改一项设置、测量、改回）：
+
+| 工具 | 测量内容 |
+| --- | --- |
+| `editor_frame_timing` | 接下来若干帧的 GPU、CPU 和帧时间（均值、中位数、p90 等）；`passes: true` 时还给出每个 render pass 的 GPU 时间 |
+| `scene_visibility_stats` | 当前相机的绘制量与可见量，即上文的 `measureVisibilityAsync()` |
+| `shadow_cache_stats` | 每个方向光级联在若干帧内各种绘制方式的次数，以及整个重绘的原因 |
+| `gi_stats`、`sdf_stats` | 全局光照和 SDF 的状态，例如哪些网格的材质还没有进入体素场景 |
+
+---
 
 ## 实例化渲染
 

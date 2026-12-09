@@ -2,7 +2,74 @@
 
 > Code on this page is illustrative and omits imports and application setup.
 
-This page covers the tools Zephyr3D offers to make an application render faster, load faster and use less memory: **instanced rendering**, **BatchGroup batching**, **texture compression**, **vertex compression**, **mesh levels of detail (LOD)** and **rendering at a lower resolution**. For each one it explains what it saves, what it costs or cannot do, and how to use it in the editor and from code.
+This page first shows how to find a performance bottleneck, then covers the tools Zephyr3D offers to make an application render faster, load faster and use less memory: **instanced rendering**, **BatchGroup batching**, **texture compression**, **vertex compression**, **mesh levels of detail (LOD)** and **rendering at a lower resolution**. For each one it explains what it saves, what it costs or cannot do, and how to use it in the editor and from code.
+
+---
+
+## Performance Diagnostics
+
+Before optimizing, find out where the time goes: the CPU (draw calls, culling, scripts) or the GPU, and if the GPU, which pass. The tools below go from quick to detailed.
+
+### Debug Overlay
+
+Every page built on `Application` has a debug overlay: frames per second, the frame time, CPU and GPU times, and the 10 render passes taking the most GPU time with their largest parts, refreshed with averages every half second. Add `?debugOverlayHotkey=<key>` to the page URL, or set a hotkey when creating the application, then press that key to toggle it:
+
+```ts
+const app = new Application({
+  backend: backendWebGPU,
+  canvas,
+  // A KeyboardEvent.key value, such as 'F2'
+  runtimeOptions: { debugOverlayHotkey: 'F2' }
+});
+```
+
+Pages published by the editor take the URL parameter too. The examples in this documentation are set up with the `` ` `` key (`%60` in a URL).
+
+GPU times come from WebGPU timestamp queries; on WebGL2, or a device without timestamp queries, only the frame rate and CPU time show. While the overlay is shown, the render graph times every pass, which costs a little in itself.
+
+How to read it:
+
+- **GPU time close to the frame time**: the GPU is the bottleneck. Look at the passes at the top and at the levers further down this page, such as [rendering at a lower resolution](#rendering-at-a-lower-resolution), or turn off the post effect in question or lower the shadow settings.
+- **CPU time close to the frame time, GPU time clearly shorter**: the CPU is the bottleneck, usually draw calls and culling; see [Instanced Rendering](#instanced-rendering) and [BatchGroup Batching](#batchgroup-batching).
+- **Occasional long frames**: most likely pipelines compiled on the spot the first time they are used; see [Pipeline Precompilation and Asset Preloading](en/pipeline-cache.md), and confirm with `onDemand` in `getEngine().pipelineCache.getStats()`.
+
+### Tools in the Editor
+
+- **View > Profiler**: a table of GPU time per pass, more detailed than the overlay, with the sub-scopes of each pass. Needs WebGPU.
+- **View > Shadow Cache**: tints the view by how the shadow was drawn this frame; much red means shadow caching is not helping, see [Shadow Caching](en/shadow-intro.md#shadow-caching).
+- **View > LOD Coloration** and **Wireframe**: check LOD switch distances and triangle density; see [Levels of Detail (LOD)](en/mesh-lod.md).
+
+### How Much Is Hidden
+
+`camera.measureVisibilityAsync()` counts what the camera draws in its next frame and how much of it actually shows: the objects that pass culling are drawn into an object id buffer at the render resolution, which is read back to tell which have at least one visible pixel.
+
+```ts
+const stats = await camera.measureVisibilityAsync();
+if (stats) {
+  console.log(`Drew ${stats.drawnDrawables} objects, ${stats.drawnTriangles} triangles; ` +
+    `visible: ${stats.visibleDrawables} objects, ${stats.visibleTriangles} triangles`);
+  // The fully hidden nodes with the most triangles
+  console.table(stats.hidden);
+}
+```
+
+A low visible share means much geometry is drawn only to be covered: consider LOD to cut distant triangles, or showing and hiding what walls cover by area. The measurement draws an extra full resolution pass and reads it back, so call it only to diagnose. Only nodes with `gpuPickable` true (the default) take part; instances GPU instance culling drops later still count as drawn.
+
+### Frame Captures and GPU Resources
+
+- **`?gpumarkers`**: added to the URL of the editor or a published page, it groups and names the GPU commands by render graph pass, profiling scope and shadow cascade, so in a frame capture in PIX, RenderDoc and the like each stretch of commands shows where it comes from. WebGPU only. In your own application, set `device.debugGroupsEnabled = true`.
+- **`?gpustats`**: editor only. Every 10 seconds it logs the GPU objects of the WebGPU backend to the console: buffers by kind with their count and size, textures, bind groups (by label and by creating code), pending maps, and frames in flight. Use it to chase steadily growing GPU memory or a lost device.
+
+### Measuring Through MCP
+
+The [MCP service](en/editor/desktop.md#mcp-service) of the desktop editor has a few measuring tools, suited to A/B comparisons by an AI assistant (change a setting, measure, change it back):
+
+| Tool | Measures |
+| --- | --- |
+| `editor_frame_timing` | GPU, CPU and frame times over the next frames (mean, median, p90 and so on); with `passes: true`, also the GPU time of each render pass |
+| `scene_visibility_stats` | What the active camera draws against what it shows, the `measureVisibilityAsync()` above |
+| `shadow_cache_stats` | How often each directional light cascade was drawn each way over some frames, and why it was redrawn whole |
+| `gi_stats`, `sdf_stats` | The state of global illumination and the SDF, such as the meshes whose material is not in the voxel scene yet |
 
 ---
 
