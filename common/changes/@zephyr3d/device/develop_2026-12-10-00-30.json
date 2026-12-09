@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/device",
+      "comment": "ProgramBuilder.textureSampleBias accepts an explicit sampler as its second argument, like textureSample (WebGPU; WebGL2 ignores it).",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@zephyr3d/device"
+}

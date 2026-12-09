@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "With TAA and a Camera.resolutionScale below 1, material textures are sampled with a mip bias of log2(scale), in standard and blueprint materials, terrain detail maps and virtual textures, and impostors, so they keep the detail of the output resolution rather than of the rendered pixels. Adds ShaderHelper.getTextureMipBias, getMipBias and sampleMaterialTexture.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}
