@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Blueprint materials that displace vertices now output the motion vector of the displaced vertex: the vertex graph is evaluated a second time with the previous frame's elapsed time, world matrix and skinned position, so time-driven displacement such as wind sway no longer reads as static to TAA. The TAA motion vector debug view shows the velocity alone instead of every surface white.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}
