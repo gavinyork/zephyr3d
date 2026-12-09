@@ -47,7 +47,8 @@ import {
   hasDepthChannel,
   BaseDevice,
   PBPrimitiveType,
-  PBPrimitiveTypeInfo
+  PBPrimitiveTypeInfo,
+  VERTEX_ATTRIB_DIFFUSE
 } from '@zephyr3d/device';
 import { WebGLError } from './utils';
 import { WebGLEnum } from './webgl_enum';
@@ -1506,6 +1507,9 @@ export class WebGLDevice extends BaseDevice {
     this.setViewport(null);
     this.setScissor(null);
     this._context.enable(WebGLEnum.SCISSOR_TEST);
+    // A mesh without vertex colors reads white, as under WebGPU: the value of a disabled attribute
+    // array is context state, kept across vertex array objects (locations are the semantics)
+    this._context.vertexAttrib4f(VERTEX_ATTRIB_DIFFUSE, 1, 1, 1, 1);
     this._context._currentFramebuffer = undefined;
     this._context._currentProgram = undefined;
     this._deviceUniformBuffers = [];

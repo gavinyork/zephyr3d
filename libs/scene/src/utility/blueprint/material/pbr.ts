@@ -247,6 +247,10 @@ export class PBRBlockNode extends BaseGraphNode {
 /**
  * Vertex output node
  *
+ * @remarks
+ * Inputs left unconnected keep what the mesh supplies: Color and UV pass its vertex color and
+ * first texture coordinates through, the color reading white on a mesh without vertex colors.
+ *
  * @public
  */
 export class VertexBlockNode extends BaseGraphNode {
@@ -275,7 +279,6 @@ export class VertexBlockNode extends BaseGraphNode {
         id: 4,
         name: 'Color',
         type: ['vec4'],
-        defaultValue: [1, 1, 1, 1],
         originType: 'vec4'
       },
       {

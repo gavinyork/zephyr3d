@@ -1888,10 +1888,14 @@ export class MaterialBlueprintIR {
   /**
    * Whether the IR compiled successfully
    *
-   * @returns True if compilation produced valid outputs
+   * @returns True if compilation succeeded, false if a required input is missing
+   *
+   * @remarks
+   * A graph with nothing connected compiles to no outputs and is valid: a vertex block left so
+   * keeps the mesh's own position, normal, tangent, color and UV.
    */
   get ok() {
-    return this._outputs ? this._outputs.length > 0 : false;
+    return !!this._outputs;
   }
   /** Gets the unique hash for this material */
   get hash() {
@@ -1960,6 +1964,7 @@ export class MaterialBlueprintIR {
           this._outputs = null;
           return false;
         }
+        // Unconnected, the vertex color and UV of the mesh pass through
         if (!input.inputNode && rootNode instanceof VertexBlockNode) {
           if (input.name === 'Color') {
             this._behaviors.useVertexColor = true;

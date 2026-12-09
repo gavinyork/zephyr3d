@@ -11,6 +11,7 @@ import {
   getVertexAttribName,
   PBPrimitiveType,
   PBPrimitiveTypeInfo,
+  VERTEX_ATTRIB_DIFFUSE,
   VertexData
 } from '@zephyr3d/device';
 import { vertexFormatToHash } from './constants_webgpu';
@@ -21,7 +22,11 @@ import type { Nullable } from '@zephyr3d/base';
 
 export class WebGPUVertexLayout extends WebGPUObject<unknown> implements VertexLayout<unknown> {
   private static _hashCounter = 0;
-  private static _defaultBuffers: StructuredBuffer[] = [];
+  /** Bound for attributes a mesh does not supply, filled with zeros or with ones */
+  private static _defaultBuffers: Record<'zero' | 'one', Nullable<StructuredBuffer>> = {
+    zero: null,
+    one: null
+  };
   private readonly _vertexData: VertexData;
   private readonly _hash: string;
   private _layouts: {
@@ -84,20 +89,20 @@ export class WebGPUVertexLayout extends WebGPUObject<unknown> implements VertexL
     }
     return layout;
   }
+  /**
+   * A vec4 per vertex for an attribute the mesh does not supply: white for the vertex color, a
+   * mesh without colors being uncolored, zeros otherwise
+   */
   private getDefaultBuffer(attrib: number, numVertices: number) {
-    let buffer: Nullable<StructuredBuffer> = WebGPUVertexLayout._defaultBuffers[0];
-    if (buffer) {
-      const n = Math.floor((buffer.byteLength / 4) * 4);
-      if (n < numVertices) {
-        buffer = null;
-      }
-    }
-    if (!buffer) {
+    const fill = attrib === VERTEX_ATTRIB_DIFFUSE ? 'one' : 'zero';
+    let buffer = WebGPUVertexLayout._defaultBuffers[fill];
+    // Layouts made earlier keep the smaller buffer they were given
+    if (!buffer || buffer.byteLength < numVertices * 16) {
       buffer = this._device.createVertexBuffer(
         getVertexAttribFormat(getVertexAttribName(attrib), 'f32', 4)!,
-        new Float32Array(numVertices * 4)
-      );
-      WebGPUVertexLayout._defaultBuffers.unshift(buffer!);
+        new Float32Array(numVertices * 4).fill(fill === 'one' ? 1 : 0)
+      )!;
+      WebGPUVertexLayout._defaultBuffers[fill] = buffer;
     }
     return buffer;
   }
@@ -111,7 +116,10 @@ export class WebGPUVertexLayout extends WebGPUObject<unknown> implements VertexL
       let bufferInfo = vertexBuffers[attrib];
       let buffer: Nullable<StructuredBuffer> = bufferInfo?.buffer ?? null;
       if (!buffer) {
-        console.warn(`No vertex buffer set for location <${getVertexAttribName(attrib)}>`);
+        // Shaders take the vertex color whether or not a mesh has one, and read white without
+        if (attrib !== VERTEX_ATTRIB_DIFFUSE) {
+          console.warn(`No vertex buffer set for location <${getVertexAttribName(attrib)}>`);
+        }
         buffer = this.getDefaultBuffer(attrib, this._vertexData.numVertices)!;
         bufferInfo = {
           buffer,
