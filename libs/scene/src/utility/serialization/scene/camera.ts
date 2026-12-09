@@ -1637,7 +1637,7 @@ export function getCameraClass(): SerializableClass {
           name: 'SSRMaxRoughness',
           type: 'float',
           phase: 1,
-          default: 0.8,
+          default: 0.55,
           options: {
             label: 'RoughnessThreshold',
             group: 'PostProcessing/SSR',
@@ -1658,7 +1658,7 @@ export function getCameraClass(): SerializableClass {
           name: 'SSRMaxDistance',
           type: 'float',
           phase: 1,
-          default: 100,
+          default: 64,
           options: {
             label: 'MaxDistance',
             group: 'PostProcessing/SSR',
@@ -1679,7 +1679,7 @@ export function getCameraClass(): SerializableClass {
           name: 'SSRMaxSteps',
           type: 'int',
           phase: 1,
-          default: 120,
+          default: 96,
           options: {
             label: 'MaxSteps',
             group: 'PostProcessing/SSR',
@@ -1700,7 +1700,7 @@ export function getCameraClass(): SerializableClass {
           name: 'SSRThickness',
           type: 'float',
           phase: 1,
-          default: 0.5,
+          default: 0.9,
           options: {
             label: 'Thickness',
             group: 'PostProcessing/SSR',
