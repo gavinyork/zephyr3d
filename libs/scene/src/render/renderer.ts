@@ -28,19 +28,25 @@ export class SceneRenderer {
     scene.frameUpdate();
     scene.frameUpdatePerCamera(camera);
     if (camera && !device.isContextLost()) {
-      const defaultViewport = !camera.TAA && !camera.viewport && !camera.scissor;
       const renderX = camera.viewport ? device.screenXToDevice(camera.viewport[0]) : 0;
       const renderY = camera.viewport ? device.screenYToDevice(camera.viewport[1]) : 0;
-      const renderWidth = camera.viewport
+      const outputWidth = camera.viewport
         ? device.screenXToDevice(camera.viewport[2])
         : device.getDrawingBufferWidth();
-      const renderHeight = camera.viewport
+      const outputHeight = camera.viewport
         ? device.screenYToDevice(camera.viewport[3])
         : device.getDrawingBufferHeight();
-      if (renderWidth > 0 && renderHeight > 0) {
+      // The scene renders at a fraction of the output; TAA, or the final blit without it, scales
+      // the result up
+      const scale = camera.resolutionScale;
+      const renderWidth = scale < 1 ? Math.max(1, Math.round(outputWidth * scale)) : outputWidth;
+      const renderHeight = scale < 1 ? Math.max(1, Math.round(outputHeight * scale)) : outputHeight;
+      const scaled = renderWidth !== outputWidth || renderHeight !== outputHeight;
+      const defaultViewport = !camera.TAA && !camera.viewport && !camera.scissor && !scaled;
+      if (outputWidth > 0 && outputHeight > 0) {
         const tmpFramebuffer = defaultViewport
           ? null
-          : device.pool.fetchTemporalFramebuffer(false, renderWidth, renderHeight, colorFormat, depthFormat);
+          : device.pool.fetchTemporalFramebuffer(false, outputWidth, outputHeight, colorFormat, depthFormat);
         const originFramebuffer = device.getFramebuffer();
         if (tmpFramebuffer) {
           device.pushDeviceStates();
@@ -61,6 +67,8 @@ export class SceneRenderer {
           scene,
           renderWidth,
           renderHeight,
+          outputWidth,
+          outputHeight,
           oit: null,
           motionVectors: camera.TAA || camera.motionBlur || (SSR && camera.ssrTemporal),
           // Resolved by deriveForwardPlusOptions, which knows whether the queue
@@ -117,11 +125,11 @@ export class SceneRenderer {
           const oversizedViewport =
             renderX < 0 ||
             renderY < 0 ||
-            renderX + renderWidth > device.getDrawingBufferWidth() ||
-            renderY + renderHeight > device.getDrawingBufferHeight();
+            renderX + outputWidth > device.getDrawingBufferWidth() ||
+            renderY + outputHeight > device.getDrawingBufferHeight();
           const blitter = new CopyBlitter();
           if (oversizedViewport) {
-            blitter.destRect = [renderX, renderY, renderWidth, renderHeight];
+            blitter.destRect = [renderX, renderY, outputWidth, outputHeight];
           } else {
             blitter.viewport = camera.viewport ? camera.viewport.slice() : null;
           }

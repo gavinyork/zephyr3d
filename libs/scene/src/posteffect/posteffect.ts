@@ -70,17 +70,30 @@ export interface PostEffectSetupContext {
   readonly input: RGHandle;
   /** Intermediate color format of the post effect chain. */
   readonly colorFormat: TextureFormat;
-  /** Render width in pixels. */
+  /**
+   * Width of this effect's output in pixels. The render width for every effect before the
+   * upscaling one (see {@link AbstractPostEffect.upscales}), the output width from it on; the two
+   * only differ when the camera renders at a reduced resolution.
+   */
   readonly width: number;
-  /** Render height in pixels. */
+  /** Height of this effect's output in pixels, see {@link PostEffectSetupContext.width}. */
   readonly height: number;
+  /**
+   * Width of {@link PostEffectSetupContext.input} in pixels. Equals
+   * {@link PostEffectSetupContext.width} except for the effect that upscales the chain.
+   */
+  readonly inputWidth: number;
+  /** Height of {@link PostEffectSetupContext.input} in pixels. */
+  readonly inputHeight: number;
   /** Cross-frame history resources, or null when unavailable. */
   readonly history: Nullable<HistoryResourceManager<Texture2D>>;
   /**
    * Scene depth attachment for intermediate passes that depth-test against
    * scene depth: either a graph texture handle or a backend depth texture.
    * Pass it as the depthAttachment of intermediate framebuffers; the final
-   * pass gets it through createOutput({needDepthAttachment: true}).
+   * pass gets it through createOutput({needDepthAttachment: true}). Its size is
+   * {@link PostEffectSetupContext.width} by {@link PostEffectSetupContext.height}:
+   * after the chain is upscaled, a copy of the scene depth at the output size.
    */
   readonly sceneDepthAttachment: Nullable<RGTextureAttachment>;
   /**
@@ -103,10 +116,15 @@ export interface PostEffectSetupContext {
    * resolves to an intermediate texture or a direct write to the final target.
    *
    * @param builder - The pass builder of the effect's final pass.
-   * @param opts - Set needDepthAttachment when the pass depth-tests against scene depth.
+   * @param opts - Set needDepthAttachment when the pass depth-tests against scene depth, and
+   *   forceIntermediate when the output must be a texture of its own, never the final target (an
+   *   effect keeping its output as history).
    * @returns The resolved output target.
    */
-  createOutput(builder: RGPassBuilder, opts?: { needDepthAttachment?: boolean }): PostEffectOutput;
+  createOutput(
+    builder: RGPassBuilder,
+    opts?: { needDepthAttachment?: boolean; forceIntermediate?: boolean }
+  ): PostEffectOutput;
 }
 
 /**
@@ -144,6 +162,19 @@ export class AbstractPostEffect extends Disposable {
    */
   needFlip(device: AbstractDevice) {
     return device.type === 'webgpu' && !!device.getFramebuffer();
+  }
+  /**
+   * Whether this post effect scales the chain up from the render size to the output size.
+   *
+   * @remarks
+   * When the camera renders at a reduced resolution (Camera.resolutionScale), the first enabled
+   * effect returning true gets an output at the output size and every effect after it runs at
+   * that size; see {@link PostEffectSetupContext.width}. TAA is the one that does, accumulating
+   * jittered frames into a history at the output size.
+   * @returns true if the effect upscales.
+   */
+  upscales(_ctx: DrawContext) {
+    return false;
   }
   /**
    * Checks whether this post effect requires the linear depth texture
@@ -347,10 +378,15 @@ export class AbstractPostEffect extends Disposable {
     srgbOutput: boolean,
     renderStates?: RenderStateSet
   ) {
+    const target = ctx.device.getFramebuffer()!;
+    // Bilinear when the effect scales the chain up (see upscales) and has nothing better this frame
+    const scaled =
+      !!target &&
+      (target.getWidth() !== inputColorTexture.width || target.getHeight() !== inputColorTexture.height);
     copyTexture(
       inputColorTexture,
-      ctx.device.getFramebuffer()!,
-      fetchSampler('clamp_nearest_nomip'),
+      target,
+      fetchSampler(scaled ? 'clamp_linear_nomip' : 'clamp_nearest_nomip'),
       renderStates,
       0,
       srgbOutput

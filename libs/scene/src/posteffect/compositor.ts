@@ -1,15 +1,17 @@
 import type { DrawContext } from '../render';
-import type { Texture2D, TextureFormat } from '@zephyr3d/device';
+import type { FrameBuffer, Texture2D, TextureFormat } from '@zephyr3d/device';
 import type { AbstractPostEffect, PostEffectHistoryRead, PostEffectSetupContext } from './posteffect';
 import { PostEffectLayer } from './posteffect';
 import type { Nullable } from '@zephyr3d/base';
 import { DRef } from '@zephyr3d/base';
 import type { RenderGraph } from '../render/rendergraph/rendergraph';
-import type { RGHandle, RGTextureAttachment } from '../render/rendergraph/types';
+import { RGHandle } from '../render/rendergraph/types';
+import type { RGTextureAttachment } from '../render/rendergraph/types';
 import type { RGBlackboard } from '../render/rendergraph/blackboard';
 import type { HistoryResourceManager } from '../render/rendergraph/history_resource_manager';
 import type { FrameResourceRequirements } from '../render/rendergraph/frame_resource_requirements';
 import { mergeFrameResourceRequirements } from '../render/rendergraph/frame_resource_requirements';
+import { upscaleSceneDepth } from '../render/depth_upscale';
 
 /**
  * Options for building a post effect layer as render graph passes.
@@ -130,13 +132,34 @@ export class Compositor {
     const historyReads = options.historyReads ?? [];
     const sceneDepthAttachment = options.sceneDepthAttachment ?? null;
     const inputResidesInFinalTarget = !!options.inputResidesInFinalTarget;
-    const width = ctx.renderWidth;
-    const height = ctx.renderHeight;
+    const outputWidth = ctx.outputWidth;
+    const outputHeight = ctx.outputHeight;
+    // The chain runs at the render size until an effect upscales it to the output size, see
+    // AbstractPostEffect.upscales; the two are the same unless the camera renders at a reduced
+    // resolution
+    let width = ctx.renderWidth;
+    let height = ctx.renderHeight;
+    // Scene depth for the effects after the upscaling one, at the output size
+    let upscaledDepth: Nullable<RGTextureAttachment> = null;
     let chain = input;
     let wroteFinal = false;
     for (let i = 0; i < effects.length; i++) {
       const effect = effects[i];
       const isLast = i === effects.length - 1;
+      const inputWidth = width;
+      const inputHeight = height;
+      if ((width !== outputWidth || height !== outputHeight) && effect.upscales(ctx)) {
+        width = outputWidth;
+        height = outputHeight;
+        upscaledDepth = this.upscaleDepth(graph, ctx, sceneDepthAttachment, dependencies);
+      }
+      const effectWidth = width;
+      const effectHeight = height;
+      const effectDepthAttachment =
+        width === ctx.renderWidth && height === ctx.renderHeight ? sceneDepthAttachment : upscaledDepth;
+      // The final target is at the output size; a chain still at the render size ends in an
+      // intermediate texture that the caller scales up
+      const atOutputSize = width === outputWidth && height === outputHeight;
       // An effect that samples the final target's texture must not render into
       // it in the same pass (feedback loop); force an intermediate output.
       const inputIsFinalTarget = inputResidesInFinalTarget && chain === input;
@@ -147,20 +170,29 @@ export class Compositor {
         blackboard,
         input: chain,
         colorFormat,
-        width,
-        height,
+        width: effectWidth,
+        height: effectHeight,
+        inputWidth,
+        inputHeight,
         history,
-        sceneDepthAttachment,
+        sceneDepthAttachment: effectDepthAttachment,
         dependencies,
         historyReads,
         createOutput(builder, opts) {
-          const needDepthAttachment = !!opts?.needDepthAttachment;
+          const needDepthAttachment = !!opts?.needDepthAttachment && !!effectDepthAttachment;
           // Direct write to the final target is only allowed for the last effect
           // of the chain, only when the effect does not depth-test against
           // scene depth (the final target does not carry the scene depth
-          // buffer), and only when the effect does not sample the final
-          // target's own texture as its input.
-          if (isLast && finalOutput && !needDepthAttachment && !inputIsFinalTarget) {
+          // buffer), only when the effect does not sample the final
+          // target's own texture as its input, and only at the final target's size.
+          if (
+            isLast &&
+            finalOutput &&
+            atOutputSize &&
+            !needDepthAttachment &&
+            !opts?.forceIntermediate &&
+            !inputIsFinalTarget
+          ) {
             wroteFinal = true;
             const color = builder.write(finalOutput.handle);
             if (finalOutput.isScreen) {
@@ -170,20 +202,29 @@ export class Compositor {
             }
             const framebuffer = builder.createFramebuffer({
               label: `${label}:finalFB`,
-              width,
-              height,
+              width: effectWidth,
+              height: effectHeight,
               colorAttachments: color,
               depthAttachment: null
             });
             return { color, framebuffer, srgbOutput: false };
           }
-          const color = builder.createTexture({ format: colorFormat, label: `${label}:out` });
+          if (needDepthAttachment && effectDepthAttachment instanceof RGHandle) {
+            builder.read(effectDepthAttachment);
+          }
+          const color = builder.createTexture({
+            format: colorFormat,
+            sizeMode: 'absolute',
+            width: effectWidth,
+            height: effectHeight,
+            label: `${label}:out`
+          });
           const framebuffer = builder.createFramebuffer({
             label: `${label}:outFB`,
-            width,
-            height,
+            width: effectWidth,
+            height: effectHeight,
             colorAttachments: color,
-            depthAttachment: needDepthAttachment ? sceneDepthAttachment : null,
+            depthAttachment: needDepthAttachment ? effectDepthAttachment : null,
             ignoreDepthStencil: !needDepthAttachment
           });
           return { color, framebuffer, srgbOutput: false };
@@ -192,6 +233,51 @@ export class Compositor {
       chain = effect.setup(setupContext);
     }
     return { color: chain, wroteFinal };
+  }
+  /**
+   * Declares the copy of the scene depth at the output size that the effects after the upscaling
+   * one depth-test against; the graph drops it when none of them does.
+   * @internal
+   */
+  private upscaleDepth(
+    graph: RenderGraph,
+    ctx: DrawContext,
+    sceneDepthAttachment: Nullable<RGTextureAttachment>,
+    dependencies: RGHandle[]
+  ): Nullable<RGTextureAttachment> {
+    if (!sceneDepthAttachment) {
+      return null;
+    }
+    return graph.addPass('UpscaleSceneDepth', (builder) => {
+      if (sceneDepthAttachment instanceof RGHandle) {
+        builder.read(sceneDepthAttachment);
+      }
+      for (const dep of dependencies) {
+        builder.read(dep);
+      }
+      const depth = builder.createTexture({
+        format: ctx.depthFormat,
+        sizeMode: 'absolute',
+        width: ctx.outputWidth,
+        height: ctx.outputHeight,
+        label: 'upscaledSceneDepth'
+      });
+      const framebuffer = builder.createFramebuffer({
+        label: 'UpscaleSceneDepthFB',
+        width: ctx.outputWidth,
+        height: ctx.outputHeight,
+        colorAttachments: null,
+        depthAttachment: depth
+      });
+      builder.setExecute((rg) => {
+        const source =
+          sceneDepthAttachment instanceof RGHandle
+            ? rg.getTexture<Texture2D>(sceneDepthAttachment)
+            : (sceneDepthAttachment as Texture2D);
+        upscaleSceneDepth(source, rg.getFramebuffer(framebuffer) as FrameBuffer);
+      });
+      return depth;
+    });
   }
   /**
    * Adds a posteffect

@@ -350,6 +350,15 @@ function getSceneColorMipLevelCount(width: number, height: number): number {
   return Math.min(REFRACT_BLUR_MAX_LOD + 1, getFullMipLevelCount(width, height));
 }
 
+/**
+ * Whether the scene renders at the size of the final target. Only then may it share the final
+ * framebuffer's depth and colour; at a reduced resolution (Camera.resolutionScale) the scene
+ * keeps targets of its own and the end of the chain scales up into the final target.
+ */
+function rendersAtOutputSize(ctx: DrawContext): boolean {
+  return ctx.renderWidth === ctx.outputWidth && ctx.renderHeight === ctx.outputHeight;
+}
+
 function hasSurfaceMRT(ctx: DrawContext): boolean {
   return !!(ctx.materialFlags & SURFACE_MRT_FLAGS);
 }
@@ -952,7 +961,9 @@ const DepthPrepassModule: RenderModule<FrameGraphContext> = {
             allocationKey: 'ForwardPlus.SSSProfileId'
           })
         : undefined;
-      const finalDepthAttachment = ctx.finalFramebuffer?.getDepthAttachment();
+      const finalDepthAttachment = rendersAtOutputSize(ctx)
+        ? ctx.finalFramebuffer?.getDepthAttachment()
+        : null;
       const externalDepthAttachment = finalDepthAttachment?.isTexture2D()
         ? (finalDepthAttachment as Texture2D)
         : null;
@@ -2019,7 +2030,16 @@ const CompositeTailModule: RenderModule<FrameGraphContext> = {
           if (sourceTex) {
             const blitter = new CopyBlitter();
             blitter.srgbOut = !ctx.finalFramebuffer;
-            blitter.blit(sourceTex, ctx.finalFramebuffer ?? null, fetchSampler('clamp_nearest_nomip'));
+            // A chain still at a reduced resolution, without TAA to scale it up, is stretched
+            blitter.blit(
+              sourceTex,
+              ctx.finalFramebuffer ?? null,
+              fetchSampler(
+                sourceTex.width === ctx.outputWidth && sourceTex.height === ctx.outputHeight
+                  ? 'clamp_nearest_nomip'
+                  : 'clamp_linear_nomip'
+              )
+            );
           }
         });
         return outputBackbuffer;
@@ -2396,7 +2416,7 @@ function renderSceneDepth(
   if (!depthFramebuffer) {
     if (depthTex) {
       const colorAttachments = motionVectorTex ? [depthTex, motionVectorTex] : depthTex;
-      const depthAttachment = ctx.finalFramebuffer?.getDepthAttachment();
+      const depthAttachment = rendersAtOutputSize(ctx) ? ctx.finalFramebuffer?.getDepthAttachment() : null;
       const depthTexOrFormat = depthAttachment?.isTexture2D() ? depthAttachment : ctx.depthFormat;
 
       depthFramebuffer = rgCtx.createFramebuffer({
@@ -2409,7 +2429,7 @@ function renderSceneDepth(
     } else {
       const format: TextureFormat = 'r32f';
       const mvFormat: TextureFormat = 'rgba16f';
-      if (!ctx.finalFramebuffer) {
+      if (!ctx.finalFramebuffer || !rendersAtOutputSize(ctx)) {
         depthFramebuffer = rgCtx.createFramebuffer({
           width: ctx.renderWidth,
           height: ctx.renderHeight,
@@ -2962,7 +2982,12 @@ export function executeForwardPlusGraph(ctx: DrawContext): void {
     frame = buildResult.frame;
 
     if (options.motionVectors) {
-      ctx.camera.prepareMotionVectorFrame(ctx.camera.TAA, ctx.renderWidth, ctx.renderHeight);
+      ctx.camera.prepareMotionVectorFrame(
+        ctx.camera.TAA,
+        ctx.renderWidth,
+        ctx.renderHeight,
+        (ctx.outputWidth * ctx.outputHeight) / (ctx.renderWidth * ctx.renderHeight)
+      );
       motionVectorFramePrepared = true;
     } else {
       ctx.camera.clearMotionVectorFrame();

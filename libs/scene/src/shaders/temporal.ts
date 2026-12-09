@@ -82,6 +82,21 @@ export function computeTemporalFilterWeights(
 }
 
 /**
+ * Inputs of an upsampling {@link temporalResolve}, whose current frame is smaller than its output.
+ *
+ * @public
+ */
+export interface TemporalUpsampling {
+  /** vec2 size of the current frame's textures (colour, depth, motion vectors) in pixels */
+  inputSize: PBShaderExp;
+  /**
+   * vec2 offset of the projection jitter in input pixels, as {@link computeTemporalFilterWeights}
+   * derives it: input texel k holds the sample from k + 0.5 - jitterShift
+   */
+  jitterShift: PBShaderExp;
+}
+
+/**
  * Temporal resolve implementation
  *
  * @param scope - The shader scope
@@ -98,7 +113,10 @@ export function computeTemporalFilterWeights(
  *   null for none
  * @param filterWeights - vec4 weights of the current frame's reconstruction filter for the
  *   (0, -1), (-1, 0), (1, 0) and (0, 1) neighbours, normalised with the centre's, which is one
- *   minus their sum; null to blend the jittered centre sample unfiltered
+ *   minus their sum; null to blend the jittered centre sample unfiltered. Not used when upsampling
+ * @param upsampling - Set when the current frame is smaller than the output (see
+ *   Camera.resolutionScale): uv and workSize are then those of the output and the history, and
+ *   the current frame is reconstructed at each output pixel from the input texels around it
  * @returns
  *
  * @public
@@ -114,9 +132,11 @@ export function temporalResolve(
   workSize: PBShaderExp,
   debug = TAA_DEBUG_NONE,
   historyScale: Nullable<PBShaderExp> = null,
-  filterWeights: Nullable<PBShaderExp> = null
+  filterWeights: Nullable<PBShaderExp> = null,
+  upsampling: Nullable<TemporalUpsampling> = null
 ) {
   const pb = scope.$builder;
+  const upsample = !!upsampling;
   // Helpers are defined before the functions calling them: pb emits functions in
   // definition order and GLSL requires a callee to be declared before its caller.
   pb.func('reinhard', [pb.vec3('hdr')], function () {
@@ -264,159 +284,304 @@ export function temporalResolve(
     // camera moves. Bounding the filter by the texels it read keeps it from inventing values.
     this.$return(pb.clamp(this.result, pb.max(this.tapMin, pb.vec3(0)), this.tapMax));
   });
-  pb.func('temporalResolve', [pb.vec2('screenUV'), pb.vec2('texSize')], function () {
-    this.$l.velocitySample = pb.textureSampleLevel(motionVectorTex, this.screenUV, 0);
-    this.$l.velocity = this.velocitySample.xy;
-    this.$l.sampleColor = pb.textureSampleLevel(currentColorTex, this.screenUV, 0).rgb;
-    this.$if(
-      pb.and(pb.greaterThanEqual(this.velocity.x, 5e4), pb.greaterThanEqual(this.velocity.y, 5e4)),
-      function () {
-        this.$return(this.sampleColor);
+  if (upsample) {
+    // Distance, in Reinhard space, of the history at historyUV from a colour
+    pb.func('historyDistanceTo', [pb.vec2('historyUV'), pb.vec3('clippedColor')], function () {
+      this.$l.historySample = pb.textureSampleLevel(historyColorTex, this.historyUV, 0).rgb;
+      if (historyScale) {
+        this.historySample = pb.mul(this.historySample, historyScale);
       }
-    );
-    // Reproject with the depth-dilated (closest) velocity so silhouette pixels
-    // follow the foreground geometry; using the center velocity causes edge
-    // crawling/shimmer at object boundaries.
-    this.$l.velocityClosest = this.getClosestVelocity(this.screenUV, this.texSize);
-    this.$l.reprojectedUV = pb.sub(this.screenUV, this.velocityClosest.xy);
-    //this.$l.historyColor = pb.textureSampleLevel(historyColorTex, this.reprojectedUV, 0).rgb;
-    this.$l.historyColor = this.sampleHistoryColorCatmulRom9(this.reprojectedUV, this.texSize);
-    if (historyScale) {
-      this.historyColor = pb.mul(this.historyColor, historyScale);
-    }
-    this.$l.blendFactor = pb.div(this.velocityClosest.z, 50000);
-    // The 3x3 neighbourhood of the current frame, row by row from (-1, -1); c4
-    // is the centre.
-    for (let j = -1; j <= 1; j++) {
-      for (let i = -1; i <= 1; i++) {
-        const k = (j + 1) * 3 + i + 1;
-        this.$l[`c${k}`] =
-          k === 4
-            ? this.sampleColor
-            : pb.textureSampleLevel(
-                currentColorTex,
-                pb.add(this.screenUV, pb.div(pb.vec2(i, j), this.texSize)),
-                0
-              ).rgb;
-      }
-    }
-    // Reconstruct the current frame at the pixel centre. Blending the jittered
-    // centre sample instead feeds the jitter itself into the history: the small
-    // frame-to-frame differences it causes on fine, low contrast texture are
-    // exactly the ones the minimum contribution below lets through unattenuated.
-    //
-    // The weights are purely spatial, without Karis' 1 / (1 + luma) on each
-    // tap. Bloom builds its pyramid from this output, so the filter has to keep
-    // the HDR energy of the frame: a normalised linear filter does, whatever the
-    // jitter. The inverse-luma weights do not -- a texel of the sun disk (~32000)
-    // beside sky near 1 gets a weight of 1/32000 against 1/2, so every pixel
-    // whose cross reaches past the disk rim collapses to a few times sky level,
-    // by an amount that depends on how much weight the jitter gives the sky
-    // taps. The disk then loses a ring of pixels whose width changes every
-    // frame, and its halo pulses with the jitter cycle; a one-pixel specular
-    // glint fares the same. The display does not need the weighting either:
-    // the blend below runs in Reinhard space, which already holds a lone bright
-    // sample back.
-    if (filterWeights) {
-      this.$l.filteredColor = pb.add(
-        pb.mul(this.c1, filterWeights.x),
-        pb.mul(this.c3, filterWeights.y),
-        pb.mul(this.c5, filterWeights.z),
-        pb.mul(this.c7, filterWeights.w),
-        pb.mul(this.c4, pb.sub(1, pb.dot(filterWeights, pb.vec4(1))))
+      this.$return(
+        pb.length(
+          pb.sub(
+            pb.clamp(this.reinhard(this.historySample), pb.vec3(0), pb.vec3(TONEMAPPED_MAX)),
+            this.clippedColor
+          )
+        )
       );
-    } else {
-      this.$l.filteredColor = this.sampleColor;
+    });
+  }
+  pb.func(
+    'temporalResolve',
+    [
+      pb.vec2('screenUV'),
+      pb.vec2('texSize'),
+      ...(upsample ? [pb.vec2('inputSize'), pb.vec2('jitterShift')] : [])
+    ],
+    function () {
+      if (upsample) {
+        // The output pixel's centre in input pixels, and the input texel whose jittered sample lands
+        // nearest to it: texel k holds the sample from k + 0.5 - jitterShift
+        this.$l.inputPos = pb.mul(this.screenUV, this.inputSize);
+        this.$l.centreTexel = pb.floor(pb.add(this.inputPos, this.jitterShift));
+        this.$l.centreUV = pb.div(pb.add(this.centreTexel, pb.vec2(0.5)), this.inputSize);
+        this.$l.outputPerInput = pb.div(this.texSize, this.inputSize);
+      }
+      // Where the current frame is read, and the size its neighbours step by: the input texel
+      // nearest to the pixel when upsampling, the pixel itself otherwise
+      const centreUV = upsample ? this.centreUV : this.screenUV;
+      const inputSize = upsample ? this.inputSize : this.texSize;
+      this.$l.velocitySample = pb.textureSampleLevel(motionVectorTex, centreUV, 0);
+      this.$l.velocity = this.velocitySample.xy;
+      this.$l.sampleColor = pb.textureSampleLevel(currentColorTex, centreUV, 0).rgb;
+      if (!upsample) {
+        this.$if(
+          pb.and(pb.greaterThanEqual(this.velocity.x, 5e4), pb.greaterThanEqual(this.velocity.y, 5e4)),
+          function () {
+            this.$return(this.sampleColor);
+          }
+        );
+      }
+      // Reproject with the depth-dilated (closest) velocity so silhouette pixels
+      // follow the foreground geometry; using the center velocity causes edge
+      // crawling/shimmer at object boundaries.
+      this.$l.velocityClosest = this.getClosestVelocity(centreUV, inputSize);
+      this.$l.reprojectedUV = pb.sub(this.screenUV, this.velocityClosest.xy);
+      //this.$l.historyColor = pb.textureSampleLevel(historyColorTex, this.reprojectedUV, 0).rgb;
+      this.$l.historyColor = this.sampleHistoryColorCatmulRom9(this.reprojectedUV, this.texSize);
+      if (historyScale) {
+        this.historyColor = pb.mul(this.historyColor, historyScale);
+      }
+      this.$l.blendFactor = pb.div(this.velocityClosest.z, 50000);
+      // The 3x3 neighbourhood of the current frame, row by row from (-1, -1); c4
+      // is the centre.
+      for (let j = -1; j <= 1; j++) {
+        for (let i = -1; i <= 1; i++) {
+          const k = (j + 1) * 3 + i + 1;
+          this.$l[`c${k}`] =
+            k === 4
+              ? this.sampleColor
+              : pb.textureSampleLevel(currentColorTex, pb.add(centreUV, pb.div(pb.vec2(i, j), inputSize)), 0)
+                  .rgb;
+        }
+      }
+      // Reconstruct the current frame at the pixel centre. Blending the jittered
+      // centre sample instead feeds the jitter itself into the history: the small
+      // frame-to-frame differences it causes on fine, low contrast texture are
+      // exactly the ones the minimum contribution below lets through unattenuated.
+      //
+      // The weights are purely spatial, without Karis' 1 / (1 + luma) on each
+      // tap. Bloom builds its pyramid from this output, so the filter has to keep
+      // the HDR energy of the frame: a normalised linear filter does, whatever the
+      // jitter. The inverse-luma weights do not -- a texel of the sun disk (~32000)
+      // beside sky near 1 gets a weight of 1/32000 against 1/2, so every pixel
+      // whose cross reaches past the disk rim collapses to a few times sky level,
+      // by an amount that depends on how much weight the jitter gives the sky
+      // taps. The disk then loses a ring of pixels whose width changes every
+      // frame, and its halo pulses with the jitter cycle; a one-pixel specular
+      // glint fares the same. The display does not need the weighting either:
+      // the blend below runs in Reinhard space, which already holds a lone bright
+      // sample back.
+      if (upsample) {
+        // Each of the 3x3 input texels weighted by a Gaussian of its sample's distance from the output
+        // pixel's centre, measured in output pixels as at 1:1, so the image is as sharp as the output
+        // grid allows rather than the input's. Their unnormalised sum tells how well this frame
+        // covers the pixel: near 1 where a sample lands on it, far below where the nearest one is
+        // most of an input texel away; the history makes up the rest, see the blend below. A
+        // vanishing share of the nearest texel keeps the weights from all underflowing at small scales.
+        this.$l.filterSum = pb.mul(this.c4, 1e-5);
+        this.$l.filterWeightSum = pb.float(1e-5);
+        this.$l.tapDelta = pb.vec2();
+        this.$l.tapWeight = pb.float();
+        for (let j = -1; j <= 1; j++) {
+          for (let i = -1; i <= 1; i++) {
+            const k = (j + 1) * 3 + i + 1;
+            this.tapDelta = pb.mul(
+              pb.sub(
+                pb.add(this.centreTexel, pb.vec2(i + 0.5, j + 0.5)),
+                pb.add(this.jitterShift, this.inputPos)
+              ),
+              this.outputPerInput
+            );
+            this.tapWeight = pb.exp(pb.mul(pb.dot(this.tapDelta, this.tapDelta), FILTER_EXPONENT));
+            this.filterSum = pb.add(this.filterSum, pb.mul(this[`c${k}`], this.tapWeight));
+            this.filterWeightSum = pb.add(this.filterWeightSum, this.tapWeight);
+          }
+        }
+        this.$l.filteredColor = pb.div(this.filterSum, this.filterWeightSum);
+        this.$l.coverage = pb.min(this.filterWeightSum, 1);
+        // Pixels opted out of TAA take this frame alone, scaled up by the same filter
+        this.$if(
+          pb.and(pb.greaterThanEqual(this.velocity.x, 5e4), pb.greaterThanEqual(this.velocity.y, 5e4)),
+          function () {
+            this.$return(this.filteredColor);
+          }
+        );
+      } else if (filterWeights) {
+        this.$l.filteredColor = pb.add(
+          pb.mul(this.c1, filterWeights.x),
+          pb.mul(this.c3, filterWeights.y),
+          pb.mul(this.c5, filterWeights.z),
+          pb.mul(this.c7, filterWeights.w),
+          pb.mul(this.c4, pb.sub(1, pb.dot(filterWeights, pb.vec4(1))))
+        );
+      } else {
+        this.$l.filteredColor = this.sampleColor;
+      }
+      // The history clipping box. It is built in Reinhard space and the history is
+      // tonemapped to match. Gathering it in linear HDR instead makes a single
+      // specular texel of a few thousand, sitting next to neighbours near 1, blow
+      // the standard deviation up until the AABB contains any history at all --
+      // the clip then stops constraining exactly the pixels that flicker, which is
+      // where it is needed most. Built from the raw samples, not the filtered color.
+      this.$l.colorAvg = pb.vec3(0);
+      this.$l.colorAvg2 = pb.vec3(0);
+      this.$l.tonemappedTap = pb.vec3(0);
+      for (let k = 0; k < 9; k++) {
+        this.tonemappedTap = this.reinhard(this[`c${k}`]);
+        this.colorAvg = pb.add(this.colorAvg, this.tonemappedTap);
+        this.colorAvg2 = pb.add(this.colorAvg2, pb.mul(this.tonemappedTap, this.tonemappedTap));
+      }
+      this.colorAvg = pb.div(this.colorAvg, 9);
+      this.colorAvg2 = pb.div(this.colorAvg2, 9);
+      // Tonemap, then clip -- not the other way round. The resolve stays in
+      // Reinhard space until the final reinhardInv below.
+      if (upsample) {
+        // The box only vouches for what its samples saw. A feature thinner than an input pixel,
+        // a distant pole or cable, is missed by every one of them in some jitter phases, and the
+        // box then holds the background alone: clipping to it would wipe the feature from the
+        // history until a later phase hits it again, so it blinks.
+        //
+        // From one frame that cannot be told from a history gone stale, a shadow that has moved
+        // off static ground: both leave a box of the background and a history apart from it. The
+        // history around the pixel tells them apart. An input pixel away on both sides along an
+        // axis, a thin feature's history already matches the box, since the box spans those
+        // places; a stale region's history is as far from it there as here, and the box, which
+        // would have seen that colour were it still around, is to be trusted. So the history is
+        // kept only where it stands out from its own surroundings, until the centre tap, the
+        // nearest sample, lands inside the pixel and the box sees what the pixel holds; and
+        // wherever anything moves, now or at the reprojected position a frame earlier, it is
+        // clipped so a disocclusion does not ghost.
+        this.$l.tonemappedHistory = pb.clamp(
+          this.reinhard(this.historyColor),
+          pb.vec3(0),
+          pb.vec3(TONEMAPPED_MAX)
+        );
+        this.$l.clippedHistory = this.clipHistoryColor(this.colorAvg, this.colorAvg2, this.tonemappedHistory);
+        this.$l.clipDistance = pb.max(pb.distance(this.tonemappedHistory, this.clippedHistory), 1e-4);
+        this.$l.inputTexelUV = pb.div(pb.vec2(1), this.inputSize);
+        this.$l.historyOffsetX = pb.vec2(this.inputTexelUV.x, 0);
+        this.$l.historyOffsetY = pb.vec2(0, this.inputTexelUV.y);
+        // Along each axis, how far from the box the history on the farther side is
+        this.$l.sideDistanceX = pb.max(
+          this.historyDistanceTo(pb.sub(this.reprojectedUV, this.historyOffsetX), this.clippedHistory),
+          this.historyDistanceTo(pb.add(this.reprojectedUV, this.historyOffsetX), this.clippedHistory)
+        );
+        this.$l.sideDistanceY = pb.max(
+          this.historyDistanceTo(pb.sub(this.reprojectedUV, this.historyOffsetY), this.clippedHistory),
+          this.historyDistanceTo(pb.add(this.reprojectedUV, this.historyOffsetY), this.clippedHistory)
+        );
+        // 1 where the history on both sides along some axis sits at the box, 0 where it is as far
+        this.$l.thinFeature = pb.clamp(
+          pb.sub(1, pb.div(pb.min(this.sideDistanceX, this.sideDistanceY), this.clipDistance)),
+          0,
+          1
+        );
+        this.$l.centreDelta = pb.abs(
+          pb.mul(
+            pb.sub(pb.add(this.centreTexel, pb.vec2(0.5)), pb.add(this.jitterShift, this.inputPos)),
+            this.outputPerInput
+          )
+        );
+        this.$l.prevVelocity = pb.textureSampleLevel(prevMotionVectorTex, this.reprojectedUV, 0).xy;
+        this.$l.motionPixels = pb.max(
+          pb.length(pb.mul(this.velocityClosest.xy, this.texSize)),
+          pb.length(pb.mul(this.prevVelocity, this.texSize))
+        );
+        // Full clip from two output pixels of motion a frame
+        this.$l.clipStrength = pb.max(
+          pb.max(pb.sub(1, this.thinFeature), pb.step(pb.max(this.centreDelta.x, this.centreDelta.y), 0.5)),
+          pb.clamp(pb.mul(this.motionPixels, 0.5), 0, 1)
+        );
+        this.prevColor = pb.mix(this.tonemappedHistory, this.clippedHistory, this.clipStrength);
+      } else {
+        this.prevColor = this.clipHistoryColor(
+          this.colorAvg,
+          this.colorAvg2,
+          this.reinhard(this.historyColor)
+        );
+      }
+      this.$l.screenFactor = this.$choice(
+        pb.or(
+          pb.any(pb.lessThan(this.reprojectedUV, pb.vec2(0))),
+          pb.any(pb.greaterThan(this.reprojectedUV, pb.vec2(1)))
+        ),
+        pb.float(1),
+        pb.float(0)
+      );
+      this.$l.disocclusionFactor = this.getDisocclusionFactor(
+        this.reprojectedUV,
+        this.velocityClosest.xy,
+        inputSize
+      );
+      // prevColor is already tonemapped (and clipped in that space) above.
+      this.currentColor = this.reinhard(this.filteredColor);
+      // Linear luminances for the agreement test below, not the Reinhard ones
+      this.$l.currentLum = this.luminance(this.filteredColor);
+      this.$l.prevLum = this.luminance(this.reinhardInv(this.prevColor));
+      this.$l.velocityPixels = pb.length(pb.mul(this.velocityClosest.xy, this.texSize));
+      this.$l.alpha = pb.max(
+        this.blendFactor,
+        pb.mix(this.blendFactor, 0.2, pb.clamp(pb.div(this.velocityPixels, 20), 0, 1))
+      );
+      // Minimum contribution of the current frame where it and the history agree
+      // to within about a percent, so convergence never stalls on the last bit.
+      // It compares the filtered current color: against the raw jittered sample
+      // the jitter alone differs by a few percent on fine texture and would push
+      // the weight towards one there.
+      //
+      // The percent is of linear luminance. Measured in Reinhard space the test is
+      // 1 + luma times looser, since the curve's slope there is 1 / (1 + luma)^2:
+      // around 1 the difference hardly matters, but it squeezes everything above a
+      // few hundred into the last percent below 1, so a sun disk texel at 32000 "agrees"
+      // with the 300 the jitter gives it on the rim. Every bright pixel then took the
+      // current frame whole, nothing was averaged over the jitter cycle, and bloom,
+      // which reads this output, pulsed with it.
+      this.alpha = pb.max(
+        this.alpha,
+        pb.clamp(
+          pb.div(pb.mul(this.prevLum, 0.01), pb.max(pb.abs(pb.sub(this.currentLum, this.prevLum)), 1e-6)),
+          0,
+          1
+        )
+      );
+      // Pixels whose motion vectors carry no strength (the sky) keep a 5% floor
+      this.alpha = pb.max(this.alpha, 0.05);
+      if (upsample) {
+        // This frame counts for as much as it covers the pixel; where the history is invalid the
+        // edge and disocclusion terms still take this frame whole
+        this.alpha = pb.mul(this.alpha, this.coverage);
+      }
+      this.alpha = pb.clamp(pb.add(this.alpha, this.screenFactor, this.disocclusionFactor), 0, 1);
+      this.$l.resolvedColor = pb.vec3();
+      if (debug === TAA_DEBUG_CURRENT_COLOR) {
+        this.resolvedColor = this.currentColor.rgb;
+        this.resolvedColor = this.reinhardInv(this.resolvedColor);
+      } else if (debug === TAA_DEBUG_HISTORY_COLOR) {
+        this.resolvedColor = this.prevColor.rgb;
+        this.resolvedColor = this.reinhardInv(this.resolvedColor);
+      } else if (debug === TAA_DEBUG_EDGE) {
+        this.resolvedColor = pb.vec3(this.screenFactor);
+      } else if (debug === TAA_DEBUG_ALAPH) {
+        this.resolvedColor = pb.vec3(this.alpha);
+      } else if (debug === TAA_DEBUG_VELOCITY) {
+        this.resolvedColor = pb.abs(pb.sub(this.sampleColor, this.historyColor));
+      } else if (debug === TAA_DEBUG_MOTION_VECTOR) {
+        // The velocity alone: z holds the material TAA strength, thousands of units that the
+        // tone mapper turns every surface white with (see TAA_DEBUG_STRENGTH for it)
+        this.resolvedColor = pb.vec3(pb.abs(pb.mul(this.velocityClosest.xy, 20)), 0);
+      } else if (debug === TAA_DEBUG_STRENGTH) {
+        this.resolvedColor = pb.vec3(this.blendFactor);
+      } else {
+        this.resolvedColor = pb.mix(this.prevColor.rgb, this.currentColor.rgb, this.alpha);
+        this.resolvedColor = this.reinhardInv(this.resolvedColor);
+      }
+      this.$return(this.resolvedColor);
     }
-    // The history clipping box. It is built in Reinhard space and the history is
-    // tonemapped to match. Gathering it in linear HDR instead makes a single
-    // specular texel of a few thousand, sitting next to neighbours near 1, blow
-    // the standard deviation up until the AABB contains any history at all --
-    // the clip then stops constraining exactly the pixels that flicker, which is
-    // where it is needed most. Built from the raw samples, not the filtered color.
-    this.$l.colorAvg = pb.vec3(0);
-    this.$l.colorAvg2 = pb.vec3(0);
-    this.$l.tonemappedTap = pb.vec3(0);
-    for (let k = 0; k < 9; k++) {
-      this.tonemappedTap = this.reinhard(this[`c${k}`]);
-      this.colorAvg = pb.add(this.colorAvg, this.tonemappedTap);
-      this.colorAvg2 = pb.add(this.colorAvg2, pb.mul(this.tonemappedTap, this.tonemappedTap));
-    }
-    this.colorAvg = pb.div(this.colorAvg, 9);
-    this.colorAvg2 = pb.div(this.colorAvg2, 9);
-    // Tonemap, then clip -- not the other way round. The resolve stays in
-    // Reinhard space until the final reinhardInv below.
-    this.prevColor = this.clipHistoryColor(this.colorAvg, this.colorAvg2, this.reinhard(this.historyColor));
-    this.$l.screenFactor = this.$choice(
-      pb.or(
-        pb.any(pb.lessThan(this.reprojectedUV, pb.vec2(0))),
-        pb.any(pb.greaterThan(this.reprojectedUV, pb.vec2(1)))
-      ),
-      pb.float(1),
-      pb.float(0)
-    );
-    this.$l.disocclusionFactor = this.getDisocclusionFactor(
-      this.reprojectedUV,
-      this.velocityClosest.xy,
-      this.texSize
-    );
-    // prevColor is already tonemapped (and clipped in that space) above.
-    this.currentColor = this.reinhard(this.filteredColor);
-    // Linear luminances for the agreement test below, not the Reinhard ones
-    this.$l.currentLum = this.luminance(this.filteredColor);
-    this.$l.prevLum = this.luminance(this.reinhardInv(this.prevColor));
-    this.$l.velocityPixels = pb.length(pb.mul(this.velocityClosest.xy, this.texSize));
-    this.$l.alpha = pb.max(
-      this.blendFactor,
-      pb.mix(this.blendFactor, 0.2, pb.clamp(pb.div(this.velocityPixels, 20), 0, 1))
-    );
-    // Minimum contribution of the current frame where it and the history agree
-    // to within about a percent, so convergence never stalls on the last bit.
-    // It compares the filtered current color: against the raw jittered sample
-    // the jitter alone differs by a few percent on fine texture and would push
-    // the weight towards one there.
-    //
-    // The percent is of linear luminance. Measured in Reinhard space the test is
-    // 1 + luma times looser, since the curve's slope there is 1 / (1 + luma)^2:
-    // around 1 the difference hardly matters, but it squeezes everything above a
-    // few hundred into the last percent below 1, so a sun disk texel at 32000 "agrees"
-    // with the 300 the jitter gives it on the rim. Every bright pixel then took the
-    // current frame whole, nothing was averaged over the jitter cycle, and bloom,
-    // which reads this output, pulsed with it.
-    this.alpha = pb.max(
-      this.alpha,
-      pb.clamp(
-        pb.div(pb.mul(this.prevLum, 0.01), pb.max(pb.abs(pb.sub(this.currentLum, this.prevLum)), 1e-6)),
-        0,
-        1
-      )
-    );
-    // Pixels whose motion vectors carry no strength (the sky) keep a 5% floor
-    this.alpha = pb.clamp(pb.add(pb.max(this.alpha, 0.05), this.screenFactor, this.disocclusionFactor), 0, 1);
-    this.$l.resolvedColor = pb.vec3();
-    if (debug === TAA_DEBUG_CURRENT_COLOR) {
-      this.resolvedColor = this.currentColor.rgb;
-      this.resolvedColor = this.reinhardInv(this.resolvedColor);
-    } else if (debug === TAA_DEBUG_HISTORY_COLOR) {
-      this.resolvedColor = this.prevColor.rgb;
-      this.resolvedColor = this.reinhardInv(this.resolvedColor);
-    } else if (debug === TAA_DEBUG_EDGE) {
-      this.resolvedColor = pb.vec3(this.screenFactor);
-    } else if (debug === TAA_DEBUG_ALAPH) {
-      this.resolvedColor = pb.vec3(this.alpha);
-    } else if (debug === TAA_DEBUG_VELOCITY) {
-      this.resolvedColor = pb.abs(pb.sub(this.sampleColor, this.historyColor));
-    } else if (debug === TAA_DEBUG_MOTION_VECTOR) {
-      // The velocity alone: z holds the material TAA strength, thousands of units that the
-      // tone mapper turns every surface white with (see TAA_DEBUG_STRENGTH for it)
-      this.resolvedColor = pb.vec3(pb.abs(pb.mul(this.velocityClosest.xy, 20)), 0);
-    } else if (debug === TAA_DEBUG_STRENGTH) {
-      this.resolvedColor = pb.vec3(this.blendFactor);
-    } else {
-      this.resolvedColor = pb.mix(this.prevColor.rgb, this.currentColor.rgb, this.alpha);
-      this.resolvedColor = this.reinhardInv(this.resolvedColor);
-    }
-    this.$return(this.resolvedColor);
-  });
-  return scope.temporalResolve(uv, workSize) as PBShaderExp;
+  );
+  return (
+    upsampling
+      ? scope.temporalResolve(uv, workSize, upsampling.inputSize, upsampling.jitterShift)
+      : scope.temporalResolve(uv, workSize)
+  ) as PBShaderExp;
 }

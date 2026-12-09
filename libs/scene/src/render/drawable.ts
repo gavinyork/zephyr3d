@@ -49,10 +49,21 @@ export type PickTarget = { node: SceneNode; label?: string };
 export interface DrawContext {
   /** Render device used for issuing GPU commands. */
   readonly device: AbstractDevice;
-  /** Framebuffer width for rendering (in pixels). */
+  /**
+   * Width the scene is rendered at, in pixels: the output width scaled by
+   * {@link Camera.resolutionScale}. Every scene pass and every post effect before the upscaling
+   * one (TAA) runs at this size.
+   */
   readonly renderWidth: number;
-  /** Framebuffer height for rendering (in pixels). */
+  /** Height the scene is rendered at, in pixels, see {@link DrawContext.renderWidth}. */
   readonly renderHeight: number;
+  /**
+   * Width of the image the frame presents, in pixels: the camera viewport or the drawing buffer.
+   * Equals {@link DrawContext.renderWidth} unless the camera renders at a reduced resolution.
+   */
+  readonly outputWidth: number;
+  /** Height of the image the frame presents, in pixels, see {@link DrawContext.outputWidth}. */
+  readonly outputHeight: number;
   /** Allocator for global (frame/pass) bind groups and descriptor resources. */
   readonly globalBindGroupAllocator: GlobalBindGroupAllocator;
   /** The camera associated with the current drawing task (may differ from primaryCamera). */

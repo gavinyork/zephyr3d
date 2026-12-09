@@ -253,8 +253,10 @@ export class MotionBlur extends AbstractPostEffect {
     // this frame sizes itself against. Read once here so the tile textures, the
     // shader loop bounds and the velocity clamp cannot disagree.
     const tileSize = tileSizeFor(this._maxBlurLength, this._shutterBias);
-    const tileCountX = Math.max(1, Math.ceil(s.width / tileSize));
-    const tileCountY = Math.max(1, Math.ceil(s.height / tileSize));
+    // Tiles are of motion vector texels, at the render size, while this effect may run at the
+    // output size after TAA has scaled the image up; the gather samples both by UV
+    const tileCountX = Math.max(1, Math.ceil(ctx.renderWidth / tileSize));
+    const tileCountY = Math.max(1, Math.ceil(ctx.renderHeight / tileSize));
 
     // 1. TileMax, separable: rows then columns. max() is separable, so the two
     //    passes together cover the tile far more cheaply than a 2D reduction.
@@ -267,7 +269,7 @@ export class MotionBlur extends AbstractPostEffect {
         format: TILE_FORMAT,
         sizeMode: 'absolute',
         width: tileCountX,
-        height: s.height,
+        height: ctx.renderHeight,
         label: 'MotionBlur:tileMaxH'
       });
       builder.setExecute((rg) => {

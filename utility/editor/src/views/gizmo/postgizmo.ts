@@ -2146,7 +2146,7 @@ export class PostGizmoRenderer extends makeObservable(AbstractPostEffect)<{
     for (let x = startX; x < stopX; x += sizeX) {
       const v = Vector3.add(origin, Vector3.scale(rightAxis, x));
       const ndc = vpMatrix.transformPointP(v /*new Vector3(x, top, 0)*/);
-      const screenX = (ndc.x * 0.5 + 0.5) * ctx.renderWidth + 2;
+      const screenX = (ndc.x * 0.5 + 0.5) * ctx.outputWidth + 2;
       const screenY = 2;
       ctx.device.drawText(String(x), screenX, screenY, '#ffa0a0');
     }
@@ -2163,7 +2163,7 @@ export class PostGizmoRenderer extends makeObservable(AbstractPostEffect)<{
       const v = Vector3.add(origin, Vector3.scale(upAxis, y));
       const ndc = vpMatrix.transformPointP(v /*new Vector3(left, y, 0)*/);
       const screenX = 2;
-      const screenY = (0.5 - ndc.y * 0.5) * ctx.renderHeight + 2;
+      const screenY = (0.5 - ndc.y * 0.5) * ctx.outputHeight + 2;
       ctx.device.drawText(String(y), screenX, screenY, '#a0a0ff');
     }
   }

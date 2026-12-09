@@ -15,16 +15,20 @@ import type { RGHandle, RGTextureDesc } from '../render/rendergraph/types';
 
 /** @internal */
 export class TAA extends AbstractPostEffect {
-  private static _resolveProgram: GPUProgram[] = [];
+  /** Resolve programs by debug view and whether they upsample */
+  private static _resolveProgram: Map<string, GPUProgram> = new Map();
   private static _skyMotionVectorProgram: Nullable<GPUProgram> = null;
   private static _box: Primitive;
   private static readonly _texSize = new Vector2();
+  private static readonly _inputSize = new Vector2();
+  private static readonly _jitterShift = new Vector2();
   private static readonly _filterWeights = new Vector4();
-  private _bindGroup: Nullable<BindGroup>;
+  /** Bind groups of the resolve at 1:1 and upsampling, whose layouts differ */
+  private _bindGroup: [Nullable<BindGroup>, Nullable<BindGroup>];
   private _skyMotionVectorBindGroup: Nullable<BindGroup>;
   constructor() {
     super();
-    this._bindGroup = null;
+    this._bindGroup = [null, null];
     this._layer = PostEffectLayer.end;
     this._skyMotionVectorBindGroup = null;
   }
@@ -58,11 +62,16 @@ export class TAA extends AbstractPostEffect {
     const historyManager = ctx.camera.getHistoryResourceManager();
     const prevColorTex = historyManager!.tryGetPrevious(RGHistoryResources.TAA_COLOR);
     const prevMotionVectorTex = historyManager!.tryGetPrevious(RGHistoryResources.TAA_MOTION_VECTOR);
+    const target = ctx.device.getFramebuffer();
+    const outputWidth = target ? target.getWidth() : ctx.device.getDrawingBufferWidth();
+    const outputHeight = target ? target.getHeight() : ctx.device.getDrawingBufferHeight();
     if (
       !prevColorTex ||
       !prevMotionVectorTex ||
-      prevColorTex.width !== inputColorTexture.width ||
-      prevColorTex.height !== inputColorTexture.height
+      prevColorTex.width !== outputWidth ||
+      prevColorTex.height !== outputHeight ||
+      prevMotionVectorTex.width !== ctx.motionVectorTexture!.width ||
+      prevMotionVectorTex.height !== ctx.motionVectorTexture!.height
     ) {
       this.passThrough(ctx, inputColorTexture, srgbOutput);
     } else {
@@ -87,35 +96,58 @@ export class TAA extends AbstractPostEffect {
     prevMotionVectorTex: Texture2D,
     srgbOutput: boolean
   ) {
-    let program = TAA._resolveProgram[ctx.camera.TAADebug];
+    // The history, and the target, are at the output size; the current frame is smaller when the
+    // camera renders at a reduced resolution
+    const target = ctx.device.getFramebuffer();
+    const outputWidth = target ? target.getWidth() : ctx.device.getDrawingBufferWidth();
+    const outputHeight = target ? target.getHeight() : ctx.device.getDrawingBufferHeight();
+    const upsample = outputWidth !== inputColorTexture.width || outputHeight !== inputColorTexture.height;
+    const debug = ctx.camera.TAADebug;
+    const key = `${debug}:${upsample ? 1 : 0}`;
+    let program = TAA._resolveProgram.get(key);
     if (!program) {
-      program = TAA._getResolveProgram(ctx, ctx.camera.TAADebug);
-      TAA._resolveProgram[ctx.camera.TAADebug] = program;
+      program = TAA._getResolveProgram(ctx, debug, upsample);
+      TAA._resolveProgram.set(key, program);
     }
-    if (!this._bindGroup) {
-      this._bindGroup = ctx.device.createBindGroup(program.bindGroupLayouts[0]);
+    let bindGroup = this._bindGroup[upsample ? 1 : 0];
+    if (!bindGroup) {
+      bindGroup = ctx.device.createBindGroup(program.bindGroupLayouts[0]);
+      this._bindGroup[upsample ? 1 : 0] = bindGroup;
     }
-    this._bindGroup.setTexture('historyColorTex', prevColorTex, fetchSampler('clamp_linear_nomip'));
-    this._bindGroup.setTexture('currentColorTex', inputColorTexture, fetchSampler('clamp_nearest_nomip'));
-    this._bindGroup.setTexture('currentDepthTex', sceneDepthTexture, fetchSampler('clamp_nearest_nomip'));
-    this._bindGroup.setTexture('motionVector', motionVectorTexture, fetchSampler('clamp_nearest_nomip'));
-    this._bindGroup.setTexture('prevMotionVector', prevMotionVectorTex, fetchSampler('clamp_nearest_nomip'));
-    this._bindGroup.setValue('flip', this.needFlip(ctx.device) ? 1 : 0);
-    this._bindGroup.setValue('srgbOut', srgbOutput ? 1 : 0);
-    this._bindGroup.setValue('historyScale', ctx.camera.historyPreExposureCorrection);
-    TAA._texSize.setXY(sceneDepthTexture.width, sceneDepthTexture.height);
-    this._bindGroup.setValue('texSize', TAA._texSize);
-    this._bindGroup.setValue(
-      'filterWeights',
-      computeTemporalFilterWeights(
-        ctx.camera.jitterValue,
-        sceneDepthTexture.width,
-        sceneDepthTexture.height,
-        TAA._filterWeights
-      )
-    );
+    bindGroup.setTexture('historyColorTex', prevColorTex, fetchSampler('clamp_linear_nomip'));
+    bindGroup.setTexture('currentColorTex', inputColorTexture, fetchSampler('clamp_nearest_nomip'));
+    bindGroup.setTexture('currentDepthTex', sceneDepthTexture, fetchSampler('clamp_nearest_nomip'));
+    bindGroup.setTexture('motionVector', motionVectorTexture, fetchSampler('clamp_nearest_nomip'));
+    bindGroup.setTexture('prevMotionVector', prevMotionVectorTex, fetchSampler('clamp_nearest_nomip'));
+    bindGroup.setValue('flip', this.needFlip(ctx.device) ? 1 : 0);
+    bindGroup.setValue('srgbOut', srgbOutput ? 1 : 0);
+    bindGroup.setValue('historyScale', ctx.camera.historyPreExposureCorrection);
+    if (upsample) {
+      TAA._texSize.setXY(outputWidth, outputHeight);
+      TAA._inputSize.setXY(inputColorTexture.width, inputColorTexture.height);
+      // As computeTemporalFilterWeights: the jitter moves the image by half of it in UV
+      const jitter = ctx.camera.jitterValue;
+      TAA._jitterShift.setXY(
+        -jitter.x * 0.5 * inputColorTexture.width,
+        -jitter.y * 0.5 * inputColorTexture.height
+      );
+      bindGroup.setValue('inputSize', TAA._inputSize);
+      bindGroup.setValue('jitterShift', TAA._jitterShift);
+    } else {
+      TAA._texSize.setXY(sceneDepthTexture.width, sceneDepthTexture.height);
+      bindGroup.setValue(
+        'filterWeights',
+        computeTemporalFilterWeights(
+          ctx.camera.jitterValue,
+          sceneDepthTexture.width,
+          sceneDepthTexture.height,
+          TAA._filterWeights
+        )
+      );
+    }
+    bindGroup.setValue('texSize', TAA._texSize);
     ctx.device.setProgram(program);
-    ctx.device.setBindGroup(0, this._bindGroup);
+    ctx.device.setBindGroup(0, bindGroup);
     this.drawFullscreenQuad();
   }
   /** {@inheritDoc AbstractPostEffect.setup}
@@ -134,7 +166,10 @@ export class TAA extends AbstractPostEffect {
       // a pass-through.
       return this._setupFromApply(s);
     }
+    // The colour history is at the output size, which this effect scales the chain up to; the
+    // motion vectors are the current frame's, at the render size
     const historySize = { width: s.width, height: s.height };
+    const motionVectorSize = { width: s.inputWidth, height: s.inputHeight };
     const colorDesc: RGTextureDesc = {
       format: s.colorFormat,
       sizeMode: 'absolute',
@@ -144,8 +179,8 @@ export class TAA extends AbstractPostEffect {
     const motionVectorDesc: RGTextureDesc = {
       format: 'rgba16f',
       sizeMode: 'absolute',
-      width: s.width,
-      height: s.height
+      width: s.inputWidth,
+      height: s.inputHeight
     };
     const prevColorHandle = history.importPreviousIfCompatible(
       graph,
@@ -157,7 +192,7 @@ export class TAA extends AbstractPostEffect {
       graph,
       RGHistoryResources.TAA_MOTION_VECTOR,
       motionVectorDesc,
-      historySize
+      motionVectorSize
     );
 
     return graph.addPass('PostEffect:TAA', (builder) => {
@@ -173,9 +208,9 @@ export class TAA extends AbstractPostEffect {
       for (const dep of s.dependencies) {
         builder.read(dep);
       }
-      // requireDepthAttachment is true, so this always resolves to an
-      // intermediate texture — required anyway for the history commit below.
-      const output = s.createOutput(builder, { needDepthAttachment: true });
+      // An intermediate texture of its own, never the final target: the history commit below
+      // keeps it for the next frame.
+      const output = s.createOutput(builder, { forceIntermediate: true });
       builder.setExecute((rg) => {
         const device = ctx.device;
         device.pushDeviceStates();
@@ -191,8 +226,10 @@ export class TAA extends AbstractPostEffect {
           if (
             !prevColorTex ||
             !prevMotionVectorTex ||
-            prevColorTex.width !== inputTexture.width ||
-            prevColorTex.height !== inputTexture.height
+            prevColorTex.width !== s.width ||
+            prevColorTex.height !== s.height ||
+            prevMotionVectorTex.width !== motionVectorTexture.width ||
+            prevMotionVectorTex.height !== motionVectorTexture.height
           ) {
             this.passThrough(ctx, inputTexture, output.srgbOutput);
           } else {
@@ -239,10 +276,11 @@ export class TAA extends AbstractPostEffect {
       return output.color;
     });
   }
-  requireLinearDepthTexture(_ctx: DrawContext) {
+  /** {@inheritDoc AbstractPostEffect.upscales} */
+  upscales(_ctx: DrawContext) {
     return true;
   }
-  requireDepthAttachment(_ctx: DrawContext) {
+  requireLinearDepthTexture(_ctx: DrawContext) {
     return true;
   }
   requireMotionVectorTexture(_ctx: DrawContext) {
@@ -296,7 +334,7 @@ export class TAA extends AbstractPostEffect {
     }
     return this._box;
   }
-  private static _getResolveProgram(ctx: DrawContext, debug: number) {
+  private static _getResolveProgram(ctx: DrawContext, debug: number, upsample: boolean) {
     const program = ctx.device.buildRenderProgram({
       vertex(pb) {
         this.flip = pb.int().uniform(0);
@@ -320,8 +358,14 @@ export class TAA extends AbstractPostEffect {
         this.srgbOut = pb.int().uniform(0);
         // The history is at the last frame's pre-exposure, see Camera.historyPreExposureCorrection
         this.historyScale = pb.float().uniform(0);
-        // Current frame reconstruction weights, see computeTemporalFilterWeights
-        this.filterWeights = pb.vec4().uniform(0);
+        if (upsample) {
+          // Size of the current frame, and its jitter in its own pixels, see TemporalUpsampling
+          this.inputSize = pb.vec2().uniform(0);
+          this.jitterShift = pb.vec2().uniform(0);
+        } else {
+          // Current frame reconstruction weights, see computeTemporalFilterWeights
+          this.filterWeights = pb.vec4().uniform(0);
+        }
         this.$outputs.outColor = pb.vec4();
         pb.main(function () {
           this.$l.screenUV = pb.div(pb.vec2(this.$builtins.fragCoord.xy), this.texSize);
@@ -336,7 +380,8 @@ export class TAA extends AbstractPostEffect {
             this.texSize,
             debug,
             this.historyScale,
-            this.filterWeights
+            upsample ? null : this.filterWeights,
+            upsample ? { inputSize: this.inputSize, jitterShift: this.jitterShift } : null
           );
           this.$if(pb.equal(this.srgbOut, 0), function () {
             this.$outputs.outColor = pb.vec4(this.resolvedColor, 1);
@@ -346,7 +391,7 @@ export class TAA extends AbstractPostEffect {
         });
       }
     })!;
-    program.name = '@TAA_Resolve';
+    program.name = upsample ? '@TAA_ResolveUpsample' : '@TAA_Resolve';
     return program;
   }
 }

@@ -137,6 +137,20 @@ export function getCameraClass(): SerializableClass {
           }
         },
         {
+          name: 'ResolutionScale',
+          description:
+            'Renders the scene at this fraction of the output resolution in each dimension; TAA reconstructs the full resolution over a few frames, without TAA the image is scaled up bilinearly',
+          type: 'float',
+          options: { minValue: 0.25, maxValue: 1 },
+          default: 1,
+          get(this: Camera, value) {
+            value.num[0] = this.resolutionScale;
+          },
+          set(this: Camera, value) {
+            this.resolutionScale = value.num[0];
+          }
+        },
+        {
           name: 'ScreenSpaceShadow',
           type: 'bool',
           default: true,

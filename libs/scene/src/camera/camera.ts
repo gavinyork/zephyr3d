@@ -215,6 +215,12 @@ export class Camera extends SceneNode {
    * repeats faster than the history accumulation window, so residual jitter
    * ripple is attenuated further than with a 16-phase cycle. */
   private static readonly _halton23 = halton23(8);
+  /**
+   * @internal Longer Halton cycles for upsampling TAA, by length: every output pixel needs a
+   * sample of its own landing near it within the cycle, and an input pixel covers 1 / scale² of
+   * them.
+   */
+  private static readonly _halton23Upsampling: Map<number, [number, number][]> = new Map();
   /** @internal Per-camera history resources. */
   private static readonly _historyData: WeakMap<Camera, CameraHistoryData> = new WeakMap();
   /** @internal Per-camera history resource manager. */
@@ -392,6 +398,8 @@ export class Camera extends SceneNode {
   protected _postEffectTAA: DRef<TAA>;
   /** @internal TAA debug mode (implementation-defined). */
   protected _TAADebug: number;
+  /** @internal Fraction of the output resolution the scene renders at. */
+  protected _resolutionScale: number;
   /** @internal Cascaded shadow debug visualization flag. */
   protected _shadowDebugCascades: boolean;
 
@@ -629,6 +637,7 @@ export class Camera extends SceneNode {
     this._TAA = false;
     this._postEffectTAA = new DRef();
     this._TAADebug = 0;
+    this._resolutionScale = 1;
     this._shadowDebugCascades = false;
     this._SSR = false;
     this._postEffectSSR = new DRef();
@@ -1384,6 +1393,24 @@ export class Camera extends SceneNode {
   }
   set TAADebug(val) {
     this._TAADebug = val;
+  }
+  /**
+   * Fraction of the output resolution the scene renders at, 0.25 to 1. Default 1.
+   *
+   * @remarks
+   * Below 1 every scene pass and the post effects ahead of TAA (SSGI, SSR, SSS, SAO) run at the
+   * output size times this, which takes their cost down with the square of it: 0.67 renders 45%
+   * of the pixels. {@link Camera.TAA} then accumulates the jittered frames into a history at the
+   * full output size, recovering most of the detail, and the effects after it (motion blur,
+   * bloom, tone mapping, FXAA) run at the output size. Without TAA the image is stretched up
+   * bilinearly instead. The output is the camera viewport, or the drawing buffer, which the
+   * device pixel ratio sizes.
+   */
+  get resolutionScale() {
+    return this._resolutionScale;
+  }
+  set resolutionScale(val: number) {
+    this._resolutionScale = Math.min(Math.max(Number(val) || 1, 0.25), 1);
   }
   /**
    * Enables cascade debug visualization for directional shadows.
@@ -2681,11 +2708,29 @@ export class Camera extends SceneNode {
     this._historyPreExposure = preExposure;
     scene.dispatchEvent('endrender', scene, this, this._compositor);
   }
-  /** Prepare current/previous camera transforms used by a motion-vector pass. @internal */
-  prepareMotionVectorFrame(useTAA: boolean, width: number, height: number): void {
+  /**
+   * Prepare current/previous camera transforms used by a motion-vector pass.
+   *
+   * @param useTAA - Whether to jitter the projection
+   * @param width - Width the scene renders at
+   * @param height - Height the scene renders at
+   * @param upsampling - Output pixels per rendered pixel, see {@link Camera.resolutionScale}
+   * @internal
+   */
+  prepareMotionVectorFrame(useTAA: boolean, width: number, height: number, upsampling = 1): void {
     const device = getDevice();
     if (useTAA) {
-      const halton = Camera._halton23[device.frameInfo.frameCounter % Camera._halton23.length];
+      let sequence = Camera._halton23;
+      if (upsampling > 1.001) {
+        const length = Math.min(Math.max(Math.ceil(8 * upsampling), 8), 64);
+        let upsamplingSequence = Camera._halton23Upsampling.get(length);
+        if (!upsamplingSequence) {
+          upsamplingSequence = halton23(length);
+          Camera._halton23Upsampling.set(length, upsamplingSequence);
+        }
+        sequence = upsamplingSequence;
+      }
+      const halton = sequence[device.frameInfo.frameCounter % sequence.length];
       this._jitterValue.setXY((halton[0] * 2) / width, (halton[1] * 2) / height);
     } else {
       this._jitterValue.setXY(0, 0);
