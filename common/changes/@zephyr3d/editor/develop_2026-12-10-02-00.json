@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/editor",
+      "comment": "The editor_frame_timing MCP tool can time each render graph pass (passes: true), and the new scene_visibility_stats tool reports how many of the drawables and triangles the active camera draws show in the image.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@zephyr3d/editor"
+}

@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Add Camera.measureVisibilityAsync and the ObjectVisibilityStats type, a diagnostic telling how much of what a camera draws is hidden behind other geometry from a full resolution object id pass, and RenderGraphExecutor.getDefaultProfilingOptions.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}
