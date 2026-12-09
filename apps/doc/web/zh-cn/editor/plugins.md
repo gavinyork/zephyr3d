@@ -37,6 +37,10 @@
 - `Link...` 仅用于桌面端开发模式，不适用于浏览器版编辑器
 - `Link...` 链接的是插件根目录，不是 `src/`，也不是 `dist/`
 
+### 内置插件
+
+Plugin Manager 的 **Built-in** 一栏列出随编辑器提供的插件。它们始终启用，不能禁用或移除，有设置项的可以点 **Settings...** 配置。目前有 **Publish to Cloudflare R2**，在 **Project** 菜单中加入 **Build and Upload to R2...**（仅桌面版），用法见[构建与部署](zh-cn/editor/build-deploy.md)。
+
 ---
 
 ## 插件目录结构
@@ -297,6 +301,11 @@ const plugin: EditorPluginDefinition = {
       type: 'boolean',
       label: 'Auto Sync',
       default: true
+    },
+    apiKey: {
+      type: 'string',
+      label: 'API Key',
+      secret: true
     }
   },
   activate(ctx) {
@@ -312,6 +321,8 @@ const plugin: EditorPluginDefinition = {
 - `ctx.project.getSettings()` / `ctx.project.saveSettings()`：保存项目级数据
 
 跨项目共享的配置适合放在 `ctx.system`，只属于当前项目的数据适合放在 `ctx.project`。
+
+密钥、令牌这类字符串设置加上 `secret: true`。桌面版中，这些设置由系统加密保存，与 LLM 的 API 密钥一样，不以明文写入插件的设置文件；浏览器版没有单独的加密存储，仍保存在设置文件中。`ctx.system.getSettings()` 返回的是解密后的值，插件按普通设置读取即可。
 
 ---
 

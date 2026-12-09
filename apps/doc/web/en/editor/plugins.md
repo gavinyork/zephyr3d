@@ -37,6 +37,10 @@ Notes:
 - `Link...` is for the desktop development workflow only and is not available in the browser editor
 - `Link...` links the plugin root folder, not `src/` and not `dist/`
 
+### Built-in Plugins
+
+The **Built-in** section of the Plugin Manager lists the plugins that ship with the editor. They are always on and cannot be disabled or removed; those with settings have a **Settings...** button. There is currently **Publish to Cloudflare R2**, which adds **Build and Upload to R2...** to the **Project** menu (desktop app only); see [Build & Deployment](en/editor/build-deploy.md) for how to use it.
+
 ---
 
 ## Package Layout
@@ -297,6 +301,11 @@ const plugin: EditorPluginDefinition = {
       type: 'boolean',
       label: 'Auto Sync',
       default: true
+    },
+    apiKey: {
+      type: 'string',
+      label: 'API Key',
+      secret: true
     }
   },
   activate(ctx) {
@@ -312,6 +321,8 @@ At runtime:
 - `ctx.project.getSettings()` / `ctx.project.saveSettings()` store project-specific data
 
 Use system settings for values shared across projects, and project settings for values that belong to the current project.
+
+Mark string settings such as keys and tokens with `secret: true`. In the desktop app these are kept encrypted by the system, like the LLM API keys, and never written to the plugin's settings file in plain text; the browser editor has no separate encrypted store and keeps them in the settings file. `ctx.system.getSettings()` returns them decrypted, so a plugin reads them like any other setting.
 
 ---
 
