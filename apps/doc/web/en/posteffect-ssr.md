@@ -1,265 +1,76 @@
 # Screen Space Reflections (SSR)
 
-## Overview
+The specular reflection an environment light (IBL) gives comes from a sky baked in advance, which holds none of the scene's objects: boxes and columns standing on a polished floor leave no reflection in it.
+Screen Space Reflections (SSR) trace reflected rays through the current image, find the visible pixel each one hits and use its color in place of the environment's reflection.
+It can only reflect what is on screen; whatever its rays cannot reach still falls back to the environment's reflection.
 
-**Screen Space Reflections** (SSR) is a real‑time reflection technique based on screen‑space data.  
-It analyzes **depth and normal information** from the current framebuffer to perform reflection ray tracing on visible pixels, producing high‑quality dynamic reflections.
+## Minimal Setup
 
-Unlike traditional **Environment Mapping** or **Planar Reflection**, SSR does not require additional cube maps or reflection cameras.  
-It operates purely from data available within the current screen space, making it relatively efficient and allowing **physically accurate real‑time reflections** on arbitrary surfaces.
+<<< @/../src/tut-49/main.js#camera
 
----
+TAA is not required but recommended alongside: SSR's rays change randomly every frame, and TAA removes the noise its temporal accumulation leaves.
 
-## Basic Setup
-
-### Enable / Disable SSR
-
-- **Interface:** [Camera.SSR](/doc/markdown/./scene.camera.ssr)  
-- **Type:** `boolean`  
-- **Default:** `false`
-
-Enable or disable the Screen Space Reflection effect.
-
-```javascript  
-// Enable SSR effect  
-camera.SSR = true;  
-```
-
-> SSR needs radiance from the environment light (a reflection probe or IBL). If `scene.env.light` has no radiance, `camera.SSR = true` has no effect, and no warning is printed.
-
-### Enable HiZ Acceleration
-
-- **Interface:** [Camera.HiZ](/doc/markdown/./scene.camera.hiz)  
-- **Type:** `boolean`  
-- **Default:** `false`
-
-Enabling **HiZ (Hierarchical Z‑buffer)** can significantly improve the performance of SSR or occlusion computations.  
-It uses a hierarchical depth‑pyramid structure to accelerate screen‑space ray tracing.
-
-```javascript  
-// Enable HiZ to improve SSR performance  
-camera.HiZ = true;  
-```
-
-> When HiZ is enabled, `ssrStride` and `ssrCalcThickness` no longer take part in the trace; `ssrMaxDistance`, `ssrIterations` and `ssrThickness` still apply.
-
----
-
-## Surface Properties and Ray‑Tracing Control
-
-### Roughness Control
-
-- **Interface:** [Camera.ssrMaxRoughness](/doc/markdown/./scene.camera.ssrmaxroughness)  
-- **Range:** `0.0 ~ 1.0`  
-- **Default:** `0.55`
-
-Sets the maximum surface roughness threshold for SSR to apply.  
-Only materials with roughness below this value will generate reflections.
-
-```javascript  
-// Enable SSR for surfaces with roughness below 0.9  
-camera.ssrMaxRoughness = 0.9;  
-```
-
-### Roughness Factor
-
-- **Interface:** [Camera.ssrRoughnessFactor](/doc/markdown/./scene.camera.ssrroughnessfactor)  
-- **Type:** `number`  
-- **Default:** `1`
-
-While SSR is on, the roughness of every PBR material is multiplied by this factor. It changes the material's own specular response, not just the reflection.  
-Lowering it makes the whole scene look glossier, but it also mixes a roughness change into any SSR on/off comparison (the tut-49 example on this page sets it to `0.002`).
-
----
-
-### Ray‑Tracing Parameters
-
-#### Step Stride
-
-- **Interface:** [Camera.ssrStride](/doc/markdown/./scene.camera.ssrstride)  
-- **Type:** `number`  
-- **Default:** `1`
-
-Defines the number of pixels each reflection ray advances per step in screen space.  
-Smaller stride = higher accuracy but lower performance.
-
-```javascript  
-// Step forward 4 pixels per iteration  
-camera.ssrStride = 4;  
-```
-
-> Ignored when HiZ acceleration is enabled.
-
----
-
-#### Iteration Count
-
-- **Interface:** [Camera.ssrIterations](/doc/markdown/./scene.camera.ssriterations)  
-- **Type:** `number`  
-- **Default:** `96`
-
-Controls the maximum number of ray‑marching iterations per reflection ray.  
-The product of *stride × iterations* determines the maximum tracing depth.  
-Larger values improve quality but reduce performance.
-
-```javascript  
-// Trace each reflection ray up to 200 steps  
-camera.ssrIterations = 200;  
-```
-
----
-
-#### Maximum Trace Distance
-
-- **Interface:** [Camera.ssrMaxDistance](/doc/markdown/./scene.camera.ssrmaxdistance)  
-- **Type:** `number`  
-- **Default:** `64`
-
-Specifies the maximum camera‑space distance that a reflection ray can travel.  
-Higher values capture reflections from distant objects but at a performance cost.
-
-```javascript  
-// Max trace distance of 500 units  
-camera.ssrMaxDistance = 500;  
-```
-
----
-
-#### Thickness Threshold
-
-- **Interface:** [Camera.ssrThickness](/doc/markdown/./scene.camera.ssrthickness)  
-- **Type:** `number`  
-- **Default:** `0.9`
-
-Defines the intersection thickness threshold to avoid ray penetration errors when detecting surface intersections.
-
-```javascript  
-// Adjust intersection thickness threshold  
-camera.ssrThickness = 0.2;  
-```
-
----
-
-#### Automatic Thickness Calculation
-
-- **Interface:** [Camera.ssrCalcThickness](/doc/markdown/./scene.camera.ssrcalcthickness)  
-- **Type:** `boolean`  
-- **Default:** `false`
-
-When enabled, SSR automatically renders a double‑sided depth buffer to estimate the actual thickness of objects.  
-It improves precision on complex geometries but increases GPU cost.  
-With HiZ active the trace does not use this thickness, but the double‑sided depth is still rendered, so keep it off under HiZ to avoid paying for nothing.
-
-```javascript  
-// Enable automatic thickness calculation  
-camera.ssrCalcThickness = true;  
-```
-
----
-
-## Blur and Denoising Control
-
-SSR often produces noisy reflections on rough surfaces or in high‑frequency scenes,  
-so blur filtering is used to smooth the results.  
-The engine supports Gaussian blur and depth‑aware bilateral filtering.
-
-### Blur Scale
-
-- **Interface:** [Camera.ssrBlurScale](/doc/markdown/./scene.camera.ssrblurscale)  
-- **Type:** `number`  
-- **Default:** `0.008`
-
-Controls the overall blur radius.  
-Larger values result in stronger blur and more detail loss.
-
-```javascript  
-camera.ssrBlurScale = 0.03;  
-```
-
----
-
-### Blur Depth Cutoff
-
-- **Interface:** [Camera.ssrBlurDepthCutoff](/doc/markdown/./scene.camera.ssrblurdepthcutoff)  
-- **Type:** `number`  
-- **Default:** `2.0`
-
-Defines the depth sensitivity used by the bilateral blur filter.  
-Smaller values preserve edges more effectively, making the blur appear sharper.
-
-```javascript  
-camera.ssrBlurDepthCutoff = 4;  
-```
-
----
-
-### Blur Kernel Size
-
-- **Interface:** [Camera.ssrBlurKernelSize](/doc/markdown/./scene.camera.ssrblurkernelsize)  
-- **Type:** `number`  
-- **Default:** `5`
-
-Specifies the kernel size used in the blur operation.  
-Larger kernels produce smoother results but have greater performance cost.
-
-```javascript  
-camera.ssrBlurKernelSize = 5;  
-```
-
----
-
-### Blur Standard Deviation
-
-- **Interface:** [Camera.ssrBlurStdDev](/doc/markdown/./scene.camera.ssrblurstddev)  
-- **Type:** `number`  
-- **Default:** `4`
-
-Controls the distribution width of the Gaussian weighting curve.  
-Higher values create a wider, stronger blur.
-
-```javascript  
-camera.ssrBlurStdDev = 4;  
-```
-
----
-
-## Recommended Settings
-
-| Target Effect | Suggested Parameters |
-|----------------|----------------------|
-| **High‑precision mirror reflection (metal)** | `stride = 1` (default), `iterations = 120`, `ssrMaxRoughness = 0.3`, disable auto thickness |
-| **Soft reflection (water, glass)** | `blurScale = 0.05`, `blurKernelSize = 9`, `blurStdDev = 6` |
-| **High‑performance mode (mobile)** | Enable `HiZ`, lower `iterations` to `60`, disable `calcThickness` |
-| **High‑quality desktop rendering** | Enable `HiZ`, `blurKernelSize = 17`, `ssrBlurDepthCutoff = 1.5` |
-
----
-
-## Example Configuration
-
-```javascript  
-// Example setup: metallic reflection + denoised blur  
-camera.SSR = true;  
-camera.HiZ = true;  
-camera.ssrMaxRoughness = 0.6;  
-camera.ssrIterations = 150;  
-camera.ssrThickness = 0.4;  
-camera.ssrBlurScale = 0.05;  
-camera.ssrBlurKernelSize = 9;  
-camera.ssrBlurStdDev = 6;  
-```
+In the example below, the objects on the floor are reflected in it while SSR is on; with SSR off the floor reflects only the sky. The panel in the top left sets the floor's roughness and the main SSR parameters; drag with the left button to orbit, scroll to zoom.
 
 <div class="showcase" case="tut-49"></div>
 
----
+SSR stands in for the environment light's reflection, so the scene must have an environment light. The example bakes an IBL from the scattering sky:
 
-## Summary
+<<< @/../src/tut-49/main.js#environment
 
-Screen Space Reflections provide real‑time reflective feedback without requiring offline reflection maps or multiple camera passes,  
-significantly enhancing realism on materials such as metal, glass, and water.
+## How It Works
 
-- SSR offers high‑quality real‑time reflections but is limited to visible screen regions.  
-- **HiZ** acceleration and **blur/denoising** allow a balance between visual fidelity and performance.  
-- When combined with **TAA**, **Bloom**, and other post‑processing effects, SSR delivers smoother and more believable results.
+The parameters below make sense once these steps are clear:
 
-> It is recommended to enable SSR in scenes with frequent dynamic reflections (such as wet surfaces or realistic interiors)  
-> and fine‑tune roughness and blur parameters to achieve the best visual outcome.
+1. **Trace**: every pixel receiving SSR draws one reflected ray from the GGX distribution for its roughness and steps it through a depth pyramid until it hits a visible surface or runs out of steps. By default this runs at half resolution: one ray per 2×2 pixels, the tracing pixel changing every frame.
+2. **Resolve**: every pixel reuses the rays of the pixels around it, weighting them by its own BRDF. The reflection of a rough surface is blurred as the physics says it should be, with no separate blur filter. Rays that hit nothing take the environment's reflection.
+3. **Temporal accumulation**: the result is blended with the history reprojected by the motion vectors, removing the noise of the random rays frame by frame.
+
+## Which Surfaces Receive SSR
+
+`camera.SSR` is the master switch. Whether a pixel receives SSR is decided by its material's `receiveSSR` (default `true`, the **ReceiveSSR** material property in the editor), and only for materials that are:
+
+- opaque (`blendMode` is `'none'`) and do not read the scene color (refractive and transmissive materials do not receive it);
+- shaded with a PBR lighting model: `PBRMetallicRoughnessMaterial`, `PBRSpecularGlossinessMaterial`, the editor's PBR blueprint materials and terrain. Lambert, Blinn-Phong, unlit and grass materials do not receive it.
+
+A surface with `receiveSSR` off keeps its own environment reflection. In a frame where no visible surface receives SSR, SSR is skipped altogether and costs nothing. **Floor receives SSR** in the example's panel switches this property of the floor material:
+
+<<< @/../src/tut-49/main.js#controls
+
+Water traces its reflections in its own material, independently of `camera.SSR` and the parameters on this page; see [Water](en/water.md).
+
+## Tuning and Trade-offs
+
+| Property | Default | What it does |
+| --- | --- | --- |
+| `ssrMaxRoughness` | `0.55` | Surfaces rougher than this are not traced and keep the environment's reflection; over the 0.1 of roughness below it, SSR hands over to the environment gradually, leaving no visible edge |
+| `ssrMaxDistance` | `64` | How far a ray is traced, in scene units. Objects farther away do not appear in reflections |
+| `ssrIterations` | `96` | Steps per ray. Too few and small objects are stepped over; reflections hit near the last step fade out |
+| `ssrThickness` | `0.9` | How far behind a surface a ray still counts as hitting it, in scene units |
+| `ssrHalfResolution` | `true` | One ray per 2×2 pixels, about a quarter of the full resolution tracing cost |
+| `ssrTemporal` | `true` | Temporal accumulation |
+| `ssrTemporalWeight` | `0.95` | Upper bound of the history's share, 0 to 1 |
+| `ssrBRDFBias` | `0.3` | Share of the edge of the GGX distribution left unsampled, 0 to 0.95 |
+
+In the editor these are in the **PostProcessing > SSR** group of the camera properties, named without the `ssr` prefix (**MaxDistance**, **Thickness** and so on), except that `ssrMaxRoughness` shows as **RoughnessThreshold** and `ssrIterations` as **MaxSteps**.
+
+By symptom:
+
+- **Reflections break up, with gaps or stripes across a reflected object**: rays passing behind the object were not counted as hits; raise `ssrThickness`. For thin objects such as poles and railings, raise `ssrIterations` as well.
+- **A reflection trails a smear, or shows colors from the back of an object**: `ssrThickness` is too large and rays passing behind objects count as hits; lower it.
+- **Distant objects have no reflection**: raise `ssrMaxDistance`. Scenes modelled in centimeters need `ssrMaxDistance` and `ssrThickness` scaled up to match.
+- **Rough surfaces are noisy**: keep `ssrTemporal` on and turn on TAA. Raising `ssrBRDFBias` reduces the noise further, at the cost of rough reflections looking slightly sharper than they should.
+- **Reflections lag behind moving objects or lighting changes, leaving ghosts**: lower `ssrTemporalWeight`. Mirrors already keep fewer frames of history than rough surfaces, so ghosting mostly shows on rough ones.
+- **Mirror reflections are not sharp enough, or their edges flicker**: turn `ssrHalfResolution` off, at about four times the tracing cost.
+- **Rougher surfaces should reflect objects too**: raise `ssrMaxRoughness`. The rays of a rough surface spread widely and are noisier, while its reflection is so blurred that the environment's often looks no different, which is why tracing stops at 0.55 by default.
+
+## Limitations and Pitfalls
+
+- **Only what is on screen is reflected.** Objects outside the image, hidden behind the foreground or behind the camera do not appear in reflections. Those places fall back to the environment's reflection, and reflections fade out near the edges of the image.
+- **The scene needs an environment light.** With `scene.env.light.type` set to `'none'`, SSR does not run, without any warning. `'ibl'`, `'constant'` and `'hemisphere'` all work; rays that hit nothing take that environment's reflection.
+- **Both WebGL2 and WebGPU are supported.** Firefox 161's WebGPU replays render bundles without the stencil reference, which is how SSR marks the surfaces that receive it, so SSR draws nothing in such browsers. A device capability tells; where it is missing, turn SSR off and surfaces go back to their own environment reflection:
+
+  <<< @/../src/tut-49/main.js#caps
+
+- **Deprecated properties**: `ssrStride`, `ssrCalcThickness`, `ssrBlurScale`, `ssrBlurDepthCutoff`, `ssrBlurKernelSize`, `ssrBlurStdDev` and `ssrRoughnessFactor` belonged to the former linear-march-and-blur implementation. Setting them has no effect any more; they can be removed from your code.
+- `camera.HiZ` is no longer needed for SSR: SSR builds the depth pyramid it needs by itself.
