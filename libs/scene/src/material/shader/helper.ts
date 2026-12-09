@@ -922,6 +922,44 @@ export class ShaderHelper {
     ) as PBShaderExp;
   }
   /**
+   * Calculates the vertex position of type vec3 in object space as of the previous frame
+   *
+   * @remarks
+   * A skinned vertex takes the previous bone matrices, which are only set up in passes that
+   * output motion vectors; without them this is {@link ShaderHelper.resolveVertexPosition}.
+   * Morph targets keep their current weights, as in the motion vector of the vertex itself.
+   * Unlike {@link ShaderHelper.resolveVertexPosition}, this does not write the motion vector.
+   *
+   * @param scope - Current shader scope
+   * @returns The previous vertex position in object space
+   */
+  static resolvePrevVertexPosition(scope: PBInsideFunctionScope): PBShaderExp {
+    const pb = scope.$builder;
+    if (pb.shaderKind !== 'vertex') {
+      throw new Error(`ShaderHelper.resolvePrevVertexPosition(): must be called at vertex stage`);
+    }
+    const that = this;
+    const skinMatrix = scope[that.SKIN_MATRIX_NAME] as PBShaderExp;
+    const prevSkinMatrix = scope[that.SKIN_PREV_MATRIX_NAME] as PBShaderExp;
+    if (skinMatrix && !prevSkinMatrix) {
+      return this.resolveVertexPosition(scope);
+    }
+    if (!pb.getGlobalScope().$getVertexAttrib('position')) {
+      pb.getGlobalScope().$inputs.Z_pos = pb.vec3().attrib('position');
+    }
+    const morphing = that.hasMorphing(scope);
+    pb.func('Z_resolvePrevVertexPosition', prevSkinMatrix ? [pb.mat4('prevSkinMatrix')] : [], function () {
+      this.$l.opos = this.$getVertexAttrib('position')!.xyz;
+      if (morphing) {
+        this.opos = pb.add(this.opos, that.calculateMorphDelta(this, MORPH_TARGET_POSITION).xyz);
+      }
+      this.$return(prevSkinMatrix ? pb.mul(this.prevSkinMatrix, pb.vec4(this.opos, 1)).xyz : this.opos);
+    });
+    return (
+      prevSkinMatrix ? scope.Z_resolvePrevVertexPosition(prevSkinMatrix) : scope.Z_resolvePrevVertexPosition()
+    ) as PBShaderExp;
+  }
+  /**
    * Resolve motion vector
    *
    * @param scope - Current shader scope

@@ -299,6 +299,17 @@ export class PBRBluePrintMaterial
     // Impostors are captured at rest: displacement such as wind would be frozen into them
     if (vertexOut.Position && this.drawContext.renderPass!.type !== RENDER_PASS_TYPE_CAPTURE) {
       scope.$l.oPos = vertexOut.Position as PBShaderExp;
+      const motionVector = !!ShaderHelper.getPrevUnjitteredViewProjectionMatrix(scope);
+      if (motionVector) {
+        // Where the displaced vertex was a frame earlier, held in a variable from here: the
+        // world position, vertex color, UV and normal the graph reads are reassigned below
+        scope.$l.zBlueprintPrevPos = this._irVertex.variesPerFrame('Position')
+          ? this.toVec3(
+              scope as unknown as PBInsideFunctionScope,
+              this._irVertex.createPrevFrame(pb, 'Position')!
+            )
+          : scope.oPos;
+      }
       scope.$outputs.worldPos = pb.mul(worldMatrix, pb.vec4(scope.oPos, 1)).xyz;
       scope.zWorldPos = scope.$outputs.worldPos as PBShaderExp;
       scope.$l.csPos = pb.mul(
@@ -306,6 +317,14 @@ export class PBRBluePrintMaterial
         pb.vec4(scope.$outputs.worldPos, 1)
       );
       ShaderHelper.setClipSpacePosition(scope, scope.csPos);
+      if (motionVector) {
+        // Replaces the motion vector the base material resolved for the undisplaced vertex
+        scope.$l.zBlueprintPrevWorldPos = pb.mul(
+          ShaderHelper.getPrevWorldMatrix(scope),
+          pb.vec4(scope.zBlueprintPrevPos, 1)
+        ).xyz;
+        ShaderHelper.resolveMotionVector(scope, scope.$outputs.worldPos, scope.zBlueprintPrevWorldPos);
+      }
     }
     if (vertexOut.Color) {
       scope.zVertexColor = this.toVec4(scope as unknown as PBInsideFunctionScope, vertexOut.Color, 1);

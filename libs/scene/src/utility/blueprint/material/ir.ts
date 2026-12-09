@@ -93,6 +93,60 @@ import {
 import { VertexBlockNode } from './pbr';
 
 /**
+ * Set while {@link MaterialBlueprintIR.createPrevFrame} generates code.
+ *
+ * The inputs that change from one frame to the next - elapsed time, the world matrix and the
+ * skinned vertex position - then read their previous-frame values, so a vertex graph gives
+ * where its displaced vertex was a frame earlier, for the motion vector. Camera inputs keep
+ * their current values: the shader has no previous camera.
+ */
+let generatingPrevFrame = false;
+
+/** Elapsed time in seconds, as of the frame being generated */
+function graphElapsedTime(scope: PBInsideFunctionScope): PBShaderExp {
+  const time = ShaderHelper.getElapsedTime(scope);
+  return generatingPrevFrame ? scope.$builder.sub(time, ShaderHelper.getElapsedTimeFrame(scope)) : time;
+}
+
+/** Skinned vertex position in object space, as of the frame being generated */
+function graphObjectPosition(scope: PBInsideFunctionScope): PBShaderExp {
+  return generatingPrevFrame
+    ? ShaderHelper.resolvePrevVertexPosition(scope)
+    : ShaderHelper.resolveVertexPosition(scope);
+}
+
+/** Skinned vertex position in world space as of the previous frame */
+function prevGraphWorldPosition(scope: PBInsideFunctionScope): PBShaderExp {
+  const pb = scope.$builder;
+  return pb.mul(
+    ShaderHelper.getPrevWorldMatrix(scope),
+    pb.vec4(ShaderHelper.resolvePrevVertexPosition(scope), 1)
+  ).xyz;
+}
+
+/**
+ * Whether the value of a node changes from frame to frame through one of the inputs
+ * {@link MaterialBlueprintIR.createPrevFrame} replaces
+ */
+function nodeVariesPerFrame(node: IGraphNode, visited: Set<IGraphNode>): boolean {
+  if (visited.has(node)) {
+    return false;
+  }
+  visited.add(node);
+  if (
+    node instanceof ElapsedTimeNode ||
+    node instanceof VertexPositionNode ||
+    node instanceof PixelWorldPositionNode ||
+    node instanceof ResolveVertexPositionNode ||
+    (node instanceof PannerNode && !node.inputs[1].inputNode) ||
+    (node instanceof FunctionCallNode && node.IR.variesPerFrame())
+  ) {
+    return true;
+  }
+  return node.inputs.some((input) => !!input.inputNode && nodeVariesPerFrame(input.inputNode, visited));
+}
+
+/**
  * Represents a uniform scalar or vector value in the intermediate representation
  *
  * @remarks
@@ -763,8 +817,11 @@ class IRCallFunc extends IRExpression {
     }
     const that = this;
     const ir = this.node.IR;
+    // Functions are defined once per name, so a body that reads the previous frame needs its own
+    const funcName =
+      generatingPrevFrame && ir.variesPerFrame() ? `${this.node.name}_prevFrame` : this.node.name;
     const params = this.buildTextureFunctionParams(pb);
-    pb.func(this.node.name, params, function () {
+    pb.func(funcName, params, function () {
       const outputs = ir.create(pb)!;
       const orderedOutputs = that.node.outs.map((output) => {
         const index = ir.DAG.roots.indexOf(output.index);
@@ -792,7 +849,7 @@ class IRCallFunc extends IRExpression {
       }
     });
     const args = this.buildTextureFunctionCallArgs(pb);
-    const exp = pb.getGlobalScope()[this.node.name](...args);
+    const exp = pb.getGlobalScope()[funcName](...args);
     if (this._ref === 1) {
       return exp;
     } else {
@@ -1949,6 +2006,59 @@ export class MaterialBlueprintIR {
     return outputs;
   }
   /**
+   * Generates one output as of the previous frame
+   *
+   * @remarks
+   * Elapsed time, the world matrix and the skinned vertex position read their previous-frame
+   * values; vertex attributes, uniforms and camera inputs are the same as in
+   * {@link MaterialBlueprintIR.create}. This gives where a displaced vertex was a frame earlier,
+   * for its motion vector.
+   *
+   * Must be called in the scope {@link MaterialBlueprintIR.create} ran in, before the scope
+   * variables the graph reads (vertex color, UV, normal) are reassigned.
+   *
+   * @param pb - The program builder to generate code with
+   * @param name - Name of the output
+   * @returns The shader expression of the output, or null if there is no such output
+   */
+  createPrevFrame(pb: ProgramBuilder, name: string): Nullable<PBShaderExp | number | boolean> {
+    const output = this._outputs?.find((output) => output.name === name);
+    if (!output) {
+      return null;
+    }
+    for (const expr of this._expressions) {
+      expr.reset();
+    }
+    const saved = generatingPrevFrame;
+    generatingPrevFrame = true;
+    try {
+      return output.expr.create(pb);
+    } finally {
+      generatingPrevFrame = saved;
+    }
+  }
+  /**
+   * Whether an output - any output when no name is given - changes from frame to frame
+   * through the inputs {@link MaterialBlueprintIR.createPrevFrame} replaces
+   *
+   * @param name - Name of the output
+   */
+  variesPerFrame(name?: string): boolean {
+    const visited = new Set<IGraphNode>();
+    for (const root of this._dag.roots) {
+      for (const input of this._dag.nodeMap[root].inputs) {
+        if (
+          (name === undefined || input.name === name) &&
+          input.inputNode &&
+          nodeVariesPerFrame(input.inputNode, visited)
+        ) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+  /**
    * Resets the IR state for recompilation
    *
    * @remarks
@@ -2341,6 +2451,8 @@ export class MaterialBlueprintIR {
       'mul'
     );
     const rotated = new IRFunc([new IRFunc([term1, term2], 'add'), term3], 'add');
+    // Shared by several terms, these cache a temporary; listed so that each create() resets it
+    this._expressions.push(angleRad, cosA, sinA, p);
     return this.getOrCreateIRExpression(node, output, IRFunc, [rotated, pivot], 'add');
   }
   /** Converts a panner node to IR */
@@ -2356,9 +2468,7 @@ export class MaterialBlueprintIR {
           return new IRInput((scope) => scope.zVertexUV);
         })();
 
-    const time = timeInput.inputNode
-      ? this.ir(timeInput)!
-      : new IRInput((scope: PBInsideFunctionScope) => ShaderHelper.getElapsedTime(scope));
+    const time = timeInput.inputNode ? this.ir(timeInput)! : new IRInput(graphElapsedTime);
 
     const speed = speedInput.inputNode
       ? this.ir(speedInput)!
@@ -2435,6 +2545,9 @@ export class MaterialBlueprintIR {
   /** Converts a vertex position input node to IR */
   private vertexPosition(node: VertexPositionNode, output: number): IRExpression {
     return this.getOrCreateIRExpression(node, output, IRInput, (scope: PBInsideFunctionScope) => {
+      if (generatingPrevFrame) {
+        return prevGraphWorldPosition(scope);
+      }
       if (scope.$builder.getDevice().type === 'vertex') {
         const worldMatrix = ShaderHelper.getWorldMatrix(scope);
         const basePos = ShaderHelper.resolveVertexPosition(scope);
@@ -2446,6 +2559,9 @@ export class MaterialBlueprintIR {
   /** Converts a pixel world position input node to IR */
   private pixelWorldPosition(node: PixelWorldPositionNode, output: number): IRExpression {
     return this.getOrCreateIRExpression(node, output, IRInput, (scope: PBInsideFunctionScope) => {
+      if (generatingPrevFrame) {
+        return prevGraphWorldPosition(scope);
+      }
       if (scope.$builder.getDevice().type === 'vertex') {
         const worldMatrix = ShaderHelper.getWorldMatrix(scope);
         const basePos = ShaderHelper.resolveVertexPosition(scope);
@@ -2519,9 +2635,7 @@ export class MaterialBlueprintIR {
   }
   /** Converts an elapsed time input node to IR */
   private elapsedTime(node: ElapsedTimeNode, output: number): IRExpression {
-    return this.getOrCreateIRExpression(node, output, IRInput, (scope: PBInsideFunctionScope) =>
-      ShaderHelper.getElapsedTime(scope)
-    );
+    return this.getOrCreateIRExpression(node, output, IRInput, graphElapsedTime);
   }
   /** Converts a function input node to IR */
   private functionInput(node: FunctionInputNode, output: number): IRExpression {
@@ -2535,7 +2649,7 @@ export class MaterialBlueprintIR {
   /** Converts an vertex position resolver node to IR */
   private resolveVertexPosition(node: ResolveVertexPositionNode, output: number): IRExpression {
     return this.getOrCreateIRExpression(node, output, IRFunc, [], (pb: ProgramBuilder) =>
-      ShaderHelper.resolveVertexPosition(pb.getCurrentScope() as PBInsideFunctionScope)
+      graphObjectPosition(pb.getCurrentScope() as PBInsideFunctionScope)
     );
   }
   /** Converts an vertex normal resolver node to IR */

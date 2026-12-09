@@ -407,7 +407,9 @@ export function temporalResolve(
     } else if (debug === TAA_DEBUG_VELOCITY) {
       this.resolvedColor = pb.abs(pb.sub(this.sampleColor, this.historyColor));
     } else if (debug === TAA_DEBUG_MOTION_VECTOR) {
-      this.resolvedColor = pb.abs(pb.mul(this.velocityClosest, 20));
+      // The velocity alone: z holds the material TAA strength, thousands of units that the
+      // tone mapper turns every surface white with (see TAA_DEBUG_STRENGTH for it)
+      this.resolvedColor = pb.vec3(pb.abs(pb.mul(this.velocityClosest.xy, 20)), 0);
     } else if (debug === TAA_DEBUG_STRENGTH) {
       this.resolvedColor = pb.vec3(this.blendFactor);
     } else {
