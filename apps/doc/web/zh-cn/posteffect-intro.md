@@ -11,6 +11,8 @@
 | 效果 | 开启方式 | 用途 |
 | --- | --- | --- |
 | 色调映射 | `camera.toneMap` | 将 HDR 场景颜色转换为显示颜色 |
+| 自动曝光 | `camera.autoExposure` | 曝光随画面亮度逐渐适应，见[曝光](zh-cn/posteffect-exposure.md) |
+| 局部曝光 | `camera.localExposureHighlightContrast` 等，新相机默认开启 | 压暗大块亮区、提亮大块暗区，见[曝光](zh-cn/posteffect-exposure.md) |
 | FXAA | `camera.FXAA` | 快速边缘平滑 |
 | TAA | `camera.TAA` | 基于 jitter 和累积缓冲的时间抗锯齿 |
 | Bloom | `camera.bloom` | 高亮区域光晕 |

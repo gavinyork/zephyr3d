@@ -51,6 +51,7 @@
   - 后处理
     - [概述](zh-cn/posteffect-intro.md)
     - [Tonemap](zh-cn/posteffect-tonemap.md)
+    - [曝光](zh-cn/posteffect-exposure.md)
     - [Bloom](zh-cn/posteffect-bloom.md)
     - [SSAO](zh-cn/posteffect-sao.md)
     - [FXAA](zh-cn/posteffect-fxaa.md)

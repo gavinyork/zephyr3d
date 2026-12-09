@@ -54,12 +54,13 @@ camera.FXAA = true;             // default false
 ```
 
 **Tone mapping is almost always something you want on.** Lighting is computed in high dynamic range,
-and writing that out directly blows out bright areas. It is especially visible with the atmospheric
-scattering sky, whose computed luminance far exceeds display range.
+and lights, emissive surfaces and strong highlights easily go beyond what a display can show. Written
+out directly, whatever is beyond is cut off channel by channel: bright areas lose their gradation and
+colors shift.
 
 <div class="showcase" case="tut-27"></div>
 
-The example above has two buttons that turn tone mapping on and off, so you can compare the two directly.
+In the example above, set tone mapping to Off to compare directly, or switch between its curves; see [Tonemap](en/posteffect-tonemap.md).
 
 Per-effect parameters are covered in [Post-processing](en/posteffect-intro.md). For a custom chain,
 append your own `AbstractPostEffect` instances to `camera.compositor`.

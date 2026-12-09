@@ -75,6 +75,9 @@ with the directional light's default 100,000 lux illuminance gives correct expos
 sunlight. So switching to physical mode without changing anything leaves a default scene correctly
 exposed.
 
+With auto exposure (`camera.autoExposure`) on, the exposure follows the brightness of the view and
+these settings only decide where adaptation starts; see [Exposure](en/posteffect-exposure.md).
+
 The camera can also derive its field of view from real lens parameters:
 
 ```javascript
@@ -105,9 +108,16 @@ rescales light intensity so that illuminance at the same physical distance stays
 
 ## Where exposure is applied
 
-Physical mode **pre-exposes on the CPU**: every light quantity is multiplied by the camera exposure
+Physical mode **pre-exposes on the CPU**: every light quantity is multiplied by the exposure
 before upload, so the HDR render target stays near 1.0. The benefit is that downstream passes — bloom,
-SSR, SSGI, fog — need no unit awareness, and tone mapping only applies the ACES curve.
+SSR, SSGI, fog — need no unit awareness, and tone mapping only applies the white balance and the
+[curve](en/posteffect-tonemap.md).
+
+The pre-exposure is `camera.exposure`; with [auto exposure](en/posteffect-exposure.md) on, it is the
+exposure adapted to instead. That value is read back from the GPU a few frames late and tone mapping
+makes up the difference, so a night keeps its render targets near 1.0 just as a day does. As the
+exposure changes from frame to frame, temporal histories such as those of TAA, SSR and SSGI are
+rescaled by the ratio of the two frames' exposures, so the change neither flickers nor ghosts.
 
 **Emissive is the one exception**, because it is authored on a material rather than a light. It is
 exposed in the shader, and `emissiveExposureWeight` decides whether exposure applies at all:

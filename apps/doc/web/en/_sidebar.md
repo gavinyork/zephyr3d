@@ -51,6 +51,7 @@
   - PostProcessing
     - [Overview](en/posteffect-intro.md)
     - [Tonemapping](en/posteffect-tonemap.md)
+    - [Exposure](en/posteffect-exposure.md)
     - [Bloom](en/posteffect-bloom.md)
     - [SSAO](en/posteffect-sao.md)
     - [FXAA](en/posteffect-fxaa.md)

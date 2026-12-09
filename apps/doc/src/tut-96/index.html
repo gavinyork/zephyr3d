@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Zephyr3d Exposure</title>
+    <style>
+      * {
+        margin: 0;
+        padding: 0;
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+      }
+      canvas {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        z-index: 0;
+      }
+      #ui {
+        position: absolute;
+        top: 8px;
+        left: 8px;
+        z-index: 10;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        width: 260px;
+        max-width: calc(100vw - 16px);
+        padding: 8px;
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        border-radius: 6px;
+        background: rgba(15, 20, 28, 0.78);
+        color: #f4f7fb;
+        color-scheme: dark;
+        font:
+          12px/1.25 system-ui,
+          -apple-system,
+          BlinkMacSystemFont,
+          'Segoe UI',
+          sans-serif;
+        backdrop-filter: blur(8px);
+      }
+      #ui label {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        white-space: nowrap;
+      }
+      #ui label > span:first-child {
+        min-width: 100px;
+      }
+      #ui select,
+      #ui input[type='range'] {
+        flex: 1;
+        min-width: 0;
+      }
+      #ui select {
+        min-height: 22px;
+        padding: 0 4px;
+        border: 1px solid rgba(255, 255, 255, 0.2);
+        border-radius: 4px;
+        background: #222b36;
+        color: inherit;
+        font: inherit;
+        cursor: pointer;
+      }
+      #ui option {
+        background: #1b2430;
+        color: #f4f7fb;
+      }
+      #ui input[type='range'],
+      #ui input[type='checkbox'] {
+        accent-color: #7fb2ff;
+        cursor: pointer;
+      }
+      #ui input:disabled,
+      #ui select:disabled {
+        cursor: default;
+        opacity: 0.5;
+      }
+      #ui .value {
+        min-width: 32px;
+        text-align: right;
+        font-variant-numeric: tabular-nums;
+      }
+      #ui .buttons {
+        display: flex;
+        gap: 4px;
+      }
+      #ui button {
+        flex: 1;
+        min-height: 24px;
+        border: 1px solid rgba(255, 255, 255, 0.2);
+        border-radius: 4px;
+        background: #222b36;
+        color: inherit;
+        font: inherit;
+        cursor: pointer;
+      }
+      #ui button:hover {
+        background: #2f3b4a;
+      }
+      #ui h2 {
+        margin-top: 2px;
+        font-size: 12px;
+        font-weight: 600;
+        opacity: 0.85;
+      }
+      #ui .note {
+        opacity: 0.7;
+        white-space: normal;
+      }
+      #ui .warn {
+        color: #ffd27f;
+        white-space: normal;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="my-canvas"></canvas>
+    <div id="ui" aria-label="Exposure options">
+      <label>
+        <span>Sun elevation</span>
+        <input id="sun-range" type="range" min="-15" max="60" step="1" value="4" />
+        <span id="sun-value" class="value"></span>
+      </label>
+      <div class="buttons">
+        <button type="button" data-sun="50">Noon</button>
+        <button type="button" data-sun="4">Sunset</button>
+        <button type="button" data-sun="-12">Night</button>
+      </div>
+      <h2>Auto exposure</h2>
+      <label>
+        <span>Enabled</span>
+        <input id="auto-check" type="checkbox" checked />
+      </label>
+      <label>
+        <span>Mode</span>
+        <select id="mode-select">
+          <option value="perceptual" selected>Perceptual</option>
+          <option value="curve">Curve</option>
+        </select>
+      </label>
+      <label>
+        <span>Night curve</span>
+        <input id="curve-check" type="checkbox" checked />
+      </label>
+      <h2>Local exposure</h2>
+      <label>
+        <span>Highlight contrast</span>
+        <input id="highlight-range" type="range" min="0" max="1" step="0.05" value="0.8" />
+        <span id="highlight-value" class="value"></span>
+      </label>
+      <label>
+        <span>Shadow contrast</span>
+        <input id="shadow-range" type="range" min="0" max="1" step="0.05" value="0.8" />
+        <span id="shadow-value" class="value"></span>
+      </label>
+      <div id="caps-note" class="warn" hidden>
+        This device cannot render to half float targets: auto and local exposure are off.
+      </div>
+      <div class="note">Left drag: orbit. Wheel: zoom.</div>
+    </div>
+    <script type="module" src="js/tut-96.js"></script>
+  </body>
+</html>

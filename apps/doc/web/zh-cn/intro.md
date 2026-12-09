@@ -34,7 +34,7 @@ PBR（metallic-roughness 与 specular-glossiness 两套工作流）、[基于图
 
 **[后处理](./posteffect-intro.html)**
 
-TAA、SSGI、SSR、SSAO、bloom、运动模糊、FXAA、色调映射、调色，以及用于皮肤的独立次表面散射通道。
+TAA、SSGI、SSR、SSAO、bloom、运动模糊、FXAA、色调映射、自动曝光与局部曝光、调色，以及用于皮肤的独立次表面散射通道。
 
 **[透明](./oit.html)**
 

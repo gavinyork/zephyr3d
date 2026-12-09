@@ -50,7 +50,7 @@ receiver bias control. Pick per light based on the quality/cost tradeoff you wan
 
 **[Post-processing](./posteffect-intro.html)**
 
-TAA, SSGI, SSR, SSAO, bloom, motion blur, FXAA, tonemapping, color grading, and separate
+TAA, SSGI, SSR, SSAO, bloom, motion blur, FXAA, tonemapping, auto and local exposure, color grading, and separate
 subsurface-scattering passes for skin.
 
 **[Transparency](./oit.html)**

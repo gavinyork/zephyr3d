@@ -11,6 +11,8 @@ Built-in effects:
 | Effect | How to enable | Purpose |
 | --- | --- | --- |
 | Tonemapping | `camera.toneMap` | Converts HDR scene color to display color |
+| Auto exposure | `camera.autoExposure` | Adapts the exposure to the brightness of the view over time, see [Exposure](en/posteffect-exposure.md) |
+| Local exposure | `camera.localExposureHighlightContrast` and others, on for new cameras | Brings large bright regions down and lifts large dark ones, see [Exposure](en/posteffect-exposure.md) |
 | FXAA | `camera.FXAA` | Fast edge smoothing |
 | TAA | `camera.TAA` | Temporal antialiasing with jitter and accumulation |
 | Bloom | `camera.bloom` | Glow from bright areas |
