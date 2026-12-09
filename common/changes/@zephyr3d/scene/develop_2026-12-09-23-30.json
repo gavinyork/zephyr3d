@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Add Camera.resolutionScale (0.25 to 1, default 1): the scene and the post effects ahead of TAA render at that fraction of the output resolution, and TAA reconstructs the full resolution from the jittered frames into a history at the output size, with a longer jitter cycle and thin features kept that the reduced samples miss in some frames; without TAA the image is scaled up bilinearly. The effects after TAA run at the output size, those depth testing against the scene through an upscaled copy of its depth. Adds DrawContext.outputWidth/outputHeight, PostEffectSetupContext.inputWidth/inputHeight and AbstractPostEffect.upscales().",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}
