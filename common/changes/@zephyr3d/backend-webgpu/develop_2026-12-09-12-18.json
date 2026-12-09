@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/backend-webgpu",
+      "comment": "Shaders reading the vertex color of a mesh without one read white instead of zero, without a warning, and the buffer bound for a missing vertex attribute is no longer reused for meshes with more vertices than it holds.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/backend-webgpu"
+}

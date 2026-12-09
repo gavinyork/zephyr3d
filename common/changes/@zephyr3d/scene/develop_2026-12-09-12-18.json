@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "An unconnected Color input of the blueprint vertex block passes the mesh's vertex color through instead of overriding it with white, and a blueprint graph with nothing connected now compiles as valid (MaterialBlueprintIR.ok).",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}
