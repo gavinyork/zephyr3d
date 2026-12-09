@@ -2,7 +2,7 @@
 
 > Code on this page is illustrative and omits imports and application setup.
 
-This page covers the tools Zephyr3D offers to make an application render faster, load faster and use less memory: **instanced rendering**, **BatchGroup batching**, **texture compression**, **vertex compression** and **mesh levels of detail (LOD)**. For each one it explains what it saves, what it costs or cannot do, and how to use it in the editor and from code.
+This page covers the tools Zephyr3D offers to make an application render faster, load faster and use less memory: **instanced rendering**, **BatchGroup batching**, **texture compression**, **vertex compression**, **mesh levels of detail (LOD)** and **rendering at a lower resolution**. For each one it explains what it saves, what it costs or cannot do, and how to use it in the editor and from code.
 
 ---
 
@@ -206,3 +206,33 @@ See [Levels of Detail](en/mesh-lod.md) for `SharedModel.generateLods`, setting l
 - Only triangle list meshes get levels. Generating at load time runs on the main thread and takes time for large models; prefer generating in the editor, which ships the levels with no load-time cost.
 - Instanced meshes form one batch per level in use, so more draw calls; in a BatchGroup on WebGPU, levels are selected per instance on the GPU instead.
 
+---
+
+## Rendering at a Lower Resolution
+
+### What It Does
+
+Most GPU cost grows with the number of pixels: lighting, post effects and translucent overdraw are all computed per pixel. `camera.resolutionScale` (0.25 to 1, default 1) renders the scene at this fraction of the output resolution, and the pixel count falls with its square, to 56% at 0.75 and 25% at 0.5. With [TAA](en/posteffect-taa.md) on, the jittered low resolution frames accumulate back to the output resolution and most of the detail is recovered; the effects after TAA (bloom, tone mapping, FXAA and so on) still run at the output resolution.
+
+When rendering is bound by the GPU, especially on high DPI screens and integrated graphics, this is the most direct lever. When the CPU is the bottleneck (draw calls, culling) it does not help; see the sections above instead.
+
+### In the Editor
+
+Set **ResolutionScale** in the camera properties, and turn on **Enabled** in the **PostProcessing > TAA** group.
+
+### From Code
+
+```ts
+camera.TAA = true;
+// Render at 75% of the output's width and height, about 56% of the pixels
+camera.resolutionScale = 0.75;
+```
+
+### Limitations
+
+- Without TAA the image is only stretched bilinearly and looks clearly blurred.
+- The lower the scale, the blurrier moving and newly uncovered areas look until the view is still; below 0.5 is a last resort.
+- Shadow map resolutions do not change with it; lower the cost of shadows through the shadow settings themselves.
+- At a reduced resolution, material textures are sampled at finer mip levels, so texture bandwidth does not fall in proportion to the pixel count.
+
+For the trade-offs and the texture mip bias, see [TAA](en/posteffect-taa.md#rendering-at-a-lower-resolution).

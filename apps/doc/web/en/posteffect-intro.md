@@ -14,7 +14,7 @@ Built-in effects:
 | Auto exposure | `camera.autoExposure` | Adapts the exposure to the brightness of the view over time, see [Exposure](en/posteffect-exposure.md) |
 | Local exposure | `camera.localExposureHighlightContrast` and others, on for new cameras | Brings large bright regions down and lifts large dark ones, see [Exposure](en/posteffect-exposure.md) |
 | FXAA | `camera.FXAA` | Fast edge smoothing |
-| TAA | `camera.TAA` | Temporal antialiasing with jitter and accumulation |
+| TAA | `camera.TAA` | Temporal antialiasing with jitter and accumulation; with `camera.resolutionScale`, rebuilds the output from a lower render resolution |
 | Bloom | `camera.bloom` | Glow from bright areas |
 | SSR | `camera.SSR` | Screen-space reflections |
 | SSGI | `camera.SSGI` | Screen-space diffuse global illumination using opaque HDR history |

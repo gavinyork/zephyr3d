@@ -14,7 +14,7 @@
 | 自动曝光 | `camera.autoExposure` | 曝光随画面亮度逐渐适应，见[曝光](zh-cn/posteffect-exposure.md) |
 | 局部曝光 | `camera.localExposureHighlightContrast` 等，新相机默认开启 | 压暗大块亮区、提亮大块暗区，见[曝光](zh-cn/posteffect-exposure.md) |
 | FXAA | `camera.FXAA` | 快速边缘平滑 |
-| TAA | `camera.TAA` | 基于 jitter 和累积缓冲的时间抗锯齿 |
+| TAA | `camera.TAA` | 基于 jitter 和累积缓冲的时间抗锯齿；配合 `camera.resolutionScale` 可降低渲染分辨率，由 TAA 重建 |
 | Bloom | `camera.bloom` | 高亮区域光晕 |
 | SSR | `camera.SSR` | 屏幕空间反射 |
 | SSGI | `camera.SSGI` | 基于历史 HDR 场景颜色的屏幕空间漫反射全局光照 |
