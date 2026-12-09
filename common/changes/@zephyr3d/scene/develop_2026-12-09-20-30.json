@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Add Camera.toneMapOperator ('aces', 'agx' or 'neutral', with Tonemap.operator and the ToneMapOperator type) and a white balance, Camera.whiteBalanceTemperature and Camera.whiteBalanceTint. The tone mapping curve is baked into a 32³ lookup table when the operator changes, so every operator costs the same per pixel; the white balance adapts the exposed scene from the white of a colour temperature and tint to daylight before the curve. Perceptual auto exposure aims through the chosen operator, so a view keeps about the same brightness across them.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}
