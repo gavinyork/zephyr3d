@@ -125,6 +125,11 @@ export class RenderGraphExecutor<TTexture = BaseTexture> {
     RenderGraphExecutor._dropExternalScopes();
   }
 
+  /** Profiling defaults for new executors, so a temporary change can be undone. */
+  static getDefaultProfilingOptions(): boolean | RGProfilingOptions {
+    return RenderGraphExecutor._defaultProfilingOptions;
+  }
+
   /**
    * Times GPU work `fn` records outside a graph pass (scene updates, simulations).
    * Outside execution it is reported before the next graph's passes; inside, it

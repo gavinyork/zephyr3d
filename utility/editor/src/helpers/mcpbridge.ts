@@ -1,6 +1,7 @@
 import type { Editor } from '../core/editor';
 import type { PipelineCacheData, PipelinePrecompilePriority } from '@zephyr3d/device';
 import type { Camera } from '@zephyr3d/scene';
+import type { Nullable } from '@zephyr3d/base';
 import type { PropertyValue, Material } from '@zephyr3d/scene';
 import type { Primitive } from '@zephyr3d/scene';
 import {
@@ -24,7 +25,8 @@ import {
   MSDFText,
   MSDFTextSprite
 } from '@zephyr3d/scene';
-import { getDevice, getEngine, OrthoCamera, PerspectiveCamera } from '@zephyr3d/scene';
+import { getDevice, getEngine, OrthoCamera, PerspectiveCamera, RenderGraphExecutor } from '@zephyr3d/scene';
+import type { RGProfileResult } from '@zephyr3d/scene';
 import { BlobReader, BlobWriter, configure, ZipWriter } from '@zip.js/zip.js';
 import {
   base64ToUint8Array,
@@ -2288,6 +2290,8 @@ async function dispatch(editor: Editor, method: string, params: any): Promise<an
       return await editWaterInteraction(getSceneController(editor), params);
     case 'editor_frame_timing':
       return await measureFrameTiming(params);
+    case 'scene_visibility_stats':
+      return await measureSceneVisibility(editor);
     case 'shadow_cache_stats':
       return await measureShadowCache(editor, params);
     case 'sdf_debug_slice':
@@ -4983,32 +4987,88 @@ function getStatus(editor: Editor) {
  * GPU and frame times over the next `frames` frames, after skipping `warmup`
  * frames so a change made just before has settled (shader builds, uploads).
  * GPU time needs WebGPU timestamp queries; it reads 0 elsewhere.
+ *
+ * With `passes`, the render graph times its passes meanwhile, as the scene view
+ * profiler does, and each resolved frame's timings are averaged by pass name.
  */
 async function measureFrameTiming(params: any) {
   const device = getDevice();
   const frames = Math.max(1, Math.min(1000, Math.floor(Number(params?.frames ?? 120))));
   const warmup = Math.max(0, Math.min(1000, Math.floor(Number(params?.warmup ?? 30))));
+  const timePasses = !!params?.passes;
   const gpu: number[] = [];
   const cpu: number[] = [];
   const frame: number[] = [];
-  await new Promise<void>((resolve) => {
-    let n = 0;
-    const tick = () => {
-      if (n >= warmup) {
-        gpu.push(device.frameInfo.elapsedTimeGPU);
-        // Averaged by the device over each second, see FrameInfo.elapsedTimeCPU
-        cpu.push(device.frameInfo.elapsedTimeCPU);
-        frame.push(device.frameInfo.elapsedFrame);
+  // Sum and peak of each pass, with its sub-scopes, over the resolved profiles
+  const passTimes = new Map<string, { sum: number; max: number; children: Map<string, number> }>();
+  let profiles = 0;
+  let lastProfile: Nullable<RGProfileResult> = null;
+  const collectProfile = () => {
+    const profile = RenderGraphExecutor.getLatestProfileResult();
+    if (!profile || profile === lastProfile) {
+      return;
+    }
+    lastProfile = profile;
+    if (profile.status !== 'resolved') {
+      return;
+    }
+    profiles++;
+    for (const scope of profile.passes) {
+      let entry = passTimes.get(scope.name);
+      if (!entry) {
+        entry = { sum: 0, max: 0, children: new Map() };
+        passTimes.set(scope.name, entry);
       }
-      n++;
-      if (n >= warmup + frames) {
-        resolve();
-      } else {
-        device.runNextFrame(tick);
+      entry.sum += scope.durationMs;
+      entry.max = Math.max(entry.max, scope.durationMs);
+      for (const child of scope.children) {
+        entry.children.set(child.name, (entry.children.get(child.name) ?? 0) + child.durationMs);
       }
-    };
-    device.runNextFrame(tick);
-  });
+    }
+  };
+  // Executors are built every frame and take the defaults then; restored below
+  const previousProfiling = RenderGraphExecutor.getDefaultProfilingOptions();
+  if (timePasses) {
+    RenderGraphExecutor.setDefaultProfilingOptions({
+      enabled: true,
+      graph: true,
+      pass: true,
+      subpass: true,
+      includePendingUploads: true,
+      maxPendingFrames: 3,
+      label: 'RenderGraph'
+    });
+  }
+  try {
+    await new Promise<void>((resolve) => {
+      let n = 0;
+      const tick = () => {
+        if (n >= warmup) {
+          gpu.push(device.frameInfo.elapsedTimeGPU);
+          // Averaged by the device over each second, see FrameInfo.elapsedTimeCPU
+          cpu.push(device.frameInfo.elapsedTimeCPU);
+          frame.push(device.frameInfo.elapsedFrame);
+          if (timePasses) {
+            collectProfile();
+          }
+        } else if (timePasses) {
+          // Profiles of the warmup frames resolve during it and are skipped
+          lastProfile = RenderGraphExecutor.getLatestProfileResult();
+        }
+        n++;
+        if (n >= warmup + frames) {
+          resolve();
+        } else {
+          device.runNextFrame(tick);
+        }
+      };
+      device.runNextFrame(tick);
+    });
+  } finally {
+    if (timePasses) {
+      RenderGraphExecutor.setDefaultProfilingOptions(previousProfiling);
+    }
+  }
   const stats = (values: number[]) => {
     const sorted = [...values].sort((a, b) => a - b);
     const at = (q: number) => sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))];
@@ -5022,12 +5082,48 @@ async function measureFrameTiming(params: any) {
       max: r(sorted[sorted.length - 1])
     };
   };
+  const r3 = (v: number) => Math.round(v * 1000) / 1000;
+  const passes = timePasses
+    ? [...passTimes.entries()]
+        .map(([name, entry]) => ({
+          name,
+          mean_ms: r3(entry.sum / Math.max(1, profiles)),
+          max_ms: r3(entry.max),
+          children: [...entry.children.entries()]
+            .map(([childName, sum]) => ({ name: childName, mean_ms: r3(sum / Math.max(1, profiles)) }))
+            .sort((a, b) => b.mean_ms - a.mean_ms)
+        }))
+        .sort((a, b) => b.mean_ms - a.mean_ms)
+    : undefined;
   return {
     frames,
     gpu_ms: stats(gpu),
     cpu_ms: stats(cpu),
     frame_ms: stats(frame),
     fps: Math.round(device.frameInfo.FPS),
+    ...(timePasses ? { passes, profiles } : {}),
+    err: timePasses && profiles === 0 ? 'no pass timings resolved (WebGPU timestamp queries needed)' : null
+  };
+}
+
+/** What the active camera draws against what it shows, see Camera.measureVisibilityAsync */
+async function measureSceneVisibility(editor: Editor) {
+  const { camera, err } = getActiveCamera(editor);
+  if (!camera) {
+    return { err };
+  }
+  const stats = await camera.measureVisibilityAsync();
+  if (!stats) {
+    return { err: 'the camera did not render' };
+  }
+  return {
+    width: stats.width,
+    height: stats.height,
+    drawn_drawables: stats.drawnDrawables,
+    drawn_triangles: stats.drawnTriangles,
+    visible_drawables: stats.visibleDrawables,
+    visible_triangles: stats.visibleTriangles,
+    hidden: stats.hidden,
     err: null
   };
 }

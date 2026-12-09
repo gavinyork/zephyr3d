@@ -594,7 +594,7 @@ export class RenderQueue extends Disposable {
       this._needHiZ ||= !!drawable.needHiZ?.();
       this._needSceneColorWithDepth ||= transmission && needDepth;
       this._drawTransparent ||= trans;
-      if (camera.getPickResultResolveFunc()) {
+      if (camera.needsObjectColors()) {
         drawable.getMaterial()!.objectColor = drawable.getObjectColor();
         this._objectColorMaps[0].set(drawable.getDrawableId(), drawable);
       }

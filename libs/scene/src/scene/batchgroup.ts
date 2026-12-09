@@ -258,7 +258,7 @@ export class BatchGroup extends GraphNode {
       cullVisitor.distanceCulling = distanceCulling;
       cullVisitor.casterFilter = casterFilter;
       cullVisitor.renderQueue = renderQueue;
-    } else if (cullVisitor.camera?.getPickResultResolveFunc()) {
+    } else if (cullVisitor.camera?.needsObjectColors()) {
       // The queue is kept across frames and was built in one that did not pick, so its drawables
       // have neither their object colors nor a place in the picking lookup
       queueInfo.queue.registerObjectColors();

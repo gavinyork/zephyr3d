@@ -3359,13 +3359,25 @@ const BASE_TOOLS = [
   {
     name: 'editor_frame_timing',
     description:
-      'Measure GPU time, CPU time and frame time over the next frames frames, after skipping warmup frames so a change made just before has settled. GPU time comes from WebGPU timestamp queries and reads 0 on WebGL. CPU time is the main thread time of a frame from beginFrame to endFrame, which the device averages over each second, so measure at least a few seconds of frames for it. Use it for A/B comparisons: toggle a feature, measure, toggle back. Returns { frames, gpu_ms: { mean, median, p90, min, max }, cpu_ms: {...}, frame_ms: {...}, fps, err }.',
+      'Measure GPU time, CPU time and frame time over the next frames frames, after skipping warmup frames so a change made just before has settled. GPU time comes from WebGPU timestamp queries and reads 0 on WebGL. CPU time is the main thread time of a frame from beginFrame to endFrame, which the device averages over each second, so measure at least a few seconds of frames for it. Use it for A/B comparisons: toggle a feature, measure, toggle back. With passes true it also times each render graph pass over the same frames (WebGPU only), the way the scene view profiler does, so the cost of one pass can be read without toggling anything: passes lists them by mean GPU time, with their sub-scopes in children; profiles counts the frames whose timings resolved. Returns { frames, gpu_ms: { mean, median, p90, min, max }, cpu_ms: {...}, frame_ms: {...}, fps, passes?: [{ name, mean_ms, max_ms, children: [{ name, mean_ms }] }], profiles?, err }.',
     inputSchema: {
       type: 'object',
       properties: {
         frames: { type: 'integer', default: 120, minimum: 1, maximum: 1000 },
         warmup: { type: 'integer', default: 30, minimum: 0, maximum: 1000 },
+        passes: { type: 'boolean', default: false, description: 'Also time each render graph pass.' },
         timeout_ms: { type: 'number', default: 60000 }
+      }
+    }
+  },
+  {
+    name: 'scene_visibility_stats',
+    description:
+      'Measure how much of what the active camera draws is hidden behind other geometry, to judge what occlusion culling would save: in the next frame the drawables that pass culling are drawn into an object id buffer at the render size, read back to tell which show at least one pixel. Counts are of drawables (a batched instance is one), triangles at the level of detail each was culled at; only gpuPickable nodes take part, and instances GPU culling drops later still count as drawn. hidden lists the hidden drawables with the most triangles by node. Returns { width, height, drawn_drawables, drawn_triangles, visible_drawables, visible_triangles, hidden: [{ node, triangles, drawables }], err }.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        timeout_ms: { type: 'number', default: 30000 }
       }
     }
   },
@@ -3626,6 +3638,7 @@ const READONLY_TOOL_NAMES = new Set([
   'gi_voxel_query',
   'editor_frame_timing',
   'shadow_cache_stats',
+  'scene_visibility_stats',
   'editor_connect_info',
   'editor_wait_ready',
   'editor_status',
@@ -4830,9 +4843,12 @@ const handlers = {
   async editor_frame_timing(args) {
     return bridge.send(
       'editor_frame_timing',
-      { frames: args.frames, warmup: args.warmup },
+      { frames: args.frames, warmup: args.warmup, passes: args.passes },
       Number(args.timeout_ms ?? 60000)
     );
+  },
+  async scene_visibility_stats(args) {
+    return bridge.send('scene_visibility_stats', {}, Number(args.timeout_ms ?? 30000));
   },
   async shadow_cache_stats(args) {
     return bridge.send('shadow_cache_stats', { frames: args.frames }, Number(args.timeout_ms ?? 60000));

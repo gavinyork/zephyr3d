@@ -144,6 +144,7 @@ export class SceneRenderer {
         }
       } else {
         camera.getPickResultResolveFunc()?.(null);
+        camera.getVisibilityResolveFunc()?.(null);
         return;
       }
     }

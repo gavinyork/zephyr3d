@@ -54,7 +54,7 @@ import type {
   RGTextureDesc,
   RGTextureHandle
 } from './types';
-import { renderObjectColors } from '../gpu_picking';
+import { renderObjectColors, renderObjectVisibility } from '../gpu_picking';
 import type { Primitive } from '../primitive';
 import { BoxShape } from '../../shapes';
 import type { Water } from '../../scene/water';
@@ -538,7 +538,7 @@ export function deriveForwardPlusOptions(
     shadowMask: false,
     ssr: !!ssr,
     ssgi: !!ssgi,
-    gpuPicking: !!camera.getPickResultResolveFunc(),
+    gpuPicking: camera.needsObjectColors(),
     needSceneColor,
     needSceneColorWithDepth,
     needsTransmissionDepthForSSR: !!ssr && needSceneColor && !needSceneColorWithDepth,
@@ -751,6 +751,10 @@ const GPUPickingModule: RenderModule<FrameGraphContext> = {
         const pickResolveFunc = ctx.camera.getPickResultResolveFunc();
         if (pickResolveFunc) {
           renderObjectColors(ctx, pickResolveFunc, renderQueue);
+        }
+        const visibilityResolveFunc = ctx.camera.getVisibilityResolveFunc();
+        if (visibilityResolveFunc) {
+          renderObjectVisibility(ctx, visibilityResolveFunc);
         }
       });
     });

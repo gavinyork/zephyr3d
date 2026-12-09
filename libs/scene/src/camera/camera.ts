@@ -72,6 +72,30 @@ export type PickResult = {
 };
 
 /**
+ * What a camera draws against what it shows, see {@link Camera.measureVisibilityAsync}.
+ *
+ * @remarks
+ * Counts are of drawables, a batched instance being one; triangles are those of the level of
+ * detail each was culled at. Only nodes with {@link SceneNode.gpuPickable} take part, as
+ * occluders and as occludees. Instances that GPU culling drops later still count as drawn.
+ *
+ * @public
+ */
+export type ObjectVisibilityStats = {
+  /** Size of the object id buffer, the camera's render size */
+  width: number;
+  height: number;
+  /** Drawables that passed culling and were drawn, and their triangles */
+  drawnDrawables: number;
+  drawnTriangles: number;
+  /** Drawn drawables with at least one pixel in the final image, and their triangles */
+  visibleDrawables: number;
+  visibleTriangles: number;
+  /** The hidden drawables with the most triangles, by node */
+  hidden: { node: string; triangles: number; drawables: number }[];
+};
+
+/**
  * Temporal history resources used by reprojection (TAA, motion blur).
  *
  * @public
@@ -513,6 +537,12 @@ export class Camera extends SceneNode {
   protected _pickPosY: number;
   /** @internal Last resolved pick result (optional cache). */
   protected _pickResult: Nullable<PickResult>;
+  /** @internal Pending visibility measurement, see measureVisibilityAsync */
+  protected _visibilityPromise: Nullable<Promise<Nullable<ObjectVisibilityStats>>>;
+  /** @internal Resolver of the pending visibility measurement */
+  protected _visibilityResolve: Nullable<(result: Nullable<ObjectVisibilityStats>) => void>;
+  /** Whether the pending visibility measurement was drawn, its readback still running @internal */
+  protected _visibilityIssued: boolean;
 
   /** @internal Current jitter value in clip space (x, y). */
   protected _jitterValue: Vector2;
@@ -714,6 +744,9 @@ export class Camera extends SceneNode {
     this._pickResultPromise = null;
     this._pickResultResolve = null;
     this._pickIssued = false;
+    this._visibilityPromise = null;
+    this._visibilityResolve = null;
+    this._visibilityIssued = false;
     this._pickPosX = 0;
     this._pickPosY = 0;
     this._compositor = new Compositor();
@@ -2794,6 +2827,46 @@ export class Camera extends SceneNode {
   /** Records that the pending pick was drawn, see getPickResultResolveFunc @internal */
   markPickIssued() {
     this._pickIssued = true;
+  }
+  /**
+   * Measures how much of what this camera draws in its next frame is hidden behind other
+   * geometry, a diagnostic for occlusion culling: the drawables that pass culling are drawn into
+   * an object id buffer at the render size, which is read back to tell which of them show.
+   *
+   * @remarks
+   * Costs a full resolution object id pass and its readback, once. Resolves to null when the
+   * camera does not render.
+   *
+   * @returns The counts, see {@link ObjectVisibilityStats}
+   */
+  measureVisibilityAsync(): Promise<Nullable<ObjectVisibilityStats>> {
+    if (!this._visibilityPromise) {
+      this._visibilityPromise = new Promise<Nullable<ObjectVisibilityStats>>((resolve) => {
+        this._visibilityResolve = (result: Nullable<ObjectVisibilityStats>) => {
+          resolve(result);
+          this._visibilityPromise = null;
+          this._visibilityResolve = null;
+          this._visibilityIssued = false;
+        };
+      });
+    }
+    return this._visibilityPromise;
+  }
+  /** The function resolving the pending visibility measurement while it is yet to be drawn @internal */
+  getVisibilityResolveFunc() {
+    return this._visibilityIssued ? null : this._visibilityResolve;
+  }
+  /** Records that the pending visibility measurement was drawn @internal */
+  markVisibilityIssued() {
+    this._visibilityIssued = true;
+  }
+  /**
+   * Whether the drawables culled for this camera this frame need their object colors, for a
+   * pending pick or visibility measurement
+   * @internal
+   */
+  needsObjectColors() {
+    return !!this.getPickResultResolveFunc() || !!this.getVisibilityResolveFunc();
   }
   /** @internal */
   getPickPosX() {
