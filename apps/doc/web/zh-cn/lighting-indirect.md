@@ -146,7 +146,7 @@ DDGI（Dynamic Diffuse Global Illumination，动态漫反射全局光照）在�
 用场景 SDF 发射探针射线，再把探针的辐照度和可见性插值到表面，从而得到随光源和几何实时变化的漫反射间接光。
 Zephyr3D 的实现由体素材质场和多级 probe clipmap 组成，适合动态摄像机和中等规模的室外/室内场景。
 
-DDGI 不是 `scene.env.light` 的一个取值，而是与它配合：在探针覆盖的范围内，DDGI 的结果**取代**环境光的漫反射部分，范围之外回退到环境光。探针结果不受 `scene.env.light.strength` 缩放，亮度用 `scene.gi.intensity` 调节。`scene.env.light.type = 'none'` 时也能工作。
+DDGI 不是 `scene.env.light` 的一个取值，而是与它配合：在探针覆盖的范围内，DDGI 的结果**取代**环境光的漫反射部分，范围之外回退到环境光，边界处逐渐过渡。探针结果不受 `scene.env.light.strength` 缩放，亮度用 `scene.gi.intensity` 调节。`scene.env.light.type = 'none'` 时也能工作。
 
 **示例：Cornell box**
 
@@ -171,7 +171,7 @@ btnOn.addEventListener('click', () => setGI(true));
 
 <div class="showcase" case="tut-88"></div>
 
-> 首次打开需要等待资源加载、体素化和探针收敛，最初的画面不是最终效果。默认 `probeHysteresis` 为 0.97，探针每次更新只吸收约 3% 的新结果；如果几何体在探针开始更新之后才就位，残留的旧光照可能要几十秒甚至更久才散去。
+> 首次打开需要等待资源加载、体素化和探针收敛，最初的画面不是最终效果。
 
 **启用与参数：**
 
@@ -186,13 +186,40 @@ scene.gi.probeRays = 128;
 scene.gi.probeBudget = 4096;
 ```
 
+在编辑器中，这些设置位于场景属性的 **Global Illumination** 分组，属性名带 GI 前缀，例如 **GIProbeSpacing**、**GIProbeRayGuiding**、**GISunShadowSource**。
+
 `scene.gi.enabled` 会自动保持 `scene.sdf` 开启。只有带 SDF 字段（烘焙资源或 `bakeField()`）的静态网格会进入体素材质场；场景中的地形会自动参与，反照率取自地形本身，无需额外设置。太阳投射[体积云阴影](zh-cn/sky.md#云阴影)时，体素光照也会被云影遮挡，云下的反弹光随之变暗。
 
 **收敛与画质：**
 
 `probeSpacing` 决定最近一级的探针间距，`probeGrid` 是每一级的探针数。探针按 clipmap 分级，每级的间距和覆盖范围是上一级的两倍；`probeLevels` 是级数，上限和默认值都是 4，所以默认设置下不能再靠它扩大覆盖范围，需要更大范围时应增大 `probeSpacing` 或 `probeGrid`。默认设置下最近一级覆盖 32×16×32 单位，最远一级约 256×128×256 单位。`probeRays` 提高单探针的采样质量，`probeBudget` 决定每帧更新多少探针。
 
-修改 `probeSpacing`、`probeGrid`、`probeLevels`、`probeRays`、`probeBudget` 会销毁探针体并从零重新收敛，不要在运行时频繁改动；`probeHysteresis`、`intensity`、`probeNormalBias`、`probeViewBias` 可以实时调整。提高 `probeHysteresis` 能减少闪烁，但会让光照变化更慢。漏光时先增大 `probeNormalBias` 或 `probeViewBias`，再检查 SDF 是否闭合和尺度是否正确。
+修改 `probeSpacing`、`probeGrid`、`probeLevels`、`probeRays`、`probeBudget` 会销毁探针体并从零重新收敛，不要在运行时频繁改动；`probeHysteresis`、`probeRayGuiding`、`intensity`、`probeNormalBias`、`probeViewBias` 可以实时调整。提高 `probeHysteresis` 能减少闪烁，但会让光照变化更慢。漏光时先增大 `probeNormalBias` 或 `probeViewBias`，再检查 SDF 是否闭合和尺度是否正确。
+
+探针每次更新把新结果按 `probeHysteresis`（默认 0.97）混入历史，只吸收约 3%，所以幅度不大的光照变化要经过几十次更新才完全过渡。大的变化不会这样拖着：
+
+- 新进入覆盖范围或重新开始的探针，前几次更新取平均而不是按 0.97 混合，很快就能成形；收敛之前由上一级探针代为提供光照。
+- 某次更新测到的亮度与之前相差约 2 档（4 倍）以上，例如开关灯、太阳落山，这次更新的历史比例降到 0.22。
+- 附近没有任何表面、不会被读取的探针（例如悬在空中的）约每 240 帧才更新一次，每帧的 `probeBudget` 集中给正在用到的探针。
+
+光从小而亮的开口进入时（门洞照亮的房间、天窗下的大厅），射线只有少数能找到开口，结果每次更新都在跳，表现为反弹光闪烁。`probeRayGuiding`（默认开启）让每个探针把射线多分给之前带回光的方向，同时每个方向仍至少保留一条射线，新出现的光不会漏掉。同样的射线数下，这类房间的闪烁会少得多。它只在 `probeRays` 不少于 64 时起作用。
+
+**反弹光中的阴影：**
+
+体素光照要判断每个体素能否被太阳照到，`sunShadowSource` 决定怎么判断：
+
+| 取值 | 做法 | 取舍 |
+| --- | --- | --- |
+| `'field'`（默认） | 沿太阳方向在全局 SDF 中做锥形追踪 | 柔和，没有额外绘制；但比约两个 SDF 体素还窄的开口会被当作封闭，这个宽度在相机附近约 0.5 个单位，越远越大 |
+| `'shadowMap'` | 沿太阳方向渲染一张覆盖相机周围的深度图 | 穹顶天窗、窗格花饰这类小开口也能让阳光进入反弹光，与屏幕上的阴影一致；代价是每帧多绘制一次场景不透明几何的深度。深度图覆盖范围之外仍用 SDF |
+
+室内主要靠小开口采光、开了 GI 却比预期暗时，试试 `'shadowMap'`：
+
+```ts
+scene.gi.sunShadowSource = 'shadowMap';
+```
+
+`sunShadowConeAngle` 是 `'field'` 锥形追踪的半角，单位为度，默认 0.5357，即太阳的视半径。加大它能柔化反弹光中的阴影边缘，但经窄缝照亮的地面会变暗。`localLightShadows`（默认开启）让投射阴影的点光、聚光和面光源在反弹光中也有阴影，最多取最近的 8 盏，通过全局 SDF 追踪。
 
 动态场景保持默认的 `updateMode = 'continuous'`。场景稳定后可导出并冻结探针状态：
 

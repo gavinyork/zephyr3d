@@ -151,7 +151,7 @@ DDGI (Dynamic Diffuse Global Illumination) places probes in the scene, traces pr
 giving diffuse indirect light that follows lights and geometry in real time.
 Zephyr3D combines a voxel material field with a multi-level probe clipmap, which suits moving cameras in medium-sized indoor and outdoor scenes.
 
-DDGI is not one of the types of `scene.env.light` but works together with it: within the probes' reach, the DDGI result **replaces** the diffuse part of the ambient light, and outside it the ambient light takes over again. Probe lighting is not scaled by `scene.env.light.strength`; adjust its brightness with `scene.gi.intensity`. It also works with `scene.env.light.type = 'none'`.
+DDGI is not one of the types of `scene.env.light` but works together with it: within the probes' reach, the DDGI result **replaces** the diffuse part of the ambient light, and outside it the ambient light takes over again, with a gradual transition at the boundary. Probe lighting is not scaled by `scene.env.light.strength`; adjust its brightness with `scene.gi.intensity`. It also works with `scene.env.light.type = 'none'`.
 
 **Example: Cornell box**
 
@@ -176,7 +176,7 @@ btnOn.addEventListener('click', () => setGI(true));
 
 <div class="showcase" case="tut-88"></div>
 
-> The first frames wait for asset loading, voxelization, and probe convergence; they are not the final image. With the default `probeHysteresis` of 0.97 each probe update takes in only about 3% of the new result, so if geometry settles after the probes have started updating, the stale lighting can take tens of seconds or longer to clear.
+> The first frames wait for asset loading, voxelization, and probe convergence; they are not the final image.
 
 **Enable it:**
 
@@ -191,15 +191,40 @@ scene.gi.probeRays = 128;
 scene.gi.probeBudget = 4096;
 ```
 
+In the editor, these settings are in the **Global Illumination** group of the scene properties, named with a GI prefix, such as **GIProbeSpacing**, **GIProbeRayGuiding** and **GISunShadowSource**.
+
 Enabling `scene.gi` keeps the scene SDF enabled. Only static meshes with a field (a baked asset or `bakeField()`) enter the voxel material field; terrain in the scene takes part automatically, with its albedo taken from the terrain itself. When the sun casts [volumetric cloud shadows](en/sky.md#cloud-shadows), they shade the voxel lighting as well, so bounce light dims under clouds.
 
 **Convergence and quality:**
 
 `probeSpacing` is the probe spacing of the nearest level and `probeGrid` the number of probes in each level. The probes form a clipmap in which each level has twice the spacing and reach of the one before; `probeLevels` is the number of levels, and 4 is both the default and the maximum, so with default settings it cannot be raised to extend the reach. For a larger reach, increase `probeSpacing` or `probeGrid`. With default settings the nearest level covers 32×16×32 units and the farthest about 256×128×256. `probeRays` improves per-probe quality, and `probeBudget` controls updates per frame.
 
-Changing `probeSpacing`, `probeGrid`, `probeLevels`, `probeRays` or `probeBudget` destroys the probe volume and starts convergence from scratch, so do not change them often at run time; `probeHysteresis`, `intensity`, `probeNormalBias` and `probeViewBias` can be adjusted live.
+Changing `probeSpacing`, `probeGrid`, `probeLevels`, `probeRays` or `probeBudget` destroys the probe volume and starts convergence from scratch, so do not change them often at run time; `probeHysteresis`, `probeRayGuiding`, `intensity`, `probeNormalBias` and `probeViewBias` can be adjusted live. A higher `probeHysteresis` reduces noise but slows changes. Increase `probeNormalBias` or `probeViewBias` when leakage appears, then verify that the SDF is closed and the scene scale is correct.
 
- A higher `probeHysteresis` reduces noise but slows changes. Increase `probeNormalBias` or `probeViewBias` when leakage appears, then verify that the SDF is closed and the scene scale is correct.
+Each probe update blends the new result into the history by `probeHysteresis` (default 0.97), taking in only about 3%, so a modest lighting change takes some tens of updates to complete. Large changes are not held back like this:
+
+- A probe entering the reach or starting over averages its first updates instead of blending them at 0.97, so it takes shape quickly; until it converges, the level above lights in its place.
+- When an update measures a brightness about 2 stops (4 times) or more away from before, such as a light switched on or off or the sun going down, that update keeps only 0.22 of the history.
+- Probes with no surface near enough to read them, such as those in open air, are updated only about every 240 frames, so each frame's `probeBudget` goes to the probes in use.
+
+When light comes in through a small bright opening (a room lit through a doorway, a hall under a skylight), only a few rays find the opening and the result jumps from update to update, which shows as flickering bounce light. `probeRayGuiding` (on by default) has each probe send more of its rays towards the directions light came from before, while every direction still keeps at least one ray so new light is not missed. At the same ray count, such rooms flicker far less. It only takes effect with `probeRays` at 64 or more.
+
+**Shadows in the bounced light:**
+
+The voxel lighting has to decide whether each voxel sees the sun, and `sunShadowSource` sets how:
+
+| Value | How | Trade-off |
+| --- | --- | --- |
+| `'field'` (default) | Traces a cone through the global SDF along the sun | Soft, with no extra draw; but an opening narrower than about two SDF voxels counts as closed, a width of about 0.5 units near the camera and more farther away |
+| `'shadowMap'` | Renders a depth map along the sun covering the area around the camera | Small openings such as a dome's oculus or window tracery let the sun into the bounced light, as they do in the on-screen shadows; costs one more depth draw of the scene's opaque geometry per frame. Beyond the map the SDF is used |
+
+If an interior lit mostly through small openings comes out darker than expected with GI on, try `'shadowMap'`:
+
+```ts
+scene.gi.sunShadowSource = 'shadowMap';
+```
+
+`sunShadowConeAngle` is the half angle of the `'field'` cone trace, in degrees, 0.5357 by default, the apparent radius of the sun. Widening it softens shadow edges in the bounced light, but darkens floors lit through narrow openings. `localLightShadows` (on by default) gives shadow-casting point, spot and rect lights their shadows in the bounced light too, for the nearest 8 of them, traced through the global SDF.
 
 Keep `updateMode = 'continuous'` for changing scenes. A converged volume can be saved and frozen:
 
