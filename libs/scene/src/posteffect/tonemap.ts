@@ -1,13 +1,24 @@
 import { AbstractPostEffect, PostEffectLayer } from './posteffect';
 import type { PostEffectSetupContext } from './posteffect';
-import { linearToGamma } from '../shaders/misc';
 import { SSR_interleavedGradientNoise } from '../shaders/ssr';
-import type { AbstractDevice, BindGroup, GPUProgram, Texture2D } from '@zephyr3d/device';
+import type { AbstractDevice, BindGroup, GPUProgram, Texture2D, Texture3D } from '@zephyr3d/device';
 import type { DrawContext } from '../render';
 import type { RGHandle } from '../render/rendergraph/types';
 import { fetchSampler } from '../utility/misc';
 import type { Nullable } from '@zephyr3d/base';
 import { halfToFloat, Interpolator, Vector2, Vector4 } from '@zephyr3d/base';
+import type { ToneMapOperator } from './tonemap_lut';
+import {
+  bakeTonemapLUT,
+  TONEMAP_GREY_INVERSE_LOG2_MAX,
+  TONEMAP_GREY_INVERSE_LOG2_MIN,
+  TONEMAP_GREY_INVERSE_SAMPLES,
+  TONEMAP_LUT_SIZE,
+  tonemapGreyInverse,
+  tonemapLUTLookup,
+  WHITE_BALANCE_NEUTRAL_TEMPERATURE,
+  whiteBalanceMatrix
+} from './tonemap_lut';
 import type { LocalExposureLayout, LocalExposureResolution } from './local_exposure';
 import {
   getLocalExposureGridWidth,
@@ -21,7 +32,7 @@ import {
 
 /** Side of the texture the scene is metered into before it is reduced to one value */
 const METER_SIZE = 64;
-/** Scene luminance metered to this value, before the ACES input scale, shows as middle grey */
+/** Scene luminance exposed to this value, at the input of the tone mapping curve, is middle grey */
 const MIDDLE_GREY = 0.18;
 /**
  * Luminance floor of the metering, in the scene's units (cd/m² in physical lighting), and the
@@ -81,13 +92,6 @@ export type AutoExposureMode = 'perceptual' | 'curve';
  */
 export class Tonemap extends AbstractPostEffect {
   /**
-   * @internal
-   *
-   * ACES input calibration. Matches Filament's `ACESLegacy` tone mapper, which pre-scales its input
-   * by `1 / 0.6` before the RRT+ODT fit. Applied in every lighting mode, independent of exposure.
-   */
-  static readonly ACES_INPUT_SCALE = 1 / 0.6;
-  /**
    * Creates the default exposure compensation curve: views from EV100 8 up (bright interiors to
    * daylight) as the mode picks them, dimmer ones progressively darker, 2 stops at deep dusk
    * (EV100 -5) and 5 at a starlit night (EV100 -10), linear between.
@@ -111,6 +115,17 @@ export class Tonemap extends AbstractPostEffect {
   private static _bindgroupAdapt: Nullable<BindGroup> = null;
   private _exposure: number;
   private _dither: boolean;
+  private _operator: ToneMapOperator;
+  private _whiteBalanceTemperature: number;
+  private _whiteBalanceTint: number;
+  /** The tone mapping curve, baked for _lutOperator */
+  private _lut: Nullable<Texture3D>;
+  private _lutOperator: Nullable<ToneMapOperator>;
+  /** Inverse grey response of the operator, for the perceptual auto exposure */
+  private _greyInverse: Float32Array<ArrayBuffer>;
+  private _greyInverseOperator: Nullable<ToneMapOperator>;
+  /** Rows of the white balance matrix, null while it needs computing */
+  private _whiteBalanceRows: Nullable<[Vector4, Vector4, Vector4]>;
   private _autoExposure: boolean;
   private _autoExposureMode: AutoExposureMode;
   private _autoExposureMinEV100: number;
@@ -135,7 +150,7 @@ export class Tonemap extends AbstractPostEffect {
   private _localExposureGrid: Nullable<Texture2D>;
   private _localExposureBlurred: Nullable<Texture2D>;
   private _localExposureLayout: Nullable<LocalExposureLayout>;
-  /** log2 of what the input is multiplied by before ACES without auto exposure */
+  /** log2 of what the input is multiplied by before the tone mapping curve without auto exposure */
   private _manualExposureLog2: number;
   private readonly _localExposureParams: Vector4;
   private readonly _localExposureParams2: Vector4;
@@ -174,6 +189,14 @@ export class Tonemap extends AbstractPostEffect {
     this._layer = PostEffectLayer.end;
     this._exposure = 1;
     this._dither = true;
+    this._operator = 'aces';
+    this._whiteBalanceTemperature = WHITE_BALANCE_NEUTRAL_TEMPERATURE;
+    this._whiteBalanceTint = 0;
+    this._lut = null;
+    this._lutOperator = null;
+    this._greyInverse = new Float32Array(TONEMAP_GREY_INVERSE_SAMPLES);
+    this._greyInverseOperator = null;
+    this._whiteBalanceRows = null;
     this._autoExposure = false;
     this._autoExposureMode = 'perceptual';
     this._autoExposureMinEV100 = -10;
@@ -437,7 +460,7 @@ export class Tonemap extends AbstractPostEffect {
   }
   /**
    * The exposure auto exposure has adapted to, as last read back from the GPU: what the scene's
-   * luminance is multiplied by before the ACES input scale. Null without auto exposure, outside
+   * luminance is multiplied by before the tone mapping curve. Null without auto exposure, outside
    * physical lighting, and until the first readback after a reset.
    * @internal
    */
@@ -463,7 +486,59 @@ export class Tonemap extends AbstractPostEffect {
     this._dither = !!val;
   }
   /**
-   * Exposure multiplier applied before the ACES curve.
+   * Curve that maps the exposed scene to the display, see {@link ToneMapOperator}. `aces` by
+   * default.
+   *
+   * @remarks
+   * Each curve is baked into a 32³ lookup table when chosen, so they cost the same per pixel.
+   * Auto exposure in perceptual mode aims through the chosen curve, so a view keeps about the same
+   * brightness across them.
+   */
+  get operator(): ToneMapOperator {
+    return this._operator;
+  }
+  set operator(val: ToneMapOperator) {
+    this._operator = val === 'agx' || val === 'neutral' ? val : 'aces';
+  }
+  /**
+   * Colour temperature, in kelvin, of the light that is to show white. 6500 by default, which
+   * leaves the image as it is.
+   *
+   * @remarks
+   * Like the white balance of a camera: a room lit by 3200 K lamps looks neutral at 3200 rather
+   * than orange. Lower values cool the image, higher ones warm it. Applied to the exposed scene
+   * before {@link Tonemap.operator}, at the cost of a 3x3 matrix per pixel, so it can be animated.
+   * Clamped to 1000..15000.
+   */
+  get whiteBalanceTemperature() {
+    return this._whiteBalanceTemperature;
+  }
+  set whiteBalanceTemperature(val: number) {
+    val = Math.min(Math.max(Number(val) || WHITE_BALANCE_NEUTRAL_TEMPERATURE, 1000), 15000);
+    if (val !== this._whiteBalanceTemperature) {
+      this._whiteBalanceTemperature = val;
+      this._whiteBalanceRows = null;
+    }
+  }
+  /**
+   * Green to magenta shift of the white balance, -1..1, 0 by default.
+   *
+   * @remarks
+   * Compensates light that is greener (positive) or more magenta (negative) than daylight or a
+   * lamp of the {@link Tonemap.whiteBalanceTemperature}: positive values add magenta to the image.
+   */
+  get whiteBalanceTint() {
+    return this._whiteBalanceTint;
+  }
+  set whiteBalanceTint(val: number) {
+    val = Math.min(Math.max(Number(val) || 0, -1), 1);
+    if (val !== this._whiteBalanceTint) {
+      this._whiteBalanceTint = val;
+      this._whiteBalanceRows = null;
+    }
+  }
+  /**
+   * Exposure multiplier applied before {@link Tonemap.operator}.
    *
    * @remarks
    * Physical lighting pre-exposes every light quantity on the CPU, so this stays at 1 there and
@@ -492,7 +567,7 @@ export class Tonemap extends AbstractPostEffect {
     // What the input is already multiplied by: the camera's pre-exposure in physical lighting
     const preExposure = physical ? s.ctx.camera.preExposure : 1;
     this._inputPreExposureLog2 = Math.log2(preExposure);
-    // Without auto exposure the scene reaches ACES multiplied by this
+    // Without auto exposure the scene reaches the tone mapping curve multiplied by this
     this._manualExposureLog2 = Math.log2(Math.max(preExposure * this._exposure, 1e-30));
     const dependencies = [...s.dependencies];
     this._localExposureGrid = null;
@@ -605,6 +680,9 @@ export class Tonemap extends AbstractPostEffect {
     super.onDispose();
     this._adaptHistory?.dispose();
     this._adaptHistory = null;
+    this._lut?.dispose();
+    this._lut = null;
+    this._lutOperator = null;
     this._adaptCurrent = null;
     this._localExposureGrid = null;
     this._localExposureBlurred = null;
@@ -620,7 +698,20 @@ export class Tonemap extends AbstractPostEffect {
     // (an effect still follows) has ~11 bits of mantissa to spare, so noise there is pure loss.
     bg.setValue('dither', this._dither && sRGBOutput ? 1 : 0);
     // Auto exposure replaces the authored exposure
-    bg.setValue('exposure', (adapt ? 1 : this._exposure) * Tonemap.ACES_INPUT_SCALE);
+    bg.setValue('exposure', adapt ? 1 : this._exposure);
+    bg.setTexture('lut', this._getLUT(device), fetchSampler('clamp_nearest_nomip'));
+    if (!this._whiteBalanceRows) {
+      // Column-major to rows
+      const m = whiteBalanceMatrix(this._whiteBalanceTemperature, this._whiteBalanceTint);
+      this._whiteBalanceRows = [
+        new Vector4(m[0], m[3], m[6], 0),
+        new Vector4(m[1], m[4], m[7], 0),
+        new Vector4(m[2], m[5], m[8], 0)
+      ];
+    }
+    bg.setValue('wbRow0', this._whiteBalanceRows[0]);
+    bg.setValue('wbRow1', this._whiteBalanceRows[1]);
+    bg.setValue('wbRow2', this._whiteBalanceRows[2]);
     bg.setValue('flip', this.needFlip(device) ? 1 : 0);
     bg.setTexture('tex', inputColorTexture, fetchSampler('clamp_nearest_nomip'));
     bg.setValue('autoExposure', adapt ? 1 : 0);
@@ -669,6 +760,21 @@ export class Tonemap extends AbstractPostEffect {
     device.setProgram(Tonemap._programTonemap);
     device.setBindGroup(0, bg);
     this.drawFullscreenQuad();
+  }
+  /** The LUT of the current operator, baked when the operator changes @internal */
+  private _getLUT(device: AbstractDevice): Texture3D {
+    if (!this._lut || this._lut.disposed) {
+      const n = TONEMAP_LUT_SIZE;
+      this._lut = device.createTexture3D('rgba16f', n, n, n, { mipmapping: false })!;
+      this._lut.name = 'TonemapLUT';
+      this._lutOperator = null;
+    }
+    if (this._lutOperator !== this._operator) {
+      const n = TONEMAP_LUT_SIZE;
+      this._lut.update(bakeTonemapLUT(this._operator), 0, 0, 0, n, n, n);
+      this._lutOperator = this._operator;
+    }
+    return this._lut;
   }
   /**
    * Meters the scene, reduces it to one centre-weighted log average and moves last frame's
@@ -752,6 +858,11 @@ export class Tonemap extends AbstractPostEffect {
     bgAdapt.setValue('params2', this._adaptParams2);
     bgAdapt.setValue('params3', this._adaptParams3);
     bgAdapt.setValue('curve', this._curveLUT);
+    if (this._greyInverseOperator !== this._operator) {
+      this._greyInverse = tonemapGreyInverse(this._operator);
+      this._greyInverseOperator = this._operator;
+    }
+    bgAdapt.setValue('greyInverse', this._greyInverse);
     device.setProgram(Tonemap._programAdapt);
     device.setBindGroup(0, bgAdapt);
     this.drawFullscreenQuad();
@@ -911,47 +1022,43 @@ export class Tonemap extends AbstractPostEffect {
         this.params3 = pb.vec4().uniform(0);
         // The exposure compensation curve, CURVE_SAMPLES stops packed four to a vec4
         this.curve = pb.vec4[CURVE_SAMPLES / 4]().uniform(0);
+        // Inverse grey response of the operator, TONEMAP_GREY_INVERSE_SAMPLES log2 exposures for
+        // display values evenly spaced in log2, packed four to a vec4
+        this.greyInverse = pb.vec4[TONEMAP_GREY_INVERSE_SAMPLES / 4]().uniform(0);
         this.avgTex = pb.tex2D().uniform(0);
         this.historyTex = pb.tex2D().uniform(0);
         this.$outputs.outColor = pb.vec4();
-        // One sample of the curve
-        pb.func('curveSample', [pb.int('i')], function () {
-          this.$l.q = pb.div(this.i, pb.int(4));
-          this.$l.v = this.curve.at(this.q);
-          this.$l.c = pb.sub(this.i, pb.mul(this.q, pb.int(4)));
-          this.$l.r = this.v.x;
-          this.$if(pb.equal(this.c, pb.int(1)), function () {
-            this.r = this.v.y;
-          })
-            .$elseif(pb.equal(this.c, pb.int(2)), function () {
-              this.r = this.v.z;
+        // Sample i of a table packed four to a vec4
+        const packedSample = (name: string, table: string) =>
+          pb.func(name, [pb.int('i')], function () {
+            this.$l.q = pb.div(this.i, pb.int(4));
+            this.$l.v = this[table].at(this.q);
+            this.$l.c = pb.sub(this.i, pb.mul(this.q, pb.int(4)));
+            this.$l.r = this.v.x;
+            this.$if(pb.equal(this.c, pb.int(1)), function () {
+              this.r = this.v.y;
             })
-            .$elseif(pb.equal(this.c, pb.int(3)), function () {
-              this.r = this.v.w;
-            });
-          this.$return(this.r);
-        });
-        // Inverse of RRTAndODTFit on [0, 0.5]: (x² + a·x − b) / (c·x² + d·x + e) = y solved for x.
-        // A = c·y − 1 is negative and C = e·y + b positive there, so the roots have opposite signs
-        // and the positive one is (−B − √(B² − 4AC)) / 2A.
-        pb.func('acesFitInverse', [pb.float('y')], function () {
-          this.$l.qa = pb.sub(pb.mul(this.y, 0.983729), 1);
-          this.$l.qb = pb.sub(pb.mul(this.y, 0.432951), 0.0245786);
-          this.$l.qc = pb.add(pb.mul(this.y, 0.238081), 0.000090537);
-          this.$l.disc = pb.max(pb.sub(pb.mul(this.qb, this.qb), pb.mul(this.qa, this.qc, 4)), 0);
-          this.$return(pb.div(pb.sub(pb.neg(this.qb), pb.sqrt(this.disc)), pb.mul(this.qa, 2)));
-        });
+              .$elseif(pb.equal(this.c, pb.int(2)), function () {
+                this.r = this.v.z;
+              })
+              .$elseif(pb.equal(this.c, pb.int(3)), function () {
+                this.r = this.v.w;
+              });
+            this.$return(this.r);
+          });
+        packedSample('curveSample', 'curve');
+        packedSample('greyInverseSample', 'greyInverse');
         pb.main(function () {
           this.$l.avg = pb.textureLoad(this.avgTex, pb.ivec2(0, 0), 0);
           this.$l.logLum = pb.div(this.avg.x, pb.max(this.avg.y, 1e-6));
           // Views darker or brighter than the range are exposed as its ends
           this.$l.logLumClamped = pb.clamp(this.logLum, this.params.x, this.params.y);
-          // Middle grey: the average comes out at 0.18 before the ACES input scale
+          // Middle grey: the average comes out at 0.18 at the input of the tone mapping curve
           this.$l.targetEV = pb.sub(this.params2.w, this.logLumClamped);
           this.$if(pb.equal(this.params.w, TARGET_PERCEPTUAL), function () {
             // Krawczyk et al. 2005, the key value for the absolute adapting luminance (cd/m²):
             // α(Y) = 1.03 − 2 / (2 + log10(Y + 1)). Their photographic operator shows the average
-            // as α / (1 + α); expose so that ACES shows it at that value too
+            // as α / (1 + α); expose so that the operator shows it at that value too
             this.$l.key = pb.sub(
               1.03,
               pb.div(
@@ -960,8 +1067,24 @@ export class Tonemap extends AbstractPostEffect {
               )
             );
             this.$l.display = pb.div(this.key, pb.add(this.key, 1));
-            this.$l.exposed = pb.div(this.acesFitInverse(this.display), Tonemap.ACES_INPUT_SCALE);
-            this.targetEV = pb.sub(pb.log2(pb.max(this.exposed, 1e-8)), this.logLumClamped);
+            // α runs from 0.03 to 0.76 over the EV100 range, the display value from 0.029 to 0.43
+            this.$l.g = pb.clamp(
+              pb.mul(
+                pb.sub(pb.log2(this.display), TONEMAP_GREY_INVERSE_LOG2_MIN),
+                (TONEMAP_GREY_INVERSE_SAMPLES - 1) /
+                  (TONEMAP_GREY_INVERSE_LOG2_MAX - TONEMAP_GREY_INVERSE_LOG2_MIN)
+              ),
+              0,
+              TONEMAP_GREY_INVERSE_SAMPLES - 1
+            );
+            this.$l.g0 = pb.int(pb.floor(this.g));
+            this.$l.g1 = pb.min(pb.add(this.g0, pb.int(1)), pb.int(TONEMAP_GREY_INVERSE_SAMPLES - 1));
+            this.$l.exposedLog2 = pb.mix(
+              this.greyInverseSample(this.g0),
+              this.greyInverseSample(this.g1),
+              pb.sub(this.g, pb.float(this.g0))
+            );
+            this.targetEV = pb.sub(this.exposedLog2, this.logLumClamped);
           });
           // The compensation curve, all zero where it does not apply, is looked up with the view's
           // own EV100, not the clamped one
@@ -1026,8 +1149,14 @@ export class Tonemap extends AbstractPostEffect {
           this.autoExposure = pb.int().uniform(0);
           // Stops taken off the adapted exposure: the pre-exposure the input already carries
           this.adaptOffset = pb.float().uniform(0);
+          // Rows of the white balance matrix, in xyz
+          this.wbRow0 = pb.vec4().uniform(0);
+          this.wbRow1 = pb.vec4().uniform(0);
+          this.wbRow2 = pb.vec4().uniform(0);
           this.tex = pb.tex2D().uniform(0);
           this.adaptTex = pb.tex2D().uniform(0);
+          // The tone mapping curve of the operator, see tonemapLUTLookup
+          this.lut = pb.tex3D().uniform(0);
           // Local exposure. x, y: highlight and shadow contrast, z: detail strength, w: blurred blend
           this.leParams = pb.vec4().uniform(0);
           // x, y: highlight and shadow threshold, z, w: their smoothstep widths
@@ -1058,38 +1187,8 @@ export class Tonemap extends AbstractPostEffect {
               this.$choice(pb.equal(pb.sub(this.k, pb.mul(this.pair, 2)), 0), this.t.xy, this.t.zw)
             );
           });
-          pb.func('RRTAndODTFit', [pb.vec3('v')], function () {
-            this.$l.a = pb.sub(pb.mul(this.v, pb.add(this.v, pb.vec3(0.0245786))), pb.vec3(0.000090537));
-            this.$l.b = pb.add(
-              pb.mul(this.v, pb.add(pb.mul(this.v, 0.983729), pb.vec3(0.432951))),
-              pb.vec3(0.238081)
-            );
-            this.$return(pb.div(this.a, this.b));
-          });
           pb.main(function () {
             this.$l.vSample = pb.textureSample(this.tex, this.$inputs.uv);
-            this.$l.ACESInputMat = pb.mat3(
-              0.59719,
-              0.076,
-              0.0284,
-              0.35458,
-              0.90834,
-              0.13383,
-              0.04823,
-              0.01566,
-              0.83777
-            );
-            this.$l.ACESOutputMat = pb.mat3(
-              1.60475,
-              -0.10208,
-              -0.00327,
-              -0.53108,
-              1.10813,
-              -0.07276,
-              -0.07367,
-              -0.00605,
-              1.07602
-            );
             this.$l.color = pb.mul(this.vSample.rgb, this.exposure);
             // Adapted exposure in stops, sampled unconditionally to stay in uniform control flow
             this.$l.adapt = pb.textureSampleLevel(this.adaptTex, pb.vec2(0.5), 0);
@@ -1106,7 +1205,7 @@ export class Tonemap extends AbstractPostEffect {
                 ),
                 LOCAL_EXPOSURE_LOG_FLOOR
               );
-              // From scene units to the input of ACES before its input scale, and the mid level
+              // From scene units to the input of the tone mapping curve, and the mid level
               // the exposure aims the view's average at
               this.$l.exposureLog2 = this.leParams4.z;
               this.$l.pivot = pb.float(Math.log2(MIDDLE_GREY));
@@ -1195,12 +1294,25 @@ export class Tonemap extends AbstractPostEffect {
               );
               this.color = pb.mul(this.color, pb.exp2(pb.sub(this.localLog, this.lumLog)));
             });
-            this.color = pb.mul(this.ACESInputMat, this.color);
-            this.color = this.RRTAndODTFit(this.color);
-            this.color = pb.mul(this.ACESOutputMat, this.color);
-            this.color = pb.clamp(this.color, pb.vec3(0), pb.vec3(1));
-            this.$if(pb.notEqual(this.srgbOut, 0), function () {
-              this.color = linearToGamma(this, this.color);
+            // White balance, then the curve; the LUT gives the display colour sRGB encoded
+            this.color = pb.vec3(
+              pb.dot(this.wbRow0.xyz, this.color),
+              pb.dot(this.wbRow1.xyz, this.color),
+              pb.dot(this.wbRow2.xyz, this.color)
+            );
+            this.color = pb.clamp(
+              tonemapLUTLookup(this, this.lut, pb.max(this.color, pb.vec3(0))),
+              pb.vec3(0),
+              pb.vec3(1)
+            );
+            this.$if(pb.equal(this.srgbOut, 0), function () {
+              // Exact sRGB decoding, for a target that encodes on write or an effect that follows.
+              // mix by step rather than select: WebGL2 has no per-component ternary
+              this.color = pb.mix(
+                pb.div(this.color, 12.92),
+                pb.pow(pb.div(pb.add(this.color, pb.vec3(0.055)), 1.055), pb.vec3(2.4)),
+                pb.step(pb.vec3(0.04045), this.color)
+              );
             });
             // Dither before the 8-bit write. This pass ends the HDR chain, so it is where a
             // shallow gradient gets quantized -- and a bloom halo is the shallowest gradient the

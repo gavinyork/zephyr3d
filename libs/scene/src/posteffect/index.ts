@@ -3,6 +3,7 @@ export * from './grayscale';
 export * from './coloradjust';
 export * from './tonemap';
 export type { LocalExposureResolution } from './local_exposure';
+export type { ToneMapOperator } from './tonemap_lut';
 export * from './bloom';
 export * from './sao';
 export * from './sss';

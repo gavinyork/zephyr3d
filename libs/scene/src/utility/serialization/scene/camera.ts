@@ -11,6 +11,7 @@ import type {
 import type { SSSDebugOutput } from '../../../posteffect/postsss';
 import { Tonemap } from '../../../posteffect/tonemap';
 import type { AutoExposureMode } from '../../../posteffect/tonemap';
+import type { ToneMapOperator } from '../../../posteffect/tonemap_lut';
 import type { LocalExposureResolution } from '../../../posteffect/local_exposure';
 import { SceneNode } from '../../../scene';
 import type { CameraProjectionMode, CameraSensorFit } from '../../physical';
@@ -292,6 +293,70 @@ export function getCameraClass(): SerializableClass {
           },
           isHidden(this: Camera) {
             return this.scene?.lightingMode === 'physical';
+          }
+        },
+        {
+          name: 'ToneMapOperator',
+          description:
+            'Curve that maps the scene to the screen. ACES is contrasty and shifts bright colours towards yellow; AgX is gentler and lets overexposed colours fade to white in their own hue; PBR Neutral keeps base colours as authored up to about 80% brightness, for product and material views',
+          type: 'string',
+          phase: 0,
+          default: 'aces',
+          options: {
+            label: 'Operator',
+            group: 'PostProcessing/ToneMap',
+            enum: {
+              labels: ['ACES', 'AgX', 'PBR Neutral'],
+              values: ['aces', 'agx', 'neutral']
+            }
+          },
+          get(this: Camera, value) {
+            value.str[0] = this.toneMapOperator;
+          },
+          set(this: Camera, value) {
+            this.toneMapOperator = value.str[0] as ToneMapOperator;
+          }
+        },
+        {
+          name: 'WhiteBalanceTemperature',
+          description:
+            'Colour temperature in kelvin of the light that is to look white, like the white balance of a camera: set 3200 to make a room lit by warm lamps look neutral. Lower values cool the image, higher ones warm it; 6500 leaves it as it is',
+          type: 'float',
+          phase: 0,
+          default: 6500,
+          options: {
+            label: 'White Balance',
+            group: 'PostProcessing/ToneMap',
+            minValue: 1000,
+            maxValue: 15000,
+            animatable: true
+          },
+          get(this: Camera, value) {
+            value.num[0] = this.whiteBalanceTemperature;
+          },
+          set(this: Camera, value) {
+            this.whiteBalanceTemperature = value.num[0];
+          }
+        },
+        {
+          name: 'WhiteBalanceTint',
+          description:
+            'Green to magenta shift of the white balance: positive values add magenta, to correct greenish light such as fluorescent tubes; negative values add green',
+          type: 'float',
+          phase: 0,
+          default: 0,
+          options: {
+            label: 'Tint',
+            group: 'PostProcessing/ToneMap',
+            minValue: -1,
+            maxValue: 1,
+            animatable: true
+          },
+          get(this: Camera, value) {
+            value.num[0] = this.whiteBalanceTint;
+          },
+          set(this: Camera, value) {
+            this.whiteBalanceTint = value.num[0];
           }
         },
         {

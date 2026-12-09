@@ -33,6 +33,7 @@ import { SSS } from '../posteffect/sss';
 import { PostSSS, type SSSDebugOutput } from '../posteffect/postsss';
 import { Tonemap } from '../posteffect/tonemap';
 import type { AutoExposureMode } from '../posteffect/tonemap';
+import type { ToneMapOperator } from '../posteffect/tonemap_lut';
 import type { LocalExposureResolution } from '../posteffect/local_exposure';
 import { FXAA } from '../posteffect/fxaa';
 import { Bloom } from '../posteffect/bloom';
@@ -305,6 +306,10 @@ export class Camera extends SceneNode {
   protected _ISO: number;
   /** @internal Exposure compensation in stops. */
   protected _exposureCompensation: number;
+  /** @internal Tone mapping curve and white balance, synced to the tonemap effect every frame. */
+  protected _toneMapOperator: ToneMapOperator;
+  protected _whiteBalanceTemperature: number;
+  protected _whiteBalanceTint: number;
   /** @internal Auto exposure settings, synced to the tonemap effect every frame. */
   protected _autoExposure: boolean;
   protected _autoExposureMode: AutoExposureMode;
@@ -571,6 +576,9 @@ export class Camera extends SceneNode {
     this._shutterSpeed = 1 / 125;
     this._ISO = 100;
     this._exposureCompensation = 0;
+    this._toneMapOperator = 'aces';
+    this._whiteBalanceTemperature = 6500;
+    this._whiteBalanceTint = 0;
     this._autoExposure = false;
     this._autoExposureMode = 'perceptual';
     this._autoExposureMinEV100 = -10;
@@ -1069,6 +1077,37 @@ export class Camera extends SceneNode {
     // syncPostProcessingMode() re-uploads the resolved exposure every frame, so this only needs to
     // record the authored value. Legacy scenes read it back verbatim; physical scenes ignore it.
     this._tonemapExposure = val;
+  }
+  /**
+   * Curve that maps the exposed scene to the display, see {@link ToneMapOperator} and
+   * {@link Tonemap.operator}. Default `'aces'`
+   */
+  get toneMapOperator(): ToneMapOperator {
+    return this._toneMapOperator;
+  }
+  set toneMapOperator(val: ToneMapOperator) {
+    this._toneMapOperator = val === 'agx' || val === 'neutral' ? val : 'aces';
+  }
+  /**
+   * Colour temperature, in kelvin, of the light that is to show white, see
+   * {@link Tonemap.whiteBalanceTemperature}: lower values cool the image, higher ones warm it.
+   * Default 6500, which leaves the image as it is
+   */
+  get whiteBalanceTemperature() {
+    return this._whiteBalanceTemperature;
+  }
+  set whiteBalanceTemperature(val: number) {
+    this._whiteBalanceTemperature = Math.min(Math.max(Number(val) || 6500, 1000), 15000);
+  }
+  /**
+   * Green to magenta shift of the white balance, -1..1, see {@link Tonemap.whiteBalanceTint}:
+   * positive values add magenta to the image. Default 0
+   */
+  get whiteBalanceTint() {
+    return this._whiteBalanceTint;
+  }
+  set whiteBalanceTint(val: number) {
+    this._whiteBalanceTint = Math.min(Math.max(Number(val) || 0, -1), 1);
   }
   /** Lens aperture as an f-number. */
   get aperture() {
@@ -2529,10 +2568,13 @@ export class Camera extends SceneNode {
   private syncPostProcessingMode(scene: Scene) {
     const tonemap = this._postEffectTonemap.get()!;
     // Physical lighting pre-exposes every light quantity on the CPU (see ShaderHelper.getPreExposure),
-    // so the HDR buffer already sits near 1.0 and tonemapping only applies the ACES curve. Legacy
-    // keeps its plain exposure multiplier.
+    // so the HDR buffer already sits near 1.0 and tonemapping only applies its curve. Legacy keeps
+    // its plain exposure multiplier.
     const usePhysicalExposure = scene.lightingMode === 'physical';
     tonemap.exposure = usePhysicalExposure ? 1 : this._tonemapExposure;
+    tonemap.operator = this._toneMapOperator;
+    tonemap.whiteBalanceTemperature = this._whiteBalanceTemperature;
+    tonemap.whiteBalanceTint = this._whiteBalanceTint;
     tonemap.autoExposure = this._autoExposure;
     tonemap.autoExposureMode = this._autoExposureMode;
     tonemap.autoExposureMinEV100 = this._autoExposureMinEV100;
