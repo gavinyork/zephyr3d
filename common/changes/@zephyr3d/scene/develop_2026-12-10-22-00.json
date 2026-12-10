@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "The GI voxel lighting runs faster: a compute pass lists the voxels with material and only those are lit, in full warps, instead of a fragment pass over every voxel of the slab, most of them air. Environment lights now declare their bindings in compute shaders as well as fragment shaders.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}
