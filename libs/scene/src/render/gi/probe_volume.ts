@@ -2395,9 +2395,19 @@ export class ProbeVolume {
   private createBlendProgram(texels: number, visibility: boolean) {
     const rays = this._rays;
     const twoChannel = this._visibilityFormat === 'rg16f';
+    // One thread per interior texel, which also writes the border texels mirroring it: a border
+    // texel summing the rays again would only repeat its interior texel's sums. Irradiance adds a
+    // thread per feedback axis, summed as the texels are, and needs a thread per luminance cell
+    const n = texels - 2;
+    if (n % 2 !== 0) {
+      throw new Error('createBlendProgram(): the interior of a tile must be an even number of texels');
+    }
+    const interior = n * n;
+    const axes = PROBE_FEEDBACK_AXES.length;
+    const threads = visibility ? interior : Math.max(interior + axes, GUIDE_CELLS);
     return buildSDFProgram({
       label: visibility ? 'ProbeBlendVisibility' : 'ProbeBlendIrradiance',
-      workgroupSize: [texels, texels, 1],
+      workgroupSize: [threads, 1, 1],
       compute(pb) {
         this[PROBE_DATA] = pb.vec4[0]().storageBuffer(0);
         this[PROBE_PARAMS] = pb.vec4[PROBE_PARAM_VEC4S]().uniform(0);
@@ -2451,61 +2461,45 @@ export class ProbeVolume {
             pb.greaterThan(pb.compAnd(this.sel, pb.uint(SELECT_FIRST_BIT)), pb.uint(0)),
             pb.lessThan(this.probeState, 0.5)
           );
-          this.$l.uv = pb.ivec2(this.$builtins.localInvocationId.xy);
-          // Border texels mirror the interior: take the direction of the texel they copy
           const s = texels;
-          this.$l.src = this.uv;
-          this.$l.onX = pb.or(pb.equal(this.uv.x, 0), pb.equal(this.uv.x, s - 1));
-          this.$l.onY = pb.or(pb.equal(this.uv.y, 0), pb.equal(this.uv.y, s - 1));
-          this.$if(pb.and(this.onX, this.onY), function () {
-            this.src = pb.ivec2(
-              this.$choice(pb.equal(this.uv.x, 0), pb.int(s - 2), pb.int(1)),
-              this.$choice(pb.equal(this.uv.y, 0), pb.int(s - 2), pb.int(1))
-            );
-          })
-            .$elseif(this.onX, function () {
-              this.src = pb.ivec2(
-                this.$choice(pb.equal(this.uv.x, 0), pb.int(1), pb.int(s - 2)),
-                pb.sub(s - 1, this.uv.y)
-              );
-            })
-            .$elseif(this.onY, function () {
-              this.src = pb.ivec2(
-                pb.sub(s - 1, this.uv.x),
-                this.$choice(pb.equal(this.uv.y, 0), pb.int(1), pb.int(s - 2))
-              );
-            });
-          this.$l.oct = pb.sub(
-            pb.mul(pb.div(pb.add(pb.vec2(this.src), pb.vec2(-1 + 0.5)), s - 2), 2),
-            pb.vec2(1)
+          this.$l.thread = pb.int(this.$builtins.localInvocationId.x);
+          // The thread's interior texel, in tile coordinates. The interior is taken in two halves
+          // of n / 2 columns, by rows within each, so that the threads running together cover a
+          // compact patch of directions: fewer rays then fall within the visibility kernel of any
+          // of them than across whole rows
+          this.$l.isTexel = pb.lessThan(this.thread, interior);
+          this.$l.texelTask = pb.min(this.thread, interior - 1);
+          this.$l.texelHalf = pb.div(this.texelTask, (n / 2) * n);
+          this.$l.texelRest = pb.sub(this.texelTask, pb.mul(this.texelHalf, (n / 2) * n));
+          this.$l.tc = pb.ivec2(
+            pb.add(pb.mul(this.texelHalf, n / 2), pb.mod(this.texelRest, n / 2), 1),
+            pb.add(pb.div(this.texelRest, n / 2), 1)
           );
+          this.$l.oct = pb.sub(pb.mul(pb.div(pb.sub(pb.vec2(this.tc), pb.vec2(0.5)), n), 2), pb.vec2(1));
           this.$l.dir = octDecode(this, this.oct);
-          this.$l.sum = pb.vec4(0);
+          this.$l.sum = visibility ? pb.vec2(0) : pb.vec4(0);
           this.$l.wsum = pb.float(0);
           this.$l.maxDist = pb.mul(probeLevelOrigin(this, this.level).w, VISIBILITY_RANGE);
-          this.$l.thread = pb.int(
-            pb.add(pb.mul(this.$builtins.localInvocationId.y, texels), this.$builtins.localInvocationId.x)
-          );
           if (!visibility) {
-            // The workgroup's 8x8 threads double as the cells of the probe's luminance map: each
-            // sums the luminance of its cell's rays, weighted, which averages them
+            // Every thread doubles as a cell of the probe's luminance map: each sums the
+            // luminance of its cell's rays, weighted, which averages them
             this.$l.cellLum = pb.float(0);
             this.$l.threadCell = pb.float(this.thread);
-            // Threads 0-5 also sum the irradiance along the feedback axes, weighted as the texels
-            this.$l.isAxis = pb.lessThan(this.thread, 6);
-            let axisDir = pb.vec3(...PROBE_FEEDBACK_AXES[5]);
-            for (let a = 4; a >= 0; a--) {
-              axisDir = this.$choice(pb.equal(this.thread, a), pb.vec3(...PROBE_FEEDBACK_AXES[a]), axisDir);
+            // The threads after the texels sum the irradiance along the feedback axes, weighted
+            // as the texels' is
+            this.$l.axis = pb.sub(this.thread, interior);
+            this.$l.isAxis = pb.and(pb.greaterThanEqual(this.axis, 0), pb.lessThan(this.axis, axes));
+            let axisDir = pb.vec3(...PROBE_FEEDBACK_AXES[axes - 1]);
+            for (let a = axes - 2; a >= 0; a--) {
+              axisDir = this.$choice(pb.equal(this.axis, a), pb.vec3(...PROBE_FEEDBACK_AXES[a]), axisDir);
             }
-            this.$l.axisDir = axisDir;
-            this.$l.axisSum = pb.vec3(0);
-            this.$l.axisW = pb.float(0);
+            this.dir = this.$choice(this.isAxis, axisDir, this.dir);
           }
           for (let b = 0; b < rays; b += BLEND_BATCH) {
             const count = Math.min(BLEND_BATCH, rays - b);
-            // Each thread stages every (texels²)-th ray of the batch
-            this.$for(pb.int('stageRound'), 0, Math.ceil(count / (texels * texels)), function () {
-              this.$l.j = pb.add(this.thread, pb.mul(this.stageRound, texels * texels));
+            // Each thread stages every (threads)-th ray of the batch
+            this.$for(pb.int('stageRound'), 0, Math.ceil(count / threads), function () {
+              this.$l.j = pb.add(this.thread, pb.mul(this.stageRound, threads));
               this.$if(pb.greaterThanEqual(this.j, count), function () {
                 this.$break();
               });
@@ -2572,7 +2566,12 @@ export class ProbeVolume {
               }
             });
             pb.workgroupBarrier();
-            this.$for(pb.int('k'), 0, count, function () {
+            // Bounded by the ray count of the uniforms rather than the constant one: a constant
+            // bound lets the compiler unroll all of the batch's rays, and the unrolled loop, too
+            // large for the instruction cache and holding more registers, runs slower than the
+            // loop does (partly unrolled by hand, 2 to 16 rays an iteration, it is no faster)
+            this.$l[`rayEnd${b}`] = pb.min(pb.sub(pb.int(this.rayInfo.x), b), count);
+            this.$for(pb.int('k'), 0, this[`rayEnd${b}`], function () {
               // (direction, weight)
               this.$l.rd = this.batchDir.at(this.k);
               if (visibility) {
@@ -2587,10 +2586,7 @@ export class ProbeVolume {
                   this.$l.c16 = pb.mul(this.c8, this.c8);
                   this.$l.w = pb.mul(pb.mul(this.c16, this.c16), this.c16, this.c2, this.rd.w);
                   this.$l.hd = this.batchRay.at(this.k);
-                  this.sum = pb.add(
-                    this.sum,
-                    pb.mul(pb.vec4(this.hd, pb.mul(this.hd, this.hd), 0, 0), this.w)
-                  );
+                  this.sum = pb.add(this.sum, pb.mul(pb.vec2(this.hd, pb.mul(this.hd, this.hd)), this.w));
                   this.wsum = pb.add(this.wsum, this.w);
                 });
               } else {
@@ -2603,11 +2599,6 @@ export class ProbeVolume {
                   this.cellLum,
                   this.$choice(pb.equal(this.cell.x, this.threadCell), this.cell.y, pb.float(0))
                 );
-                this.$if(this.isAxis, function () {
-                  this.$l.cwAxis = pb.mul(pb.max(pb.dot(this.axisDir, this.rd.xyz), 0), this.rd.w);
-                  this.axisSum = pb.add(this.axisSum, pb.mul(this.ray.rgb, this.cwAxis));
-                  this.axisW = pb.add(this.axisW, this.cwAxis);
-                });
               }
             });
             // The next batch overwrites the one still being read
@@ -2618,11 +2609,11 @@ export class ProbeVolume {
             // couple of updates' (see FEEDBACK_MAX_UPDATES); and the irradiance
             // the probe holds along the same axes, to tell a lighting change by
             this.$if(this.isAxis, function () {
-              this.$l.fbIndex = pb.add(pb.mul(this.index, 6), this.thread);
+              this.$l.fbIndex = pb.add(pb.mul(this.index, axes), this.axis);
               this.$l.fbOld = this[PROBE_FEEDBACK].at(this.fbIndex);
               this.$l.axisNew = this.$choice(
-                pb.greaterThan(this.axisW, 1e-5),
-                pb.div(this.axisSum, this.axisW),
+                pb.greaterThan(this.wsum, 1e-5),
+                pb.div(this.sum.rgb, this.wsum),
                 pb.vec3(0)
               );
               // A probe starting over, or whose feedback was never written, takes this update's
@@ -2638,16 +2629,16 @@ export class ProbeVolume {
                 pb.mix(this.fbOld.rgb, this.axisNew, pb.div(1, pb.add(this.fbCount, 1)))
               );
               this[PROBE_FEEDBACK].setAt(this.fbIndex, pb.vec4(this.fbValue, this.fbCount));
-              this.axisFast.setAt(this.thread, pb.vec4(this.fbValue, 0));
+              this.axisFast.setAt(this.axis, pb.vec4(this.fbValue, 0));
               this.axisHeld.setAt(
-                this.thread,
+                this.axis,
                 sampleProbeTile(
                   this,
                   this.current,
                   this.index,
                   pb.float(s),
                   this[PROBE_PARAMS].at(1).xy,
-                  this.axisDir
+                  this.dir
                 )
               );
             });
@@ -2655,7 +2646,7 @@ export class ProbeVolume {
             // Every thread reaches the same verdict
             this.$l.fastSum = pb.vec3(0);
             this.$l.heldSum = pb.vec3(0);
-            for (let a = 0; a < 6; a++) {
+            for (let a = 0; a < axes; a++) {
               this.fastSum = pb.add(this.fastSum, this.axisFast.at(a).rgb);
               this.heldSum = pb.add(this.heldSum, this.axisHeld.at(a).rgb);
             }
@@ -2672,13 +2663,19 @@ export class ProbeVolume {
               pb.greaterThan(pb.abs(pb.log2(pb.div(this.lumFast, this.lumHeld))), CHANGE_THRESHOLD_STOPS)
             );
           }
-          this.$l.result = this.$choice(
-            pb.greaterThan(this.wsum, 1e-5),
-            pb.div(this.sum, this.wsum),
-            visibility ? pb.vec4(this.maxDist, pb.mul(this.maxDist, this.maxDist), 0, 0) : pb.vec4(0)
-          );
+          this.$l.result = visibility
+            ? pb.vec4(
+                this.$choice(
+                  pb.greaterThan(this.wsum, 1e-5),
+                  pb.div(this.sum, this.wsum),
+                  pb.vec2(this.maxDist, pb.mul(this.maxDist, this.maxDist))
+                ),
+                0,
+                0
+              )
+            : this.$choice(pb.greaterThan(this.wsum, 1e-5), pb.div(this.sum, this.wsum), pb.vec4(0));
           this.$l.origin = probeTileOrigin(this, this.index, pb.float(s));
-          this.$l.texel = pb.add(this.origin, this.uv);
+          this.$l.texel = pb.add(this.origin, this.tc);
           this.$l.old = pb.textureLoad(this.current, this.texel, 0);
           this.$l.h = this.$choice(this.first, pb.float(0), this.rayInfo.w);
           if (!visibility) {
@@ -2697,7 +2694,7 @@ export class ProbeVolume {
             this.$if(this.first, function () {
               this.$l.seedValue = pb.textureLoad(
                 this.seedTex,
-                pb.add(stagingOrigin(this, this.slot, s), this.uv),
+                pb.add(stagingOrigin(this, this.slot, s), this.tc),
                 0
               );
               this.$if(pb.greaterThanEqual(this.seedValue.a, 0), function () {
@@ -2713,11 +2710,45 @@ export class ProbeVolume {
           }
           this.$l.value = pb.mix(this.result, this.old, this.h);
           // Staged by selection slot; runCommit copies the tile into the map
-          pb.textureStore(
-            this.next,
-            pb.uvec2(pb.add(stagingOrigin(this, this.slot, s), this.uv)),
-            visibility ? pb.vec4(this.value.xyz, 1) : this.value
-          );
+          this.$if(this.isTexel, function () {
+            this.$l.stageOrigin = stagingOrigin(this, this.slot, s);
+            this.$l.stagedValue = visibility ? pb.vec4(this.value.xyz, 1) : this.value;
+            const store = (scope: PBInsideFunctionScope, x: number | PBShaderExp, y: number | PBShaderExp) =>
+              pb.textureStore(
+                scope.next,
+                pb.uvec2(pb.add(scope.stageOrigin, pb.ivec2(x, y))),
+                scope.stagedValue
+              );
+            store(this, this.tc.x, this.tc.y);
+            // The border texels mirroring this one across the octahedral seam: the edge beside a
+            // texel next to it takes the texel reflected along the edge, and the corner beside a
+            // corner texel takes the opposite corner
+            this.$if(pb.equal(this.tc.x, 1), function () {
+              store(this, 0, pb.sub(s - 1, this.tc.y));
+            });
+            this.$if(pb.equal(this.tc.x, s - 2), function () {
+              store(this, s - 1, pb.sub(s - 1, this.tc.y));
+            });
+            this.$if(pb.equal(this.tc.y, 1), function () {
+              store(this, pb.sub(s - 1, this.tc.x), 0);
+            });
+            this.$if(pb.equal(this.tc.y, s - 2), function () {
+              store(this, pb.sub(s - 1, this.tc.x), s - 1);
+            });
+            this.$if(
+              pb.and(
+                pb.or(pb.equal(this.tc.x, 1), pb.equal(this.tc.x, s - 2)),
+                pb.or(pb.equal(this.tc.y, 1), pb.equal(this.tc.y, s - 2))
+              ),
+              function () {
+                store(
+                  this,
+                  this.$choice(pb.equal(this.tc.x, 1), pb.int(s - 1), pb.int(0)),
+                  this.$choice(pb.equal(this.tc.y, 1), pb.int(s - 1), pb.int(0))
+                );
+              }
+            );
+          });
           if (!visibility) {
             // The luminance map for the next update's layout; a probe starting over takes this one's
             this.$if(pb.notEqual(this.guideInfo.x, 0), function () {
@@ -2732,7 +2763,7 @@ export class ProbeVolume {
               );
             });
             // Mark the probe updated; an inactive one stays inactive
-            this.$if(pb.equal(this.$builtins.localInvocationId.xy, pb.uvec2(0)), function () {
+            this.$if(pb.equal(this.thread, 0), function () {
               this.$l.data = this[PROBE_DATA].at(this.index);
               this.$l.inactive = pb.greaterThan(this.data.w, PROBE_STATE_INACTIVE - 0.5);
               this.$l.nextCount = pb.add(this.count, 1);
