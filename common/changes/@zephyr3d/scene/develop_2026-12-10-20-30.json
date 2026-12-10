@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "The GI probe blend runs faster: a thread per interior texel of a probe tile also writes the border texels mirroring it, instead of the border texels summing every ray again, and the ray loop is bounded at run time so that it is not unrolled beyond the instruction cache.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}
