@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "The GI probe trace and the voxel lighting run faster: the distance field levels, the voxel scene levels and the six voxel faces are looped at run time instead of unrolled, so the inlined shaders fit the instruction cache, and the probe blend works out what depends only on a ray once when staging it rather than in every texel.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}
