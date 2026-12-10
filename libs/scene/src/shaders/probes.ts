@@ -462,7 +462,7 @@ function sampleProbeLevel(
  *
  * Modes: `surface` applies the read scale; `feedback` returns, for the next voxel bounce, the fast
  * feedback irradiance (see {@link declareProbeUniforms}) along `axis`, an index into
- * {@link PROBE_FEEDBACK_AXES}, with `normal` that axis; `sky` interpolates sky visibility (0..1)
+ * {@link PROBE_FEEDBACK_AXES} (a constant or an int expression), with `normal` that axis; `sky` interpolates sky visibility (0..1)
  * with the same weights.
  * @internal
  */
@@ -472,9 +472,12 @@ export function sampleProbeIrradiance(
   normal: PBShaderExp,
   toViewer: PBShaderExp,
   mode: 'surface' | 'feedback' | 'sky' = 'surface',
-  axis?: number
+  axis?: number | PBShaderExp
 ) {
-  if (mode === 'feedback' && (axis === undefined || axis < 0 || axis >= PROBE_FEEDBACK_AXES.length)) {
+  if (
+    mode === 'feedback' &&
+    (axis === undefined || (typeof axis === 'number' && (axis < 0 || axis >= PROBE_FEEDBACK_AXES.length)))
+  ) {
     throw new Error('sampleProbeIrradiance(): feedback mode needs an axis');
   }
   return probeSample(scope, worldPos, normal, toViewer, mode, axis ?? 0, null);
@@ -503,7 +506,7 @@ function probeSample(
   normal: PBShaderExp,
   toViewer: PBShaderExp,
   mode: 'surface' | 'feedback' | 'sky' | 'surfaceAndSky',
-  axis: number,
+  axis: number | PBShaderExp,
   skyVisibility: Nullable<PBShaderExp>
 ) {
   const pb = scope.$builder;

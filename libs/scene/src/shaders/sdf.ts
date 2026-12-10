@@ -270,21 +270,22 @@ export function globalSDFCovered(scope: PBInsideFunctionScope, worldPos: PBShade
   pb.func(funcName, [pb.vec3('p')], function () {
     this.$l.res = pb.int(this[GLOBAL_SDF_PARAMS].x);
     this.$l.nbi = pb.ivec3(pb.div(this.res, GLOBAL_SDF_BRICK));
-    for (let i = 0; i < levels; i++) {
-      this.$l[`cvInfo${i}`] = this[GLOBAL_SDF_LEVELS].at(i);
-      this.$l[`cvV${i}`] = pb.ivec3(pb.floor(pb.div(this.p, this[`cvInfo${i}`].w)));
-      this.$l[`cvO${i}`] = pb.ivec3(this[`cvInfo${i}`].xyz);
+    // The finest level holding the point decides
+    this.$for(pb.int('i'), 0, levels, function () {
+      this.$l.info = this[GLOBAL_SDF_LEVELS].at(this.i);
+      this.$l.v = pb.ivec3(pb.floor(pb.div(this.p, this.info.w)));
+      this.$l.o = pb.ivec3(this.info.xyz);
       this.$if(
         pb.and(
-          pb.all(pb.greaterThanEqual(this[`cvV${i}`], this[`cvO${i}`])),
-          pb.all(pb.lessThan(this[`cvV${i}`], pb.add(this[`cvO${i}`], pb.ivec3(this.res))))
+          pb.all(pb.greaterThanEqual(this.v, this.o)),
+          pb.all(pb.lessThan(this.v, pb.add(this.o, pb.ivec3(this.res))))
         ),
         function () {
-          this.$l.b = pb.ivec3(pb.floor(pb.div(pb.vec3(this[`cvV${i}`]), GLOBAL_SDF_BRICK)));
+          this.$l.b = pb.ivec3(pb.floor(pb.div(pb.vec3(this.v), GLOBAL_SDF_BRICK)));
           this.$l.w = wrap(this, this.b, this.nbi);
           this.$l.tag = pb.textureLoad(
             this[GLOBAL_SDF_TAGS],
-            pb.ivec3(this.w.x, this.w.y, pb.add(this.w.z, pb.mul(this.nbi.z, i))),
+            pb.ivec3(this.w.x, this.w.y, pb.add(this.w.z, pb.mul(this.nbi.z, this.i))),
             0
           );
           this.$return(
@@ -297,7 +298,7 @@ export function globalSDFCovered(scope: PBInsideFunctionScope, worldPos: PBShade
           );
         }
       );
-    }
+    });
     this.$return(true);
   });
   return scope[funcName](worldPos) as PBShaderExp;
@@ -394,17 +395,25 @@ export function sampleGlobalSDFHinted(
   const funcName = 'Z_sampleGlobalSDFHinted';
   pb.func(funcName, [pb.vec3('p'), pb.float('prevDist'), pb.int('minLevel')], function () {
     this.$l.start = pb.max(sdfStartLevel(this, this.prevDist, levels), this.minLevel);
-    this.$l.g = sampleGlobalSDFWithVoxel(this, this.p, levels, this.start);
-    this.$if(pb.greaterThan(this.start, this.minLevel), function () {
+    this.$l.g = pb.vec2(0);
+    // At most two reads from one call site, which a compiler inlining every call would
+    // otherwise copy: a start past `minLevel` finding the surface within the band of the
+    // level below it reads again from `minLevel`
+    this.$for(pb.int('attempt'), 0, 2, function () {
+      this.g = sampleGlobalSDFWithVoxel(this, this.p, levels, this.start);
+      this.$if(pb.lessThanEqual(this.start, this.minLevel), function () {
+        this.$break();
+      });
       this.$if(
-        pb.lessThan(
+        pb.greaterThanEqual(
           this.g.x,
           pb.mul(this[GLOBAL_SDF_PARAMS].z, this[GLOBAL_SDF_LEVELS].at(pb.sub(this.start, 1)).w)
         ),
         function () {
-          this.g = sampleGlobalSDFWithVoxel(this, this.p, levels, this.minLevel);
+          this.$break();
         }
       );
+      this.start = this.minLevel;
     });
     this.$return(this.g);
   });
@@ -520,92 +529,91 @@ export function sampleGlobalSDFWithVoxel(
     this.$l.base = pb.vec3(0);
     this.$l.t = pb.vec3(0);
     this.$l.v0 = pb.ivec3(0);
-    for (let i = 0; i < levels; i++) {
-      // Finest first, each level taking the share its finer levels left
-      const wanted =
-        i === levels - 1
-          ? pb.greaterThan(this.remaining, 1e-4)
-          : pb.and(pb.greaterThan(this.remaining, 1e-4), pb.lessThanEqual(this.minLevel, i));
-      this.$if(wanted, function () {
-        this.$l.info = this[GLOBAL_SDF_LEVELS].at(i);
-        // Position in voxels of the window, sample centres at integers
-        this.$l.f = pb.sub(pb.div(this.p, this.info.w), pb.add(this.info.xyz, pb.vec3(0.5)));
-        this.$l.inside = pb.and(
-          pb.all(pb.greaterThanEqual(this.f, pb.vec3(0))),
-          pb.all(pb.lessThanEqual(this.f, pb.vec3(pb.sub(this.resF, 1))))
-        );
-        this.valid = false;
-        this.$if(this.inside, function () {
-          this.$if(levelCurrent(this, i), function () {
-            this.valid = true;
-          }).$else(function () {
-            // World voxel index of the filter's lower corner
-            this.valid = bricksCurrent(this, pb.add(pb.ivec3(pb.floor(this.f)), pb.ivec3(this.info.xyz)), i);
-          });
-        });
-        this.$if(this.valid, function () {
-          if (filterable) {
-            // World voxel position, sample centres at integers, wrapped into the window
-            this.$l.vw = pb.add(this.f, this.info.xyz);
-            this.vw = pb.sub(this.vw, pb.mul(pb.floor(pb.div(this.vw, this.resF)), this.resF));
-            this.$l.depth = pb.add(this.resF, 1);
-            this.$l.d = pb.textureSampleLevel(
-              this[GLOBAL_SDF_TEXTURE],
-              pb.vec3(
-                pb.div(pb.add(this.vw.xy, pb.vec2(0.5)), this.resF),
-                pb.div(pb.add(this.vw.z, pb.add(pb.mul(this.depth, i), 0.5)), pb.mul(this.depth, levels))
-              ),
-              0
-            ).r;
-          } else {
-            this.base = pb.floor(this.f);
-            this.t = pb.sub(this.f, this.base);
-            // World voxel index of the lower corner, then toroidal texel
-            this.v0 = pb.add(pb.ivec3(this.base), pb.ivec3(this.info.xyz));
-            this.$l.c000 = loadWrapped(this, this.v0, 0, 0, 0, i);
-            this.$l.c100 = loadWrapped(this, this.v0, 1, 0, 0, i);
-            this.$l.c010 = loadWrapped(this, this.v0, 0, 1, 0, i);
-            this.$l.c110 = loadWrapped(this, this.v0, 1, 1, 0, i);
-            this.$l.c001 = loadWrapped(this, this.v0, 0, 0, 1, i);
-            this.$l.c101 = loadWrapped(this, this.v0, 1, 0, 1, i);
-            this.$l.c011 = loadWrapped(this, this.v0, 0, 1, 1, i);
-            this.$l.c111 = loadWrapped(this, this.v0, 1, 1, 1, i);
-            this.$l.d = pb.mix(
-              pb.mix(
-                pb.mix(this.c000, this.c100, this.t.x),
-                pb.mix(this.c010, this.c110, this.t.x),
-                this.t.y
-              ),
-              pb.mix(
-                pb.mix(this.c001, this.c101, this.t.x),
-                pb.mix(this.c011, this.c111, this.t.x),
-                this.t.y
-              ),
-              this.t.z
-            );
-          }
-          this.last = this.d;
-          this.lastVoxel = this.info.w;
-          if (i === levels - 1) {
-            this.$l.w = pb.float(1);
-          } else {
-            // Hand over near the window edge and near the band edge (beyond which values are lower bounds)
-            this.$l.lo = pb.min(pb.min(this.f.x, this.f.y), this.f.z);
-            this.$l.hi = pb.sub(pb.sub(this.resF, 1), pb.max(pb.max(this.f.x, this.f.y), this.f.z));
-            this.$l.edge = pb.min(this.lo, this.hi);
-            this.$l.bandW = pb.mul(this.band, this.info.w);
-            this.$l.w = pb.mul(
-              pb.smoothStep(1, 1 + SDF_LEVEL_BLEND_VOXELS, this.edge),
-              pb.sub(1, pb.smoothStep(pb.mul(this.bandW, 0.75), pb.mul(this.bandW, 0.95), pb.abs(this.d)))
-            );
-          }
-          this.$l.share = pb.mul(this.remaining, this.w);
-          this.sum = pb.add(this.sum, pb.mul(this.share, this.d));
-          this.sumVoxel = pb.add(this.sumVoxel, pb.mul(this.share, this.info.w));
-          this.remaining = pb.sub(this.remaining, this.share);
+    // Finest first, each level taking the share its finer levels left; levels finer than
+    // `minLevel` are skipped, never the coarsest. A loop rather than unrolled: shaders read
+    // the field in many places, and a compiler inlining every call copies the whole of it
+    // into each
+    this.$for(pb.int('i'), pb.min(this.minLevel, levels - 1), levels, function () {
+      this.$if(pb.lessThanEqual(this.remaining, 1e-4), function () {
+        this.$break();
+      });
+      this.$l.info = this[GLOBAL_SDF_LEVELS].at(this.i);
+      // Position in voxels of the window, sample centres at integers
+      this.$l.f = pb.sub(pb.div(this.p, this.info.w), pb.add(this.info.xyz, pb.vec3(0.5)));
+      this.$l.inside = pb.and(
+        pb.all(pb.greaterThanEqual(this.f, pb.vec3(0))),
+        pb.all(pb.lessThanEqual(this.f, pb.vec3(pb.sub(this.resF, 1))))
+      );
+      this.valid = false;
+      this.$if(this.inside, function () {
+        this.$if(levelCurrent(this, this.i), function () {
+          this.valid = true;
+        }).$else(function () {
+          // World voxel index of the filter's lower corner
+          this.valid = bricksCurrent(
+            this,
+            pb.add(pb.ivec3(pb.floor(this.f)), pb.ivec3(this.info.xyz)),
+            this.i
+          );
         });
       });
-    }
+      this.$if(this.valid, function () {
+        if (filterable) {
+          // World voxel position, sample centres at integers, wrapped into the window
+          this.$l.vw = pb.add(this.f, this.info.xyz);
+          this.vw = pb.sub(this.vw, pb.mul(pb.floor(pb.div(this.vw, this.resF)), this.resF));
+          this.$l.depth = pb.add(this.resF, 1);
+          this.$l.d = pb.textureSampleLevel(
+            this[GLOBAL_SDF_TEXTURE],
+            pb.vec3(
+              pb.div(pb.add(this.vw.xy, pb.vec2(0.5)), this.resF),
+              pb.div(
+                pb.add(this.vw.z, pb.add(pb.mul(this.depth, pb.float(this.i)), 0.5)),
+                pb.mul(this.depth, levels)
+              )
+            ),
+            0
+          ).r;
+        } else {
+          this.base = pb.floor(this.f);
+          this.t = pb.sub(this.f, this.base);
+          // World voxel index of the lower corner, then toroidal texel
+          this.v0 = pb.add(pb.ivec3(this.base), pb.ivec3(this.info.xyz));
+          this.$l.c000 = loadWrapped(this, this.v0, 0, 0, 0, this.i);
+          this.$l.c100 = loadWrapped(this, this.v0, 1, 0, 0, this.i);
+          this.$l.c010 = loadWrapped(this, this.v0, 0, 1, 0, this.i);
+          this.$l.c110 = loadWrapped(this, this.v0, 1, 1, 0, this.i);
+          this.$l.c001 = loadWrapped(this, this.v0, 0, 0, 1, this.i);
+          this.$l.c101 = loadWrapped(this, this.v0, 1, 0, 1, this.i);
+          this.$l.c011 = loadWrapped(this, this.v0, 0, 1, 1, this.i);
+          this.$l.c111 = loadWrapped(this, this.v0, 1, 1, 1, this.i);
+          this.$l.d = pb.mix(
+            pb.mix(pb.mix(this.c000, this.c100, this.t.x), pb.mix(this.c010, this.c110, this.t.x), this.t.y),
+            pb.mix(pb.mix(this.c001, this.c101, this.t.x), pb.mix(this.c011, this.c111, this.t.x), this.t.y),
+            this.t.z
+          );
+        }
+        this.last = this.d;
+        this.lastVoxel = this.info.w;
+        // The coarsest level takes all that is left
+        this.$l.w = pb.float(1);
+        this.$if(pb.lessThan(this.i, levels - 1), function () {
+          // Hand over near the window edge and near the band edge (beyond which values are lower bounds)
+          this.$l.lo = pb.min(pb.min(this.f.x, this.f.y), this.f.z);
+          this.$l.hi = pb.sub(pb.sub(this.resF, 1), pb.max(pb.max(this.f.x, this.f.y), this.f.z));
+          this.$l.edge = pb.min(this.lo, this.hi);
+          this.$l.bandW = pb.mul(this.band, this.info.w);
+          this.w = pb.mul(
+            pb.smoothStep(1, 1 + SDF_LEVEL_BLEND_VOXELS, this.edge),
+            pb.sub(1, pb.smoothStep(pb.mul(this.bandW, 0.75), pb.mul(this.bandW, 0.95), pb.abs(this.d)))
+          );
+        });
+        this.$l.share = pb.mul(this.remaining, this.w);
+        this.sum = pb.add(this.sum, pb.mul(this.share, this.d));
+        this.sumVoxel = pb.add(this.sumVoxel, pb.mul(this.share, this.info.w));
+        this.remaining = pb.sub(this.remaining, this.share);
+      });
+    });
     // What no level answered for: past the coarsest window, or every level saturated
     this.$l.result = pb.add(this.sum, pb.mul(this.remaining, this.last));
     this.$l.resultVoxel = pb.add(this.sumVoxel, pb.mul(this.remaining, this.lastVoxel));
@@ -690,11 +698,15 @@ function wrap(scope: PBInsideFunctionScope, v: PBShaderExp, n: PBShaderExp) {
  * world brick coordinates, i.e. composited for the current window.
  * @internal
  */
-export function globalSDFVoxelCurrent(scope: PBInsideFunctionScope, v: PBShaderExp, level: number) {
+export function globalSDFVoxelCurrent(
+  scope: PBInsideFunctionScope,
+  v: PBShaderExp,
+  level: number | PBShaderExp
+) {
   const pb = scope.$builder;
-  const funcName = `Z_globalSDFVoxelCurrent${level}`;
-  pb.func(funcName, [pb.ivec3('v')], function () {
-    this.$if(levelCurrent(this, level), function () {
+  const funcName = 'Z_globalSDFVoxelCurrent';
+  pb.func(funcName, [pb.ivec3('v'), pb.int('level')], function () {
+    this.$if(levelCurrent(this, this.level), function () {
       this.$return(true);
     });
     this.$l.nbi = pb.ivec3(pb.int(pb.div(this[GLOBAL_SDF_PARAMS].x, GLOBAL_SDF_BRICK)));
@@ -702,27 +714,30 @@ export function globalSDFVoxelCurrent(scope: PBInsideFunctionScope, v: PBShaderE
     this.$l.w = wrap(this, this.b, this.nbi);
     this.$l.tag = pb.textureLoad(
       this[GLOBAL_SDF_TAGS],
-      pb.ivec3(this.w.x, this.w.y, pb.add(this.w.z, pb.mul(this.nbi.z, level))),
+      pb.ivec3(this.w.x, this.w.y, pb.add(this.w.z, pb.mul(this.nbi.z, this.level))),
       0
     );
     this.$return(pb.and(pb.greaterThan(this.tag.w, 0.5), pb.equal(pb.ivec3(this.tag.xyz), this.b)));
   });
-  return scope[funcName](v) as PBShaderExp;
+  return scope[funcName](v, typeof level === 'number' ? pb.int(level) : level) as PBShaderExp;
 }
 
 /** True when every brick of a level is current, by the mask in the params' w. */
-function levelCurrent(scope: PBInsideFunctionScope, level: number) {
+function levelCurrent(scope: PBInsideFunctionScope, level: PBShaderExp) {
   const pb = scope.$builder;
-  return pb.notEqual(pb.compAnd(pb.uint(scope[GLOBAL_SDF_PARAMS].w), pb.uint(1 << level)), pb.uint(0));
+  return pb.notEqual(
+    pb.compAnd(pb.uint(scope[GLOBAL_SDF_PARAMS].w), pb.sal(pb.uint(1), pb.uint(level))),
+    pb.uint(0)
+  );
 }
 
 /**
  * True when every brick covering voxels v0..v0+1 of a level is tagged current (one to eight bricks).
  */
-function bricksCurrent(scope: PBInsideFunctionScope, v0: PBShaderExp, level: number) {
+function bricksCurrent(scope: PBInsideFunctionScope, v0: PBShaderExp, level: PBShaderExp) {
   const pb = scope.$builder;
-  const funcName = `Z_globalSDFBricksCurrent${level}`;
-  pb.func(funcName, [pb.ivec3('v0')], function () {
+  const funcName = 'Z_globalSDFBricksCurrent';
+  pb.func(funcName, [pb.ivec3('v0'), pb.int('level')], function () {
     this.$l.nb = pb.div(this[GLOBAL_SDF_PARAMS].x, GLOBAL_SDF_BRICK);
     this.$l.nbi = pb.ivec3(pb.int(this.nb));
     // Floor division of possibly negative voxel indices
@@ -742,7 +757,7 @@ function bricksCurrent(scope: PBInsideFunctionScope, v0: PBShaderExp, level: num
         this.$l.w = wrap(this, this.b, this.nbi);
         this.$l.tag = pb.textureLoad(
           this[GLOBAL_SDF_TAGS],
-          pb.ivec3(this.w.x, this.w.y, pb.add(this.w.z, pb.mul(this.nbi.z, level))),
+          pb.ivec3(this.w.x, this.w.y, pb.add(this.w.z, pb.mul(this.nbi.z, this.level))),
           0
         );
         this.ok = pb.and(
@@ -761,7 +776,7 @@ function bricksCurrent(scope: PBInsideFunctionScope, v0: PBShaderExp, level: num
     }
     this.$return(this.ok);
   });
-  return scope[funcName](v0) as PBShaderExp;
+  return scope[funcName](v0, level) as PBShaderExp;
 }
 
 function loadWrapped(
@@ -770,7 +785,7 @@ function loadWrapped(
   dx: number,
   dy: number,
   dz: number,
-  level: number
+  level: PBShaderExp
 ) {
   const pb = scope.$builder;
   const v = pb.add(v0, pb.ivec3(dx, dy, dz));

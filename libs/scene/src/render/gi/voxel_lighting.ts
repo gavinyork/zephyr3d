@@ -4,6 +4,7 @@ import type {
   GPUDataBuffer,
   GPUProgram,
   PBInsideFunctionScope,
+  PBShaderExp,
   RenderStateSet,
   Texture3D
 } from '@zephyr3d/device';
@@ -74,6 +75,24 @@ const ANISO_DIRS: [number, number, number][] = [
 const FEEDBACK_AXIS = ANISO_DIRS.map((d) =>
   PROBE_FEEDBACK_AXES.findIndex((a) => a[0] === d[0] && a[1] === d[1] && a[2] === d[2])
 );
+
+/**
+ * `value(face)` for a face index only known at run time, as a chain of selects. The per-face work
+ * runs in a loop over the faces, as the six unrolled copies of the field and probe reads, all
+ * inlined, made the shader too large for the instruction cache.
+ */
+function pickByFace(
+  scope: PBInsideFunctionScope,
+  face: PBShaderExp,
+  value: (face: number) => PBShaderExp
+): PBShaderExp {
+  const pb = scope.$builder;
+  let e = value(ANISO_DIRS.length - 1);
+  for (let j = ANISO_DIRS.length - 2; j >= 0; j--) {
+    e = scope.$choice(pb.equal(face, j), value(j), e) as PBShaderExp;
+  }
+  return e;
+}
 
 /**
  * Settings of the voxel lighting, on {@link SceneGI}.
@@ -652,19 +671,31 @@ export class VoxelLighting {
             // on top and dark below. A face counts as open where the field at its centre
             // is outside the solid.
             this.$l.half = pb.mul(this.vs, 0.5);
-            // Read from the voxel's own level on: a finer level resolves more geometry
             for (let k = 0; k < 6; k++) {
-              this.$l[`open${k}`] = pb.greaterThan(
+              this.$l[`open${k}`] = pb.bool(false);
+              this.$l[`acc${k}`] = pb.vec3(0);
+            }
+            // Read from the voxel's own level on: a finer level resolves more geometry
+            this.$for(pb.int('k'), 0, 6, function () {
+              this.$l.isOpen = pb.greaterThan(
                 sampleGlobalSDFWithVoxel(
                   this,
-                  pb.add(this.p, pb.mul(pb.vec3(...ANISO_DIRS[k]), this.half)),
+                  pb.add(
+                    this.p,
+                    pb.mul(
+                      pickByFace(this, this.k, (j) => pb.vec3(...ANISO_DIRS[j])),
+                      this.half
+                    )
+                  ),
                   levels,
                   this.level
                 ).x,
                 0
               );
-              this.$l[`acc${k}`] = pb.vec3(0);
-            }
+              for (let j = 0; j < 6; j++) {
+                this[`open${j}`] = pb.or(this[`open${j}`], pb.and(this.isOpen, pb.equal(this.k, j)));
+              }
+            });
             this.$l.albedo = this.a.rgb;
             // Sun: one shadow ray for all faces, started near the voxel corner toward the
             // light and offset along it
@@ -741,24 +772,31 @@ export class VoxelLighting {
                 // Radiance times the form factor seen by each face; (dirCutoff, extra) hold the
                 // half-extent axes
                 this.$l.rc = pb.mul(this.albedo, this.colorIntensity.rgb, this.colorIntensity.w);
-                for (let k = 0; k < 6; k++) {
-                  this.$if(this[`open${k}`], function () {
-                    // Any direction off the normal: the identity-matrix integral does not
-                    // depend on the tangent frame
-                    const v: [number, number, number] = ANISO_DIRS[k][1] !== 0 ? [1, 0, 0] : [0, 1, 0];
-                    this[`lf${k}`] = pb.mul(
-                      this.rc,
-                      this.Z_rectFormFactor(
-                        this.p,
-                        pb.vec3(...ANISO_DIRS[k]),
-                        pb.vec3(...v),
-                        this.posRange,
-                        this.dirCutoff.xyz,
-                        this.extra.xyz
-                      )
-                    );
-                  });
-                }
+                this.$for(pb.int('k'), 0, 6, function () {
+                  this.$if(
+                    pickByFace(this, this.k, (j) => this[`open${j}`]),
+                    function () {
+                      // Any direction off the normal: the identity-matrix integral does not
+                      // depend on the tangent frame
+                      this.$l.ff = pb.mul(
+                        this.rc,
+                        this.Z_rectFormFactor(
+                          this.p,
+                          pickByFace(this, this.k, (j) => pb.vec3(...ANISO_DIRS[j])),
+                          pickByFace(this, this.k, (j) =>
+                            ANISO_DIRS[j][1] !== 0 ? pb.vec3(1, 0, 0) : pb.vec3(0, 1, 0)
+                          ),
+                          this.posRange,
+                          this.dirCutoff.xyz,
+                          this.extra.xyz
+                        )
+                      );
+                      for (let j = 0; j < 6; j++) {
+                        this[`lf${j}`] = this.$choice(pb.equal(this.k, j), this.ff, this[`lf${j}`]);
+                      }
+                    }
+                  );
+                });
               }).$else(function () {
                 this.$l.atten = pb.float(0);
                 this.$l.Ld = pb.vec3(0, 1, 0);
@@ -830,29 +868,38 @@ export class VoxelLighting {
             // the feedback loop convergent. Emissive leaves every open face.
             this.$l.feedback = pb.min(this.albedo, pb.vec3(0.9));
             this.$l.emissive = pb.textureLoad(this.emissiveTex, this.texel, 0).rgb;
-            for (let k = 0; k < 6; k++) {
-              this.$if(this[`open${k}`], function () {
-                this.$l.faceDir = pb.vec3(...ANISO_DIRS[k]);
-                this.$l.ambient = pb.vec3(0);
-                if (skyIrradiance) {
-                  this.ambient = pb.mul(envLight.getIrradiance(this, this.faceDir).rgb, this.params.y);
+            this.$for(pb.int('k'), 0, 6, function () {
+              this.$if(
+                pickByFace(this, this.k, (j) => this[`open${j}`]),
+                function () {
+                  this.$l.faceDir = pickByFace(this, this.k, (j) => pb.vec3(...ANISO_DIRS[j]));
+                  this.$l.ambient = pb.vec3(0);
+                  if (skyIrradiance) {
+                    this.ambient = pb.mul(envLight.getIrradiance(this, this.faceDir).rgb, this.params.y);
+                  }
+                  if (useProbes) {
+                    // The probes' fast feedback history, so the bounce follows a lighting change
+                    // within a few updates instead of the irradiance's long history
+                    this.$l.bounce = sampleProbeIrradiance(
+                      this,
+                      pb.add(this.p, pb.mul(this.faceDir, this.half)),
+                      this.faceDir,
+                      this.faceDir,
+                      'feedback',
+                      pickByFace(this, this.k, (j) => pb.int(FEEDBACK_AXIS[j]))
+                    );
+                    this.ambient = pb.mix(this.ambient, this.bounce.rgb, this.bounce.a);
+                  }
+                  this.$l.faceLight = pb.add(pb.mul(this.feedback, this.ambient), this.emissive);
+                  for (let j = 0; j < 6; j++) {
+                    this[`acc${j}`] = pb.add(
+                      this[`acc${j}`],
+                      this.$choice(pb.equal(this.k, j), this.faceLight, pb.vec3(0))
+                    );
+                  }
                 }
-                if (useProbes) {
-                  // The probes' fast feedback history, so the bounce follows a lighting change
-                  // within a few updates instead of the irradiance's long history
-                  this.$l.bounce = sampleProbeIrradiance(
-                    this,
-                    pb.add(this.p, pb.mul(this.faceDir, this.half)),
-                    this.faceDir,
-                    this.faceDir,
-                    'feedback',
-                    FEEDBACK_AXIS[k]
-                  );
-                  this.ambient = pb.mix(this.ambient, this.bounce.rgb, this.bounce.a);
-                }
-                this[`acc${k}`] = pb.add(this[`acc${k}`], pb.mul(this.feedback, this.ambient), this.emissive);
-              });
-            }
+              );
+            });
             // Stored as the sum, with the share of each face by luminance
             this.radiance = pb.add(this.acc0, this.acc1, this.acc2, this.acc3, this.acc4, this.acc5);
             this.$l.lumaTotal = pb.max(pb.max(this.radiance.r, this.radiance.g), this.radiance.b);

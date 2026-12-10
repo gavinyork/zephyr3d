@@ -433,22 +433,23 @@ export function voxelSceneTexel(scope: PBInsideFunctionScope, worldPos: PBShader
     this.$l.half = pb.div(this.res, 2);
     this.$l.halfV = pb.ivec3(this.half);
     this.$l.result = pb.ivec4(0, 0, 0, -1);
-    for (let i = levels - 1; i >= 0; i--) {
-      this.$l[`info${i}`] = this[GLOBAL_SDF_LEVELS].at(i);
-      this.$l[`vf${i}`] = pb.ivec3(pb.floor(pb.div(this.p, this[`info${i}`].w)));
-      this.$l[`o${i}`] = pb.ivec3(this[`info${i}`].xyz);
-      this.$l[`in${i}`] = pb.and(
-        pb.all(pb.greaterThanEqual(this[`vf${i}`], this[`o${i}`])),
-        pb.all(pb.lessThan(this[`vf${i}`], pb.add(this[`o${i}`], pb.ivec3(this.res))))
+    this.$for(pb.int('i'), 0, levels, function () {
+      this.$l.info = this[GLOBAL_SDF_LEVELS].at(this.i);
+      this.$l.vf = pb.ivec3(pb.floor(pb.div(this.p, this.info.w)));
+      this.$l.o = pb.ivec3(this.info.xyz);
+      this.$l.inside = pb.and(
+        pb.all(pb.greaterThanEqual(this.vf, this.o)),
+        pb.all(pb.lessThan(this.vf, pb.add(this.o, pb.ivec3(this.res))))
       );
-      this.$if(this[`in${i}`], function () {
-        this.$if(globalSDFVoxelCurrent(this, this[`vf${i}`], i), function () {
-          this.$l.vc = pb.ivec3(pb.floor(pb.div(pb.vec3(this[`vf${i}`]), 2)));
+      this.$if(this.inside, function () {
+        this.$if(globalSDFVoxelCurrent(this, this.vf, this.i), function () {
+          this.$l.vc = pb.ivec3(pb.floor(pb.div(pb.vec3(this.vf), 2)));
           this.$l.t = pb.mod(pb.add(pb.mod(this.vc, this.halfV), this.halfV), this.halfV);
-          this.result = pb.ivec4(this.t.x, this.t.y, pb.add(this.t.z, pb.mul(this.half, i)), i);
+          this.result = pb.ivec4(this.t.x, this.t.y, pb.add(this.t.z, pb.mul(this.half, this.i)), this.i);
+          this.$break();
         });
       });
-    }
+    });
     this.$return(this.result);
   });
   return scope[funcName](worldPos) as PBShaderExp;
@@ -475,41 +476,43 @@ export function sampleVoxelSceneRadiance(
     this.$l.halfV = pb.ivec3(this.half);
     this.$l.sum = pb.vec3(0);
     this.$l.remaining = pb.float(1);
-    for (let i = 0; i < levels; i++) {
-      // Finest first, each level taking the share its finer levels left
-      this.$if(pb.greaterThan(this.remaining, 1e-4), function () {
-        this.$l.info = this[GLOBAL_SDF_LEVELS].at(i);
-        this.$l.vf = pb.ivec3(pb.floor(pb.div(this.p, this.info.w)));
-        this.$l.o = pb.ivec3(this.info.xyz);
-        this.$l.inside = pb.and(
-          pb.all(pb.greaterThanEqual(this.vf, this.o)),
-          pb.all(pb.lessThan(this.vf, pb.add(this.o, pb.ivec3(this.res))))
-        );
-        this.$if(this.inside, function () {
-          this.$if(globalSDFVoxelCurrent(this, this.vf, i), function () {
-            this.$l.vc = pb.ivec3(pb.floor(pb.div(pb.vec3(this.vf), 2)));
-            this.$l.t = pb.mod(pb.add(pb.mod(this.vc, this.halfV), this.halfV), this.halfV);
-            this.$l.rad = loadVoxelSceneRadiance(
-              this,
-              pb.ivec4(this.t.x, this.t.y, pb.add(this.t.z, pb.mul(this.half, i)), i),
-              this.n
-            );
-            if (i === levels - 1) {
-              this.$l.w = pb.float(1);
-            } else {
-              // Field voxels to the window edge, sample centres at integers
-              this.$l.f = pb.sub(pb.div(this.p, this.info.w), pb.add(this.info.xyz, pb.vec3(0.5)));
-              this.$l.lo = pb.min(pb.min(this.f.x, this.f.y), this.f.z);
-              this.$l.hi = pb.sub(pb.sub(this.resF, 1), pb.max(pb.max(this.f.x, this.f.y), this.f.z));
-              this.$l.w = pb.smoothStep(1, 1 + SDF_LEVEL_BLEND_VOXELS, pb.min(this.lo, this.hi));
-            }
-            this.$l.share = pb.mul(this.remaining, this.w);
-            this.sum = pb.add(this.sum, pb.mul(this.rad, this.share));
-            this.remaining = pb.sub(this.remaining, this.share);
+    // Finest first, each level taking the share its finer levels left; a loop rather than
+    // unrolled, see sampleGlobalSDFWithVoxel
+    this.$for(pb.int('i'), 0, levels, function () {
+      this.$if(pb.lessThanEqual(this.remaining, 1e-4), function () {
+        this.$break();
+      });
+      this.$l.info = this[GLOBAL_SDF_LEVELS].at(this.i);
+      this.$l.vf = pb.ivec3(pb.floor(pb.div(this.p, this.info.w)));
+      this.$l.o = pb.ivec3(this.info.xyz);
+      this.$l.inside = pb.and(
+        pb.all(pb.greaterThanEqual(this.vf, this.o)),
+        pb.all(pb.lessThan(this.vf, pb.add(this.o, pb.ivec3(this.res))))
+      );
+      this.$if(this.inside, function () {
+        this.$if(globalSDFVoxelCurrent(this, this.vf, this.i), function () {
+          this.$l.vc = pb.ivec3(pb.floor(pb.div(pb.vec3(this.vf), 2)));
+          this.$l.t = pb.mod(pb.add(pb.mod(this.vc, this.halfV), this.halfV), this.halfV);
+          this.$l.rad = loadVoxelSceneRadiance(
+            this,
+            pb.ivec4(this.t.x, this.t.y, pb.add(this.t.z, pb.mul(this.half, this.i)), this.i),
+            this.n
+          );
+          // The coarsest level takes all that is left
+          this.$l.w = pb.float(1);
+          this.$if(pb.lessThan(this.i, levels - 1), function () {
+            // Field voxels to the window edge, sample centres at integers
+            this.$l.f = pb.sub(pb.div(this.p, this.info.w), pb.add(this.info.xyz, pb.vec3(0.5)));
+            this.$l.lo = pb.min(pb.min(this.f.x, this.f.y), this.f.z);
+            this.$l.hi = pb.sub(pb.sub(this.resF, 1), pb.max(pb.max(this.f.x, this.f.y), this.f.z));
+            this.w = pb.smoothStep(1, 1 + SDF_LEVEL_BLEND_VOXELS, pb.min(this.lo, this.hi));
           });
+          this.$l.share = pb.mul(this.remaining, this.w);
+          this.sum = pb.add(this.sum, pb.mul(this.rad, this.share));
+          this.remaining = pb.sub(this.remaining, this.share);
         });
       });
-    }
+    });
     this.$return(this.sum);
   });
   return scope[funcName](worldPos, normal) as PBShaderExp;

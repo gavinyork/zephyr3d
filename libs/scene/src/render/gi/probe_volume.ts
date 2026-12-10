@@ -103,6 +103,8 @@ const CLASSIFY_EVERY = 30;
 const DRAWN_FRAMES = 3;
 /** Nearest geometry, in probe spacings, of a probe with none known within reach. */
 const PROBE_FAR = 1e6;
+/** Bits of {@link PROBE_FAR} as a 32-bit float. */
+const PROBE_FAR_BITS = new Uint32Array(new Float32Array([PROBE_FAR]).buffer)[0];
 /** No update classifies the probe until the scene field has settled, see {@link ProbeVolume.settle}. */
 const UNSETTLED = 0x7fffffff;
 /** Bits of a selection entry: tile index, level, first-update flag. */
@@ -2194,14 +2196,23 @@ export class ProbeVolume {
                     )
                   );
                 }).$else(function () {
-                  // Dynamic instance: forward differences of the merged field over the finest voxel
+                  // Dynamic instance: forward differences of the merged field over the finest
+                  // voxel, the hit and its three neighbours read from one call site
                   this.$l.he = this[GLOBAL_SDF_LEVELS].at(0).w;
-                  this.$l.hd = sampleSceneSDF(this, this.hp, levels);
-                  this.hg = pb.vec3(
-                    pb.sub(sampleSceneSDF(this, pb.add(this.hp, pb.vec3(this.he, 0, 0)), levels), this.hd),
-                    pb.sub(sampleSceneSDF(this, pb.add(this.hp, pb.vec3(0, this.he, 0)), levels), this.hd),
-                    pb.sub(sampleSceneSDF(this, pb.add(this.hp, pb.vec3(0, 0, this.he)), levels), this.hd)
-                  );
+                  this.$l.hd = pb.float(0);
+                  this.$for(pb.int('k'), 0, 4, function () {
+                    this.$l.axis = pb.vec3(
+                      pb.float(pb.equal(this.k, 1)),
+                      pb.float(pb.equal(this.k, 2)),
+                      pb.float(pb.equal(this.k, 3))
+                    );
+                    this.$l.dk = sampleSceneSDF(this, pb.add(this.hp, pb.mul(this.axis, this.he)), levels);
+                    this.$if(pb.equal(this.k, 0), function () {
+                      this.hd = this.dk;
+                    }).$else(function () {
+                      this.hg = pb.add(this.hg, pb.mul(this.axis, pb.sub(this.dk, this.hd)));
+                    });
+                  });
                 });
                 this.$l.hn = this.$choice(
                   pb.greaterThan(pb.dot(this.hg, this.hg), 1e-12),
@@ -2414,14 +2425,21 @@ export class ProbeVolume {
           // Along each feedback axis: the new fast feedback irradiance and the irradiance held
           this.axisFast = pb.vec4[6]().workgroup();
           this.axisHeld = pb.vec4[6]().workgroup();
+          // Per ray of the batch: (cell of the luminance map it adds to or -1, what it adds)
+          this.batchCell = pb.vec2[BLEND_BATCH]().workgroup();
+          // The nearest hit of the probe's rays, as PROBE_FAR_BITS minus its bits: a non-negative
+          // float's bits order as the float does, and the zero the memory starts at is PROBE_FAR
+          this.nearestInv = pb.atomic_uint().workgroup();
         }
         this.next =
           visibility && twoChannel
             ? pb.texStorage2D.rg16float().storage(0)
             : pb.texStorage2D.rgba16float().storage(0);
-        // A batch of the probe's rays, direction and traced result, read once per workgroup
+        // A batch of the probe's rays, read once per workgroup: (direction, weight) and what the
+        // texels sum of the traced result, see the staging below; for visibility the hit distance
+        // alone, a 32-bit read where a vec4 takes four passes over the shared memory
         this.batchDir = pb.vec4[BLEND_BATCH]().workgroup();
-        this.batchRay = pb.vec4[BLEND_BATCH]().workgroup();
+        this.batchRay = visibility ? pb.float[BLEND_BATCH]().workgroup() : pb.vec4[BLEND_BATCH]().workgroup();
         pb.main(function () {
           this.$l.slot = this.$builtins.workGroupId.x;
           this.$l.sel = this.selected.at(this.slot);
@@ -2465,40 +2483,14 @@ export class ProbeVolume {
           this.$l.sum = pb.vec4(0);
           this.$l.wsum = pb.float(0);
           this.$l.maxDist = pb.mul(probeLevelOrigin(this, this.level).w, VISIBILITY_RANGE);
-          // One ray, `ray` its traced result, `c` the cosine to the texel's direction and `wk` its
-          // weight in the layout (a sub-cell ray counts a quarter, an unused slot nothing)
-          const accumulate = (scope: PBInsideFunctionScope) => {
-            if (visibility) {
-              // Sharpened (cos^50); below cos 0.8 the weight is under 2e-5, so skip
-              scope.$if(pb.greaterThan(scope.c, 0.8), function (this: PBInsideFunctionScope) {
-                this.$l.w = pb.mul(pb.pow(this.c, 50), this.wk);
-                this.$l.hd = pb.abs(this.ray.a);
-                this.$if(pb.lessThan(this.ray.a, 0), function () {
-                  this.hd = pb.mul(this.hd, 0.2);
-                });
-                this.hd = pb.min(this.hd, this.maxDist);
-                this.sum = pb.add(this.sum, pb.mul(pb.vec4(this.hd, pb.mul(this.hd, this.hd), 0, 0), this.w));
-                this.wsum = pb.add(this.wsum, this.w);
-              });
-            } else {
-              // Cosine-weighted sky escape share in alpha: sky visibility, as DDGI [Majercik19]
-              scope.$if(pb.greaterThanEqual(scope.ray.a, 0), function (this: PBInsideFunctionScope) {
-                this.$l.escaped = pb.float(pb.greaterThanEqual(this.ray.a, SKY_ESCAPE_DISTANCE * 0.5));
-                this.$l.cw = pb.mul(this.c, this.wk);
-                this.sum = pb.add(this.sum, pb.mul(pb.vec4(this.ray.rgb, this.escaped), this.cw));
-                this.wsum = pb.add(this.wsum, this.cw);
-              });
-            }
-          };
           this.$l.thread = pb.int(
             pb.add(pb.mul(this.$builtins.localInvocationId.y, texels), this.$builtins.localInvocationId.x)
           );
           if (!visibility) {
-            // Every thread reads every ray, so each finds the same nearest hit
-            this.$l.nearestHit = pb.float(PROBE_FAR);
             // The workgroup's 8x8 threads double as the cells of the probe's luminance map: each
             // sums the luminance of its cell's rays, weighted, which averages them
             this.$l.cellLum = pb.float(0);
+            this.$l.threadCell = pb.float(this.thread);
             // Threads 0-5 also sum the irradiance along the feedback axes, weighted as the texels
             this.$l.isAxis = pb.lessThan(this.thread, 6);
             let axisDir = pb.vec3(...PROBE_FEEDBACK_AXES[5]);
@@ -2518,16 +2510,10 @@ export class ProbeVolume {
                 this.$break();
               });
               this.$l.r = pb.add(this.j, b);
-              this.batchRay.setAt(this.j, pb.textureLoad(this.rays, pb.ivec2(this.r, pb.int(this.slot)), 0));
-              this.$l.rayDir = pb.textureLoad(this.rayDirs, pb.ivec2(this.r, pb.int(this.slot)), 0);
-              this.batchDir.setAt(this.j, pb.vec4(pb.normalize(this.rayDir.xyz), this.rayDir.w));
-            });
-            pb.workgroupBarrier();
-            this.$for(pb.int('k'), 0, count, function () {
-              this.$l.ray = this.batchRay.at(this.k);
-              this.$l.rd = this.batchDir.at(this.k);
-              this.$l.c = pb.max(pb.dot(this.dir, this.rd.xyz), 0);
-              // Code: cell * GUIDE_CODE_CELL + rays of the cell, each weighing their share of it
+              this.$l.ray = pb.textureLoad(this.rays, pb.ivec2(this.r, pb.int(this.slot)), 0);
+              this.$l.rd = pb.textureLoad(this.rayDirs, pb.ivec2(this.r, pb.int(this.slot)), 0);
+              // The ray's weight in the layout from its code, cell * GUIDE_CODE_CELL + rays of the
+              // cell: a sub-cell ray weighs its share of the cell, an unused slot nothing
               this.$l.rayCell = pb.floor(pb.div(this.rd.w, GUIDE_CODE_CELL));
               this.$l.cellRays = pb.sub(this.rd.w, pb.mul(this.rayCell, GUIDE_CODE_CELL));
               this.$l.wk = this.$choice(
@@ -2539,25 +2525,86 @@ export class ProbeVolume {
                   pb.div(1, pb.max(this.cellRays, 1))
                 )
               );
-              accumulate(this);
-              if (!visibility) {
-                this.$if(pb.greaterThan(this.wk, 0), function () {
-                  this.nearestHit = pb.min(this.nearestHit, pb.abs(this.ray.a));
+              if (visibility) {
+                // The hit distance, a backface hit's shortened
+                this.$l.hd = pb.abs(this.ray.a);
+                this.$if(pb.lessThan(this.ray.a, 0), function () {
+                  this.hd = pb.mul(this.hd, 0.2);
                 });
-                this.$if(
-                  pb.and(pb.greaterThanEqual(this.rd.w, 0), pb.equal(pb.int(this.rayCell), this.thread)),
-                  function () {
-                    // A ray inside geometry brings nothing in
-                    this.$l.rayLum = this.$choice(
-                      pb.greaterThanEqual(this.ray.a, 0),
-                      pb.dot(this.ray.rgb, pb.vec3(0.2126, 0.7152, 0.0722)),
-                      pb.float(0)
-                    );
-                    this.cellLum = pb.add(this.cellLum, pb.mul(this.rayLum, this.wk));
-                  }
+                this.hd = pb.min(this.hd, this.maxDist);
+                this.batchDir.setAt(this.j, pb.vec4(pb.normalize(this.rd.xyz), this.wk));
+                this.batchRay.setAt(this.j, this.hd);
+              } else {
+                // A ray inside geometry brings nothing in: weight 0, and its result cleared so
+                // that the weight cannot meet a stale non-finite value. The sky escape share in
+                // alpha: sky visibility, as DDGI [Majercik19]
+                this.$l.lit = pb.greaterThanEqual(this.ray.a, 0);
+                this.$l.wLit = this.$choice(this.lit, this.wk, pb.float(0));
+                this.batchDir.setAt(this.j, pb.vec4(pb.normalize(this.rd.xyz), this.wLit));
+                this.batchRay.setAt(
+                  this.j,
+                  this.$choice(
+                    pb.greaterThan(this.wLit, 0),
+                    pb.vec4(
+                      this.ray.rgb,
+                      pb.float(pb.greaterThanEqual(this.ray.a, SKY_ESCAPE_DISTANCE * 0.5))
+                    ),
+                    pb.vec4(0)
+                  )
                 );
-                this.$if(pb.and(this.isAxis, pb.greaterThanEqual(this.ray.a, 0)), function () {
-                  this.$l.cwAxis = pb.mul(pb.max(pb.dot(this.axisDir, this.rd.xyz), 0), this.wk);
+                this.batchCell.setAt(
+                  this.j,
+                  pb.vec2(
+                    this.$choice(pb.greaterThanEqual(this.rd.w, 0), this.rayCell, pb.float(-1)),
+                    this.$choice(
+                      this.lit,
+                      pb.mul(pb.dot(this.ray.rgb, pb.vec3(0.2126, 0.7152, 0.0722)), this.wk),
+                      pb.float(0)
+                    )
+                  )
+                );
+                this.$if(pb.greaterThan(this.wk, 0), function () {
+                  pb.atomicMax(
+                    this.nearestInv,
+                    pb.sub(pb.uint(PROBE_FAR_BITS), pb.floatBitsToUint(pb.min(pb.abs(this.ray.a), PROBE_FAR)))
+                  );
+                });
+              }
+            });
+            pb.workgroupBarrier();
+            this.$for(pb.int('k'), 0, count, function () {
+              // (direction, weight)
+              this.$l.rd = this.batchDir.at(this.k);
+              if (visibility) {
+                // Sharpened (cos^50); below cos 0.8 the weight is under 2e-5, so skip
+                this.$l.c = pb.dot(this.dir, this.rd.xyz);
+                this.$if(pb.greaterThan(this.c, 0.8), function () {
+                  // c^50 = c^32 c^16 c^2 by squaring: multiplies on the FMA pipe, where pow takes a
+                  // log2 and an exp2 on the special function unit, a quarter its rate
+                  this.$l.c2 = pb.mul(this.c, this.c);
+                  this.$l.c4 = pb.mul(this.c2, this.c2);
+                  this.$l.c8 = pb.mul(this.c4, this.c4);
+                  this.$l.c16 = pb.mul(this.c8, this.c8);
+                  this.$l.w = pb.mul(pb.mul(this.c16, this.c16), this.c16, this.c2, this.rd.w);
+                  this.$l.hd = this.batchRay.at(this.k);
+                  this.sum = pb.add(
+                    this.sum,
+                    pb.mul(pb.vec4(this.hd, pb.mul(this.hd, this.hd), 0, 0), this.w)
+                  );
+                  this.wsum = pb.add(this.wsum, this.w);
+                });
+              } else {
+                this.$l.ray = this.batchRay.at(this.k);
+                this.$l.cw = pb.mul(pb.max(pb.dot(this.dir, this.rd.xyz), 0), this.rd.w);
+                this.sum = pb.add(this.sum, pb.mul(this.ray, this.cw));
+                this.wsum = pb.add(this.wsum, this.cw);
+                this.$l.cell = this.batchCell.at(this.k);
+                this.cellLum = pb.add(
+                  this.cellLum,
+                  this.$choice(pb.equal(this.cell.x, this.threadCell), this.cell.y, pb.float(0))
+                );
+                this.$if(this.isAxis, function () {
+                  this.$l.cwAxis = pb.mul(pb.max(pb.dot(this.axisDir, this.rd.xyz), 0), this.rd.w);
                   this.axisSum = pb.add(this.axisSum, pb.mul(this.ray.rgb, this.cwAxis));
                   this.axisW = pb.add(this.axisW, this.cwAxis);
                 });
@@ -2702,6 +2749,9 @@ export class ProbeVolume {
                 )
               );
               // An inactive probe starts inside geometry: no surface reads it, whatever its rays hit
+              this.$l.nearestHit = pb.uintBitsToFloat(
+                pb.sub(pb.uint(PROBE_FAR_BITS), pb.atomicLoad(this.nearestInv))
+              );
               this.$l.prevHits = this.hits.at(this.index);
               this.hits.setAt(
                 this.index,
