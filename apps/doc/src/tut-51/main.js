@@ -72,6 +72,10 @@ myApp.ready().then(function () {
   const sun = new DirectionalLight(scene);
   sun.lookAt(new Vector3(0.35, 0.45, -1), Vector3.zero(), Vector3.axisPY());
   sun.castShadow = true;
+  sun.shadow.numShadowCascades = 4;
+  sun.shadow.shadowCaching = true;
+  sun.shadow.shadowDistance = 100;
+  sun.shadow.pcfKernelSize = 3;
 
   const floorMaterial = pbr(1, 1, 1, 0, 0.7);
   floorMaterial.albedoTexture = createTileTexture();
