@@ -1,11 +1,10 @@
 import type {
   BindGroup,
-  FrameBuffer,
   GPUDataBuffer,
   GPUProgram,
+  PBGlobalScope,
   PBInsideFunctionScope,
   PBShaderExp,
-  RenderStateSet,
   Texture3D
 } from '@zephyr3d/device';
 import type { Nullable } from '@zephyr3d/base';
@@ -16,7 +15,6 @@ import type { Camera } from '../../camera/camera';
 import type { DirectionalLight, PunctualLight } from '../../scene/light';
 import type { GlobalSDF } from '../sdf/global_sdf';
 import { buildSDFProgram } from '../sdf/sdf_programs';
-import { drawFullscreenQuad } from '../fullscreenquad';
 import { fetchSampler } from '../../utility/misc';
 import { getGICacheExposure } from '../../utility/physical';
 import { LIGHT_TYPE_DIRECTIONAL, LIGHT_TYPE_RECT, LIGHT_TYPE_SPOT } from '../../values';
@@ -44,6 +42,10 @@ export const MAX_VOXEL_LIGHTS = 64;
 const LIGHT_VEC4S = 5;
 /** Material voxels along a brick edge of the global field, whose bricks are 8³ field voxels. */
 const BRICK_VOXELS = 4;
+/** Threads of a lighting workgroup, a listed voxel each. */
+const LIGHT_GROUP = 64;
+/** The lighting's arguments before listing: (workgroups, 1, 1) to dispatch, then the voxels listed. */
+const LIST_ARGS_RESET = new Uint32Array([0, 1, 1, 0]);
 /**
  * Format of the second aniso texture, two faces (-y, -z): rg8unorm where the
  * device can write it from a shader (texture-formats-tier1), else rgba8unorm.
@@ -75,6 +77,17 @@ const ANISO_DIRS: [number, number, number][] = [
 const FEEDBACK_AXIS = ANISO_DIRS.map((d) =>
   PROBE_FEEDBACK_AXES.findIndex((a) => a[0] === d[0] && a[1] === d[1] && a[2] === d[2])
 );
+
+/** The radiance and the face shares the voxel lighting writes, see {@link VoxelLighting}. */
+function declareLightingOutputs(scope: PBGlobalScope) {
+  const pb = scope.$builder;
+  scope.radianceOut = pb.texStorage3D.rgba16float().storage(0);
+  scope.aniso0Out = pb.texStorage3D.rgba8unorm().storage(0);
+  scope.aniso1Out =
+    aniso1Format() === 'rg8unorm'
+      ? pb.texStorage3D.rg8unorm().storage(0)
+      : pb.texStorage3D.rgba8unorm().storage(0);
+}
 
 /**
  * `value(face)` for a face index only known at run time, as a chain of selects. The per-face work
@@ -128,8 +141,11 @@ export interface VoxelLightingOptions {
  * plus emissive, into the radiance clipmap. Kept at the fixed cache exposure
  * (getGICacheExposure) so probes accumulating it don't drift with camera exposure.
  *
- * A fragment pass, one fragment per voxel of a slab of z slices rotating through every
- * level, so the scene refreshes over a few frames. Voxels without material write zero.
+ * Two compute passes. The first goes over a slab of z slices of every level, rotating so that the
+ * scene refreshes over a few frames, and over the bricks the field composited this frame: it
+ * clears the voxels without material and lists the others. The second lights the listed voxels,
+ * a thread each, dispatched by their count: most voxels are air, and lit where they lie, the few
+ * with material among them ran the lighting in warps of mostly idle lanes.
  *
  * @internal
  */
@@ -143,10 +159,13 @@ export class VoxelLighting {
   private _program: Nullable<GPUProgram>;
   private _programKey: string;
   private _bindGroup: Nullable<BindGroup>;
+  private _listProgram: Nullable<GPUProgram>;
+  private _listBindGroup: Nullable<BindGroup>;
   private _brickProgram: Nullable<GPUProgram>;
   private _brickBindGroup: Nullable<BindGroup>;
   private _brickBuffer: Nullable<GPUDataBuffer>;
-  private _renderStates: Nullable<RenderStateSet>;
+  private _voxelList: Nullable<GPUDataBuffer>;
+  private _listArgs: Nullable<GPUDataBuffer>;
   private readonly _lightData: Float32Array<ArrayBuffer>;
   private _zStart: number;
   private _passes: number;
@@ -165,10 +184,13 @@ export class VoxelLighting {
     this._program = null;
     this._programKey = '';
     this._bindGroup = null;
+    this._listProgram = null;
+    this._listBindGroup = null;
     this._brickProgram = null;
     this._brickBindGroup = null;
     this._brickBuffer = null;
-    this._renderStates = null;
+    this._voxelList = null;
+    this._listArgs = null;
     this._lightData = new Float32Array(MAX_VOXEL_LIGHTS * LIGHT_VEC4S * 4);
     this._zStart = 0;
     this._passes = 0;
@@ -285,7 +307,6 @@ export class VoxelLighting {
         physical,
         skyIrradiance,
         !!probes,
-        false,
         !!cloudShadow,
         sunShadowMap
       );
@@ -296,74 +317,45 @@ export class VoxelLighting {
     const tanHalf = Math.tan((Math.max(0.1, options.sunShadowConeAngle) * Math.PI) / 180);
     this._params.setXYZW(numLights, envStrength, tanHalf, 0);
     this._slab.setXYZW(resolution, global.levels, slices, this._zStart);
-    const bind = (bg: BindGroup) => {
-      global.applyBindGroup(bg);
+    const levels = global.levels;
+    // A listed voxel is its texel packed in an i32, x + y 2^10 + (z + level resolution) 2^20
+    if (resolution > 1024 || resolution * levels > 2048) {
+      throw new Error(`VoxelLighting: ${levels} levels of ${resolution}³ voxels are too many to list`);
+    }
+    const fresh = global.freshMaterialBricks;
+    const listBytes = (resolution * resolution * slices * levels + fresh.count * BRICK_VOXELS ** 3) * 4;
+    if (!this._voxelList || this._voxelList.byteLength < listBytes) {
+      this._voxelList?.dispose();
+      this._voxelList = device.createBuffer(listBytes, { usage: 'uniform', storage: true })!;
+    }
+    if (!this._listArgs) {
+      this._listArgs = device.createBuffer(LIST_ARGS_RESET.byteLength, { usage: 'indirect', storage: true })!;
+    }
+    this._listArgs.bufferSubData(0, LIST_ARGS_RESET);
+    const bindList = (bg: BindGroup) => {
       bg.setTexture('albedoTex', albedo, fetchSampler('clamp_nearest_nomip'));
-      bg.setTexture('emissiveTex', emissive, fetchSampler('clamp_nearest_nomip'));
       bg.setTexture('radianceOut', this._radiance!);
       bg.setTexture('aniso0Out', this._aniso0!);
       bg.setTexture('aniso1Out', this._aniso1!);
-      bg.setValue('lights', this._lightData);
-      bg.setValue('sunDir', this._sunDir);
-      bg.setValue('sunColor', this._sunColor);
-      bg.setValue('params', this._params);
       bg.setValue('slab', this._slab);
-      if (skyIrradiance) {
-        envLight.updateBindGroup(bg);
-      }
-      probes?.applyBindGroup(bg, true);
-      if (cloudShadow) {
-        ShaderHelper.bindCloudShadow(
-          bg,
-          cloudShadow.texture,
-          cloudShadow.uniforms,
-          cloudShadow.surfaceStrength
-        );
-      }
-      if (sunShadowMap) {
-        this._sunShadow!.applyBindGroup(bg);
-      }
+      bg.setBuffer('voxelList', this._voxelList!);
+      bg.setBuffer('listArgs', this._listArgs!);
     };
-    if (!this._renderStates) {
-      this._renderStates = device.createRenderStateSet();
-      this._renderStates.useDepthState().enableTest(false).enableWrite(false);
-      this._renderStates.useRasterizerState().setCullMode('none');
-      this._renderStates.useColorState().setColorMask(false, false, false, false);
+    // The slab, in blocks of BRICK_VOXELS³ voxels
+    if (!this._listProgram) {
+      this._listProgram = this.createListProgram(false);
+      this._listBindGroup = device.createBindGroup(this._listProgram.bindGroupLayouts[0]);
     }
-    const draw = (program: GPUProgram, bg: BindGroup, width: number, height: number) => {
-      let fb: Nullable<FrameBuffer> = null;
-      device.pushDeviceStates();
-      try {
-        fb = device.pool.fetchTemporalFramebuffer(false, width, height, 'rgba8unorm');
-        device.setFramebuffer(fb);
-        device.setViewport([0, 0, width, height]);
-        device.setScissor([0, 0, width, height]);
-        device.setProgram(program);
-        device.setBindGroup(0, bg);
-        drawFullscreenQuad(this._renderStates!);
-      } finally {
-        device.popDeviceStates();
-        if (fb) {
-          device.pool.releaseFrameBuffer(fb);
-        }
-      }
-    };
-    bind(this._bindGroup!);
-    draw(this._program, this._bindGroup!, resolution, resolution * slices * global.levels);
-    // Bricks the field composited this frame hold stale radiance; light them now
-    // rather than up to resolution / slices frames later
-    const fresh = global.freshMaterialBricks;
+    bindList(this._listBindGroup!);
+    device.setProgram(this._listProgram);
+    device.setBindGroup(0, this._listBindGroup!);
+    const blocks = Math.ceil(resolution / BRICK_VOXELS);
+    device.compute(blocks, blocks, Math.ceil(slices / BRICK_VOXELS) * levels);
+    // Bricks the field composited this frame hold stale radiance; list them too rather
+    // than leave them for up to resolution / slices frames
     if (fresh.count > 0) {
       if (!this._brickProgram) {
-        this._brickProgram = this.createProgram(
-          global.levels,
-          physical,
-          skyIrradiance,
-          !!probes,
-          true,
-          !!cloudShadow,
-          sunShadowMap
-        );
+        this._brickProgram = this.createListProgram(true);
         this._brickBindGroup = device.createBindGroup(this._brickProgram.bindGroupLayouts[0]);
       }
       const bytes = fresh.data.byteLength;
@@ -373,10 +365,45 @@ export class VoxelLighting {
       }
       this._brickBuffer.bufferSubData(0, fresh.data, 0, fresh.count * 4);
       const bg = this._brickBindGroup!;
-      bind(bg);
+      bindList(bg);
       bg.setBuffer('bricks', this._brickBuffer);
-      draw(this._brickProgram, bg, BRICK_VOXELS ** 3, fresh.count);
+      device.setProgram(this._brickProgram);
+      device.setBindGroup(0, bg);
+      device.compute(fresh.count, 1, 1);
     }
+    // The listed voxels lit
+    const bg = this._bindGroup!;
+    global.applyBindGroup(bg);
+    bg.setTexture('albedoTex', albedo, fetchSampler('clamp_nearest_nomip'));
+    bg.setTexture('emissiveTex', emissive, fetchSampler('clamp_nearest_nomip'));
+    bg.setTexture('radianceOut', this._radiance!);
+    bg.setTexture('aniso0Out', this._aniso0!);
+    bg.setTexture('aniso1Out', this._aniso1!);
+    bg.setValue('lights', this._lightData);
+    bg.setValue('sunDir', this._sunDir);
+    bg.setValue('sunColor', this._sunColor);
+    bg.setValue('params', this._params);
+    bg.setValue('slab', this._slab);
+    bg.setBuffer('voxelList', this._voxelList);
+    bg.setBuffer('listArgs', this._listArgs);
+    if (skyIrradiance) {
+      envLight.updateBindGroup(bg);
+    }
+    probes?.applyBindGroup(bg, true);
+    if (cloudShadow) {
+      ShaderHelper.bindCloudShadow(
+        bg,
+        cloudShadow.texture,
+        cloudShadow.uniforms,
+        cloudShadow.surfaceStrength
+      );
+    }
+    if (sunShadowMap) {
+      this._sunShadow!.applyBindGroup(bg);
+    }
+    device.setProgram(this._program);
+    device.setBindGroup(0, bg);
+    device.computeIndirect(this._listArgs, 0);
     this._zStart = (this._zStart + slices) % resolution;
     this._passes++;
   }
@@ -388,8 +415,20 @@ export class VoxelLighting {
     this._aniso1?.dispose();
     this._aniso1 = null;
     this.disposePrograms();
+    this._listBindGroup?.dispose();
+    this._listBindGroup = null;
+    this._listProgram?.dispose();
+    this._listProgram = null;
+    this._brickBindGroup?.dispose();
+    this._brickBindGroup = null;
+    this._brickProgram?.dispose();
+    this._brickProgram = null;
     this._brickBuffer?.dispose();
     this._brickBuffer = null;
+    this._voxelList?.dispose();
+    this._voxelList = null;
+    this._listArgs?.dispose();
+    this._listArgs = null;
     this._sunShadow?.dispose();
     this._sunShadow = null;
   }
@@ -399,10 +438,6 @@ export class VoxelLighting {
     this._bindGroup = null;
     this._program?.dispose();
     this._program = null;
-    this._brickBindGroup?.dispose();
-    this._brickBindGroup = null;
-    this._brickProgram?.dispose();
-    this._brickProgram = null;
     this._programKey = '';
   }
   /** What of the environment light's bindings the program depends on. @internal */
@@ -495,8 +530,99 @@ export class VoxelLighting {
     return count;
   }
   /**
-   * The lighting program: one fragment per voxel of the slab, or with `bricks`
-   * a row of {@link BRICK_VOXELS}³ fragments per listed brick.
+   * The listing program: a workgroup per block of {@link BRICK_VOXELS}³ voxels of the slab, or with
+   * `bricks` per listed brick. It clears the voxels without material and appends the others to
+   * the list, a block's together, counting the workgroups that light them.
+   * @internal
+   */
+  private createListProgram(bricks: boolean) {
+    return buildSDFProgram({
+      label: bricks ? 'VoxelListBricks' : 'VoxelList',
+      workgroupSize: [BRICK_VOXELS, BRICK_VOXELS, BRICK_VOXELS],
+      compute(pb) {
+        this.albedoTex = pb.tex3D().sampleType('unfilterable-float').uniform(0);
+        declareLightingOutputs(this);
+        // (resolution, levels, slices per pass, first slice)
+        this.slab = pb.vec4().uniform(0);
+        if (bricks) {
+          // Per brick: (first material voxel within its level, level)
+          this.bricks = pb.vec4[0]().storageBufferReadonly(0);
+        }
+        // The material voxels to light, packed as the lighting program unpacks them
+        this.voxelList = pb.int[0]().storageBuffer(0);
+        // (workgroups of the lighting, 1, 1, voxels listed)
+        this.listArgs = pb.atomic_uint[0]().storageBuffer(0);
+        this.blockCount = pb.atomic_uint().workgroup();
+        this.blockBase = pb.uint().workgroup();
+        pb.main(function () {
+          this.$l.res = pb.int(this.slab.x);
+          this.$l.local = pb.ivec3(this.$builtins.localInvocationId);
+          if (bricks) {
+            this.$l.brick = this.bricks.at(this.$builtins.workGroupId.x);
+            this.$l.level = pb.int(this.brick.w);
+            this.$l.t = pb.add(pb.ivec3(this.brick.xyz), this.local);
+            this.$l.inside = pb.bool(true);
+          } else {
+            // Workgroups along z: the slab's blocks of slices, level after level
+            this.$l.slices = pb.int(this.slab.z);
+            this.$l.zBlocks = pb.div(pb.add(this.slices, BRICK_VOXELS - 1), BRICK_VOXELS);
+            this.$l.wz = pb.int(this.$builtins.workGroupId.z);
+            this.$l.level = pb.div(this.wz, this.zBlocks);
+            this.$l.slice = pb.add(
+              pb.mul(pb.sub(this.wz, pb.mul(this.level, this.zBlocks)), BRICK_VOXELS),
+              this.local.z
+            );
+            this.$l.t = pb.ivec3(
+              pb.int(this.$builtins.globalInvocationId.x),
+              pb.int(this.$builtins.globalInvocationId.y),
+              pb.mod(pb.add(pb.int(this.slab.w), this.slice), this.res)
+            );
+            this.$l.inside = pb.and(
+              pb.lessThan(this.slice, this.slices),
+              pb.and(pb.lessThan(this.t.x, this.res), pb.lessThan(this.t.y, this.res))
+            );
+          }
+          this.$l.tz = pb.add(this.t.z, pb.mul(this.level, this.res));
+          this.$l.texel = pb.ivec3(this.t.x, this.t.y, this.tz);
+          this.$l.listed = pb.bool(false);
+          this.$l.slot = pb.uint(0);
+          this.$if(this.inside, function () {
+            this.$if(pb.greaterThan(pb.textureLoad(this.albedoTex, this.texel, 0).a, 0), function () {
+              this.listed = true;
+              this.slot = pb.atomicAdd(this.blockCount, pb.uint(1));
+            }).$else(function () {
+              // No material, no light: cleared, as the voxel may have had some
+              pb.textureStore(this.radianceOut, pb.uvec3(this.texel), pb.vec4(0, 0, 0, 1));
+              pb.textureStore(this.aniso0Out, pb.uvec3(this.texel), pb.vec4(0));
+              pb.textureStore(this.aniso1Out, pb.uvec3(this.texel), pb.vec4(0));
+            });
+          });
+          // One append per block keeps its voxels together in the list, so that a warp of the
+          // lighting covers a compact group of voxels
+          pb.workgroupBarrier();
+          this.$if(pb.equal(this.local, pb.ivec3(0)), function () {
+            this.$l.count = pb.atomicLoad(this.blockCount);
+            this.$if(pb.greaterThan(this.count, pb.uint(0)), function () {
+              this.blockBase = pb.atomicAdd(this.listArgs.at(3), this.count);
+              pb.atomicMax(
+                this.listArgs.at(0),
+                pb.div(pb.add(this.blockBase, this.count, pb.uint(LIGHT_GROUP - 1)), pb.uint(LIGHT_GROUP))
+              );
+            });
+          });
+          pb.workgroupBarrier();
+          this.$if(this.listed, function () {
+            this.voxelList.setAt(
+              pb.add(this.blockBase, this.slot),
+              pb.add(this.t.x, pb.mul(this.t.y, 1 << 10), pb.mul(this.tz, 1 << 20))
+            );
+          });
+        });
+      }
+    });
+  }
+  /**
+   * The lighting program: a thread per listed voxel.
    * @internal
    */
   private createProgram(
@@ -504,33 +630,21 @@ export class VoxelLighting {
     physical: boolean,
     skyIrradiance: boolean,
     useProbes: boolean,
-    bricks: boolean,
     cloudShadow: boolean,
     sunShadowMap: boolean
   ) {
     const scene = this._scene;
     const envLight = scene.env.light.envLight;
     return buildSDFProgram({
-      label: bricks ? 'VoxelLightingBricks' : 'VoxelLighting',
-      vertex(pb) {
-        this.$inputs.pos = pb.vec2().attrib('position');
-        pb.main(function () {
-          this.$builtins.position = pb.vec4(this.$inputs.pos, 0, 1);
-        });
-      },
-      fragment(pb) {
-        this.$outputs.color = pb.vec4();
+      label: 'VoxelLighting',
+      workgroupSize: [LIGHT_GROUP, 1, 1],
+      compute(pb) {
         declareGlobalSDFUniforms(this, 0, levels);
         // Bound by the field alongside the global uniforms, unused here
         declareDynamicSDFUniforms(this, 0);
         this.albedoTex = pb.tex3D().sampleType('unfilterable-float').uniform(0);
         this.emissiveTex = pb.tex3D().sampleType('unfilterable-float').uniform(0);
-        this.radianceOut = pb.texStorage3D.rgba16float().storage(0);
-        this.aniso0Out = pb.texStorage3D.rgba8unorm().storage(0);
-        this.aniso1Out =
-          aniso1Format() === 'rg8unorm'
-            ? pb.texStorage3D.rg8unorm().storage(0)
-            : pb.texStorage3D.rgba8unorm().storage(0);
+        declareLightingOutputs(this);
         this.lights = pb.vec4[MAX_VOXEL_LIGHTS * LIGHT_VEC4S]().uniform(0);
         // (direction the light travels, 1 when there is a sun)
         this.sunDir = pb.vec4().uniform(0);
@@ -539,10 +653,9 @@ export class VoxelLighting {
         this.params = pb.vec4().uniform(0);
         // (resolution, levels, slices per pass, first slice)
         this.slab = pb.vec4().uniform(0);
-        if (bricks) {
-          // Per brick: (first material voxel within its level, level)
-          this.bricks = pb.vec4[0]().storageBufferReadonly(0);
-        }
+        this.voxelList = pb.int[0]().storageBufferReadonly(0);
+        // (workgroups, 1, 1, voxels listed)
+        this.listArgs = pb.uint[0]().storageBufferReadonly(0);
         if (skyIrradiance) {
           envLight.initShaderBindings(pb);
         }
@@ -619,308 +732,288 @@ export class VoxelLighting {
           }
         );
         pb.main(function () {
+          this.$l.index = this.$builtins.globalInvocationId.x;
+          this.$if(pb.greaterThanEqual(this.index, this.listArgs.at(3)), function () {
+            this.$return();
+          });
           this.$l.res = pb.int(this.slab.x);
-          this.$l.fc = pb.ivec2(pb.floor(this.$builtins.fragCoord.xy));
-          if (bricks) {
-            this.$l.brick = this.bricks.at(this.fc.y);
-            this.$l.level = pb.int(this.brick.w);
-            this.$l.t = pb.add(
-              pb.ivec3(this.brick.xyz),
-              pb.ivec3(
-                pb.mod(this.fc.x, BRICK_VOXELS),
-                pb.mod(pb.div(this.fc.x, BRICK_VOXELS), BRICK_VOXELS),
-                pb.div(this.fc.x, BRICK_VOXELS * BRICK_VOXELS)
-              )
+          // The listed voxel's texel, (x, y, z + level resolution), and its address in the level
+          this.$l.code = this.voxelList.at(this.index);
+          this.$l.tz = pb.div(this.code, 1 << 20);
+          this.$l.level = pb.div(this.tz, this.res);
+          this.$l.texel = pb.ivec3(
+            pb.mod(this.code, 1 << 10),
+            pb.mod(pb.div(this.code, 1 << 10), 1 << 10),
+            this.tz
+          );
+          this.$l.t = pb.ivec3(this.texel.xy, pb.sub(this.tz, pb.mul(this.level, this.res)));
+          this.$l.a = pb.textureLoad(this.albedoTex, this.texel, 0);
+          // World voxel of the texel: the one in the level's window with this toroidal address
+          this.$l.info = pb.vec4(0);
+          this.$l.fineVs = pb.float(0);
+          for (let i = 0; i < levels; i++) {
+            this.$if(pb.equal(this.level, i), function () {
+              this.info = this[GLOBAL_SDF_LEVELS].at(i);
+            });
+          }
+          this.$l.originC = pb.ivec3(pb.floor(pb.div(this.info.xyz, 2)));
+          this.$l.resV = pb.ivec3(this.res);
+          this.$l.w = pb.add(
+            this.originC,
+            pb.mod(pb.add(pb.mod(pb.sub(this.t, this.originC), this.resV), this.resV), this.resV)
+          );
+          this.$l.vs = pb.mul(this.info.w, 2);
+          this.$l.p = pb.mul(pb.add(pb.vec3(this.w), pb.vec3(0.5)), this.vs);
+          // Light per axis face of the voxel, so a floor thinner than the voxel is lit
+          // on top and dark below. A face counts as open where the field at its centre
+          // is outside the solid.
+          this.$l.half = pb.mul(this.vs, 0.5);
+          for (let k = 0; k < 6; k++) {
+            this.$l[`open${k}`] = pb.bool(false);
+            this.$l[`acc${k}`] = pb.vec3(0);
+          }
+          // Read from the voxel's own level on: a finer level resolves more geometry
+          this.$for(pb.int('k'), 0, 6, function () {
+            this.$l.isOpen = pb.greaterThan(
+              sampleGlobalSDFWithVoxel(
+                this,
+                pb.add(
+                  this.p,
+                  pb.mul(
+                    pickByFace(this, this.k, (j) => pb.vec3(...ANISO_DIRS[j])),
+                    this.half
+                  )
+                ),
+                levels,
+                this.level
+              ).x,
+              0
             );
-          } else {
-            this.$l.slices = pb.int(this.slab.z);
-            this.$l.rowsPerLevel = pb.mul(this.res, this.slices);
-            this.$l.level = pb.div(this.fc.y, this.rowsPerLevel);
-            this.$l.rem = pb.sub(this.fc.y, pb.mul(this.level, this.rowsPerLevel));
-            this.$l.z = pb.add(pb.int(this.slab.w), pb.div(this.rem, this.res));
-            this.$l.t = pb.ivec3(
-              this.fc.x,
-              pb.sub(this.rem, pb.mul(pb.div(this.rem, this.res), this.res)),
-              this.z
+            for (let j = 0; j < 6; j++) {
+              this[`open${j}`] = pb.or(this[`open${j}`], pb.and(this.isOpen, pb.equal(this.k, j)));
+            }
+          });
+          this.$l.albedo = this.a.rgb;
+          // Sun: one shadow ray for all faces, started near the voxel corner toward the
+          // light and offset along it
+          this.$if(pb.greaterThan(this.sunDir.w, 0.5), function () {
+            this.$l.L = pb.neg(this.sunDir.xyz);
+            this.$l.ps = pb.add(this.p, pb.mul(pb.sign(this.L), this.vs, 0.48), pb.mul(this.L, this.vs, 0.4));
+            const coneShadow = (scope: PBInsideFunctionScope) =>
+              sdfConeShadow(
+                scope,
+                scope.ps,
+                scope.L,
+                scope.params.z,
+                scope.vs,
+                pb.mul(scope[GLOBAL_SDF_PARAMS].x, scope[GLOBAL_SDF_LEVELS].at(levels - 1).w, 0.5),
+                levels,
+                SHADOW_STEPS,
+                scope.level
+              );
+            if (sunShadowMap) {
+              // The depth map along the sun; a voxel is lit as far as any of its open faces is,
+              // so test from its centre pushed half a voxel towards the light, the PCF spanning
+              // the voxel. Outside the map, the field
+              this.$l.shadow = sampleGISunShadow(
+                this,
+                pb.add(this.p, pb.mul(this.L, this.half)),
+                this.half,
+                this.half
+              );
+              this.$if(pb.lessThan(this.shadow, -0.5), function () {
+                this.shadow = coneShadow(this);
+              });
+            } else {
+              this.$l.shadow = coneShadow(this);
+            }
+            if (cloudShadow) {
+              // Volumetric cloud shadow, as surfaces take it, for the sun the map was traced for
+              this.$if(ShaderHelper.isCloudShadowLight(this, this.sunDir.xyz), function () {
+                this.shadow = pb.mul(this.shadow, ShaderHelper.sampleCloudShadow(this, this.p));
+              });
+            }
+            this.$if(pb.greaterThan(this.shadow, 0), function () {
+              this.$l.sun = pb.mul(this.albedo, this.sunColor.rgb, this.shadow, 1 / Math.PI);
+              for (let k = 0; k < 6; k++) {
+                this.$if(this[`open${k}`], function () {
+                  this[`acc${k}`] = pb.add(
+                    this[`acc${k}`],
+                    pb.mul(this.sun, pb.max(pb.dot(pb.vec3(...ANISO_DIRS[k]), this.L), 0))
+                  );
+                });
+              }
+            });
+          });
+          this.$l.count = pb.int(this.params.x);
+          this.$for(pb.int('li'), 0, MAX_VOXEL_LIGHTS, function () {
+            this.$if(pb.greaterThanEqual(this.li, this.count), function () {
+              this.$break();
+            });
+            this.$l.base = pb.mul(this.li, LIGHT_VEC4S);
+            this.$l.posRange = this.lights.at(this.base);
+            this.$l.dirCutoff = this.lights.at(pb.add(this.base, 1));
+            this.$l.colorIntensity = this.lights.at(pb.add(this.base, 2));
+            this.$l.extra = this.lights.at(pb.add(this.base, 3));
+            this.$l.shadowInfo = this.lights.at(pb.add(this.base, 4));
+            this.$l.ltype = pb.int(this.extra.w);
+            // This light's share of each open face, before the shadow
+            for (let k = 0; k < 6; k++) {
+              this.$l[`lf${k}`] = pb.vec3(0);
+            }
+            this.$if(pb.equal(this.ltype, LIGHT_TYPE_RECT), function () {
+              // Radiance times the form factor seen by each face; (dirCutoff, extra) hold the
+              // half-extent axes
+              this.$l.rc = pb.mul(this.albedo, this.colorIntensity.rgb, this.colorIntensity.w);
+              this.$for(pb.int('k'), 0, 6, function () {
+                this.$if(
+                  pickByFace(this, this.k, (j) => this[`open${j}`]),
+                  function () {
+                    // Any direction off the normal: the identity-matrix integral does not
+                    // depend on the tangent frame
+                    this.$l.ff = pb.mul(
+                      this.rc,
+                      this.Z_rectFormFactor(
+                        this.p,
+                        pickByFace(this, this.k, (j) => pb.vec3(...ANISO_DIRS[j])),
+                        pickByFace(this, this.k, (j) =>
+                          ANISO_DIRS[j][1] !== 0 ? pb.vec3(1, 0, 0) : pb.vec3(0, 1, 0)
+                        ),
+                        this.posRange,
+                        this.dirCutoff.xyz,
+                        this.extra.xyz
+                      )
+                    );
+                    for (let j = 0; j < 6; j++) {
+                      this[`lf${j}`] = this.$choice(pb.equal(this.k, j), this.ff, this[`lf${j}`]);
+                    }
+                  }
+                );
+              });
+            }).$else(function () {
+              this.$l.atten = pb.float(0);
+              this.$l.Ld = pb.vec3(0, 1, 0);
+              this.$if(pb.equal(this.ltype, LIGHT_TYPE_DIRECTIONAL), function () {
+                this.atten = 1;
+                this.Ld = pb.neg(this.dirCutoff.xyz);
+              })
+                .$elseif(pb.equal(this.ltype, LIGHT_TYPE_SPOT), function () {
+                  this.atten = this.Z_spotAttenuation(this.p, this.posRange, this.dirCutoff, this.extra.xy);
+                  this.Ld = pb.normalize(pb.sub(this.posRange.xyz, this.p));
+                })
+                .$else(function () {
+                  this.atten = this.Z_pointAttenuation(this.p, this.posRange);
+                  this.Ld = pb.normalize(pb.sub(this.posRange.xyz, this.p));
+                });
+              this.$l.lc = pb.mul(
+                this.albedo,
+                this.colorIntensity.rgb,
+                pb.mul(this.colorIntensity.w, this.atten, 1 / Math.PI)
+              );
+              for (let k = 0; k < 6; k++) {
+                this.$if(this[`open${k}`], function () {
+                  this[`lf${k}`] = pb.mul(this.lc, pb.max(pb.dot(pb.vec3(...ANISO_DIRS[k]), this.Ld), 0));
+                });
+              }
+            });
+            // Local light shadow through the global field: one hard ray from the voxel to the
+            // light position (a rect light's centre), stopping one field voxel short of the
+            // light so geometry right next to it does not shadow it. Traced only where it
+            // lights a face.
+            this.$l.lightSum = pb.add(this.lf0, this.lf1, this.lf2, this.lf3, this.lf4, this.lf5);
+            this.$l.lightShadow = pb.float(1);
+            this.$if(
+              pb.and(
+                pb.greaterThan(this.shadowInfo.x, 0.5),
+                pb.greaterThan(pb.max(pb.max(this.lightSum.r, this.lightSum.g), this.lightSum.b), 0)
+              ),
+              function () {
+                this.$l.toLight = pb.sub(this.posRange.xyz, this.p);
+                this.$l.SL = pb.normalize(this.toLight);
+                // Started as the sun's ray: near the voxel corner toward the light
+                this.$l.sps = pb.add(
+                  this.p,
+                  pb.mul(pb.sign(this.SL), this.vs, 0.48),
+                  pb.mul(this.SL, this.vs, 0.4)
+                );
+                this.$l.slen = pb.sub(pb.dot(pb.sub(this.posRange.xyz, this.sps), this.SL), this.info.w);
+                this.$if(pb.greaterThan(this.slen, 0), function () {
+                  this.lightShadow = sdfConeShadow(
+                    this,
+                    this.sps,
+                    this.SL,
+                    pb.float(HARD_SHADOW_TAN),
+                    this.vs,
+                    this.slen,
+                    levels,
+                    SHADOW_STEPS,
+                    this.level
+                  );
+                });
+              }
+            );
+            for (let k = 0; k < 6; k++) {
+              this[`acc${k}`] = pb.add(this[`acc${k}`], pb.mul(this[`lf${k}`], this.lightShadow));
+            }
+          });
+          // Ambient per open face: sky, or probe irradiance where covered, carrying every
+          // earlier bounce (Majercik et al. 2019 sec. 3.2). Albedo clamped below 1 keeps
+          // the feedback loop convergent. Emissive leaves every open face.
+          this.$l.feedback = pb.min(this.albedo, pb.vec3(0.9));
+          this.$l.emissive = pb.textureLoad(this.emissiveTex, this.texel, 0).rgb;
+          this.$for(pb.int('k'), 0, 6, function () {
+            this.$if(
+              pickByFace(this, this.k, (j) => this[`open${j}`]),
+              function () {
+                this.$l.faceDir = pickByFace(this, this.k, (j) => pb.vec3(...ANISO_DIRS[j]));
+                this.$l.ambient = pb.vec3(0);
+                if (skyIrradiance) {
+                  this.ambient = pb.mul(envLight.getIrradiance(this, this.faceDir).rgb, this.params.y);
+                }
+                if (useProbes) {
+                  // The probes' fast feedback history, so the bounce follows a lighting change
+                  // within a few updates instead of the irradiance's long history
+                  this.$l.bounce = sampleProbeIrradiance(
+                    this,
+                    pb.add(this.p, pb.mul(this.faceDir, this.half)),
+                    this.faceDir,
+                    this.faceDir,
+                    'feedback',
+                    pickByFace(this, this.k, (j) => pb.int(FEEDBACK_AXIS[j]))
+                  );
+                  this.ambient = pb.mix(this.ambient, this.bounce.rgb, this.bounce.a);
+                }
+                this.$l.faceLight = pb.add(pb.mul(this.feedback, this.ambient), this.emissive);
+                for (let j = 0; j < 6; j++) {
+                  this[`acc${j}`] = pb.add(
+                    this[`acc${j}`],
+                    this.$choice(pb.equal(this.k, j), this.faceLight, pb.vec3(0))
+                  );
+                }
+              }
+            );
+          });
+          // Stored as the sum, with the share of each face by luminance
+          this.$l.radiance = pb.add(this.acc0, this.acc1, this.acc2, this.acc3, this.acc4, this.acc5);
+          this.$l.lumaTotal = pb.max(pb.max(this.radiance.r, this.radiance.g), this.radiance.b);
+          this.$l.invLuma = this.$choice(
+            pb.greaterThan(this.lumaTotal, 0),
+            pb.div(1, pb.max(this.lumaTotal, 1e-8)),
+            pb.float(0)
+          );
+          for (let k = 0; k < 6; k++) {
+            this.$l[`luma${k}`] = pb.mul(
+              pb.max(pb.max(this[`acc${k}`].r, this[`acc${k}`].g), this[`acc${k}`].b),
+              this.invLuma
             );
           }
-          this.$l.tz = pb.add(this.t.z, pb.mul(this.level, this.res));
-          this.$l.texel = pb.ivec3(this.t.x, this.t.y, this.tz);
-          this.$l.radiance = pb.vec3(0);
-          this.$l.aniso0 = pb.vec4(0);
-          this.$l.aniso1 = pb.vec4(0);
-          this.$l.a = pb.textureLoad(this.albedoTex, this.texel, 0);
-          this.$if(pb.greaterThan(this.a.a, 0), function () {
-            // World voxel of the texel: the one in the level's window with this toroidal address
-            this.$l.info = pb.vec4(0);
-            this.$l.fineVs = pb.float(0);
-            for (let i = 0; i < levels; i++) {
-              this.$if(pb.equal(this.level, i), function () {
-                this.info = this[GLOBAL_SDF_LEVELS].at(i);
-              });
-            }
-            this.$l.originC = pb.ivec3(pb.floor(pb.div(this.info.xyz, 2)));
-            this.$l.resV = pb.ivec3(this.res);
-            this.$l.w = pb.add(
-              this.originC,
-              pb.mod(pb.add(pb.mod(pb.sub(this.t, this.originC), this.resV), this.resV), this.resV)
-            );
-            this.$l.vs = pb.mul(this.info.w, 2);
-            this.$l.p = pb.mul(pb.add(pb.vec3(this.w), pb.vec3(0.5)), this.vs);
-            // Light per axis face of the voxel, so a floor thinner than the voxel is lit
-            // on top and dark below. A face counts as open where the field at its centre
-            // is outside the solid.
-            this.$l.half = pb.mul(this.vs, 0.5);
-            for (let k = 0; k < 6; k++) {
-              this.$l[`open${k}`] = pb.bool(false);
-              this.$l[`acc${k}`] = pb.vec3(0);
-            }
-            // Read from the voxel's own level on: a finer level resolves more geometry
-            this.$for(pb.int('k'), 0, 6, function () {
-              this.$l.isOpen = pb.greaterThan(
-                sampleGlobalSDFWithVoxel(
-                  this,
-                  pb.add(
-                    this.p,
-                    pb.mul(
-                      pickByFace(this, this.k, (j) => pb.vec3(...ANISO_DIRS[j])),
-                      this.half
-                    )
-                  ),
-                  levels,
-                  this.level
-                ).x,
-                0
-              );
-              for (let j = 0; j < 6; j++) {
-                this[`open${j}`] = pb.or(this[`open${j}`], pb.and(this.isOpen, pb.equal(this.k, j)));
-              }
-            });
-            this.$l.albedo = this.a.rgb;
-            // Sun: one shadow ray for all faces, started near the voxel corner toward the
-            // light and offset along it
-            this.$if(pb.greaterThan(this.sunDir.w, 0.5), function () {
-              this.$l.L = pb.neg(this.sunDir.xyz);
-              this.$l.ps = pb.add(
-                this.p,
-                pb.mul(pb.sign(this.L), this.vs, 0.48),
-                pb.mul(this.L, this.vs, 0.4)
-              );
-              const coneShadow = (scope: PBInsideFunctionScope) =>
-                sdfConeShadow(
-                  scope,
-                  scope.ps,
-                  scope.L,
-                  scope.params.z,
-                  scope.vs,
-                  pb.mul(scope[GLOBAL_SDF_PARAMS].x, scope[GLOBAL_SDF_LEVELS].at(levels - 1).w, 0.5),
-                  levels,
-                  SHADOW_STEPS,
-                  scope.level
-                );
-              if (sunShadowMap) {
-                // The depth map along the sun; a voxel is lit as far as any of its open faces is,
-                // so test from its centre pushed half a voxel towards the light, the PCF spanning
-                // the voxel. Outside the map, the field
-                this.$l.shadow = sampleGISunShadow(
-                  this,
-                  pb.add(this.p, pb.mul(this.L, this.half)),
-                  this.half,
-                  this.half
-                );
-                this.$if(pb.lessThan(this.shadow, -0.5), function () {
-                  this.shadow = coneShadow(this);
-                });
-              } else {
-                this.$l.shadow = coneShadow(this);
-              }
-              if (cloudShadow) {
-                // Volumetric cloud shadow, as surfaces take it, for the sun the map was traced for
-                this.$if(ShaderHelper.isCloudShadowLight(this, this.sunDir.xyz), function () {
-                  this.shadow = pb.mul(this.shadow, ShaderHelper.sampleCloudShadow(this, this.p));
-                });
-              }
-              this.$if(pb.greaterThan(this.shadow, 0), function () {
-                this.$l.sun = pb.mul(this.albedo, this.sunColor.rgb, this.shadow, 1 / Math.PI);
-                for (let k = 0; k < 6; k++) {
-                  this.$if(this[`open${k}`], function () {
-                    this[`acc${k}`] = pb.add(
-                      this[`acc${k}`],
-                      pb.mul(this.sun, pb.max(pb.dot(pb.vec3(...ANISO_DIRS[k]), this.L), 0))
-                    );
-                  });
-                }
-              });
-            });
-            this.$l.count = pb.int(this.params.x);
-            this.$for(pb.int('li'), 0, MAX_VOXEL_LIGHTS, function () {
-              this.$if(pb.greaterThanEqual(this.li, this.count), function () {
-                this.$break();
-              });
-              this.$l.base = pb.mul(this.li, LIGHT_VEC4S);
-              this.$l.posRange = this.lights.at(this.base);
-              this.$l.dirCutoff = this.lights.at(pb.add(this.base, 1));
-              this.$l.colorIntensity = this.lights.at(pb.add(this.base, 2));
-              this.$l.extra = this.lights.at(pb.add(this.base, 3));
-              this.$l.shadowInfo = this.lights.at(pb.add(this.base, 4));
-              this.$l.ltype = pb.int(this.extra.w);
-              // This light's share of each open face, before the shadow
-              for (let k = 0; k < 6; k++) {
-                this.$l[`lf${k}`] = pb.vec3(0);
-              }
-              this.$if(pb.equal(this.ltype, LIGHT_TYPE_RECT), function () {
-                // Radiance times the form factor seen by each face; (dirCutoff, extra) hold the
-                // half-extent axes
-                this.$l.rc = pb.mul(this.albedo, this.colorIntensity.rgb, this.colorIntensity.w);
-                this.$for(pb.int('k'), 0, 6, function () {
-                  this.$if(
-                    pickByFace(this, this.k, (j) => this[`open${j}`]),
-                    function () {
-                      // Any direction off the normal: the identity-matrix integral does not
-                      // depend on the tangent frame
-                      this.$l.ff = pb.mul(
-                        this.rc,
-                        this.Z_rectFormFactor(
-                          this.p,
-                          pickByFace(this, this.k, (j) => pb.vec3(...ANISO_DIRS[j])),
-                          pickByFace(this, this.k, (j) =>
-                            ANISO_DIRS[j][1] !== 0 ? pb.vec3(1, 0, 0) : pb.vec3(0, 1, 0)
-                          ),
-                          this.posRange,
-                          this.dirCutoff.xyz,
-                          this.extra.xyz
-                        )
-                      );
-                      for (let j = 0; j < 6; j++) {
-                        this[`lf${j}`] = this.$choice(pb.equal(this.k, j), this.ff, this[`lf${j}`]);
-                      }
-                    }
-                  );
-                });
-              }).$else(function () {
-                this.$l.atten = pb.float(0);
-                this.$l.Ld = pb.vec3(0, 1, 0);
-                this.$if(pb.equal(this.ltype, LIGHT_TYPE_DIRECTIONAL), function () {
-                  this.atten = 1;
-                  this.Ld = pb.neg(this.dirCutoff.xyz);
-                })
-                  .$elseif(pb.equal(this.ltype, LIGHT_TYPE_SPOT), function () {
-                    this.atten = this.Z_spotAttenuation(this.p, this.posRange, this.dirCutoff, this.extra.xy);
-                    this.Ld = pb.normalize(pb.sub(this.posRange.xyz, this.p));
-                  })
-                  .$else(function () {
-                    this.atten = this.Z_pointAttenuation(this.p, this.posRange);
-                    this.Ld = pb.normalize(pb.sub(this.posRange.xyz, this.p));
-                  });
-                this.$l.lc = pb.mul(
-                  this.albedo,
-                  this.colorIntensity.rgb,
-                  pb.mul(this.colorIntensity.w, this.atten, 1 / Math.PI)
-                );
-                for (let k = 0; k < 6; k++) {
-                  this.$if(this[`open${k}`], function () {
-                    this[`lf${k}`] = pb.mul(this.lc, pb.max(pb.dot(pb.vec3(...ANISO_DIRS[k]), this.Ld), 0));
-                  });
-                }
-              });
-              // Local light shadow through the global field: one hard ray from the voxel to the
-              // light position (a rect light's centre), stopping one field voxel short of the
-              // light so geometry right next to it does not shadow it. Traced only where it
-              // lights a face.
-              this.$l.lightSum = pb.add(this.lf0, this.lf1, this.lf2, this.lf3, this.lf4, this.lf5);
-              this.$l.lightShadow = pb.float(1);
-              this.$if(
-                pb.and(
-                  pb.greaterThan(this.shadowInfo.x, 0.5),
-                  pb.greaterThan(pb.max(pb.max(this.lightSum.r, this.lightSum.g), this.lightSum.b), 0)
-                ),
-                function () {
-                  this.$l.toLight = pb.sub(this.posRange.xyz, this.p);
-                  this.$l.SL = pb.normalize(this.toLight);
-                  // Started as the sun's ray: near the voxel corner toward the light
-                  this.$l.sps = pb.add(
-                    this.p,
-                    pb.mul(pb.sign(this.SL), this.vs, 0.48),
-                    pb.mul(this.SL, this.vs, 0.4)
-                  );
-                  this.$l.slen = pb.sub(pb.dot(pb.sub(this.posRange.xyz, this.sps), this.SL), this.info.w);
-                  this.$if(pb.greaterThan(this.slen, 0), function () {
-                    this.lightShadow = sdfConeShadow(
-                      this,
-                      this.sps,
-                      this.SL,
-                      pb.float(HARD_SHADOW_TAN),
-                      this.vs,
-                      this.slen,
-                      levels,
-                      SHADOW_STEPS,
-                      this.level
-                    );
-                  });
-                }
-              );
-              for (let k = 0; k < 6; k++) {
-                this[`acc${k}`] = pb.add(this[`acc${k}`], pb.mul(this[`lf${k}`], this.lightShadow));
-              }
-            });
-            // Ambient per open face: sky, or probe irradiance where covered, carrying every
-            // earlier bounce (Majercik et al. 2019 sec. 3.2). Albedo clamped below 1 keeps
-            // the feedback loop convergent. Emissive leaves every open face.
-            this.$l.feedback = pb.min(this.albedo, pb.vec3(0.9));
-            this.$l.emissive = pb.textureLoad(this.emissiveTex, this.texel, 0).rgb;
-            this.$for(pb.int('k'), 0, 6, function () {
-              this.$if(
-                pickByFace(this, this.k, (j) => this[`open${j}`]),
-                function () {
-                  this.$l.faceDir = pickByFace(this, this.k, (j) => pb.vec3(...ANISO_DIRS[j]));
-                  this.$l.ambient = pb.vec3(0);
-                  if (skyIrradiance) {
-                    this.ambient = pb.mul(envLight.getIrradiance(this, this.faceDir).rgb, this.params.y);
-                  }
-                  if (useProbes) {
-                    // The probes' fast feedback history, so the bounce follows a lighting change
-                    // within a few updates instead of the irradiance's long history
-                    this.$l.bounce = sampleProbeIrradiance(
-                      this,
-                      pb.add(this.p, pb.mul(this.faceDir, this.half)),
-                      this.faceDir,
-                      this.faceDir,
-                      'feedback',
-                      pickByFace(this, this.k, (j) => pb.int(FEEDBACK_AXIS[j]))
-                    );
-                    this.ambient = pb.mix(this.ambient, this.bounce.rgb, this.bounce.a);
-                  }
-                  this.$l.faceLight = pb.add(pb.mul(this.feedback, this.ambient), this.emissive);
-                  for (let j = 0; j < 6; j++) {
-                    this[`acc${j}`] = pb.add(
-                      this[`acc${j}`],
-                      this.$choice(pb.equal(this.k, j), this.faceLight, pb.vec3(0))
-                    );
-                  }
-                }
-              );
-            });
-            // Stored as the sum, with the share of each face by luminance
-            this.radiance = pb.add(this.acc0, this.acc1, this.acc2, this.acc3, this.acc4, this.acc5);
-            this.$l.lumaTotal = pb.max(pb.max(this.radiance.r, this.radiance.g), this.radiance.b);
-            this.$l.invLuma = this.$choice(
-              pb.greaterThan(this.lumaTotal, 0),
-              pb.div(1, pb.max(this.lumaTotal, 1e-8)),
-              pb.float(0)
-            );
-            for (let k = 0; k < 6; k++) {
-              this.$l[`luma${k}`] = pb.mul(
-                pb.max(pb.max(this[`acc${k}`].r, this[`acc${k}`].g), this[`acc${k}`].b),
-                this.invLuma
-              );
-            }
-            this.aniso0 = pb.vec4(this.luma0, this.luma1, this.luma2, this.luma3);
-            this.aniso1 = pb.vec4(this.luma4, this.luma5, 0, 0);
-          });
           pb.textureStore(this.radianceOut, pb.uvec3(this.texel), pb.vec4(this.radiance, 1));
-          pb.textureStore(this.aniso0Out, pb.uvec3(this.texel), this.aniso0);
-          pb.textureStore(this.aniso1Out, pb.uvec3(this.texel), this.aniso1);
-          this.$outputs.color = pb.vec4(0);
+          pb.textureStore(
+            this.aniso0Out,
+            pb.uvec3(this.texel),
+            pb.vec4(this.luma0, this.luma1, this.luma2, this.luma3)
+          );
+          pb.textureStore(this.aniso1Out, pb.uvec3(this.texel), pb.vec4(this.luma4, this.luma5, 0, 0));
         });
       }
     });

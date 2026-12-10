@@ -205,11 +205,11 @@ export abstract class EnvironmentLighting extends Disposable {
   abstract hasIrradiance(): boolean;
   /**
    * Declares the scene's probe volume where the draw reads it (see
-   * {@link getProbeVolumeForDraw}); call from `initShaderBindings` in the fragment stage.
+   * {@link getProbeVolumeForDraw}); call from `initShaderBindings`, in the fragment or compute stage.
    * @internal
    */
   protected initProbeBindings(pb: ProgramBuilder, ctx?: DrawContext) {
-    if (pb.shaderKind === 'fragment' && getProbeVolumeForDraw(ctx)) {
+    if (pb.shaderKind !== 'vertex' && getProbeVolumeForDraw(ctx)) {
       declareProbeUniforms(pb.getGlobalScope(), 0);
     }
   }
@@ -441,7 +441,7 @@ export class EnvShIBL extends EnvironmentLighting {
    * @override
    */
   initShaderBindings(pb: ProgramBuilder, ctx?: DrawContext) {
-    if (pb.shaderKind === 'fragment') {
+    if (pb.shaderKind !== 'vertex') {
       if (this.radianceMap) {
         // Prefiltered radiance cube: mipmap chain indexed by roughness
         pb.getGlobalScope()[EnvShIBL.UNIFORM_NAME_IBL_RADIANCE_MAP] = pb
@@ -1056,7 +1056,7 @@ export class EnvConstantAmbient extends EnvironmentLighting {
    * @override
    */
   initShaderBindings(pb: ProgramBuilder, ctx?: DrawContext) {
-    if (pb.shaderKind === 'fragment') {
+    if (pb.shaderKind !== 'vertex') {
       pb.getGlobalScope()[EnvConstantAmbient.UNIFORM_NAME_CONSTANT_AMBIENT] = pb.vec4().uniform(0);
       this.initProbeBindings(pb, ctx);
     }
@@ -1181,7 +1181,7 @@ export class EnvHemisphericAmbient extends EnvironmentLighting {
    * @override
    */
   initShaderBindings(pb: ProgramBuilder, ctx?: DrawContext) {
-    if (pb.shaderKind === 'fragment') {
+    if (pb.shaderKind !== 'vertex') {
       pb.getGlobalScope()[EnvHemisphericAmbient.UNIFORM_NAME_AMBIENT_UP] = pb.vec4().uniform(0);
       pb.getGlobalScope()[EnvHemisphericAmbient.UNIFORM_NAME_AMBIENT_DOWN] = pb.vec4().uniform(0);
       this.initProbeBindings(pb, ctx);
