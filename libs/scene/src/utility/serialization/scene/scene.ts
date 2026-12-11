@@ -203,6 +203,23 @@ export function getSceneClass(manager: ResourceManager): SerializableClass {
           }
         },
         {
+          name: 'GIDiffuseColorBoost',
+          description:
+            'Brightens the surface colours used for bounced light, so dark or saturated materials such as grass and soil throw more coloured light onto their surroundings. Darker colours are lifted most and the hue is kept; direct lighting is unchanged. 1 uses the material colours as they are; higher is brighter than physically correct, best kept below 2.',
+          type: 'float',
+          default: 1,
+          options: { group: 'Global Illumination', minValue: 1, maxValue: 4 },
+          isHidden(this: Scene) {
+            return !this.gi.enabled;
+          },
+          get(this: Scene, value) {
+            value.num[0] = this.gi.diffuseColorBoost;
+          },
+          set(this: Scene, value) {
+            this.gi.diffuseColorBoost = value.num[0];
+          }
+        },
+        {
           name: 'GIProbeSpacing',
           description:
             'Distance in world units between light probes. Smaller resolves indirect light in tighter spaces and leaks less through thin walls, but the volume covers less distance around the camera and takes longer to refresh.',

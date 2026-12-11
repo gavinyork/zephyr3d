@@ -130,6 +130,12 @@ export interface VoxelLightingOptions {
    * Default `field`.
    */
   sunShadowSource?: 'field' | 'shadowMap';
+  /**
+   * Brightens the voxel albedo the lighting reads, 1 to 4: its luminance is raised to the power
+   * `1 / boost` with the hue kept, and capped below 1 so the bounces converge. Not physical; an art
+   * direction control for more bounced light. Default 1 (the material colour as is).
+   */
+  diffuseColorBoost?: number;
 }
 
 /**
@@ -315,7 +321,8 @@ export class VoxelLighting {
     }
     const slices = Math.max(1, Math.min(resolution, Math.floor(options.slicesPerFrame)));
     const tanHalf = Math.tan((Math.max(0.1, options.sunShadowConeAngle) * Math.PI) / 180);
-    this._params.setXYZW(numLights, envStrength, tanHalf, 0);
+    const boost = Math.max(1, Math.min(4, options.diffuseColorBoost ?? 1));
+    this._params.setXYZW(numLights, envStrength, tanHalf, 1 / boost);
     this._slab.setXYZW(resolution, global.levels, slices, this._zStart);
     const levels = global.levels;
     // A listed voxel is its texel packed in an i32, x + y 2^10 + (z + level resolution) 2^20
@@ -650,7 +657,7 @@ export class VoxelLighting {
         // (direction the light travels, 1 when there is a sun)
         this.sunDir = pb.vec4().uniform(0);
         this.sunColor = pb.vec4().uniform(0);
-        // (light count, environment strength, tan of the shadow cone half angle, 0)
+        // (light count, environment strength, tan of the shadow cone half angle, 1 / diffuse colour boost)
         this.params = pb.vec4().uniform(0);
         // (resolution, levels, slices per pass, first slice)
         this.slab = pb.vec4().uniform(0);
@@ -795,6 +802,20 @@ export class VoxelLighting {
             }
           });
           this.$l.albedo = this.a.rgb;
+          // Diffuse colour boost: luminance to the power 1 / boost, hue kept, held under 1 so the
+          // multi-bounce feedback cannot run away
+          this.$if(pb.lessThan(this.params.w, 1), function () {
+            this.$l.lum = pb.dot(this.albedo, pb.vec3(0.2126390059, 0.7151686788, 0.0721923154));
+            this.$l.lumBoost = pb.pow(this.lum, this.params.w);
+            this.albedo = pb.min(
+              pb.clamp(
+                pb.mul(this.albedo, pb.div(this.lumBoost, pb.max(this.lum, 1e-8))),
+                pb.vec3(0),
+                pb.vec3(1)
+              ),
+              pb.vec3(0.99)
+            );
+          });
           // Sun: one shadow ray for all faces, started near the voxel corner toward the
           // light and offset along it
           this.$if(pb.greaterThan(this.sunDir.w, 0.5), function () {

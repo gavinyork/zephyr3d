@@ -58,7 +58,8 @@ export class SceneGI {
       sunShadowConeAngle: 0.5357,
       slicesPerFrame: 8,
       localLightShadows: true,
-      sunShadowSource: 'field'
+      sunShadowSource: 'field',
+      diffuseColorBoost: 1
     };
     this._probeOptions = {
       grid: [32, 16, 32],
@@ -283,6 +284,17 @@ export class SceneGI {
   }
   set sunShadowSource(val: 'field' | 'shadowMap') {
     this._lighting.sunShadowSource = val === 'shadowMap' ? 'shadowMap' : 'field';
+  }
+  /**
+   * Brightens the surface colours the bounced light is computed with, 1 to 4: darker colours are
+   * lifted most, hue is kept, and no colour reaches white. Not physical; 1 (the default) uses the
+   * material colours as they are.
+   */
+  get diffuseColorBoost() {
+    return this._lighting.diffuseColorBoost ?? 1;
+  }
+  set diffuseColorBoost(val: number) {
+    this._lighting.diffuseColorBoost = Math.max(1, Math.min(4, val));
   }
   /** Z slices of every clipmap level lit per frame; the voxel lighting is refreshed every `64 / slices` frames. */
   get lightingSlicesPerFrame() {
