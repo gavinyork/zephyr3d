@@ -2534,7 +2534,7 @@ const BASE_TOOLS = [
       type: 'object',
       properties: {
         path: { type: 'string', description: 'Optional destination scene VFS path ending in .zscn.' },
-        reset_view: { type: 'boolean', default: true, description: 'Reset the scene view camera.' },
+        reset_view: { type: 'boolean', default: true, description: 'Show the scene from its own camera. When false, the view keeps its current camera pose instead.' },
         timeout_ms: { type: 'number', default: 30000 }
       }
     }
@@ -2548,7 +2548,7 @@ const BASE_TOOLS = [
       required: ['path'],
       properties: {
         path: { type: 'string', description: 'Scene VFS path, such as /assets/my_scene.zscn.' },
-        reset_view: { type: 'boolean', default: true, description: 'Reset the scene view camera.' },
+        reset_view: { type: 'boolean', default: true, description: 'Show the scene from its own camera. When false, the view keeps its current camera pose instead.' },
         timeout_ms: { type: 'number', default: 30000 }
       }
     }

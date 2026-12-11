@@ -1342,7 +1342,8 @@ function applyCameraWorldLookAt(
   camera: Camera,
   eyeWorld: Vector3,
   targetWorld: Vector3,
-  upWorld: Vector3
+  upWorld: Vector3,
+  markSceneChanged = true
 ): void {
   const localEye = camera.parent
     ? camera.parent.invWorldMatrix.transformPointAffine(eyeWorld, new Vector3())
@@ -1365,7 +1366,41 @@ function applyCameraWorldLookAt(
   }
   // A screenshot may follow at once: the clouds must not still be catching up with the jump
   camera.scene?.env.sky.notifyCameraCut();
-  eventBus.dispatchEvent('scene_changed');
+  if (markSceneChanged) {
+    eventBus.dispatchEvent('scene_changed');
+  }
+}
+
+type ViewPose = { eye: Vector3; target: Vector3; up: Vector3 };
+
+/**
+ * World pose of the active camera, for opening or creating a scene without moving the view. The
+ * target is put on the view ray at the orbit pivot's distance, so restoring it does not turn the
+ * camera even when the pivot was off the ray.
+ */
+function captureViewPose(editor: Editor): Nullable<ViewPose> {
+  const camera = getScene(editor)?.mainCamera;
+  if (!camera) {
+    return null;
+  }
+  const eye = camera.getWorldPosition();
+  const up = camera.worldMatrix.getRow(1).xyz().inplaceNormalize();
+  const forward = camera.worldMatrix.getRow(2).xyz().inplaceNormalize().scaleBy(-1);
+  const controller = camera.controller instanceof EditorCameraController ? camera.controller : null;
+  const center = controller?.getViewCenter?.() ?? null;
+  const distance = center ? Math.max(Vector3.distance(eye, center), 1) : 10;
+  return { eye, target: Vector3.add(eye, Vector3.scale(forward, distance)), up };
+}
+
+/**
+ * Puts the active camera of the scene now open at a pose taken by captureViewPose. Navigating does
+ * not make a scene unsaved, so neither does this.
+ */
+function restoreViewPose(editor: Editor, pose: Nullable<ViewPose>) {
+  const camera = getScene(editor)?.mainCamera;
+  if (pose && camera) {
+    applyCameraWorldLookAt(editor, camera, pose.eye, pose.target, pose.up, false);
+  }
 }
 
 function getCurrentScenePath(editor: Editor): string {
@@ -1557,7 +1592,7 @@ async function restoreSceneCheckpoint(editor: Editor, params: any): Promise<any>
   // repoint scenePath/lastEditScene at the checkpoint file. The restored
   // state is marked unsaved so a regular save persists it to the original
   // scene path.
-  (controller as any).reset(scene, false);
+  controller.reset(scene);
   (controller as any)._sceneChanged = true;
   eventBus.dispatchEvent('scene_changed');
   return { restored: { ...entry }, err: null };
@@ -4770,7 +4805,10 @@ ${err.stack}`
           err: 'Scene module is not active or does not support creating scenes'
         };
       }
-      sceneController.createScene(params?.reset_view ?? true, params?.path);
+      // reset_view false keeps the view where it was instead of taking the new scene's camera pose
+      const pose = params?.reset_view === false ? captureViewPose(editor) : null;
+      sceneController.createScene(params?.path);
+      restoreViewPose(editor, pose);
       if (params?.path) {
         await sceneController.saveScene?.();
       }
@@ -4801,7 +4839,10 @@ ${err.stack}`
           err: 'Scene module is not active or does not support opening scenes'
         };
       }
-      await sceneController.openScene(path, params?.reset_view ?? true);
+      // reset_view false keeps the view where it was instead of taking the opened scene's camera pose
+      const pose = params?.reset_view === false ? captureViewPose(editor) : null;
+      await sceneController.openScene(path);
+      restoreViewPose(editor, pose);
       return getStatus(editor);
     }
     case 'saveScene':

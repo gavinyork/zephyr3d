@@ -22,12 +22,14 @@ export class SceneController extends BaseController<SceneModel, SceneView> {
   protected _model: SceneModel;
   protected _scenePath: string;
   protected _sceneChanged: boolean;
+  private _activating: boolean;
   constructor(editor: Editor) {
     super();
     this._editor = editor;
     this._model = new SceneModel();
     this._view = new SceneView(this);
     this._sceneChanged = false;
+    this._activating = false;
   }
   get editor() {
     return this._editor;
@@ -62,15 +64,21 @@ export class SceneController extends BaseController<SceneModel, SceneView> {
   protected async onActivate(scenePath: string): Promise<void> {
     this._scenePath = '';
     this._sceneChanged = !scenePath;
-    if (scenePath) {
-      try {
-        await this.openScene(scenePath, false);
-      } catch (err) {
-        console.error(`Open scene '${scenePath}' failed: ${err}`);
-        await this.createScene(false);
+    // The view activates after this and binds itself to the scene then
+    this._activating = true;
+    try {
+      if (scenePath) {
+        try {
+          await this.openScene(scenePath);
+        } catch (err) {
+          console.error(`Open scene '${scenePath}' failed: ${err}`);
+          this.createScene();
+        }
+      } else {
+        this.createScene();
       }
-    } else {
-      await this.createScene(false);
+    } finally {
+      this._activating = false;
     }
     eventBus.on('update', this.update, this);
     eventBus.on('action', this.sceneAction, this);
@@ -241,7 +249,7 @@ export class SceneController extends BaseController<SceneModel, SceneView> {
         let path: string = null;
         let err: string = null;
         if (arg?.force || (await this.ensureSceneSaved())) {
-          path = this.createScene(true, arg?.path);
+          path = this.createScene(arg?.path);
         } else {
           err = 'User refused to create scene';
         }
@@ -304,7 +312,7 @@ export class SceneController extends BaseController<SceneModel, SceneView> {
         let err = null;
         if (arg?.force || (await this.ensureSceneSaved())) {
           if (arg?.path) {
-            await this.openScene(arg.path, true);
+            await this.openScene(arg.path);
           } else {
             const name = await Dialog.openFile(
               'Open Scene',
@@ -316,7 +324,7 @@ export class SceneController extends BaseController<SceneModel, SceneView> {
               400
             );
             if (name.length > 0) {
-              await this.openScene(name[0].meta.path, true);
+              await this.openScene(name[0].meta.path);
             } else {
               err = 'User refused to open scene';
             }
@@ -357,7 +365,7 @@ export class SceneController extends BaseController<SceneModel, SceneView> {
   async loadScene(path: string): Promise<Scene> {
     return getEngine().resourceManager.loadScene(path);
   }
-  async openScene(path: string, resetView: boolean) {
+  async openScene(path: string) {
     this._editor.plugins.dispatchEvent('sceneOpening', path);
     // What loading the saved scene fetches, so builds and previews can load it first
     const { result: scene, requests } = await recordAssetRequests(() => this.loadScene(path));
@@ -366,13 +374,13 @@ export class SceneController extends BaseController<SceneModel, SceneView> {
     await this._editor.saveProject();
     this._scenePath = path;
     this._sceneChanged = false;
-    this.reset(scene, resetView);
+    this.reset(scene);
     this._editor.plugins.dispatchEvent('sceneOpened', this.model.scene, path);
   }
-  createScene(resetView: boolean, path?: string) {
+  createScene(path?: string) {
     this._scenePath = path ?? '';
     this._sceneChanged = true;
-    this.reset(null, resetView);
+    this.reset(null);
     this._editor.plugins.dispatchEvent('sceneCreated', this.model.scene, this._scenePath);
     return this._scenePath;
   }
@@ -405,7 +413,7 @@ export class SceneController extends BaseController<SceneModel, SceneView> {
     }
     this._scenePath = request.scenePath;
     this._sceneChanged = true;
-    this.reset(scene, true);
+    this.reset(scene);
     this._editor.plugins.dispatchEvent('sceneCreated', this.model.scene, this._scenePath);
     await this.saveScene();
     return this._scenePath;
@@ -429,9 +437,14 @@ export class SceneController extends BaseController<SceneModel, SceneView> {
     }
     return true;
   }
-  reset(scene?: Scene, resetView?: boolean) {
+  /**
+   * Replaces the open scene. The view rebinds to the new one (hierarchy, inspector, gizmos, undo
+   * history) every time: left on the disposed scene it would show an empty hierarchy and edit
+   * dead objects. Only while the module activates does it bind itself, once it activates after us.
+   */
+  reset(scene?: Scene) {
     this.model.reset(scene);
-    if (resetView) {
+    if (!this._activating) {
       this._view.reset();
     }
   }
