@@ -3131,6 +3131,15 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
       this._foamBubbleDrift.scaleBy(FOAM_BUBBLE_DRIFT);
       bindGroup.setValue('foamBubbleDrift', this._foamBubbleDrift);
       bindGroup.setValue('waterClock', this._waveClock);
+      // Here too: both follow the frame, not the material. The exposure adapts every frame under
+      // auto exposure, and the eye crosses the surface as the camera moves; held from the last
+      // material change, the mirrored sky kept the exposure of whatever frame that was
+      bindGroup.setValue(
+        'skyReflectScale',
+        ctx.scene.lightingMode === 'physical' ? ShaderHelper.getPreExposure(ctx) / PHYSICAL_BAKE_EXPOSURE : 1
+      );
+      const eyeUnder = ctx.underwater;
+      bindGroup.setValue('eyeSide', eyeUnder ? (eyeUnder.material === this ? -1 : 0) : 1);
     }
   }
   applyUniformValues(bindGroup: BindGroup, ctx: DrawContext, pass: number) {
@@ -3161,13 +3170,7 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
         COX_MUNK_CROSSWIND_BASE + COX_MUNK_CROSSWIND * windSpeed
       );
       bindGroup.setValue('unresolvedSlope', this._unresolvedSlope);
-      bindGroup.setValue(
-        'skyReflectScale',
-        ctx.scene.lightingMode === 'physical' ? ShaderHelper.getPreExposure(ctx) / PHYSICAL_BAKE_EXPOSURE : 1
-      );
       bindGroup.setValue('ssrParams', this._ssrParams);
-      const eyeUnder = ctx.underwater;
-      bindGroup.setValue('eyeSide', eyeUnder ? (eyeUnder.material === this ? -1 : 0) : 1);
       this._subsurfaceParams.setXYZW(this._subsurfaceIntensity, this._subsurfaceCrestHeight, 0, 0);
       bindGroup.setValue('subsurfaceParams', this._subsurfaceParams);
       bindGroup.setValue('subsurfaceTint', this._subsurfaceTint);
