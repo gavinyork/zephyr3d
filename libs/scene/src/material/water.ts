@@ -2234,6 +2234,9 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
     const hasGroundFoam = !!(this._shoreWaveGenerator && this._foamFieldGenerator);
     // The environment's prefiltered radiance, for the distant sky reflection
     const envLight = this.needCalculateEnvLight() ? (this.drawContext.env?.light.envLight ?? null) : null;
+    // An additive light pass (a light after the first, see LightPass) adds its lights alone: the
+    // scene behind the water and its reflection are in from the base pass, and would add again
+    const baseLightPass = !this.drawContext.lightBlending;
     // Transmittance over `depth` meters of path.
     pb.func('getAbsorption', [pb.float('depth')], function () {
       this.$return(pb.exp(pb.neg(pb.mul(this.mediumExtinction, this.depth))));
@@ -2420,120 +2423,122 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
         this.incidentVec = pb.normalize(pb.sub(this.worldPos, ShaderHelper.getCameraPosition(this)));
         this.reflectVecW = pb.reflect(this.incidentVec, this.shadingNormal);
         this.$l.reflectance = pb.vec3();
-        this.$l.hitInfo = pb.vec4(0);
-        // Trace only rays leaving the surface: up from above, down from below.
-        this.$if(
-          this.$choice(
-            this.underwaterEye,
-            pb.lessThan(this.reflectVecW.y, 0),
-            pb.greaterThan(this.reflectVecW.y, 0)
-          ),
-          function () {
-            this.reflectVec = pb.mul(ShaderHelper.getViewMatrix(this), pb.vec4(this.reflectVecW, 0)).xyz;
-            this.hitInfo = ShaderHelper.getHiZDepthTexture(this)
-              ? screenSpaceRayTracing_HiZ(
-                  this,
-                  this.viewPos,
-                  this.reflectVec,
-                  ShaderHelper.getViewMatrix(this),
-                  ShaderHelper.getProjectionMatrix(this),
-                  ShaderHelper.getInvProjectionMatrix(this),
-                  ShaderHelper.getCameraParams(this).xy,
-                  pb.int(ShaderHelper.getHiZDepthTextureMipLevelCount(this)),
-                  this.ssrParams.y,
-                  this.ssrParams.x,
-                  this.ssrParams.z,
-                  pb.vec4(ShaderHelper.getRenderSize(this), ShaderHelper.getHiZDepthTextureSize(this)),
-                  ShaderHelper.getHiZDepthTexture(this)
-                )
-              : screenSpaceRayTracing_Linear2D(
-                  this,
-                  this.viewPos,
-                  this.reflectVec,
-                  ShaderHelper.getViewMatrix(this),
-                  ShaderHelper.getProjectionMatrix(this),
-                  ShaderHelper.getInvProjectionMatrix(this),
-                  ShaderHelper.getCameraParams(this).xy,
-                  this.ssrParams.x,
-                  this.ssrParams.y,
-                  this.ssrParams.z,
-                  this.ssrParams.w,
-                  pb.vec4(ShaderHelper.getRenderSize(this), ShaderHelper.getLinearDepthTextureSize(this)),
-                  ShaderHelper.getLinearDepthTexture(this)
-                );
-          }
-        );
-        this.$l.refl = pb.reflect(
-          pb.normalize(pb.sub(this.worldPos, ShaderHelper.getCameraPosition(this))),
-          this.shadingNormal
-        );
-        // Fallback where the trace misses. From above: the sky, with the
-        // reflection y floored so grazing rays do not read the bake's black
-        // lower hemisphere. From below: the medium's asymptotic colour
-        // albedo * ambient, the d -> inf limit of the underwater pass.
-        this.$l.reflMiss = pb.vec3();
-        this.$if(this.underwaterEye, function () {
-          this.$l.downwelling = ShaderHelper.sampleBakedSkyPreExposed(this, pb.vec3(0, 1, 0));
-          this.reflMiss = pb.mul(this.mediumAlbedo, this.downwelling);
-        }).$else(function () {
-          this.refl.y = pb.max(this.refl.y, HORIZON_REFLECT_BIAS);
-          this.refl = pb.normalize(this.refl);
-          // The mirror image of the visible sky, at its on-screen scale: the bake
-          // brought to the live exposure without the environment light's
-          // strength, which dims the IBL and not the sky itself.
-          this.reflMiss = pb.mul(
-            pb.textureSampleLevel(ShaderHelper.getBakedSkyTexture(this), this.refl, 0).rgb,
-            this.skyReflectScale
+        if (baseLightPass) {
+          this.$l.hitInfo = pb.vec4(0);
+          // Trace only rays leaving the surface: up from above, down from below.
+          this.$if(
+            this.$choice(
+              this.underwaterEye,
+              pb.lessThan(this.reflectVecW.y, 0),
+              pb.greaterThan(this.reflectVecW.y, 0)
+            ),
+            function () {
+              this.reflectVec = pb.mul(ShaderHelper.getViewMatrix(this), pb.vec4(this.reflectVecW, 0)).xyz;
+              this.hitInfo = ShaderHelper.getHiZDepthTexture(this)
+                ? screenSpaceRayTracing_HiZ(
+                    this,
+                    this.viewPos,
+                    this.reflectVec,
+                    ShaderHelper.getViewMatrix(this),
+                    ShaderHelper.getProjectionMatrix(this),
+                    ShaderHelper.getInvProjectionMatrix(this),
+                    ShaderHelper.getCameraParams(this).xy,
+                    pb.int(ShaderHelper.getHiZDepthTextureMipLevelCount(this)),
+                    this.ssrParams.y,
+                    this.ssrParams.x,
+                    this.ssrParams.z,
+                    pb.vec4(ShaderHelper.getRenderSize(this), ShaderHelper.getHiZDepthTextureSize(this)),
+                    ShaderHelper.getHiZDepthTexture(this)
+                  )
+                : screenSpaceRayTracing_Linear2D(
+                    this,
+                    this.viewPos,
+                    this.reflectVec,
+                    ShaderHelper.getViewMatrix(this),
+                    ShaderHelper.getProjectionMatrix(this),
+                    ShaderHelper.getInvProjectionMatrix(this),
+                    ShaderHelper.getCameraParams(this).xy,
+                    this.ssrParams.x,
+                    this.ssrParams.y,
+                    this.ssrParams.z,
+                    this.ssrParams.w,
+                    pb.vec4(ShaderHelper.getRenderSize(this), ShaderHelper.getLinearDepthTextureSize(this)),
+                    ShaderHelper.getLinearDepthTexture(this)
+                  );
+            }
           );
-          if (envLight?.hasRadiance()) {
-            // Blurred as the distant normals are: the prefiltered radiance at
-            // the surface's roughness, in the same pre-exposed space
-            this.$l.skyBlur = pb.smoothStep(SKY_PREFILTER_START, SKY_PREFILTER_FULL, this.roughness);
-            this.$if(pb.greaterThan(this.skyBlur, 0), function () {
-              this.reflMiss = pb.mix(
-                this.reflMiss,
-                pb.mul(envLight.getRadiance(this, this.refl, this.roughness)!.rgb, this.skyReflectScale),
-                this.skyBlur
-              );
-            });
-          }
-        });
-        // The traced reflection blurred by roughness as Uludag's cone-traced
-        // reflections blur it ("Hi-Z Screen-Space Cone-Traced Reflections",
-        // GPU Pro 5, 2014): the lobe as a cone of half angle
-        // acos(0.244^(1 / (n + 1))) for a Phong power n, here
-        // n = 2 / alpha^2 - 2 for the GGX alpha (Walter et al., "Microfacet
-        // Models for Refraction through Rough Surfaces", EGSR 2007); its
-        // footprint where the ray hits the radius of the circle inscribed in
-        // the isosceles triangle of the cone over the screen-space ray, in
-        // pixels; and the scene colour read at the level of that radius
-        this.$l.alpha = pb.mul(this.roughness, this.roughness);
-        this.$l.phongPower = pb.max(pb.sub(pb.div(2, pb.max(pb.mul(this.alpha, this.alpha), 1e-6)), 2), 0);
-        this.$l.coneCos = pb.pow(0.244, pb.div(1, pb.add(this.phongPower, 1)));
-        this.$l.coneTan = pb.div(
-          pb.sqrt(pb.max(pb.sub(1, pb.mul(this.coneCos, this.coneCos)), 0)),
-          pb.max(this.coneCos, 1e-4)
-        );
-        this.$l.coneBase = pb.mul(2, this.coneTan, this.hitInfo.z);
-        this.$l.coneRadius = pb.div(
-          pb.mul(
-            this.coneBase,
-            pb.sub(
-              pb.sqrt(
-                pb.add(pb.mul(this.coneBase, this.coneBase), pb.mul(4, this.hitInfo.z, this.hitInfo.z))
-              ),
-              this.coneBase
-            )
-          ),
-          pb.max(pb.mul(4, this.hitInfo.z), 1e-4)
-        );
-        this.$l.reflectLod = pb.clamp(pb.log2(pb.max(this.coneRadius, 1)), 0, REFRACT_BLUR_MAX_LOD);
-        this.reflectance = pb.mix(
-          this.reflMiss,
-          pb.textureSampleLevel(ShaderHelper.getSceneColorTexture(this), this.hitInfo.xy, this.reflectLod)
-            .rgb,
-          this.hitInfo.w
-        );
+          this.$l.refl = pb.reflect(
+            pb.normalize(pb.sub(this.worldPos, ShaderHelper.getCameraPosition(this))),
+            this.shadingNormal
+          );
+          // Fallback where the trace misses. From above: the sky, with the
+          // reflection y floored so grazing rays do not read the bake's black
+          // lower hemisphere. From below: the medium's asymptotic colour
+          // albedo * ambient, the d -> inf limit of the underwater pass.
+          this.$l.reflMiss = pb.vec3();
+          this.$if(this.underwaterEye, function () {
+            this.$l.downwelling = ShaderHelper.sampleBakedSkyPreExposed(this, pb.vec3(0, 1, 0));
+            this.reflMiss = pb.mul(this.mediumAlbedo, this.downwelling);
+          }).$else(function () {
+            this.refl.y = pb.max(this.refl.y, HORIZON_REFLECT_BIAS);
+            this.refl = pb.normalize(this.refl);
+            // The mirror image of the visible sky, at its on-screen scale: the bake
+            // brought to the live exposure without the environment light's
+            // strength, which dims the IBL and not the sky itself.
+            this.reflMiss = pb.mul(
+              pb.textureSampleLevel(ShaderHelper.getBakedSkyTexture(this), this.refl, 0).rgb,
+              this.skyReflectScale
+            );
+            if (envLight?.hasRadiance()) {
+              // Blurred as the distant normals are: the prefiltered radiance at
+              // the surface's roughness, in the same pre-exposed space
+              this.$l.skyBlur = pb.smoothStep(SKY_PREFILTER_START, SKY_PREFILTER_FULL, this.roughness);
+              this.$if(pb.greaterThan(this.skyBlur, 0), function () {
+                this.reflMiss = pb.mix(
+                  this.reflMiss,
+                  pb.mul(envLight.getRadiance(this, this.refl, this.roughness)!.rgb, this.skyReflectScale),
+                  this.skyBlur
+                );
+              });
+            }
+          });
+          // The traced reflection blurred by roughness as Uludag's cone-traced
+          // reflections blur it ("Hi-Z Screen-Space Cone-Traced Reflections",
+          // GPU Pro 5, 2014): the lobe as a cone of half angle
+          // acos(0.244^(1 / (n + 1))) for a Phong power n, here
+          // n = 2 / alpha^2 - 2 for the GGX alpha (Walter et al., "Microfacet
+          // Models for Refraction through Rough Surfaces", EGSR 2007); its
+          // footprint where the ray hits the radius of the circle inscribed in
+          // the isosceles triangle of the cone over the screen-space ray, in
+          // pixels; and the scene colour read at the level of that radius
+          this.$l.alpha = pb.mul(this.roughness, this.roughness);
+          this.$l.phongPower = pb.max(pb.sub(pb.div(2, pb.max(pb.mul(this.alpha, this.alpha), 1e-6)), 2), 0);
+          this.$l.coneCos = pb.pow(0.244, pb.div(1, pb.add(this.phongPower, 1)));
+          this.$l.coneTan = pb.div(
+            pb.sqrt(pb.max(pb.sub(1, pb.mul(this.coneCos, this.coneCos)), 0)),
+            pb.max(this.coneCos, 1e-4)
+          );
+          this.$l.coneBase = pb.mul(2, this.coneTan, this.hitInfo.z);
+          this.$l.coneRadius = pb.div(
+            pb.mul(
+              this.coneBase,
+              pb.sub(
+                pb.sqrt(
+                  pb.add(pb.mul(this.coneBase, this.coneBase), pb.mul(4, this.hitInfo.z, this.hitInfo.z))
+                ),
+                this.coneBase
+              )
+            ),
+            pb.max(pb.mul(4, this.hitInfo.z), 1e-4)
+          );
+          this.$l.reflectLod = pb.clamp(pb.log2(pb.max(this.coneRadius, 1)), 0, REFRACT_BLUR_MAX_LOD);
+          this.reflectance = pb.mix(
+            this.reflMiss,
+            pb.textureSampleLevel(ShaderHelper.getSceneColorTexture(this), this.hitInfo.xy, this.reflectLod)
+              .rgb,
+            this.hitInfo.w
+          );
+        }
         this.$l.refractInfo = that.waterRefraction(
           this,
           this.worldPos,
@@ -2557,11 +2562,13 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
         this.$l.refractBlur = pb.log2(
           pb.add(1, pb.mul(this.mediumPath, pb.add(REFRACT_BLUR_GEOMETRIC, this.refractBlurDensity)))
         );
-        this.$l.refraction = pb.textureSampleLevel(
-          ShaderHelper.getSceneColorTexture(this),
-          this.refractUV,
-          pb.clamp(this.refractBlur, 0, REFRACT_BLUR_MAX_LOD)
-        ).rgb;
+        this.$l.refraction = baseLightPass
+          ? pb.textureSampleLevel(
+              ShaderHelper.getSceneColorTexture(this),
+              this.refractUV,
+              pb.clamp(this.refractBlur, 0, REFRACT_BLUR_MAX_LOD)
+            ).rgb
+          : pb.vec3(0);
         this.$l.refractionRaw = this.refraction;
         this.$l.absorption = this.getAbsorption(this.mediumPath);
         this.refraction = pb.mul(this.refraction, this.absorption);
@@ -2999,11 +3006,9 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
             this.coverage
           );
           this.$if(pb.lessThan(this.edgeFade, 1), function () {
-            this.$l.behind = pb.textureSampleLevel(
-              ShaderHelper.getSceneColorTexture(this),
-              this.screenUV,
-              0
-            ).rgb;
+            this.$l.behind = baseLightPass
+              ? pb.textureSampleLevel(ShaderHelper.getSceneColorTexture(this), this.screenUV, 0).rgb
+              : pb.vec3(0);
             // finalColor = water (on the share without foam) + foam light: the
             // water fades into what is behind, under the foam
             this.finalColor = pb.add(
@@ -3017,11 +3022,9 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
           });
           if (hasGroundFoam) {
             this.$if(pb.greaterThan(this.groundFoamWeight, 0), function () {
-              this.$l.groundBehind = pb.textureSampleLevel(
-                ShaderHelper.getSceneColorTexture(this),
-                this.screenUV,
-                0
-              ).rgb;
+              this.$l.groundBehind = baseLightPass
+                ? pb.textureSampleLevel(ShaderHelper.getSceneColorTexture(this), this.screenUV, 0).rgb
+                : pb.vec3(0);
               // One crossfade between complete covers. Attenuating the mobile
               // foam before overlaying ground foam applies this weight twice
               // and exposes sand in the middle even if both covers are white.
