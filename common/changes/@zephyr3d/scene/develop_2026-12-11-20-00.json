@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Water no longer turns dark and red under auto exposure: the sky it mirrors follows the exposure of every frame, where it kept the exposure of the last frame the material changed in until the camera moved or a water setting changed.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}
