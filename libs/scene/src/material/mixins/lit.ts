@@ -4,7 +4,6 @@ import {
   LIGHT_TYPE_DIRECTIONAL,
   LIGHT_TYPE_POINT,
   LIGHT_TYPE_RECT,
-  MAX_GLOBAL_LIGHTS,
   // LIGHT_TYPE_SPOT,
   RENDER_PASS_TYPE_LIGHT,
   RENDER_PASS_TYPE_CAPTURE
@@ -75,7 +74,8 @@ export type IMixinLight = {
     worldPos: PBShaderExp,
     posRange: PBShaderExp,
     dirCutoff: PBShaderExp,
-    extra?: PBShaderExp
+    extra?: PBShaderExp,
+    punctual?: boolean
   ): PBShaderExp;
   calculateLightDirection(
     scope: PBInsideFunctionScope,
@@ -83,7 +83,8 @@ export type IMixinLight = {
     worldPos: PBShaderExp,
     posRange: PBShaderExp,
     dirCutoff: PBShaderExp,
-    extra?: PBShaderExp
+    extra?: PBShaderExp,
+    punctual?: boolean
   ): PBShaderExp;
   calculateShadow(
     scope: PBInsideFunctionScope,
@@ -773,15 +774,20 @@ export function mixinLight<T extends typeof MeshMaterial>(BaseCls: T) {
       worldPos: PBShaderExp,
       posRange: PBShaderExp,
       dirCutoff: PBShaderExp,
-      extra?: PBShaderExp
+      extra?: PBShaderExp,
+      punctual = false
     ) {
       const pb = scope.$builder;
       const that = this;
       const physical = this.drawContext.scene.lightingMode === 'physical';
       // Branches rather than a $choice, which would evaluate every light type's
       // attenuation - the rect's vector form factor included - for every light.
-      // Named per mode because the spot light body it calls differs by mode.
-      const funcName = physical ? 'Z_calculateLightAttenuationPhysical' : 'Z_calculateLightAttenuation';
+      // Named per mode because the spot light body it calls differs by mode, and
+      // apart when `punctual`: a caller that has ruled out a rect light carries
+      // none of its code.
+      const funcName = `${physical ? 'Z_calculateLightAttenuationPhysical' : 'Z_calculateLightAttenuation'}${
+        punctual ? 'Punctual' : ''
+      }`;
       pb.func(
         funcName,
         [
@@ -798,21 +804,23 @@ export function mixinLight<T extends typeof MeshMaterial>(BaseCls: T) {
           this.$if(pb.equal(this.lightType, LIGHT_TYPE_POINT), function () {
             this.$return(that.calculatePointLightAttenuation(this, this.worldPos, this.posRange));
           });
-          this.$if(pb.equal(this.lightType, LIGHT_TYPE_RECT), function () {
-            // extra.xyz carries the rect's half-height axis; see RectLight.computeUniforms.
-            this.$return(
-              pb.mul(
-                that.calculateRectLightVectorIrradiance(
-                  this,
-                  this.worldPos,
-                  this.posRange,
-                  this.dirCutoff.xyz,
-                  this.extra.xyz
-                ).w,
-                Math.PI
-              )
-            );
-          });
+          if (!punctual) {
+            this.$if(pb.equal(this.lightType, LIGHT_TYPE_RECT), function () {
+              // extra.xyz carries the rect's half-height axis; see RectLight.computeUniforms.
+              this.$return(
+                pb.mul(
+                  that.calculateRectLightVectorIrradiance(
+                    this,
+                    this.worldPos,
+                    this.posRange,
+                    this.dirCutoff.xyz,
+                    this.extra.xyz
+                  ).w,
+                  Math.PI
+                )
+              );
+            });
+          }
           this.$return(
             that.calculateSpotLightAttenuation(
               this,
@@ -855,7 +863,8 @@ export function mixinLight<T extends typeof MeshMaterial>(BaseCls: T) {
      * For a rect light this is the direction of its vector form factor (see
      * {@link calculateRectLightVectorIrradiance}), which needs the rect's second
      * axis from `extra`. Without `extra` a rect light falls back to the direction
-     * of its centre.
+     * of its centre. With `punctual` the caller has ruled out a rect light, and the
+     * direction carries none of its code.
      */
     calculateLightDirection(
       scope: PBInsideFunctionScope,
@@ -863,10 +872,11 @@ export function mixinLight<T extends typeof MeshMaterial>(BaseCls: T) {
       worldPos: PBShaderExp,
       posRange: PBShaderExp,
       dirCutoff: PBShaderExp,
-      extra?: PBShaderExp
+      extra?: PBShaderExp,
+      punctual = false
     ) {
       const pb = scope.$builder;
-      if (!extra) {
+      if (!extra || punctual) {
         return scope.$choice(
           pb.equal(type, LIGHT_TYPE_DIRECTIONAL),
           pb.neg(dirCutoff.xyz),
@@ -987,17 +997,13 @@ export function mixinLight<T extends typeof MeshMaterial>(BaseCls: T) {
           });
         };
         scope.$scope(function () {
-          // Lights that reach every fragment (directional) are kept out of the clusters.
+          // One walk over the lights reaching the fragment: those reaching every fragment
+          // (directional), kept out of the clusters as zero-terminated slots, then the
+          // cluster's own. Shader compilers inline the shading at each call, so a walk per
+          // source carried it twice, the larger program costing registers and instruction
+          // cache for every fragment.
           const globalLights = ShaderHelper.getGlobalLights(this);
-          this.$for(pb.int('g'), 0, MAX_GLOBAL_LIGHTS, function () {
-            this.$l.gi = globalLights.at(this.g);
-            this.$if(pb.equal(this.gi, 0), function () {
-              this.$break();
-            });
-            this.$scope(function () {
-              shadeLight.call(this, this.gi);
-            });
-          });
+          this.$l.globalCount = pb.uint(pb.dot(pb.sign(pb.vec4(globalLights)), pb.vec4(1)));
           const countParams = ShaderHelper.getCountParams(this);
           this.$l.cluster = that.getClusterIndex(this, this.$builtins.fragCoord.xyz);
           this.$l.clusterIndex = pb.add(
@@ -1012,10 +1018,15 @@ export function mixinLight<T extends typeof MeshMaterial>(BaseCls: T) {
             this.$l.cell = pb.mul(pb.uint(this.clusterIndex), 2);
             this.$l.listOffset = grid.at(this.cell);
             this.$l.listCount = grid.at(pb.add(this.cell, 1));
-            this.$for(pb.uint('n'), 0, this.listCount, function () {
-              this.$l.c = list.at(pb.add(this.listOffset, this.n));
+            this.$for(pb.uint('n'), 0, pb.add(this.globalCount, this.listCount), function () {
+              this.$l.lightSlot = pb.uint(0);
+              this.$if(pb.lessThan(this.n, this.globalCount), function () {
+                this.lightSlot = pb.uint(globalLights.at(pb.int(this.n)));
+              }).$else(function () {
+                this.lightSlot = list.at(pb.add(this.listOffset, pb.sub(this.n, this.globalCount)));
+              });
               this.$scope(function () {
-                shadeLight.call(this, this.c);
+                shadeLight.call(this, this.lightSlot);
               });
             });
             return;
@@ -1030,16 +1041,27 @@ export function mixinLight<T extends typeof MeshMaterial>(BaseCls: T) {
           );
           // Slots are packed front to back (slot 0 in the top byte of .r) with a zero tail, so
           // walk them in that order and stop at the first empty one.
-          this.$for(pb.uint('n'), 0, 16, function () {
-            this.$l.c = pb.compAnd(
-              pb.sar(this.samp.at(pb.div(this.n, 4)), pb.sub(24, pb.mul(pb.compAnd(this.n, 3), 8))),
-              0xff
-            );
-            this.$if(pb.equal(this.c, 0), function () {
+          this.$for(pb.uint('n'), 0, pb.add(this.globalCount, 16), function () {
+            this.$l.lightSlot = pb.uint(0);
+            this.$if(pb.lessThan(this.n, this.globalCount), function () {
+              this.lightSlot = pb.uint(globalLights.at(pb.int(this.n)));
+            }).$else(function () {
+              this.$l.slotIndex = pb.sub(this.n, this.globalCount);
+              this.lightSlot = pb.uint(
+                pb.compAnd(
+                  pb.sar(
+                    this.samp.at(pb.div(this.slotIndex, 4)),
+                    pb.sub(24, pb.mul(pb.compAnd(this.slotIndex, 3), 8))
+                  ),
+                  0xff
+                )
+              );
+            });
+            this.$if(pb.equal(this.lightSlot, 0), function () {
               this.$break();
             });
             this.$scope(function () {
-              shadeLight.call(this, this.c);
+              shadeLight.call(this, this.lightSlot);
             });
           });
         });

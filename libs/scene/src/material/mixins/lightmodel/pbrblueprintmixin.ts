@@ -269,13 +269,15 @@ export function mixinPBRBluePrint<T extends typeof MeshMaterial>(BaseCls: T) {
                   pb.max(pb.distance(posRange.xyz, this.worldPos), 0.0001)
                 );
               });
+              // A rect light took the branch above: the punctual forms carry none of its code
               this.$l.lightAtten = that.calculateLightAttenuation(
                 this,
                 type,
                 this.worldPos,
                 posRange,
                 dirCutoff,
-                extra
+                extra,
+                true
               );
               this.$l.lightDir = that.calculateLightDirection(
                 this,
@@ -283,7 +285,8 @@ export function mixinPBRBluePrint<T extends typeof MeshMaterial>(BaseCls: T) {
                 this.worldPos,
                 posRange,
                 dirCutoff,
-                extra
+                extra,
+                true
               );
               this.$l.NoL = pb.clamp(pb.dot(this.pbrData.normal, this.lightDir), 0, 1);
               this.$l.lightColor = pb.mul(colorIntensity.rgb, colorIntensity.a, this.lightAtten, this.NoL);
