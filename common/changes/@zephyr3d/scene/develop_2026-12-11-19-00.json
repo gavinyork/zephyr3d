@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Lit materials compile to fragment shaders about two fifths smaller: the lights reaching every fragment and the cluster's own are shaded in one loop rather than two, each inlining the light shading, and the point, spot and directional branch of the PBR models no longer carries the rect light code.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}
