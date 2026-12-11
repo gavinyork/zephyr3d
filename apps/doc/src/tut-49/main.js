@@ -51,7 +51,6 @@ myApp.ready().then(function () {
   // must give one: the scattering sky bakes it into an IBL. Outside the screen,
   // and past the roughness cutoff, surfaces reflect this sky
   scene.env.sky.skyType = 'scatter';
-  scene.env.sky.cloudMode = 'procedural';
   scene.env.sky.fogType = 'none';
   scene.env.light.type = 'ibl';
   // #endregion environment

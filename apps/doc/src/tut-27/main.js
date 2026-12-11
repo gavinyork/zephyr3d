@@ -107,7 +107,7 @@ myApp.ready().then(function () {
     camera.toneMap = operator !== 'off';
     if (camera.toneMap) {
       // 'aces', 'agx' or 'neutral'
-      camera.toneMapOperator = operator;
+      camera.toneMapOperator = /** @type {import('@zephyr3d/scene').ToneMapOperator} */ (operator);
     }
     // A multiplier on the scene before the curve; the slider is in stops
     camera.toneMapExposure = Math.pow(2, Number(exposureRange.value));
