@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/editor",
+      "comment": "Opening or creating a scene with reset_view false, or restoring a scene checkpoint, over MCP no longer leaves the Scene Hierarchy empty and the Inspector on the previous scene; reset_view false now keeps the current camera pose.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/editor"
+}
