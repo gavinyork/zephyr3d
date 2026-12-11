@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Water no longer adds its refraction, the scene behind it and its reflection again in the additive light passes of the transparent queue, which brightened it whenever a local light was present.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}
