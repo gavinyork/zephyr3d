@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Lights giving off no light (no color or zero intensity) are no longer shaded, shadowed or lit into the voxel scene; each still cost every pixel within its range.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}
