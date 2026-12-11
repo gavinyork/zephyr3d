@@ -1,4 +1,10 @@
-import type { BindGroup, GPUProgram, RenderStateSet } from '@zephyr3d/device';
+import type {
+  BindGroup,
+  GPUProgram,
+  PBInsideFunctionScope,
+  PBShaderExp,
+  RenderStateSet
+} from '@zephyr3d/device';
 import { Vector3, Vector4 } from '@zephyr3d/base';
 import type { Nullable } from '@zephyr3d/base';
 import { getDevice } from '../../app/api';
@@ -30,6 +36,7 @@ import { buildSDFProgram } from './sdf_programs';
 import { fetchSampler } from '../../utility/misc';
 import { declareProbeUniforms, sampleProbeIrradiance } from '../../shaders/probes';
 import { getActiveProbeVolume } from '../gi/probe_volume';
+import { linearToGamma } from '../../shaders/misc';
 
 /**
  * What {@link renderSceneSDFView} shows: step count, voxel scene albedo/emissive/radiance at the
@@ -75,8 +82,15 @@ function getProgram(levels: number, mode: SceneSDFViewMode) {
         this.invViewProj = pb.mat4().uniform(0);
         // (camera position, trace distance)
         this.cameraInfo = pb.vec4().uniform(0);
-        // (exposure of the radiance and irradiance views, 0, 0, 0)
+        // (exposure of the radiance and irradiance views, 1 when drawn to the screen, 0, 0)
         this.viewInfo = pb.vec4().uniform(0);
+        // Linear colours as the screen shows them: it takes sRGB, as the compositor writes it
+        const display = (scope: PBInsideFunctionScope, rgb: PBShaderExp) =>
+          scope.$choice(
+            pb.greaterThan(scope.viewInfo.y, 0.5),
+            linearToGamma(scope, pb.clamp(rgb, pb.vec3(0), pb.vec3(1))),
+            rgb
+          ) as PBShaderExp;
         declareGlobalSDFUniforms(this, 0, levels);
         declareDynamicSDFUniforms(this, 0);
         if (readsProbes(mode)) {
@@ -167,7 +181,7 @@ function getProgram(levels: number, mode: SceneSDFViewMode) {
                 );
                 this.$outputs.color = this.$choice(
                   pb.greaterThan(this.sv.a, 0),
-                  pb.vec4(this.sv.rgb, 1),
+                  pb.vec4(display(this, this.sv.rgb), 1),
                   pb.vec4(1, 0, 1, 1)
                 );
               } else {
@@ -181,7 +195,7 @@ function getProgram(levels: number, mode: SceneSDFViewMode) {
                 this.$l.ev = pb.mul(this.irr.rgb, this.viewInfo.x);
                 this.$outputs.color = this.$choice(
                   pb.greaterThan(this.irr.a, 0),
-                  pb.vec4(pb.div(this.ev, pb.add(this.ev, pb.vec3(1))), 1),
+                  pb.vec4(display(this, pb.div(this.ev, pb.add(this.ev, pb.vec3(1)))), 1),
                   pb.vec4(1, 0, 1, 1)
                 );
               }
@@ -231,12 +245,12 @@ function getProgram(levels: number, mode: SceneSDFViewMode) {
                 );
                 this.$outputs.color = this.$choice(
                   pb.greaterThan(this.a.a, 0),
-                  pb.vec4(pb.mul(this.a.rgb, this.shade), 1),
-                  pb.vec4(pb.mul(this.flag, this.shade), 1)
+                  pb.vec4(display(this, pb.mul(this.a.rgb, this.shade)), 1),
+                  pb.vec4(display(this, pb.mul(this.flag, this.shade)), 1)
                 );
               } else if (mode === 'emissive') {
                 this.$l.em = loadVoxelSceneEmissive(this, this.texel);
-                this.$outputs.color = pb.vec4(pb.div(this.em, pb.add(this.em, pb.vec3(1))), 1);
+                this.$outputs.color = pb.vec4(display(this, pb.div(this.em, pb.add(this.em, pb.vec3(1)))), 1);
               } else {
                 // The radiance toward the side the view ray hit, as a probe ray reads it
                 this.$l.e = pb.mul(this.cameraInfo.w, 0.0005);
@@ -260,7 +274,10 @@ function getProgram(levels: number, mode: SceneSDFViewMode) {
                   sampleVoxelSceneRadiance(this, this.hp, this.n, levels),
                   this.viewInfo.x
                 );
-                this.$outputs.color = pb.vec4(pb.div(this.rad, pb.add(this.rad, pb.vec3(1))), 1);
+                this.$outputs.color = pb.vec4(
+                  display(this, pb.div(this.rad, pb.add(this.rad, pb.vec3(1)))),
+                  1
+                );
               }
             });
           }
@@ -313,7 +330,8 @@ export function renderSceneSDFView(
     'cameraInfo',
     new Vector4(pos.x, pos.y, pos.z, sdf.resolution * sdf.voxelSize(sdf.levels - 1))
   );
-  bindGroup.setValue('viewInfo', new Vector4(exposure, 0, 0, 0));
+  // Straight to the screen the colours are gamma-encoded here, as the compositor does there
+  bindGroup.setValue('viewInfo', new Vector4(exposure, device.getFramebuffer() ? 0 : 1, 0, 0));
   sdf.applyBindGroup(bindGroup);
   if (probes && readsProbes(mode)) {
     probes.applyBindGroup(bindGroup);
