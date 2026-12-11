@@ -500,10 +500,14 @@ export class RenderQueue extends Disposable {
    * @param light - The light to be pushed
    */
   pushLight(light: PunctualLight) {
-    if (light.castShadow) {
-      this._shadowedLightList.push(light);
-    } else {
-      this._unshadowedLightList.push(light);
+    // A light giving off nothing is neither shaded nor shadowed; it still counts as the sun, whose
+    // direction the sky and the clouds follow
+    if (light.emitsLight) {
+      if (light.castShadow) {
+        this._shadowedLightList.push(light);
+      } else {
+        this._unshadowedLightList.push(light);
+      }
     }
     if (light.isDirectionLight()) {
       if (!this._primaryDirectionalLight || light.intensity > this._primaryDirectionalLight.intensity) {

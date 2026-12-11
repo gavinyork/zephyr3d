@@ -462,7 +462,8 @@ export class VoxelLighting {
     const found: { sun: Nullable<DirectionalLight> } = { sun: null };
     const others: { light: PunctualLight; d: number }[] = [];
     scene.rootNode.iterate((node) => {
-      if (node.isPunctualLight() && !node.hidden) {
+      // A light giving off nothing lights no voxel; a sun that does not traces no shadows
+      if (node.isPunctualLight() && !node.hidden && node.emitsLight) {
         if (node.isDirectionLight()) {
           // The marked sun light wins; else the first directional light
           if (!found.sun || node.sunLight) {

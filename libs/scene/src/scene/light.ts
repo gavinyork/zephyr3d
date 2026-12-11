@@ -262,6 +262,15 @@ export class PunctualLight extends BaseLight {
     this.ensurePunctualState();
     return this._color.clone();
   }
+  /**
+   * Whether the light gives off any light: some color at some intensity. A light that does not is
+   * neither shaded nor shadowed, as it would otherwise still cost every pixel within its range.
+   * @internal
+   */
+  get emitsLight() {
+    const c = this.diffuseAndIntensity;
+    return Math.max(c.x, c.y, c.z) * c.w > 0;
+  }
   set color(color) {
     this.setColor(color);
   }
