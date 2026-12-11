@@ -1,0 +1,15 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Add SceneGI.diffuseColorBoost (1 to 4, default 1, the GIDiffuseColorBoost scene property in the editor): the surface colours used for bounced light have their luminance raised to the power 1 / boost with the hue kept and held under 1, so dark or saturated materials such as grass and soil throw more coloured light onto their surroundings. Direct lighting is unchanged, and the default leaves existing scenes as they were.",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "The colour modes of renderSceneSDFView (albedo, emissive, radiance, sky visibility and irradiance) are gamma-encoded when drawn to the screen, as the compositor does, so they no longer show far darker than the surfaces they read.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}
