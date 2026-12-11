@@ -239,11 +239,57 @@ export function probePosition(
   return pb.add(pb.mul(pb.vec3(world), probeLevelOrigin(scope, level).w), data.xyz) as PBShaderExp;
 }
 
+/**
+ * Column and row of a probe's tile in the atlases, as floats.
+ *
+ * @remarks
+ * By float division: GPUs emulate integer division and remainder, many instructions each. It is
+ * exact, (index + 0.5) / cols lying at least 0.5 / cols from a whole number while the rounding
+ * errs by under (index + 0.5) / cols · 2⁻²³, for any index below 2²².
+ * @internal
+ */
+export function probeTileCoord(scope: PBInsideFunctionScope, index: PBShaderExp) {
+  const pb = scope.$builder;
+  const funcName = 'Z_probeTileCoord';
+  pb.func(funcName, [pb.int('index')], function () {
+    this.$l.atlasCols = this[PROBE_PARAMS].at(0).y;
+    this.$l.tileIndex = pb.float(this.index);
+    this.$l.tileRow = pb.floor(pb.mul(pb.add(this.tileIndex, 0.5), pb.div(1, this.atlasCols)));
+    this.$return(pb.vec2(pb.sub(this.tileIndex, pb.mul(this.tileRow, this.atlasCols)), this.tileRow));
+  });
+  return scope[funcName](pb.int(index)) as PBShaderExp;
+}
+
 /** Texel origin of a probe's tile in an atlas of `texels`² tiles. @internal */
 export function probeTileOrigin(scope: PBInsideFunctionScope, index: PBShaderExp, texels: PBShaderExp) {
   const pb = scope.$builder;
-  const cols = pb.int(scope[PROBE_PARAMS].at(0).y);
-  return pb.mul(pb.ivec2(pb.mod(index, cols), pb.div(index, cols)), pb.int(texels)) as PBShaderExp;
+  return pb.mul(pb.ivec2(probeTileCoord(scope, index)), pb.int(texels)) as PBShaderExp;
+}
+
+/**
+ * Atlas UV of a direction in a probe's tile: `tile` the tile's (column, row), see
+ * {@link probeTileCoord}, `oct` the direction's octahedral position in 0..1, `texels` the tile
+ * size and `invTexSize` the reciprocal atlas size. Border texels make the bilinear filter wrap.
+ * @internal
+ */
+export function probeTileUV(
+  scope: PBInsideFunctionScope,
+  tile: PBShaderExp,
+  oct: PBShaderExp,
+  texels: PBShaderExp,
+  invTexSize: PBShaderExp
+) {
+  const pb = scope.$builder;
+  return pb.mul(
+    pb.add(pb.mul(tile, texels), pb.vec2(1), pb.mul(oct, pb.sub(texels, 2))),
+    invTexSize
+  ) as PBShaderExp;
+}
+
+/** Octahedral position of a unit vector in 0..1, the coordinate within a probe tile. @internal */
+export function probeTileOct(scope: PBInsideFunctionScope, dir: PBShaderExp) {
+  const pb = scope.$builder;
+  return pb.add(pb.mul(octEncode(scope, dir), 0.5), pb.vec2(0.5)) as PBShaderExp;
 }
 
 /**
@@ -261,11 +307,12 @@ export function sampleProbeTile(
   const pb = scope.$builder;
   const funcName = `Z_sampleProbeTile_${tex.$str}`;
   pb.func(funcName, [pb.int('index'), pb.float('texels'), pb.vec2('texSize'), pb.vec3('dir')], function () {
-    this.$l.origin = pb.vec2(probeTileOrigin(this, this.index, this.texels));
-    this.$l.oct = pb.add(pb.mul(octEncode(this, this.dir), 0.5), pb.vec2(0.5));
-    this.$l.uv = pb.div(
-      pb.add(this.origin, pb.vec2(1), pb.mul(this.oct, pb.sub(this.texels, 2))),
-      this.texSize
+    this.$l.uv = probeTileUV(
+      this,
+      probeTileCoord(this, this.index),
+      probeTileOct(this, this.dir),
+      this.texels,
+      pb.div(pb.vec2(1), this.texSize)
     );
     this.$return(pb.textureSampleLevel(tex, this.uv, 0));
   });
@@ -371,11 +418,42 @@ function sampleProbeLevel(
     this.$if(this.inside, function () {
       this.$l.base = pb.ivec3(pb.clamp(pb.floor(this.g), pb.vec3(0), pb.sub(pb.vec3(this.n3), pb.vec3(2))));
       this.$l.alpha = pb.clamp(pb.sub(this.g, pb.vec3(this.base)), pb.vec3(0), pb.vec3(1));
+      // The corners are addressed from the first: along an axis the next one's toroidal texel is
+      // one on, wrapping at the window's end, which moves its tile index, first tile +
+      // x + nx (y + ny z), by one stride or back to the start. GPUs emulate integer remainders,
+      // many instructions each, and they were most of the reading when each corner made its own
+      this.$l.cornerWorld = pb.add(this.origin, this.base);
+      this.$l.cornerTexel = probeTexelFromWorld(this, this.level, this.cornerWorld);
+      this.$l.strideZ = pb.mul(this.n3.x, this.n3.y);
+      this.$l.tileX0 = pb.add(pb.int(this.lg.w), this.cornerTexel.x);
+      this.$l.tileX1 = this.$choice(
+        pb.lessThan(pb.add(this.cornerTexel.x, 1), this.n3.x),
+        pb.add(this.tileX0, 1),
+        pb.int(this.lg.w)
+      );
+      this.$l.tileY0 = pb.mul(this.cornerTexel.y, this.n3.x);
+      this.$l.tileY1 = this.$choice(
+        pb.lessThan(pb.add(this.cornerTexel.y, 1), this.n3.y),
+        pb.add(this.tileY0, this.n3.x),
+        pb.int(0)
+      );
+      this.$l.tileZ0 = pb.mul(this.cornerTexel.z, this.strideZ);
+      this.$l.tileZ1 = this.$choice(
+        pb.lessThan(pb.add(this.cornerTexel.z, 1), this.n3.z),
+        pb.add(this.tileZ0, this.strideZ),
+        pb.int(0)
+      );
+      // Per cell: the atlases' reciprocal sizes, and the normal's position in the irradiance
+      // tiles, read along it for every corner
+      this.$l.invVisSize = pb.div(pb.vec2(1), this.p1.zw);
+      if (!feedback) {
+        this.$l.invIrrSize = pb.div(pb.vec2(1), this.p1.xy);
+        this.$l.normalOct = probeTileOct(this, this.n);
+      }
       for (let i = 0; i < 8; i++) {
         const off = [i & 1, (i >> 1) & 1, (i >> 2) & 1];
-        this.$l[`w${i}`] = pb.add(this.origin, this.base, pb.ivec3(off[0], off[1], off[2]));
-        this.$l[`t${i}`] = probeTexelFromWorld(this, this.level, this[`w${i}`]);
-        this.$l[`i${i}`] = probeTileIndex(this, this.level, this[`t${i}`]);
+        this.$l[`w${i}`] = pb.add(this.cornerWorld, pb.ivec3(off[0], off[1], off[2]));
+        this.$l[`i${i}`] = pb.add(this[`tileX${off[0]}`], this[`tileY${off[1]}`], this[`tileZ${off[2]}`]);
         this.$l[`d${i}`] = this[PROBE_DATA].at(this[`i${i}`]);
         // Skip inactive (buried) probes and those with no geometry within reach (Majercik et al.
         // 2021, probe classification): the latter are barely kept current
@@ -393,13 +471,17 @@ function sampleProbeLevel(
           // Chebyshev visibility of the point as the probe sees the surface
           this.$l.toBiased = pb.sub(this.biased, this.pp);
           this.$l.dist = pb.length(this.toBiased);
-          this.$l.vis = sampleProbeTile(
-            this,
+          this.$l.tile = probeTileCoord(this, this[`i${i}`]);
+          this.$l.vis = pb.textureSampleLevel(
             this[PROBE_VISIBILITY],
-            this[`i${i}`],
-            this.p0.w,
-            this.p1.zw,
-            pb.div(this.toBiased, pb.max(this.dist, 1e-6))
+            probeTileUV(
+              this,
+              this.tile,
+              probeTileOct(this, pb.div(this.toBiased, pb.max(this.dist, 1e-6))),
+              this.p0.w,
+              this.invVisSize
+            ),
+            0
           );
           this.$l.mean = this.vis.x;
           this.$l.variance = pb.abs(pb.sub(pb.mul(this.mean, this.mean), this.vis.y));
@@ -415,7 +497,11 @@ function sampleProbeLevel(
           this.w = pb.mul(this.w, this.tri);
           this.$l.irr = feedback
             ? this[PROBE_FEEDBACK].at(pb.add(pb.mul(this[`i${i}`], 6), this.axis))
-            : sampleProbeTile(this, this[PROBE_IRRADIANCE], this[`i${i}`], this.p0.z, this.p1.xy, this.n);
+            : pb.textureSampleLevel(
+                this[PROBE_IRRADIANCE],
+                probeTileUV(this, this.tile, this.normalOct, this.p0.z, this.invIrrSize),
+                0
+              );
           this.wfull = pb.add(this.wfull, this.w);
           this.w = pb.mul(this.w, probeMaturity(this, this[`d${i}`]));
           this.sum = pb.add(this.sum, pb.mul(sky ? pb.vec3(this.irr.a) : this.irr.rgb, this.w));
