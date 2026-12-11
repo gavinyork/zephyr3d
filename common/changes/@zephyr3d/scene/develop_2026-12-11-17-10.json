@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Reading the GI probe volume at a surface is about a fifth cheaper: the corners of a probe cell are addressed from the first one, the probe tiles are located by float rather than integer division, and the normal is encoded once per cell.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}
