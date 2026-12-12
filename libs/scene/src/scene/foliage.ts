@@ -56,6 +56,9 @@ type FoliageImpostorPart = {
   material: DRef<MeshMaterial>;
 };
 
+/** Edge length in meters of the chunks of a foliage system unless set, see {@link FoliageSystem.chunkSize}. */
+const DEFAULT_CHUNK_SIZE = 256;
+
 /**
  * Shape of the colliders of a {@link FoliageLayer}: a basic shape, or `'asset'` for the
  * colliders on the nodes of the scattered asset itself.
@@ -278,8 +281,8 @@ export class FoliageLayer {
   constructor(asset = '', settings?: FoliageLayerSettings) {
     this._owner = null;
     this._asset = asset;
-    this._generated = new FoliageInstanceBuckets(64);
-    this._manual = new FoliageInstanceBuckets(64);
+    this._generated = new FoliageInstanceBuckets(DEFAULT_CHUNK_SIZE);
+    this._manual = new FoliageInstanceBuckets(DEFAULT_CHUNK_SIZE);
     this._mask = new FoliageDensityMask(1);
     this._generation = mergeGeneration(defaultGeneration(), settings?.generation ?? {});
     this._castShadow = settings?.castShadow ?? true;
@@ -640,7 +643,7 @@ export class FoliageSystem extends GraphNode {
   constructor(scene: Scene) {
     super(scene);
     this._layers = [];
-    this._chunkSize = 64;
+    this._chunkSize = DEFAULT_CHUNK_SIZE;
     this._maskCellSize = 1;
     this._chunks = new Map();
     this._dirty = false;
@@ -649,7 +652,14 @@ export class FoliageSystem extends GraphNode {
     this._builtHeightData = null;
     this._builtTerrain = null;
   }
-  /** Edge length of the square chunks the instances are drawn in. Default 64. */
+  /**
+   * Edge length of the square chunks the instances are drawn in. Default 256.
+   *
+   * @remarks
+   * Where the GPU culls the instances one by one (WebGPU), larger chunks only mean fewer batch
+   * groups for every view to cull and draw; on WebGL a chunk is what is culled, and swaps to its
+   * impostors, as a whole.
+   */
   get chunkSize() {
     return this._chunkSize;
   }

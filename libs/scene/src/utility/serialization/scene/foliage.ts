@@ -674,9 +674,9 @@ export function getFoliageSystemClass(manager: ResourceManager): SerializableCla
         {
           name: 'ChunkSize',
           description:
-            'Edge length in meters of the square chunks the instances are drawn and culled in. Smaller chunks cull more tightly, larger ones draw in fewer batches.',
+            'Edge length in meters of the square chunks the instances are drawn and culled in. Larger chunks draw faster. On WebGL a whole chunk is hidden or turns into cards at once, so smaller ones follow the camera more closely there.',
           type: 'float',
-          default: 64,
+          default: 256,
           options: { minValue: 4, maxValue: 1024 },
           get(this: FoliageSystem, value) {
             value.num[0] = this.chunkSize;
