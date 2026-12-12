@@ -287,6 +287,9 @@ export class PostGizmoRenderer extends makeObservable(AbstractPostEffect)<{
   private _drawGrid: boolean;
   private readonly _scaleBox: AABB;
   private readonly _nodeBox: AABB;
+  /** Node and frame the selection box in _nodeBox was computed for */
+  private _nodeBoxNode: Nullable<SceneNode>;
+  private _nodeBoxFrame: number;
   private readonly _rectHandles: number[][];
   private readonly _rectHandlePositions: Vector3[];
   private _tempLineBatch: Nullable<AALineBatch>;
@@ -356,6 +359,8 @@ export class PostGizmoRenderer extends makeObservable(AbstractPostEffect)<{
       new Vector3(this._boxSize, this._boxSize, this._boxSize)
     );
     this._nodeBox = new AABB();
+    this._nodeBoxNode = null;
+    this._nodeBoxFrame = -1;
     this._tempLineBatch = null;
     this._tempSegmentCapacity = 256;
     this._tempSegments = new Float32Array(this._tempSegmentCapacity * 6);
@@ -1410,7 +1415,13 @@ export class PostGizmoRenderer extends makeObservable(AbstractPostEffect)<{
     matrix = matrix ?? new Matrix4x4();
     if (this._node) {
       if (mode === 'select') {
-        calcHierarchyBoundingBoxWorld(this._node, this._nodeBox);
+        // Asked for several times a frame; the hierarchy of a node is walked once
+        const frame = getDevice().frameInfo.frameCounter;
+        if (this._nodeBoxNode !== this._node || this._nodeBoxFrame !== frame) {
+          calcHierarchyBoundingBoxWorld(this._node, this._nodeBox);
+          this._nodeBoxNode = this._node;
+          this._nodeBoxFrame = frame;
+        }
         const scale = Vector3.sub(this._nodeBox.maxPoint, this._nodeBox.minPoint);
         matrix.scaling(scale).translateLeft(this._nodeBox.minPoint);
       } else {
