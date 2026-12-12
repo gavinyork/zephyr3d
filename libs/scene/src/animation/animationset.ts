@@ -2449,6 +2449,23 @@ export class AnimationSet extends makeObservable(Disposable)<AnimationSetEventMa
       return result;
     }
 
+    // Rotation of the space a joint moves in, in the given pose of its rig: every ancestor up to
+    // the model root, parent joints included, so a translation in that space can be taken to
+    // model space.
+    function computePoseParentRotation(
+      node: SceneNode,
+      modelRoot: SceneNode,
+      skeleton: SkeletonRig,
+      pose: (skeleton: SkeletonRig, node: SceneNode) => SkeletonBindPose
+    ): Quaternion {
+      const result = Quaternion.identity();
+      const jointSet = new Set(skeleton.joints);
+      for (let p = node.parent; p && p !== modelRoot; p = p.parent) {
+        Quaternion.multiply(jointSet.has(p) ? pose(skeleton, p).rotation : p.rotation, result, result);
+      }
+      return result;
+    }
+
     const srcHipsNode = srcSkeleton.humanoidJointMapping!.body[HumanoidBodyRig.Hips];
     const dstHipsNode = dstSkeleton.humanoidJointMapping!.body[HumanoidBodyRig.Hips];
     const srcRootNode = srcSkeleton.rootJoint ?? srcHipsNode;
@@ -2688,6 +2705,14 @@ export class AnimationSet extends makeObservable(Disposable)<AnimationSetEventMa
         dstHipsTrack = createConstantTranslationTrack(dstHipsBindPose.position);
       } else if (srcHipsTrack) {
         const srcHipsReferencePose = getRigReferencePoseForNode(srcSkeleton, srcHipsNode);
+        // The hips move in the space of the root joint, which can be turned differently on each
+        // rig (a Z-up root, say), so the motion is carried over through model space.
+        const hipsTranslationRotation = Quaternion.multiply(
+          Quaternion.inverse(
+            computePoseParentRotation(dstHipsNode, this._model, dstSkeleton, getRigBindPoseForNode)
+          ),
+          computePoseParentRotation(srcHipsNode, sourceSet.model, srcSkeleton, getRigReferencePoseForNode)
+        );
         const hipsRemap = createTranslationRetargetRemap(
           srcHipsNode,
           dstHipsNode,
@@ -2695,7 +2720,7 @@ export class AnimationSet extends makeObservable(Disposable)<AnimationSetEventMa
           dstHipsBindPose.position,
           dstSkeleton.joints.indexOf(dstHipsNode),
           hipsTranslationScale,
-          undefined,
+          hipsTranslationRotation,
           humanoidRotationCorrection ?? undefined,
           undefined,
           humanoidRotationCorrection ?? undefined
