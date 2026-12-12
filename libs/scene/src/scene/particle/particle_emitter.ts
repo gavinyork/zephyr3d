@@ -18,7 +18,12 @@ import {
   ParticleShapeModule,
   ParticleStartModule
 } from './particle_modules';
-import { PARTICLE_NOISE_MAX, PARTICLE_NOISE_PERIOD } from './particle_noise';
+import {
+  PARTICLE_NOISE_MAX,
+  PARTICLE_NOISE_PERIOD,
+  PARTICLE_NOISE_SCROLL,
+  PARTICLE_NOISE_START
+} from './particle_noise';
 import { ParticleLUT } from './particle_lut';
 import { particleHash, particleRandom, particleSeedHash } from './particle_random';
 import {
@@ -73,17 +78,6 @@ const tmpVec3b = new Vector3();
 const tmpVec3c = new Vector3();
 const tmpBox = new Float64Array(6);
 
-/**
- * Directions the three noise potentials scroll in, so the field changes shape over time instead of
- * sliding along
- */
-const NOISE_SCROLL = [
-  [0.6, 0.64, 0.48],
-  [-0.48, 0.6, 0.64],
-  [0.64, -0.48, 0.6]
-];
-/** Starting offsets of the potentials in noise cells, keeping them unrelated */
-const NOISE_START = [0, 0, 0, 89.3, 31.7, 157.1, 201.9, 113.3, 47.9];
 /**
  * Largest gust factor of the scene wind's noises (about [-1, 1]), with a margin, for the bounds
  * of the GPU simulation
@@ -212,7 +206,7 @@ export class ParticleEmitter extends applyMixins(GraphNode, mixinDrawable) imple
     this._simTime = 0;
     this._emitAccum = 0;
     this._pendingEmit = 0;
-    this._noiseOffset = new Float64Array(NOISE_START);
+    this._noiseOffset = new Float64Array(PARTICLE_NOISE_START);
     this._window = new ParticleWindow();
     this._params = new ParticleSimParams();
     this._cpu = null;
@@ -593,7 +587,7 @@ export class ParticleEmitter extends applyMixins(GraphNode, mixinDrawable) imple
     const o = this._noiseOffset;
     for (let i = 0; i < 9; i++) {
       // The noise repeats every period cells along each axis
-      o[i] = (o[i] + NOISE_SCROLL[Math.floor(i / 3)][i % 3] * cells) % PARTICLE_NOISE_PERIOD;
+      o[i] = (o[i] + PARTICLE_NOISE_SCROLL[Math.floor(i / 3)][i % 3] * cells) % PARTICLE_NOISE_PERIOD;
     }
   }
   /** The scene's wind if it moves the particles */

@@ -1,4 +1,11 @@
+import type { Vector3 } from '@zephyr3d/base';
 import type { PBInsideFunctionScope, PBShaderExp } from '@zephyr3d/device';
+import {
+  PARTICLE_NOISE_PERIOD,
+  PARTICLE_NOISE_SCROLL,
+  PARTICLE_NOISE_START,
+  particleCurlNoise
+} from './particle/particle_noise';
 
 /**
  * Lattice period of the wind noise, in noise cells. The scroll offsets and the evolution
@@ -18,6 +25,16 @@ const DETAIL_EVOLUTION = 0.7;
 const CLOCK_PERIOD = 86400;
 /** Number of vec4 in the shader parameters of one frame, see WindField.shaderParams */
 const PARAMS_PER_FRAME = 4;
+/** Rms of each component of the curl noise the eddies are made of (measured over random points) */
+const EDDY_NOISE_RMS = 0.62;
+/**
+ * Spread of the air speed across the wind and upward, relative to along it, in the neutral surface
+ * layer: 1.92 and 1.25 against 2.39 friction velocities (Panofsky and Dutton, "Atmospheric
+ * Turbulence", 1984)
+ */
+const EDDY_ACROSS = 1.92 / 2.39;
+const EDDY_UP = 1.25 / 2.39;
+const eddyNoise = new Float64Array(3);
 
 /**
  * Integer lattice hash shared by the CPU and GPU paths (same mixing as the grass placement hash).
@@ -96,6 +113,12 @@ export function windNoise3(x: number, y: number, z: number): number {
  *
  * with both noises in about [-1, 1].
  *
+ * Those layers are seen from afar, across a field. Close up, the air is also buffeted by eddies
+ * about the size of a person, which make hair and cloth flutter: {@link WindField.sampleVelocity}
+ * adds them to the air's velocity as curl noise (Bridson et al., "Curl-Noise for Procedural Fluid
+ * Flow", SIGGRAPH 2007) carried along by the wind, the way turbulence is swept past a fixed point
+ * (Taylor, "The Spectrum of Turbulence", 1938), and slowly changing shape as it goes.
+ *
  * Systems that react to the wind (grass, foliage, particles...) sample it either on the CPU with
  * {@link WindField.sample} or in shaders with {@link WindField.shaderPush}, using the parameters
  * of {@link WindField.shaderParams}. Those carry the current and the previous frame, so a vertex
@@ -104,6 +127,11 @@ export function windNoise3(x: number, y: number, z: number): number {
  * @public
  */
 export class WindField {
+  /**
+   * Air speed in world units per second of a push of 1, for what the wind carries along through
+   * drag (particles, hair and cloth on spring bones)
+   */
+  static readonly AIR_SPEED = 10;
   private _direction: number;
   private _strength: number;
   private _speed: number;
@@ -114,6 +142,10 @@ export class WindField {
   /** Scroll offsets and evolution coordinates, in noise cells, wrapped to the noise period */
   private readonly _gust: Float64Array;
   private readonly _detail: Float64Array;
+  private _eddyStrength: number;
+  private _eddyScale: number;
+  /** Offsets of the three potentials of the eddies' curl noise, in eddy cells */
+  private readonly _eddies: Float64Array;
   /** vec4[2 * PARAMS_PER_FRAME]: current frame then previous frame */
   private readonly _params: Float32Array<ArrayBuffer>;
   private _hasPrev: boolean;
@@ -129,6 +161,9 @@ export class WindField {
     this._detailScale = 4;
     this._gust = new Float64Array(3);
     this._detail = new Float64Array(3);
+    this._eddyStrength = 0.25;
+    this._eddyScale = 1;
+    this._eddies = new Float64Array(PARTICLE_NOISE_START);
     this._params = new Float32Array(8 * PARAMS_PER_FRAME);
     this._hasPrev = false;
     this._time = 0;
@@ -192,6 +227,24 @@ export class WindField {
     this._detailScale = Math.max(0.01, val);
     this.writeParams(0);
   }
+  /**
+   * How hard eddies about the size of a person buffet what the wind carries, such as hair and cloth
+   * on spring bones (the grass does not feel them): the spread of the air speed as a share of the
+   * wind speed. 0.2 to 0.3 is a breeze over open ground; 0 is a smooth stream.
+   */
+  get eddyStrength() {
+    return this._eddyStrength;
+  }
+  set eddyStrength(val: number) {
+    this._eddyStrength = Math.max(0, val);
+  }
+  /** Typical size of the eddies, in world units; smaller eddies buffet faster */
+  get eddyScale() {
+    return this._eddyScale;
+  }
+  set eddyScale(val: number) {
+    this._eddyScale = Math.max(0.01, val);
+  }
   /** Unit wind direction on the ground plane as [x, z] */
   get directionXZ(): [number, number] {
     const a = (this._direction * Math.PI) / 180;
@@ -225,6 +278,16 @@ export class WindField {
     };
     advance(this._gust, this._gustScale, GUST_EVOLUTION);
     advance(this._detail, this._detailScale, DETAIL_EVOLUTION);
+    // The eddies travel with the air and change shape as fast as the fine layer
+    const cells = (this._strength * WindField.AIR_SPEED * dt) / this._eddyScale;
+    const evolve = cells * DETAIL_EVOLUTION;
+    const o = this._eddies;
+    for (let i = 0; i < 3; i++) {
+      const scroll = PARTICLE_NOISE_SCROLL[i];
+      o[i * 3] = (o[i * 3] - dx * cells + scroll[0] * evolve) % PARTICLE_NOISE_PERIOD;
+      o[i * 3 + 1] = (o[i * 3 + 1] + scroll[1] * evolve) % PARTICLE_NOISE_PERIOD;
+      o[i * 3 + 2] = (o[i * 3 + 2] - dz * cells + scroll[2] * evolve) % PARTICLE_NOISE_PERIOD;
+    }
     this._time = (this._time + dt) % CLOCK_PERIOD;
     this.writeParams(0);
     if (!this._hasPrev) {
@@ -251,6 +314,34 @@ export class WindField {
       this._detail[2]
     );
     return this._strength * Math.max(0, 1 + this._gustStrength * g + this._detailStrength * d);
+  }
+  /**
+   * Samples the velocity of the air at a world position on the CPU, in world units per second:
+   * the push along the wind ({@link WindField.AIR_SPEED} per unit of push) buffeted by the eddies,
+   * see {@link WindField.eddyStrength}
+   * @param x - World X
+   * @param y - World Y
+   * @param z - World Z
+   * @param out - Receives the velocity
+   * @returns out
+   */
+  sampleVelocity(x: number, y: number, z: number, out: Vector3): Vector3 {
+    const speed = this.sample(x, z) * WindField.AIR_SPEED;
+    const a = (this._direction * Math.PI) / 180;
+    const dx = Math.cos(a);
+    const dz = Math.sin(a);
+    let along = speed;
+    let across = 0;
+    let up = 0;
+    if (this._eddyStrength > 0 && speed > 0) {
+      const s = 1 / this._eddyScale;
+      particleCurlNoise(x * s, y * s, z * s, this._eddies, eddyNoise);
+      const k = (this._eddyStrength * speed) / EDDY_NOISE_RMS;
+      along += (eddyNoise[0] * dx + eddyNoise[2] * dz) * k;
+      across = (eddyNoise[2] * dx - eddyNoise[0] * dz) * k * EDDY_ACROSS;
+      up = eddyNoise[1] * k * EDDY_UP;
+    }
+    return out.setXYZ(along * dx - across * dz, up, along * dz + across * dx);
   }
   /** @internal */
   private writeParams(frame: number) {

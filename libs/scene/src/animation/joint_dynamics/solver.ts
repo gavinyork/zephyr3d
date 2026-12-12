@@ -68,6 +68,12 @@ export interface SimulationParams {
   rootRotateLimit: number;
   /** Global wind force vector */
   windForce: Vector3;
+  /**
+   * Velocity of the air at each point (in the order of the points) in world space, units per
+   * second; still air when absent. The damping is drag through the air, so it pulls the points'
+   * velocity toward this rather than toward rest.
+   */
+  airVelocities?: readonly Vector3[];
   /** Enable triangle-based surface collision */
   enableSurfaceCollision: boolean;
   /** Triangle indices for surface collision (6 per quad: 2 triangles, 3 indices each) */
@@ -175,6 +181,8 @@ export function simulate(
       rootRotationOffset,
       params.rootPosition,
       params.windForce,
+      params.airVelocities ?? null,
+      stepTime,
       params.isPaused,
       grabbersR,
       grabbersRW,
@@ -354,6 +362,8 @@ function pointUpdatePass1(
   rootRotationOffset: Quaternion,
   rootPosition: Vector3,
   windForce: Vector3,
+  airVelocities: readonly Vector3[] | null,
+  stepTime: number,
   isPaused: boolean,
   grabbersR: readonly GrabberR[],
   grabbersRW: readonly GrabberRW[],
@@ -370,6 +380,7 @@ function pointUpdatePass1(
   const tempVec0 = new Vector3();
   const tempVec1 = new Vector3();
   const planeOffset = new Vector3();
+  const airStep = new Vector3();
   for (let index = 0; index < pointsR.length; index++) {
     const ptR = pointsR[index];
     const ptRW = pointsRW[index];
@@ -416,8 +427,17 @@ function pointUpdatePass1(
           }
         }
 
-        // Damping applies to velocity, not external forces.
-        Vector3.scale(moveDir, ptR.resistance, moveDir);
+        // Damping applies to velocity, not external forces. It is drag through the air, so it
+        // acts on the velocity relative to the air: moving air carries the points along.
+        if (airVelocities) {
+          // How far the air moves in a substep
+          Vector3.scale(airVelocities[index], stepTime, airStep);
+          Vector3.sub(moveDir, airStep, moveDir);
+          Vector3.scale(moveDir, ptR.resistance, moveDir);
+          Vector3.add(moveDir, airStep, moveDir);
+        } else {
+          Vector3.scale(moveDir, ptR.resistance, moveDir);
+        }
         Vector3.scale(moveDir, 1.0 - clamp01(ptRW.friction * ptR.frictionScale), moveDir);
 
         // Limit velocity so fast root motion cannot destabilize constraints.

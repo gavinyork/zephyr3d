@@ -2171,10 +2171,10 @@ export function getSceneClass(manager: ResourceManager): SerializableClass {
         {
           name: 'WindFieldGustStrength',
           description:
-            'How strongly gusts come and go. 0 gives a steady wind; higher values make waves of stronger wind roll through fields',
+            'How strongly gusts come and go. 0 gives a steady wind; higher values make waves of stronger wind roll through fields, and above about 2 the air falls calm between them, so grass, hair and cloth rise and settle',
           type: 'float',
           default: 0.6,
-          options: { group: 'Wind', label: 'GustStrength', animatable: true, minValue: 0, maxValue: 2 },
+          options: { group: 'Wind', label: 'GustStrength', animatable: true, minValue: 0, maxValue: 5 },
           get(this: Scene, value) {
             value.num[0] = this.env.wind.gustStrength;
           },
@@ -2219,6 +2219,34 @@ export function getSceneClass(manager: ResourceManager): SerializableClass {
           },
           set(this: Scene, value) {
             this.env.wind.detailScale = value.num[0];
+          }
+        },
+        {
+          name: 'WindFieldEddyStrength',
+          description:
+            'How hard the air buffets hair and cloth on spring bones, so they flutter instead of leaning still; the grass does not feel it. 0.2 to 0.3 is a breeze over open ground',
+          type: 'float',
+          default: 0.25,
+          options: { group: 'Wind', label: 'EddyStrength', animatable: true, minValue: 0, maxValue: 1 },
+          get(this: Scene, value) {
+            value.num[0] = this.env.wind.eddyStrength;
+          },
+          set(this: Scene, value) {
+            this.env.wind.eddyStrength = value.num[0];
+          }
+        },
+        {
+          name: 'WindFieldEddyScale',
+          description:
+            'Size of the eddies that buffet hair and cloth, in units; smaller ones make them flutter faster and less in step',
+          type: 'float',
+          default: 1,
+          options: { group: 'Wind', label: 'EddySize', animatable: true, minValue: 0.05, maxValue: 20 },
+          get(this: Scene, value) {
+            value.num[0] = this.env.wind.eddyScale;
+          },
+          set(this: Scene, value) {
+            this.env.wind.eddyScale = value.num[0];
           }
         },
         {

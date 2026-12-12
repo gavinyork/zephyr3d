@@ -503,6 +503,7 @@ function serializeControllerConfig(value: ControllerConfig): SerializedControlle
   return {
     gravity: vectorToArray(value.gravity),
     windForce: vectorToArray(value.windForce),
+    windInfluence: value.windInfluence,
     relaxation: value.relaxation,
     subSteps: value.subSteps,
     rootSlideLimit: value.rootSlideLimit,
@@ -539,6 +540,7 @@ function deserializeControllerConfig(
     config.windForce = vectorFromArray(value.windForce);
   }
   for (const key of [
+    'windInfluence',
     'relaxation',
     'subSteps',
     'rootSlideLimit',
@@ -1149,6 +1151,14 @@ export function getJointDynamicsModifierClass(): SerializableClass {
         },
         createJointDynamicsVectorProp('Gravity', 'gravity', 'Gravity', 'Global gravity vector'),
         createJointDynamicsVectorProp('WindForce', 'windForce', 'Wind Force', 'Global wind force vector'),
+        createJointDynamicsNumberProp(
+          'WindInfluence',
+          'windInfluence',
+          'Wind Influence',
+          "How much the scene's wind blows the hair or cloth: 0 leaves it hanging in still air, 1 lets the full wind take it. Gusts make it flutter; chains that settle quickly catch more of the wind",
+          'float',
+          0
+        ),
         createJointDynamicsNumberProp(
           'Relaxation',
           'relaxation',

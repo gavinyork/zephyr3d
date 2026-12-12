@@ -16,6 +16,17 @@ const CURL_NORMALIZE = 1 / 1.6;
  * exceeds 2.34, so the clamp is never seen. It bounds how far noise can move a particle.
  */
 export const PARTICLE_NOISE_MAX = 3;
+/**
+ * Directions the three potentials scroll in, so the field changes shape over time instead of
+ * sliding along
+ */
+export const PARTICLE_NOISE_SCROLL = [
+  [0.6, 0.64, 0.48],
+  [-0.48, 0.6, 0.64],
+  [0.64, -0.48, 0.6]
+];
+/** Starting offsets of the potentials in noise cells, keeping them unrelated */
+export const PARTICLE_NOISE_START = [0, 0, 0, 89.3, 31.7, 157.1, 201.9, 113.3, 47.9];
 
 /** Lattice hash of wind.ts, of coordinates already wrapped into the period */
 function latticeHash(x: number, y: number, z: number): number {
