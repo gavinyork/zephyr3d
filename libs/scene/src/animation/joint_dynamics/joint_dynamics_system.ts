@@ -660,7 +660,15 @@ export class JointDynamicsSystem {
    */
   update(deltaTime: number): void {
     const dt = Math.min(deltaTime, 0.033); // Max 30 FPS
-    this._controller.step(dt);
+    const influence = this._controller.windInfluence;
+    const wind = influence !== 0 ? this._chainConfig.systemRoot.scene?.env.wind : null;
+    if (wind && wind.strength > 0) {
+      this._controller.step(dt, (position, out) => {
+        wind.sampleVelocity(position.x, position.y, position.z, out).scaleBy(influence);
+      });
+    } else {
+      this._controller.step(dt);
+    }
   }
   /** @internal */
   private getDefaultControllerConfig(): ControllerConfig {
@@ -670,6 +678,7 @@ export class JointDynamicsSystem {
       subSteps: 3,
       enableSurfaceCollision: false,
       windForce: Vector3.zero(),
+      windInfluence: 0,
       rootSlideLimit: -1,
       rootRotateLimit: -1,
       constraintShrinkLimit: 1,

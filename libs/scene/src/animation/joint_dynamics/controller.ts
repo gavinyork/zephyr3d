@@ -83,6 +83,13 @@ export interface ControllerConfig {
   gravity: Vector3;
   /** Global wind force vector applied to all dynamic points */
   windForce: Vector3;
+  /**
+   * How much the scene's wind (`scene.env.wind`) blows the points, as a share of its air speed
+   * (a push of 1 is `WindField.AIR_SPEED` units per second). The wind carries the points
+   * through the same drag that settles their swing, so the faster a chain settles (the lower its
+   * resistance), the more the wind takes it. 0 leaves them in still air.
+   */
+  windInfluence: number;
   /** Number of constraint relaxation iterations per substep. Higher = more stable but slower */
   relaxation: number;
   /** Number of simulation substeps per frame. Higher = more stable at cost of performance */
@@ -236,6 +243,7 @@ export class JointDynamicsSystemController {
   private _initialized = false;
   private _isPaused = false;
   private _fadeState: 'none' | 'in' | 'out' = 'none';
+  private readonly _airVelocities: Vector3[] = [];
   private _fadeTimer = 0;
   private _fadeDuration = 0;
 
@@ -371,8 +379,11 @@ export class JointDynamicsSystemController {
    * Internal flow: read current transforms, run Verlet integration and constraint solving,
    * then write the result back to the transforms.
    * @param deltaTime - Frame delta time in seconds. Internally subdivided by `subSteps`.
+   * @param air - Gives the velocity of the air at a world position, in units per second, sampled
+   *   once a frame where each point is; still air when omitted. JointDynamicsSystem passes the
+   *   scene's wind scaled by windInfluence.
    */
-  step(deltaTime: number): void {
+  step(deltaTime: number, air?: (position: Vector3, out: Vector3) => void): void {
     if (!this._initialized || !this._rootTransform) {
       return;
     }
@@ -397,6 +408,17 @@ export class JointDynamicsSystemController {
     for (let i = 0; i < this._pointsRW.length; i++) {
       this._pointsRW[i].positionPreviousTransform = this._pointsRW[i].positionCurrentTransform.clone();
       this._pointsRW[i].positionCurrentTransform = this._pointInputTransforms[i].getWorldPosition();
+    }
+
+    let airVelocities: Vector3[] | undefined;
+    if (air) {
+      airVelocities = this._airVelocities;
+      while (airVelocities.length < this._pointsRW.length) {
+        airVelocities.push(new Vector3());
+      }
+      for (let i = 0; i < this._pointsRW.length; i++) {
+        air(this._pointsRW[i].positionCurrent, airVelocities[i]);
+      }
     }
 
     for (let i = 0; i < this._collidersRW.length; i++) {
@@ -429,6 +451,7 @@ export class JointDynamicsSystemController {
       previousRootRotation: this._previousRootRotation,
       rootRotateLimit: this._config.rootRotateLimit,
       windForce: this._config.windForce,
+      airVelocities,
       enableSurfaceCollision: this._config.enableSurfaceCollision,
       surfaceConstraints: this._surfaceConstraints,
       relaxation: this._config.relaxation,
@@ -515,6 +538,11 @@ export class JointDynamicsSystemController {
     return this._cloneControllerConfig(this._config);
   }
 
+  /** Share of the scene's wind that blows the points, see {@link ControllerConfig.windInfluence} */
+  get windInfluence(): number {
+    return this._config.windInfluence;
+  }
+
   /**
    * Returns detached collider snapshots for persistence.
    */
@@ -582,6 +610,9 @@ export class JointDynamicsSystemController {
     }
     if (config.windForce) {
       this._config.windForce = config.windForce.clone();
+    }
+    if (typeof config.windInfluence === 'number') {
+      this._config.windInfluence = config.windInfluence;
     }
     if (typeof config.relaxation === 'number') {
       this._config.relaxation = Math.max(0, Math.trunc(config.relaxation));
@@ -1446,6 +1477,7 @@ export class JointDynamicsSystemController {
     return {
       gravity: config.gravity.clone(),
       windForce: config.windForce.clone(),
+      windInfluence: config.windInfluence,
       relaxation: config.relaxation,
       subSteps: config.subSteps,
       rootSlideLimit: config.rootSlideLimit,

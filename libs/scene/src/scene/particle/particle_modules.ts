@@ -1,5 +1,6 @@
 import type { Interpolator, Nullable } from '@zephyr3d/base';
 import { AABB, Vector3, Vector4 } from '@zephyr3d/base';
+import { WindField } from '../wind';
 
 /**
  * A range of numbers; each particle picks its own value in it
@@ -259,7 +260,7 @@ export class ParticleForcesModule {
   /** Curl noise */
   readonly noise = new ParticleNoiseModule();
   /** Air speed in units per second of a wind push of 1, see windInfluence */
-  static readonly WIND_SPEED = 10;
+  static readonly WIND_SPEED = WindField.AIR_SPEED;
 }
 
 /**

@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Let the scene's wind blow hair and cloth on spring bones (JointDynamics, including VRM spring bones): the new Wind Influence setting carries the bones along with the air through the same drag that settles their swing, and the wind's new eddies (Eddy Strength and Eddy Size in the Wind scene properties, WindField.sampleVelocity) buffet them so they flutter instead of leaning still. Wind Influence is 0 by default, so existing scenes are unchanged; the grass does not feel the eddies.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}
