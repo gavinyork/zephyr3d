@@ -457,7 +457,7 @@ export class VoxelLighting {
   }
   /**
    * Packs the visible punctual lights: the sun apart (the marked sun light, else the
-   * first directional), the rest nearest the camera first, up to {@link MAX_VOXEL_LIGHTS}.
+   * first attached directional), the rest nearest the camera first, up to {@link MAX_VOXEL_LIGHTS}.
    * The first {@link MAX_SHADOWED_VOXEL_LIGHTS} local lights casting shadows are flagged for a
    * shadow ray when `localShadows` is on.
    * Only the intensity carries the cache exposure, as in the clustered light buffer.
@@ -466,32 +466,32 @@ export class VoxelLighting {
   private collectLights(camera: Camera, exposure: number, localShadows: boolean) {
     const scene = this._scene;
     const cameraPos = camera.getWorldPosition();
-    const found: { sun: Nullable<DirectionalLight> } = { sun: null };
+    let sunLight: Nullable<DirectionalLight> = null;
     const others: { light: PunctualLight; d: number }[] = [];
-    scene.rootNode.iterate((node) => {
+    // The scene keeps its attached lights: walking the whole graph each frame costs with its size
+    for (const node of scene.lights) {
       // A light giving off nothing lights no voxel; a sun that does not traces no shadows
-      if (node.isPunctualLight() && !node.hidden && node.emitsLight) {
-        if (node.isDirectionLight()) {
-          // The marked sun light wins; else the first directional light
-          if (!found.sun || node.sunLight) {
-            if (found.sun) {
-              others.push({ light: found.sun, d: 0 });
-            }
-            found.sun = node;
-          } else {
-            others.push({ light: node, d: 0 });
-          }
-        } else {
-          const p = node.positionAndRange;
-          others.push({
-            light: node,
-            d: Math.hypot(p.x - cameraPos.x, p.y - cameraPos.y, p.z - cameraPos.z)
-          });
-        }
+      if (node.hidden || !node.emitsLight) {
+        continue;
       }
-      return false;
-    });
-    const sunLight: Nullable<DirectionalLight> = found.sun;
+      if (node.isDirectionLight()) {
+        // The marked sun light wins; else the first directional light
+        if (!sunLight || node.sunLight) {
+          if (sunLight) {
+            others.push({ light: sunLight, d: 0 });
+          }
+          sunLight = node;
+        } else {
+          others.push({ light: node, d: 0 });
+        }
+      } else {
+        const p = node.positionAndRange;
+        others.push({
+          light: node,
+          d: Math.hypot(p.x - cameraPos.x, p.y - cameraPos.y, p.z - cameraPos.z)
+        });
+      }
+    }
     if (sunLight) {
       const dir = sunLight.directionAndCutoff;
       const c = sunLight.diffuseAndIntensity;

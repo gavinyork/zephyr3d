@@ -388,6 +388,20 @@ export class PunctualLight extends BaseLight {
     super._onTransformChanged(invalidateLocal);
     this.invalidateUniforms();
   }
+  /**
+   * Enters the scene's lights (see {@link Scene.lights}). Called from the base constructor when
+   * the light is made with a scene, before the fields of this class are set.
+   * @internal
+   */
+  protected _onAttached() {
+    super._onAttached();
+    this.scene!._addLight(this);
+  }
+  /** Leaves the scene's lights. @internal */
+  protected _onDetached() {
+    super._onDetached();
+    this.scene?._removeLight(this);
+  }
   /** Disposes the punctual light node */
   protected onDispose() {
     super.onDispose();
