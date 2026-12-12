@@ -103,7 +103,8 @@ export type IMixinLight = {
       extra: PBShaderExp,
       shadow: boolean,
       thickness: PBShaderExp,
-      unshadowedColorIntensity: PBShaderExp
+      unshadowedColorIntensity: PBShaderExp,
+      shadowMask: PBShaderExp
     ) => void
   ): void;
 } & TextureMixinInstanceTypes<['normal']> &
@@ -915,7 +916,14 @@ export function mixinLight<T extends typeof MeshMaterial>(BaseCls: T) {
         .getGlobalScope()
         .Z_calculateLightDirection(type, worldPos.xyz, posRange, dirCutoff, extra) as PBShaderExp;
     }
-    /** Invokes `callback` once per light affecting the fragment. */
+    /**
+     * Invokes `callback` once per light affecting the fragment.
+     *
+     * `colorIntensity` already carries the screen-space shadow mask of the light, which is also
+     * given alone as `shadowMask` (1 where there is none), and `unshadowedColorIntensity` is the
+     * light without it, for shading that does not fall to black in shadow. When `shadow` is
+     * true, neither is shadowed and the callback samples the shadow itself.
+     */
     forEachLight(
       scope: PBInsideFunctionScope,
       callback: (
@@ -927,7 +935,8 @@ export function mixinLight<T extends typeof MeshMaterial>(BaseCls: T) {
         extra: PBShaderExp,
         shadow: boolean,
         thickness: PBShaderExp,
-        unshadowedColorIntensity: PBShaderExp
+        unshadowedColorIntensity: PBShaderExp,
+        shadowMask: PBShaderExp
       ) => void
     ) {
       const pb = scope.$builder;
@@ -957,7 +966,8 @@ export function mixinLight<T extends typeof MeshMaterial>(BaseCls: T) {
             extra,
             true,
             pb.float(1),
-            colorIntensity
+            colorIntensity,
+            pb.float(1)
           );
         });
       } else {
@@ -968,13 +978,25 @@ export function mixinLight<T extends typeof MeshMaterial>(BaseCls: T) {
           this.$l.diffuseIntensity = ShaderHelper.getLightColorAndIntensity(this, index);
           this.$l.extra = ShaderHelper.getLightExtra(this, index);
           this.$l.unshadowedIntensity = this.diffuseIntensity;
+          this.$l.shadowMask = pb.float(1);
           if (that.drawContext.screenSpaceShadowMask) {
             // Shadow-casting lights (buffer index <= numShadowLights) attenuate
             // by the pre-rendered screen-space shadow mask; others return 1.0.
-            this.$l.shadowMask = ShaderHelper.sampleShadowMask(this, pb.int(index));
+            this.shadowMask = ShaderHelper.sampleShadowMask(this, pb.int(index));
             this.diffuseIntensity = pb.vec4(
               pb.mul(this.diffuseIntensity.rgb, this.shadowMask),
               this.diffuseIntensity.w
+            );
+            // A shadow light that a transparent queue leaves to its additive pass is not lit
+            // here at all, shadowed or not.
+            this.$if(
+              pb.and(
+                pb.equal(ShaderHelper.getShadowMaskMode(this), 0),
+                pb.lessThanEqual(pb.int(index), ShaderHelper.getNumShadowLights(this))
+              ),
+              function () {
+                this.unshadowedIntensity = pb.vec4(0);
+              }
             );
           }
           this.$l.thickness = pb.float(1);
@@ -992,7 +1014,8 @@ export function mixinLight<T extends typeof MeshMaterial>(BaseCls: T) {
               this.extra,
               false,
               this.thickness,
-              this.unshadowedIntensity
+              this.unshadowedIntensity,
+              this.shadowMask
             );
           });
         };
