@@ -7,6 +7,7 @@ import { EnvShIBL } from '../render';
 import { EnvConstantAmbient, EnvHemisphericAmbient, EnvProbesOnly } from '../render';
 import { SkyRenderer } from '../render/sky';
 import { WindField } from './wind';
+import { GrassInteraction } from './grass_interaction';
 import type { FrameBuffer, GPUDataBuffer, TextureCube } from '@zephyr3d/device';
 
 /**
@@ -291,12 +292,14 @@ export class Environment extends Disposable {
   private readonly _sky: SkyRenderer;
   private readonly _light: EnvLightWrapper;
   private readonly _wind: WindField;
+  private readonly _grassInteraction: GrassInteraction;
   /** @internal */
   constructor() {
     super();
     this._sky = new SkyRenderer();
     this._light = new EnvLightWrapper();
     this._wind = new WindField();
+    this._grassInteraction = new GrassInteraction();
     // The physical `intensity` only reaches the image through the cached sky bake, so changing it
     // has to re-bake; otherwise the cubemap keeps the value it was baked with.
     this._light.setBakeInvalidator(() => this._sky.invalidate());
@@ -313,6 +316,10 @@ export class Environment extends Disposable {
   get wind() {
     return this._wind;
   }
+  /** How grass is pushed aside by things moving through it */
+  get grassInteraction() {
+    return this._grassInteraction;
+  }
   /** @internal */
   getHash(ctx: DrawContext) {
     return `${this.light?.getHash(ctx)}:${this._sky?.getHash(ctx)}`;
@@ -326,5 +333,6 @@ export class Environment extends Disposable {
     super.onDispose();
     this._sky.dispose();
     this._light.dispose();
+    this._grassInteraction.dispose();
   }
 }

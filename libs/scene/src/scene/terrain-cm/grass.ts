@@ -1080,6 +1080,7 @@ export class GrassLayer extends Disposable {
       return;
     }
     const wind = terrain.scene?.env.wind.shaderParams ?? null;
+    const interaction = terrain.scene?.env.grassInteraction ?? null;
     // Timed one by one under the renderer's TerrainGrass scope
     const place = (
       target: number,
@@ -1104,7 +1105,8 @@ export class GrassLayer extends Disposable {
           target,
           planes,
           fade,
-          hull
+          hull,
+          interaction
         )
       );
     place(0, occlusionMode, null, null, null);
@@ -1489,6 +1491,8 @@ export class GrassRenderer extends Disposable {
             ? GrassOcclusionMode.Debug
             : GrassOcclusionMode.Cull;
       const shadowCullPlanes = this.calcShadowCullPlanes(camera, terrain);
+      // The pushes of whatever moves through the grass, read by the placement
+      terrain.scene?.env.grassInteraction.prepare(camera);
       // The placement on the GPU, timed per layer when there are several, and per target (the
       // camera's view, each shadow map) in GrassLayer.updatePerCamera
       RenderGraphExecutor.profileScope('TerrainGrass', () => {
