@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Mark the light probes around the objects a frame draws as the corners of boxes, applied once per probe update with running sums, so that each object costs the same whatever its size instead of a write per probe within its reach; in a meadow of large foliage chunks this took the marking from about 6 ms of the frame to under 1 ms.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}
