@@ -1595,76 +1595,91 @@ export class SkinBinding extends Disposable {
       [HumanoidHandRig.ThumbProximal]: sideJointPatterns(side, [
         { all: ['thumb', 'proximal'] },
         { all: ['thumb', '1'] },
+        { all: ['thumb', '01'] },
         { all: ['finger', '0'] }
       ]),
       [HumanoidHandRig.ThumbIntermediate]: sideJointPatterns(side, [
         { all: ['thumb', 'intermediate'] },
         { all: ['thumb', '2'] },
+        { all: ['thumb', '02'] },
         { all: ['finger', '01'] }
       ]),
       [HumanoidHandRig.ThumbDistal]: sideJointPatterns(side, [
         { all: ['thumb', 'distal'] },
         { all: ['thumb', '3'] },
+        { all: ['thumb', '03'] },
         { all: ['finger', '02'] }
       ]),
       [HumanoidHandRig.IndexProximal]: sideJointPatterns(side, [
         { all: ['index', 'proximal'] },
         { all: ['index', '1'] },
+        { all: ['index', '01'] },
         { all: ['finger', '1'] }
       ]),
       [HumanoidHandRig.IndexIntermediate]: sideJointPatterns(side, [
         { all: ['index', 'intermediate'] },
         { all: ['index', '2'] },
+        { all: ['index', '02'] },
         { all: ['finger', '11'] }
       ]),
       [HumanoidHandRig.IndexDistal]: sideJointPatterns(side, [
         { all: ['index', 'distal'] },
         { all: ['index', '3'] },
+        { all: ['index', '03'] },
         { all: ['finger', '12'] }
       ]),
       [HumanoidHandRig.MiddleProximal]: sideJointPatterns(side, [
         { all: ['middle', 'proximal'] },
         { all: ['middle', '1'] },
+        { all: ['middle', '01'] },
         { all: ['finger', '2'] }
       ]),
       [HumanoidHandRig.MiddleIntermediate]: sideJointPatterns(side, [
         { all: ['middle', 'intermediate'] },
         { all: ['middle', '2'] },
+        { all: ['middle', '02'] },
         { all: ['finger', '21'] }
       ]),
       [HumanoidHandRig.MiddleDistal]: sideJointPatterns(side, [
         { all: ['middle', 'distal'] },
         { all: ['middle', '3'] },
+        { all: ['middle', '03'] },
         { all: ['finger', '22'] }
       ]),
       [HumanoidHandRig.RingProximal]: sideJointPatterns(side, [
         { all: ['ring', 'proximal'] },
         { all: ['ring', '1'] },
+        { all: ['ring', '01'] },
         { all: ['finger', '3'] }
       ]),
       [HumanoidHandRig.RingIntermediate]: sideJointPatterns(side, [
         { all: ['ring', 'intermediate'] },
         { all: ['ring', '2'] },
+        { all: ['ring', '02'] },
         { all: ['finger', '31'] }
       ]),
       [HumanoidHandRig.RingDistal]: sideJointPatterns(side, [
         { all: ['ring', 'distal'] },
         { all: ['ring', '3'] },
+        { all: ['ring', '03'] },
         { all: ['finger', '32'] }
       ]),
       [HumanoidHandRig.PinkyProximal]: sideJointPatterns(side, [
         { all: ['pinky', 'proximal'] },
         { all: ['pinky', '1'] },
+        { all: ['pinky', '01'] },
         { all: ['finger', '4'] }
       ]),
       [HumanoidHandRig.PinkyIntermediate]: sideJointPatterns(side, [
         { all: ['pinky', 'intermediate'] },
         { all: ['pinky', '2'] },
+        { all: ['pinky', '02'] },
         { all: ['finger', '41'] }
       ]),
       [HumanoidHandRig.PinkyDistal]: sideJointPatterns(side, [
         { all: ['pinky', 'distal'] },
         { all: ['pinky', '3'] },
+        { all: ['pinky', '03'] },
         { all: ['finger', '42'] }
       ])
     };
