@@ -267,6 +267,13 @@ interface ProbeLevel {
   classifyAfter: Int32Array;
   /** Frame a drawn object the scene field does not hold last came within a probe's reach. */
   drawn: Int32Array;
+  /**
+   * The marks of the draws since the last update, see {@link ProbeVolume.applyMarks}: box corners
+   * by probe of the window, from its first probe, as differences the running sums turn into counts.
+   */
+  marks: Int32Array;
+  /** Whether marks holds any. */
+  marked: boolean;
   /** Probes some surface may read, this frame; see {@link ProbeVolume.computeWanted}. */
   wanted: Uint8Array;
   wantedCount: number;
@@ -388,6 +395,9 @@ export class ProbeVolume {
   private readonly _scanned: Int32Array;
   private readonly _idleScanned: Int32Array;
   private readonly _axes: ProbeAxis[];
+  /** Running sums of {@link ProbeVolume.applyMarks}: per probe of a layer, and per probe of a row. */
+  private readonly _markLayer: Int32Array;
+  private readonly _markRow: Int32Array;
   /** The scene field's window this frame, beyond which the probes' rays see nothing it holds. */
   private _hasField: boolean;
   private readonly _fieldMin: Vector3;
@@ -436,6 +446,8 @@ export class ProbeVolume {
         near: new Uint8Array(count).fill(1),
         classifyAfter: new Int32Array(count).fill(UNSETTLED),
         drawn: new Int32Array(count).fill(-UNSETTLED),
+        marks: new Int32Array(count),
+        marked: false,
         wanted: new Uint8Array(count),
         wantedCount: 0,
         idleCursor: 0
@@ -493,6 +505,8 @@ export class ProbeVolume {
       slot: new Int32Array(axisLength),
       inner: new Uint8Array(axisLength)
     }));
+    this._markLayer = new Int32Array(grid[0] * grid[1]);
+    this._markRow = new Int32Array(grid[0]);
     this._hasField = false;
     this._fieldMin = new Vector3();
     this._fieldMax = new Vector3();
@@ -587,6 +601,8 @@ export class ProbeVolume {
    * once a frame after the voxel scene is lit, which the rays read.
    */
   update(sdf: SceneSDF, voxels: VoxelScene, camera: Camera) {
+    // The draws since the last update marked the windows as they are, before they move
+    this.applyMarks();
     const global = sdf.enabled ? sdf.global : null;
     if (!global || !voxels.lit) {
       return;
@@ -923,6 +939,8 @@ export class ProbeVolume {
     this._commitProgram = this._commitBindGroup = null;
     for (const level of this._levels) {
       level.origin = null;
+      level.marks.fill(0);
+      level.marked = false;
     }
     this._updates = 0;
   }
@@ -1219,6 +1237,8 @@ export class ProbeVolume {
       level.near.fill(1);
       level.classifyAfter.fill(UNSETTLED);
       level.drawn.fill(-UNSETTLED);
+      level.marks.fill(0);
+      level.marked = false;
     }
     this._awaitSettle = true;
   }
@@ -1277,6 +1297,7 @@ export class ProbeVolume {
    * {@link ProbeVolume.drawnCallback}: all of them for an object the scene field does not hold,
    * those whose reach leaves the field's window for one it does. A batch group taken whole is
    * marked by its bounds, as one object the field holds unless it holds a lit mesh it does not.
+   * The marks are boxes of probes, applied at the next update, see {@link ProbeVolume.applyMarks}.
    * @internal
    */
   private markDrawn(node: SceneNode, drawable: Nullable<Drawable>) {
@@ -1314,7 +1335,6 @@ export class ProbeVolume {
       return;
     }
     const outsideOnly = held && this._hasField;
-    const frame = this._frame;
     const reach = this.reach();
     for (const level of this._levels) {
       const o = level.origin;
@@ -1334,16 +1354,106 @@ export class ProbeVolume {
       if (!(x0 <= x1 && y0 <= y1 && z0 <= z1)) {
         continue;
       }
+      this.addMarks(level, x0, y0, z0, x1, y1, z1, 1);
+      if (outsideOnly) {
+        // Less the probes whose reach lies within the field's window, from which the rays see it
+        const ix0 = Math.max(x0, firstReachAbove(fmin.x, r, s));
+        const iy0 = Math.max(y0, firstReachAbove(fmin.y, r, s));
+        const iz0 = Math.max(z0, firstReachAbove(fmin.z, r, s));
+        const ix1 = Math.min(x1, lastReachBelow(fmax.x, r, s));
+        const iy1 = Math.min(y1, lastReachBelow(fmax.y, r, s));
+        const iz1 = Math.min(z1, lastReachBelow(fmax.z, r, s));
+        if (ix0 <= ix1 && iy0 <= iy1 && iz0 <= iz1) {
+          this.addMarks(level, ix0, iy0, iz0, ix1, iy1, iz1, -1);
+        }
+      }
+    }
+  }
+  /**
+   * Adds `v` to the probes of a box of world probe indices within a level's window, by the box's
+   * corners in the level's marks.
+   * @internal
+   */
+  private addMarks(
+    level: ProbeLevel,
+    x0: number,
+    y0: number,
+    z0: number,
+    x1: number,
+    y1: number,
+    z1: number,
+    v: number
+  ) {
+    const o = level.origin!;
+    const n = level.grid;
+    const m = level.marks;
+    const ax = x0 - o[0];
+    const ay = y0 - o[1];
+    const az = z0 - o[2];
+    const bx = x1 + 1 - o[0];
+    const by = y1 + 1 - o[1];
+    const bz = z1 + 1 - o[2];
+    for (let c = 0; c < 8; c++) {
+      const x = c & 1 ? bx : ax;
+      const y = c & 2 ? by : ay;
+      const z = c & 4 ? bz : az;
+      // A corner past the window's last probe changes none within it
+      if (x < n[0] && y < n[1] && z < n[2]) {
+        // Signed by how many of its ends are past the box
+        m[x + n[0] * (y + n[1] * z)] += ((c ^ (c >> 1) ^ (c >> 2)) & 1) !== 0 ? -v : v;
+      }
+    }
+    level.marked = true;
+  }
+  /**
+   * Stamps the probes the draws since the last update marked with the frame they were drawn in,
+   * which the windows have not moved since: running sums along x, y and z turn the marked corners
+   * into how many boxes hold each probe, so that a draw costs its corners whatever its size.
+   * @internal
+   */
+  private applyMarks() {
+    const frame = this._frame;
+    for (const level of this._levels) {
+      if (!level.marked) {
+        continue;
+      }
+      level.marked = false;
+      const m = level.marks;
+      const o = level.origin;
+      if (!o) {
+        m.fill(0);
+        continue;
+      }
+      const nx = level.grid[0];
+      const ny = level.grid[1];
+      const nz = level.grid[2];
       const drawn = level.drawn;
-      for (let z = z0; z <= z1; z++) {
-        const sz = wrapIndex(z, n[2]);
-        const inZ = z * s - r >= fmin.z && z * s + r <= fmax.z;
-        for (let y = y0; y <= y1; y++) {
-          const base = n[0] * (wrapIndex(y, n[1]) + n[1] * sz);
-          const inZY = inZ && y * s - r >= fmin.y && y * s + r <= fmax.y;
-          for (let x = x0; x <= x1; x++) {
-            if (!outsideOnly || !inZY || x * s - r < fmin.x || x * s + r > fmax.x) {
-              drawn[base + wrapIndex(x, n[0])] = frame;
+      // A probe's count sums the corners up to it: along its row, over the rows before it in its
+      // layer, then over the layers before it; the marks are cleared as they are read
+      const layers = this._markLayer.fill(0);
+      const rows = this._markRow;
+      const sx = wrapIndex(o[0], nx);
+      let i = 0;
+      for (let z = 0; z < nz; z++) {
+        const sz = wrapIndex(o[2] + z, nz);
+        rows.fill(0);
+        let j = 0;
+        for (let y = 0; y < ny; y++) {
+          const base = nx * (wrapIndex(o[1] + y, ny) + ny * sz);
+          let x = sx;
+          let run = 0;
+          for (let k = 0; k < nx; k++, i++, j++) {
+            run += m[i];
+            m[i] = 0;
+            const inLayer = rows[k] + run;
+            rows[k] = inLayer;
+            const count = layers[j] + inLayer;
+            layers[j] = count;
+            if (count > 0) {
+              drawn[base + x] = frame;
+            }
+            if (++x === nx) {
+              x = 0;
             }
           }
         }
@@ -2806,6 +2916,29 @@ export class ProbeVolume {
 /** Slot of a world probe index in a toroidal window of `m` probes along an axis. */
 function wrapIndex(v: number, m: number) {
   return ((v % m) + m) % m;
+}
+
+/** The first probe index `p` along an axis whose reach starts at or above `lo`: `p s - r >= lo`. */
+function firstReachAbove(lo: number, r: number, s: number) {
+  let p = Math.ceil((lo + r) / s);
+  // The division may round either way: settled by the test itself
+  if ((p - 1) * s - r >= lo) {
+    p--;
+  } else if (p * s - r < lo) {
+    p++;
+  }
+  return p;
+}
+
+/** The last probe index `p` along an axis whose reach ends at or below `hi`: `p s + r <= hi`. */
+function lastReachBelow(hi: number, r: number, s: number) {
+  let p = Math.floor((hi - r) / s);
+  if ((p + 1) * s + r <= hi) {
+    p++;
+  } else if (p * s + r > hi) {
+    p--;
+  }
+  return p;
 }
 
 /**
