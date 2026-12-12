@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "FoliageSystem.chunkSize now defaults to 256 m instead of 64 m: with the instances culled one by one on the GPU, smaller chunks only add batch groups for every view to cull and draw. A scene saved without its own chunk size now loads with 256 m chunks; on WebGL, where a whole chunk is culled and turns into impostors at once, set a smaller size where that matters.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}

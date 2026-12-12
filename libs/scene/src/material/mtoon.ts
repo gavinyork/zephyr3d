@@ -505,46 +505,66 @@ export class MToonMaterial extends ToonMaterialBase {
       ],
       function () {
         this.$l.directColor = pb.vec3(0);
-        that.forEachLight(this, function (type, posRange, dirCutoff, colorIntensity, extra, shadow) {
-          this.$l.lightAtten = that.calculateLightAttenuation(
-            this,
+        that.forEachLight(
+          this,
+          function (
             type,
-            this.worldPos,
             posRange,
             dirCutoff,
-            extra
-          );
-          this.$l.lightDir = that.calculateLightDirection(
-            this,
-            type,
-            this.worldPos,
-            posRange,
-            dirCutoff,
-            extra
-          );
-          this.$l.lightColor = pb.mul(colorIntensity.rgb, colorIntensity.a, this.lightAtten);
-          this.$l.NoL = pb.dot(this.normal, this.lightDir);
-          this.$l.shiftedShading = pb.add(this.NoL, this.shadingShift);
-          this.$l.shading = pb.clamp(
-            pb.div(
-              pb.sub(this.shiftedShading, pb.add(-1, this.shadingToonyFactor)),
-              pb.max(pb.sub(2, pb.mul(this.shadingToonyFactor, 2)), 0.00001)
-            ),
-            0,
-            1
-          );
-          this.$l.lightDiffuse = pb.mix(this.shadeColor, this.baseColor, this.shading);
-          if (shadow) {
-            this.$l.shadowValue = that.calculateShadow(
+            _colorIntensity,
+            extra,
+            shadow,
+            _thickness,
+            unshadowedColorIntensity,
+            shadowMask
+          ) {
+            this.$l.lightAtten = that.calculateLightAttenuation(
               this,
+              type,
               this.worldPos,
-              this.geometricNormal,
-              pb.clamp(this.NoL, 0, 1)
+              posRange,
+              dirCutoff,
+              extra
             );
+            this.$l.lightDir = that.calculateLightDirection(
+              this,
+              type,
+              this.worldPos,
+              posRange,
+              dirCutoff,
+              extra
+            );
+            // Shadow turns the surface to its shade colour, still lit by the light, rather than
+            // taking the light away, so the light is taken without its shadow mask
+            this.$l.lightColor = pb.mul(
+              unshadowedColorIntensity.rgb,
+              unshadowedColorIntensity.a,
+              this.lightAtten
+            );
+            this.$l.NoL = pb.dot(this.normal, this.lightDir);
+            this.$l.shiftedShading = pb.add(this.NoL, this.shadingShift);
+            this.$l.shading = pb.clamp(
+              pb.div(
+                pb.sub(this.shiftedShading, pb.add(-1, this.shadingToonyFactor)),
+                pb.max(pb.sub(2, pb.mul(this.shadingToonyFactor, 2)), 0.00001)
+              ),
+              0,
+              1
+            );
+            this.$l.lightDiffuse = pb.mix(this.shadeColor, this.baseColor, this.shading);
+            this.$l.shadowValue = shadowMask;
+            if (shadow) {
+              this.shadowValue = that.calculateShadow(
+                this,
+                this.worldPos,
+                this.geometricNormal,
+                pb.clamp(this.NoL, 0, 1)
+              );
+            }
             this.lightDiffuse = pb.mix(this.shadeColor, this.lightDiffuse, this.shadowValue);
+            this.directColor = pb.add(this.directColor, pb.mul(this.lightDiffuse, this.lightColor));
           }
-          this.directColor = pb.add(this.directColor, pb.mul(this.lightDiffuse, this.lightColor));
-        });
+        );
         this.$return(this.directColor);
       }
     );

@@ -2824,7 +2824,7 @@ const BASE_TOOLS = [
         node_id: { type: 'string', description: 'Persistent id of the FoliageSystem node.' },
         chunk_size: {
           type: 'number',
-          description: 'Edge of the square draw/cull chunks in meters. Default 64.'
+          description: 'Edge of the square draw/cull chunks in meters. Default 256.'
         },
         mask_cell_size: {
           type: 'number',

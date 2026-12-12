@@ -26,6 +26,7 @@ import type { PhysicsWorld } from '../physics/world';
 import { getPhysicsWorldFactory } from '../physics/world';
 import type { VirtualTextureClient } from '../render/virtualtexture/virtual_texture_client';
 import type { ClipmapTerrain } from './terrain-cm/terrain-cm';
+import type { PunctualLight } from './light';
 import { SceneSDF } from '../render/sdf/scene_sdf';
 import { SceneGI } from '../render/gi/scene_gi';
 import { RenderGraphExecutor } from '../render/rendergraph/executor';
@@ -128,6 +129,8 @@ export class Scene
   private _virtualTextureClients: VirtualTextureClient[];
   /** @internal Terrains attached under the root, in the order they were attached; see terrains. */
   private _terrains: ClipmapTerrain[];
+  /** @internal Punctual lights attached under the root, in the order they were attached; see lights. */
+  private _lights: PunctualLight[];
   /**
    * Creates an instance of Scene.
    *
@@ -173,6 +176,7 @@ export class Scene
     this._scripts = [];
     this._virtualTextureClients = [];
     this._terrains = [];
+    this._lights = [];
     this._mainCamera = new DRef();
   }
   /** Virtual texture users updated by every camera rendering this scene. */
@@ -243,6 +247,37 @@ export class Scene
     const index = this._terrains.indexOf(terrain);
     if (index >= 0) {
       this._terrains.splice(index, 1);
+    }
+  }
+  /**
+   * The punctual lights attached under the root, in the order they were attached.
+   *
+   * @remarks
+   * A light enters the list when it is attached and leaves it when it is detached, so the list
+   * only ever holds lights of this scene that are alive, and holds them by plain reference.
+   * Code keeping one beyond the current frame holds it as its needs are: by a DRef to keep it
+   * alive, or a DWeakRef not to.
+   *
+   * The list holds hidden lights and lights giving off nothing as well; readers filter them as
+   * they read, as these change without the light being attached or detached.
+   *
+   * Systems that light the scene beyond what the camera sees, such as the voxel lighting of the
+   * global illumination, read the lights here instead of walking the whole scene graph.
+   */
+  get lights(): readonly PunctualLight[] {
+    return this._lights;
+  }
+  /** @internal Called by a punctual light as it is attached under the root. */
+  _addLight(light: PunctualLight) {
+    if (!this._lights.includes(light)) {
+      this._lights.push(light);
+    }
+  }
+  /** @internal Called by a punctual light as it is detached. */
+  _removeLight(light: PunctualLight) {
+    const index = this._lights.indexOf(light);
+    if (index >= 0) {
+      this._lights.splice(index, 1);
     }
   }
   /**

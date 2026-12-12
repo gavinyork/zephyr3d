@@ -1,24 +1,17 @@
 import { AABB } from '@zephyr3d/base';
 import type { SceneNode } from '@zephyr3d/scene';
 
+/**
+ * World bounds of a node and its descendants. A terrain gives its own bounds alone; a batch group
+ * met on the way gives its own, which hold its meshes, so its many children are not walked.
+ */
 export function calcHierarchyBoundingBoxWorld(node: SceneNode, bboxOut?: AABB): AABB {
   bboxOut = bboxOut ?? new AABB();
   bboxOut.beginExtend();
   if (node.isClipmapTerrain()) {
-    const aabb = node.getWorldBoundingVolume()?.toAABB();
-    if (aabb) {
-      bboxOut.extend(aabb.minPoint);
-      bboxOut.extend(aabb.maxPoint);
-    }
+    extendWorldBounds(node, bboxOut);
   } else {
-    node.iterate((child) => {
-      const bbox = child.getWorldBoundingVolume();
-      if (bbox) {
-        const aabb = bbox.toAABB();
-        bboxOut.extend(aabb.minPoint);
-        bboxOut.extend(aabb.maxPoint);
-      }
-    });
+    extendHierarchyBounds(node, bboxOut);
   }
   if (!bboxOut.isValid()) {
     const worldPos = node.getWorldPosition();
@@ -30,6 +23,24 @@ export function calcHierarchyBoundingBoxWorld(node: SceneNode, bboxOut?: AABB): 
     bboxOut.maxPoint.z = worldPos.z + 1;
   }
   return bboxOut;
+}
+
+function extendHierarchyBounds(node: SceneNode, bbox: AABB) {
+  extendWorldBounds(node, bbox);
+  if (!node.isBatchGroup()) {
+    for (const child of node.children) {
+      extendHierarchyBounds(child, bbox);
+    }
+  }
+}
+
+function extendWorldBounds(node: SceneNode, bbox: AABB) {
+  const bv = node.getWorldBoundingVolume();
+  if (bv) {
+    const aabb = bv.toAABB();
+    bbox.extend(aabb.minPoint);
+    bbox.extend(aabb.maxPoint);
+  }
 }
 
 export async function rgbaToPng(

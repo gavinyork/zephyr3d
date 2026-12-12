@@ -31,7 +31,7 @@ Instances are placed with `setInstances`, `FOLIAGE_INSTANCE_STRIDE` (5) floats e
 
 `setInstances` replaces the placed instances of the layer (the `'manual'` group, see below), and `addInstances` appends to them. Positions are in the space of the foliage system, which is meant to be translated only, not rotated or scaled. The height of each instance is read from the terrain the system sits under; without a terrain ancestor the height offset is the height itself.
 
-Instances are drawn in square chunks of `chunkSize` (64 m by default). Each chunk is a [BatchGroup](en/instancing-intro.md) built on demand, and changing the instances of an area rebuilds only the chunks it touches. Smaller chunks cull more tightly; larger ones draw in fewer batches.
+Instances are drawn in square chunks of `chunkSize` (256 m by default). Each chunk is a [BatchGroup](en/instancing-intro.md) built on demand, and changing the instances of an area rebuilds only the chunks it touches. On WebGPU the instances are culled one by one on the GPU, so larger chunks only mean fewer batches for every view to cull and draw. On WebGL a chunk is culled, and turns into impostors, as a whole, so smaller chunks follow the camera more closely there.
 
 ### The tree asset of the example
 

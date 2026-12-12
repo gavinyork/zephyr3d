@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Keep the punctual lights attached to a scene in a list, Scene.lights, which the voxel lighting of the global illumination reads each frame instead of walking the whole scene graph.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}
