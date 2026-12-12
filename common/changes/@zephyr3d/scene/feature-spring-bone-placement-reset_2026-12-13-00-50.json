@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Spring bones (JointDynamics, including VRM hair and skirts) no longer stretch out across the scene and snap back when a character is loaded: the simulation now starts from where the model is once it is placed, instead of from where its prefab was built.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}

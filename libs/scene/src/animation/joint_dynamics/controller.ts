@@ -241,6 +241,12 @@ export class JointDynamicsSystemController {
   private _nextFlatPlaneHandleId = 1;
   private _nextGrabberHandleId = 1;
   private _initialized = false;
+  /**
+   * Set when the state was taken from the transforms at initialization, which may come before the
+   * model is placed in the scene (a prefab is built detached, then attached); the first step
+   * starts over from where the transforms really are instead of dragging the points there.
+   */
+  private _resetPending = false;
   private _isPaused = false;
   private _fadeState: 'none' | 'in' | 'out' = 'none';
   private readonly _airVelocities: Vector3[] = [];
@@ -372,6 +378,7 @@ export class JointDynamicsSystemController {
     }
 
     this._initialized = true;
+    this._resetPending = true;
   }
 
   /**
@@ -398,6 +405,9 @@ export class JointDynamicsSystemController {
 
     const blendRatio = this._computeBlendRatio();
     this._updateScaleDependentParameters();
+    if (this._resetPending) {
+      this.reset();
+    }
     const rootSlideLimit =
       this._config.rootSlideLimit < 0 ? -1 : this._config.rootSlideLimit * this._currentSystemScale;
 
@@ -800,6 +810,7 @@ export class JointDynamicsSystemController {
     }
     this._fakeWaveCounter = 0;
     this._clearOutputTransformCache();
+    this._resetPending = false;
   }
 
   /**
