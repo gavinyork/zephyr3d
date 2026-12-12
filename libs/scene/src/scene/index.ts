@@ -1,6 +1,7 @@
 export * from './scene';
 export * from './environment';
 export * from './wind';
+export * from './grass_interaction';
 export * from './graph_node';
 export * from './light';
 export * from './mesh';

@@ -773,6 +773,8 @@ export class Scene
           drawable.updateState();
         }
       }
+      // Where everything ended up this frame is where it presses the grass
+      this._env.grassInteraction.update(this, deltaInSeconds);
       this.updateNodePlacement(this._octree, this._nodePlaceList);
       const camera = this.mainCamera;
       if (camera && (this._gi?.enabled || this._sdf?.enabled)) {

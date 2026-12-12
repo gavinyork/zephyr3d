@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Add grass interaction: characters and other GrassDisturbers push the blade grass aside as they move through it and leave a trail that stands back up behind them, smoothly or with a bounce. Set up with scene.env.grassInteraction (the Grass Interaction scene properties in the editor, with a list of disturbers following scene nodes); a script can add its own disturbers, switch one off while its node is in the air, and press a patch down once with addFootprint. WebGPU only, like the blade grass.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}

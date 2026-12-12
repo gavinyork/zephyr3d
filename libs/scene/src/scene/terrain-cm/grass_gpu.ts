@@ -6,7 +6,8 @@ import type {
   PBInsideFunctionScope,
   PBShaderExp,
   StructuredBuffer,
-  Texture2D
+  Texture2D,
+  Texture2DArray
 } from '@zephyr3d/device';
 import type { Nullable } from '@zephyr3d/base';
 import { DEBUG_VIEWS, Disposable, DRef, Vector3, Vector4 } from '@zephyr3d/base';
@@ -16,6 +17,7 @@ import { getDevice } from '../../app/api';
 import { fetchSampler } from '../../utility/misc';
 import type { ClipmapTerrain } from './terrain-cm';
 import { WindField } from '../wind';
+import type { GrassInteraction } from '../grass_interaction';
 
 const WORKGROUP_SIZE = 8;
 /**
@@ -114,6 +116,17 @@ const GRASS_BLADE_MAX_LEVELS = 8;
  * @internal
  */
 export const GRASS_BLADE_MAX_ASPECT = 0.25;
+/**
+ * Blade instances carry how far whatever moves through the grass leans them over, see
+ * GrassInteraction, in the first vec4's w above its level and flags (under GRASS_BLADE_TRAMPLE_SHIFT):
+ * the lean this frame plus GRASS_BLADE_TRAMPLE_STEPS times the lean at the previous frame, each
+ * a fraction of a right angle in GRASS_BLADE_TRAMPLE_STEPS - 1 steps. All of it stays an integer
+ * under 2^24, which a float holds exactly.
+ * @internal
+ */
+export const GRASS_BLADE_TRAMPLE_SHIFT = 32;
+/** @internal */
+export const GRASS_BLADE_TRAMPLE_STEPS = 512;
 /**
  * Detail levels of procedural blades: (distance the first level reaches, number of levels).
  *
@@ -263,6 +276,7 @@ export class GrassGpuPlacement extends Disposable {
   private readonly _clump0: Vector4;
   private readonly _clump1: Vector4;
   private static readonly _calmWind = new Float32Array(32);
+  private static readonly _noInteraction = new Float32Array(4);
   private readonly _indexBuffer: DRef<IndexBuffer>;
   private readonly _args: Uint32Array<ArrayBuffer>;
   /** Index count of each detail level; they follow each other in the index buffer */
@@ -560,7 +574,8 @@ export class GrassGpuPlacement extends Disposable {
     target = 0,
     cullPlanes?: Nullable<Float32Array<ArrayBuffer>>,
     shadowFade?: Nullable<[number, number]>,
-    casterHull?: Nullable<Float32Array<ArrayBuffer>>
+    casterHull?: Nullable<Float32Array<ArrayBuffer>>,
+    interaction?: Nullable<GrassInteraction>
   ) {
     const placementTarget = this.getTarget(target);
     const density = this._densityTexture.get();
@@ -804,6 +819,13 @@ export class GrassGpuPlacement extends Disposable {
       bindGroup.setValue('clump0', this._clump0);
       bindGroup.setValue('clump1', this._clump1);
       bindGroup.setValue('wind', windParams ?? GrassGpuPlacement._calmWind);
+      const field = interaction?.texture ?? null;
+      bindGroup.setValue('interactionWindow', field ? interaction!.window : GrassGpuPlacement._noInteraction);
+      bindGroup.setTexture(
+        'interaction',
+        field ?? GrassGpuPlacement.getDummyInteraction(),
+        fetchSampler('clamp_linear_nomip')
+      );
     } else {
       bindGroup.setValue('window', this._window);
     }
@@ -1140,12 +1162,19 @@ export class GrassGpuPlacement extends Disposable {
     return bindGroup;
   }
   private static _dummyPyramid: Nullable<Texture2D> = null;
+  private static _dummyInteraction: Nullable<Texture2DArray> = null;
   private static getDummyPyramid() {
     if (!this._dummyPyramid) {
       this._dummyPyramid = getDevice().createTexture2D('rg32f', 1, 1, { mipmapping: false })!;
       this._dummyPyramid.update(new Float32Array(2), 0, 0, 1, 1);
     }
     return this._dummyPyramid;
+  }
+  private static getDummyInteraction() {
+    if (!this._dummyInteraction) {
+      this._dummyInteraction = getDevice().createTexture2DArray('rgba16f', 1, 1, 2, { mipmapping: false })!;
+    }
+    return this._dummyInteraction;
   }
   private static getProgram(kind: GrassLayerKind) {
     let program = this._programs[kind];
@@ -1196,6 +1225,11 @@ export class GrassGpuPlacement extends Disposable {
             this.clump1 = pb.vec4().uniform(0);
             // Scene wind, current frame then previous frame, see WindField.shaderParams
             this.wind = pb.vec4[8]().uniform(0);
+            // Pushes of whatever moves through the grass, see GrassInteraction: the field, this
+            // frame in layer 0 and the previous one in layer 1, and where it lies (first world x,
+            // first world z, 1 / size, 1 when anything is pushed)
+            this.interactionWindow = pb.vec4().uniform(0);
+            this.interaction = pb.tex2DArray().uniform(0);
           }
           this.heightPyramid = pb.tex2D().sampleType('unfilterable-float').uniform(0);
           this.occludedFlag = pb.atomic_uint().workgroup();
@@ -1809,6 +1843,67 @@ export class GrassGpuPlacement extends Disposable {
                           };
                           turn(this, 'facingNow', 'windPush', this.wind.at(0).xy);
                           turn(this, 'facingPrev', 'windPushPrev', this.wind.at(4).xy);
+                          // Pushed aside by whatever moves through the grass (see GrassInteraction): leaned over
+                          // far enough for the middle of the blade to clear the footprint it stands in, the point
+                          // whose collisions the blade answers by moving its tip four times as far (Jahrmann and
+                          // Wimmer, I3D 2017), so sin(lean) = 2 * push / height; and turned toward the push, by how
+                          // well its direction is defined: along the middle of a trail the pushes from either side
+                          // cancel out, and the blade keeps its facing there.
+                          this.$l.trampleNow = pb.float(0);
+                          this.$l.tramplePrev = pb.float(0);
+                          const trample = (
+                            scope: PBInsideFunctionScope,
+                            facing: string,
+                            lean: string,
+                            layer: number
+                          ) => {
+                            const v = (name: string) => `${lean}${name}`;
+                            scope.$l[v('Push')] = pb.textureArraySampleLevel(
+                              scope.interaction,
+                              scope.interactionUV,
+                              layer,
+                              0
+                            ).xyz;
+                            const push = scope[v('Push')] as PBShaderExp;
+                            scope.$if(pb.greaterThan(push.z, 1e-5), function () {
+                              this[lean] = pb.mul(
+                                pb.asin(pb.min(pb.div(pb.mul(push.z, 2), pb.max(this.bladeHeight, 1e-4)), 1)),
+                                2 / Math.PI
+                              );
+                              this.$l[v('Len')] = pb.length(push.xy);
+                              this.$if(pb.greaterThan(this[v('Len')], 1e-6), function () {
+                                this.$l[v('From')] = pb.vec2(pb.cos(this[facing]), pb.sin(this[facing]));
+                                this.$l[v('To')] = pb.div(push.xy, this[v('Len')]);
+                                this[facing] = pb.add(
+                                  this[facing],
+                                  pb.mul(
+                                    pb.atan2(
+                                      pb.sub(
+                                        pb.mul(this[v('From')].x, this[v('To')].y),
+                                        pb.mul(this[v('From')].y, this[v('To')].x)
+                                      ),
+                                      pb.dot(this[v('From')], this[v('To')])
+                                    ),
+                                    pb.clamp(pb.div(this[v('Len')], push.z), 0, 1)
+                                  )
+                                );
+                              });
+                            });
+                          };
+                          this.$if(pb.greaterThan(this.interactionWindow.w, 0), function () {
+                            this.$l.interactionUV = pb.mul(
+                              pb.sub(this.xz, this.interactionWindow.xy),
+                              this.interactionWindow.z
+                            );
+                            this.$l.interactionOut = pb.max(
+                              pb.abs(pb.sub(this.interactionUV.x, 0.5)),
+                              pb.abs(pb.sub(this.interactionUV.y, 0.5))
+                            );
+                            this.$if(pb.lessThanEqual(this.interactionOut, 0.5), function () {
+                              trample(this, 'facingNow', 'trampleNow', 0);
+                              trample(this, 'facingPrev', 'tramplePrev', 1);
+                            });
+                          });
                           // Terrain normal under the blade (central differences of the height map, as
                           // in ClipmapGrassMaterial), x and z quantized to 12 bits each and packed into
                           // an integer a float holds exactly. Distant blades shade toward it.
@@ -1853,7 +1948,31 @@ export class GrassGpuPlacement extends Disposable {
                           );
                           this.$l.packedNormal = pb.add(pb.mul(this.quantized.x, 4096), this.quantized.y);
                           this.$l.first = pb.mul(this.slot, INSTANCE_VEC4.blade);
-                          this.instances.setAt(this.first, pb.vec4(this.base, this.flaggedHash));
+                          // The leans above the level and flags, see GRASS_BLADE_TRAMPLE_SHIFT
+                          this.$l.trampleBits = pb.add(
+                            pb.floor(
+                              pb.add(
+                                pb.mul(pb.clamp(this.trampleNow, 0, 1), GRASS_BLADE_TRAMPLE_STEPS - 1),
+                                0.5
+                              )
+                            ),
+                            pb.mul(
+                              pb.floor(
+                                pb.add(
+                                  pb.mul(pb.clamp(this.tramplePrev, 0, 1), GRASS_BLADE_TRAMPLE_STEPS - 1),
+                                  0.5
+                                )
+                              ),
+                              GRASS_BLADE_TRAMPLE_STEPS
+                            )
+                          );
+                          this.instances.setAt(
+                            this.first,
+                            pb.vec4(
+                              this.base,
+                              pb.add(this.flaggedHash, pb.mul(this.trampleBits, GRASS_BLADE_TRAMPLE_SHIFT))
+                            )
+                          );
                           this.instances.setAt(
                             pb.add(this.first, 1),
                             pb.vec4(this.facingNow, this.facingPrev, this.windPush, this.windPushPrev)

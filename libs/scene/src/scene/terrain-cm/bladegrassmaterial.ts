@@ -15,7 +15,12 @@ import type { Camera } from '../../camera';
 import type { WindField } from '../wind';
 import { RENDER_PASS_TYPE_LIGHT, RENDER_PASS_TYPE_SHADOWMAP } from '../../values';
 import type { ClipmapTerrain } from './terrain-cm';
-import { GRASS_BLADE_LOD_BAND, GRASS_BLADE_MAX_ASPECT } from './grass_gpu';
+import {
+  GRASS_BLADE_LOD_BAND,
+  GRASS_BLADE_MAX_ASPECT,
+  GRASS_BLADE_TRAMPLE_SHIFT,
+  GRASS_BLADE_TRAMPLE_STEPS
+} from './grass_gpu';
 import { fetchSampler } from '../../utility/misc';
 
 /**
@@ -97,7 +102,8 @@ export function createBladeIndices(): Uint16Array<ArrayBuffer> {
  *
  * Instance data is written by the GPU placement pass (GrassGpuPlacement), four vec4 per blade:
  * - (base position xyz, 1 for a blade that gives way to the next detail level, +2 when flagged
- *   as occluded, +4 times its detail level)
+ *   as occluded, +4 times its detail level, plus how far whatever moves through the grass leans
+ *   it over this frame and the last, see GRASS_BLADE_TRAMPLE_SHIFT)
  * - (facing angle, previous facing angle, wind push, previous wind push); the placement pass
  *   samples the scene wind for this frame and the last one and turns the facing downwind
  * - (clump facing angle, clump color, packed terrain normal, per-blade hash)
@@ -557,6 +563,7 @@ export class ClipmapBladeGrassMaterial
     cameraPos: PBShaderExp,
     facingAngle: PBShaderExp,
     windPush: PBShaderExp,
+    trample: PBShaderExp,
     windTime: PBShaderExp,
     suffix: string
   ) {
@@ -564,13 +571,16 @@ export class ClipmapBladeGrassMaterial
     const v = (name: string) => `${name}${suffix}`;
     // Blade frame: facing on the ground plane (already turned downwind by the placement pass),
     // width across it, tip leaning by the tilt, which the wind raises toward lying flat: the
-    // "general bias away from the wind" of the Ghost of Tsushima talks
+    // "general bias away from the wind" of the Ghost of Tsushima talks. Whatever moves through
+    // the grass leans it over at least by the trample lean (see GrassInteraction), the placement
+    // pass having turned the facing toward its push.
     scope.$l[v('facing')] = pb.vec3(pb.cos(facingAngle), 0, pb.sin(facingAngle));
     scope.$l[v('widthDir')] = pb.vec3(pb.neg(scope[v('facing')].z), 0, scope[v('facing')].x);
     scope.$l[v('tilt')] = pb.add(
       scope.inst3.z,
       pb.mul(pb.sub(1, scope.inst3.z), pb.clamp(pb.mul(windPush, scope.zBladeWind.x), 0, 0.95))
     );
+    scope[v('tilt')] = pb.max(scope[v('tilt')], pb.min(trample, 0.95));
     scope.$l[v('tiltAngle')] = pb.mul(scope[v('tilt')], Math.PI * 0.5);
     scope.$l[v('tipDir')] = pb.add(
       pb.mul(scope[v('facing')], pb.sin(scope[v('tiltAngle')])),
@@ -624,12 +634,13 @@ export class ClipmapBladeGrassMaterial
     scope.$l[v('p2')] = pb.add(pb.mul(scope[v('p3')], 2 / 3), scope[v('bendOffset')]);
     // Sway: a sine bob of the upper control points, whose phase comes from the blade's hash and
     // the position along the blade (Ghost of Tsushima), scaled by the wind push, applied to the
-    // last two control points with weights 2/3 and 1.
+    // last two control points with weights 2/3 and 1. A blade held down by something moving
+    // through the grass sways the less the further it is leaned over.
     scope.$l[v('swayPhase')] = pb.add(
       pb.mul(windTime, scope.zBladeWind.z),
       pb.mul(scope.inst2.w, Math.PI * 2)
     );
-    scope.$l[v('swayAmount')] = pb.mul(scope.zBladeWind.y, scope[v('h')], windPush);
+    scope.$l[v('swayAmount')] = pb.mul(scope.zBladeWind.y, scope[v('h')], windPush, pb.sub(1, trample));
     scope[v('p2')] = pb.add(
       scope[v('p2')],
       pb.mul(
@@ -793,10 +804,22 @@ export class ClipmapBladeGrassMaterial
     scope.$l.inst2 = scope.zBladeInstances.at(pb.add(scope.first, 2));
     scope.$l.inst3 = scope.zBladeInstances.at(pb.add(scope.first, 3));
     scope.$l.base = scope.inst0.xyz;
-    // Detail level, then the flags: +2 for blades the placement pass flags as occluded, +1 for those
-    // that give way to the next level
-    scope.$l.level = pb.floor(pb.add(pb.mul(scope.inst0.w, 0.25), 0.01));
-    scope.$l.flags = pb.sub(scope.inst0.w, pb.mul(scope.level, 4));
+    // The trample leans this frame and the last (see GRASS_BLADE_TRAMPLE_SHIFT) over the detail
+    // level, then the flags: +2 for blades the placement pass flags as occluded, +1 for those that
+    // give way to the next level. All exact integers in a float, so the divisions by powers of two
+    // and the floors are exact.
+    scope.$l.trampleBits = pb.floor(pb.mul(scope.inst0.w, 1 / GRASS_BLADE_TRAMPLE_SHIFT));
+    scope.$l.levelFlags = pb.sub(scope.inst0.w, pb.mul(scope.trampleBits, GRASS_BLADE_TRAMPLE_SHIFT));
+    scope.$l.tramplePrevBits = pb.floor(pb.mul(scope.trampleBits, 1 / GRASS_BLADE_TRAMPLE_STEPS));
+    scope.$l.trample = pb.div(
+      pb.vec2(
+        pb.sub(scope.trampleBits, pb.mul(scope.tramplePrevBits, GRASS_BLADE_TRAMPLE_STEPS)),
+        scope.tramplePrevBits
+      ),
+      GRASS_BLADE_TRAMPLE_STEPS - 1
+    );
+    scope.$l.level = pb.floor(pb.add(pb.mul(scope.levelFlags, 0.25), 0.01));
+    scope.$l.flags = pb.sub(scope.levelFlags, pb.mul(scope.level, 4));
     scope.$l.occluded = pb.step(1.5, scope.flags);
     if (this.occlusionDebug) {
       scope.$outputs.zOccludedFlag = scope.occluded;
@@ -813,7 +836,15 @@ export class ClipmapBladeGrassMaterial
       pb.sub(1, pb.float(scope.isTip))
     );
     // Instance: (facing, previous facing, wind push, previous wind push)
-    this.emitBladeVertex(scope, scope.zBladeViewPos, scope.inst1.x, scope.inst1.z, scope.zWindTime.x, '');
+    this.emitBladeVertex(
+      scope,
+      scope.zBladeViewPos,
+      scope.inst1.x,
+      scope.inst1.z,
+      scope.trample.x,
+      scope.zWindTime.x,
+      ''
+    );
     scope.$outputs.worldPos = scope.worldPos;
     scope.$outputs.worldNorm = scope.flatNormal;
     // What the shading takes besides the position and normal: the depth, shadow and other passes
@@ -868,6 +899,7 @@ export class ClipmapBladeGrassMaterial
         scope.zPrevCameraPos.xyz,
         scope.inst1.y,
         scope.inst1.w,
+        scope.trample.y,
         scope.zWindTime.y,
         'Prev'
       );

@@ -19,6 +19,8 @@ import type { SceneNode } from '../../../scene';
 import { ScriptAttachment, normalizeScriptAttachmentConfig } from '../../../scene/script_attachment';
 import type { LightingMode } from '../../physical';
 import { ScenePhysicsSettings } from '../../../scene/physics_settings';
+import type { GrassRecoveryMode } from '../../../scene/grass_interaction';
+import { GrassDisturber } from '../../../scene/grass_interaction';
 
 /** @internal */
 export function getSceneClass(manager: ResourceManager): SerializableClass {
@@ -2220,6 +2222,152 @@ export function getSceneClass(manager: ResourceManager): SerializableClass {
           }
         },
         {
+          name: 'GrassInteractionEnabled',
+          description:
+            'Whether characters and other disturbers push the blade grass aside as they move through it and leave a trail behind',
+          type: 'bool',
+          default: true,
+          options: { group: 'Grass Interaction', label: 'Enabled' },
+          get(this: Scene, value) {
+            value.bool[0] = this.env.grassInteraction.enabled;
+          },
+          set(this: Scene, value) {
+            this.env.grassInteraction.enabled = value.bool[0];
+          }
+        },
+        {
+          name: 'GrassRecovery',
+          description:
+            'How trampled grass stands back up: Smooth rises without swinging, slowing as it nears upright; Bounce swings back past upright and settles in smaller and smaller swings',
+          type: 'string',
+          default: 'smooth',
+          options: {
+            group: 'Grass Interaction',
+            label: 'Recovery',
+            enum: { labels: ['Smooth', 'Bounce'], values: ['smooth', 'bounce'] }
+          },
+          get(this: Scene, value) {
+            value.str[0] = this.env.grassInteraction.recovery;
+          },
+          set(this: Scene, value) {
+            this.env.grassInteraction.recovery = value.str[0] as GrassRecoveryMode;
+          }
+        },
+        {
+          name: 'GrassRecoveryTime',
+          description:
+            'Seconds trampled grass takes to stand back up once a disturber has passed. Longer leaves a longer trail behind a moving character',
+          type: 'float',
+          default: 1.5,
+          options: { group: 'Grass Interaction', label: 'RecoveryTime', minValue: 0.05, maxValue: 30 },
+          get(this: Scene, value) {
+            value.num[0] = this.env.grassInteraction.recoveryTime;
+          },
+          set(this: Scene, value) {
+            this.env.grassInteraction.recoveryTime = value.num[0];
+          }
+        },
+        {
+          name: 'GrassLingerTime',
+          description:
+            'Seconds trampled grass stays down before it gathers pace to stand up, as if crushed. 0 starts it rising straight away',
+          type: 'float',
+          default: 0,
+          options: { group: 'Grass Interaction', label: 'LingerTime', minValue: 0, maxValue: 60 },
+          get(this: Scene, value) {
+            value.num[0] = this.env.grassInteraction.lingerTime;
+          },
+          set(this: Scene, value) {
+            this.env.grassInteraction.lingerTime = value.num[0];
+          },
+          isValid(this: Scene) {
+            return this.env.grassInteraction.recovery === 'smooth';
+          }
+        },
+        {
+          name: 'GrassBounceFrequency',
+          description:
+            'How many times a second trampled grass swings back and forth as it stands up. Higher looks springier',
+          type: 'float',
+          default: 1,
+          options: { group: 'Grass Interaction', label: 'BounceFrequency', minValue: 0, maxValue: 10 },
+          get(this: Scene, value) {
+            value.num[0] = this.env.grassInteraction.bounceFrequency;
+          },
+          set(this: Scene, value) {
+            this.env.grassInteraction.bounceFrequency = value.num[0];
+          },
+          isValid(this: Scene) {
+            return this.env.grassInteraction.recovery === 'bounce';
+          }
+        },
+        {
+          name: 'GrassInteractionSize',
+          description:
+            'Width in metres of the square around the camera where grass is pushed aside; outside it the grass stays upright',
+          type: 'float',
+          default: 32,
+          options: { group: 'Grass Interaction', label: 'Size', minValue: 1, maxValue: 512 },
+          get(this: Scene, value) {
+            value.num[0] = this.env.grassInteraction.size;
+          },
+          set(this: Scene, value) {
+            this.env.grassInteraction.size = value.num[0];
+          }
+        },
+        {
+          name: 'GrassInteractionResolution',
+          description:
+            'Detail of the pushes across Size. Raise it when small disturbers part the grass in blocky or wobbly outlines',
+          type: 'int',
+          default: 256,
+          options: { group: 'Grass Interaction', label: 'Resolution', minValue: 64, maxValue: 1024 },
+          get(this: Scene, value) {
+            value.num[0] = this.env.grassInteraction.resolution;
+          },
+          set(this: Scene, value) {
+            this.env.grassInteraction.resolution = value.num[0];
+          }
+        },
+        {
+          name: 'GrassDisturbers',
+          description:
+            'Things that push the grass aside as they move through it, each following a scene node',
+          type: 'object_array',
+          options: {
+            group: 'Grass Interaction',
+            label: 'Disturbers',
+            objectTypes: [GrassDisturber],
+            elementLabel: 'Disturber'
+          },
+          get(this: Scene, value) {
+            value.object = [...this.env.grassInteraction.disturbers];
+          },
+          set(this: Scene, value) {
+            const interaction = this.env.grassInteraction;
+            const next = (value.object as GrassDisturber[]).filter((d) => d instanceof GrassDisturber);
+            for (const d of [...interaction.disturbers]) {
+              if (!next.includes(d)) {
+                interaction.removeDisturber(d);
+              }
+            }
+            for (const d of next) {
+              interaction.addDisturber(d);
+            }
+          },
+          add(this: Scene, value) {
+            const d = value?.object?.[0];
+            this.env.grassInteraction.addDisturber(d instanceof GrassDisturber ? d : new GrassDisturber());
+          },
+          delete(this: Scene, index) {
+            const interaction = this.env.grassInteraction;
+            const d = interaction.disturbers[index];
+            if (d) {
+              interaction.removeDisturber(d);
+            }
+          }
+        },
+        {
           name: 'NodeHierarchy',
           description: 'Node tree of this scene',
           type: 'object',
@@ -2423,6 +2571,71 @@ export function getSceneClass(manager: ResourceManager): SerializableClass {
               | undefined;
             this.metaData =
               data instanceof JSONData || data instanceof JSONArray ? data.data : (data ?? null);
+          }
+        }
+      ]);
+    }
+  };
+}
+
+/** @internal */
+export function getGrassDisturberClass(): SerializableClass {
+  return {
+    ctor: GrassDisturber,
+    name: 'GrassDisturber',
+    getProps() {
+      return defineProps([
+        {
+          name: 'Node',
+          description: 'Scene node whose position pushes the grass aside',
+          type: 'string',
+          default: '',
+          options: { sceneNode: { kind: 'node' } },
+          get(this: GrassDisturber, value) {
+            value.str[0] = this.node?.persistentId ?? this.nodeId;
+          },
+          set(this: GrassDisturber, value) {
+            this.nodeId = value.str[0] ?? '';
+            this.node = null;
+          }
+        },
+        {
+          name: 'Radius',
+          description: 'How far around the node, in metres, the grass is pushed aside. Scaled by the node',
+          type: 'float',
+          default: 0.3,
+          options: { minValue: 0.01, maxValue: 20 },
+          get(this: GrassDisturber, value) {
+            value.num[0] = this.radius;
+          },
+          set(this: GrassDisturber, value) {
+            this.radius = value.num[0];
+          }
+        },
+        {
+          name: 'Strength',
+          description:
+            'How far the grass is pushed: 1 bends it clear of the footprint, less leaves it partly standing',
+          type: 'float',
+          default: 1,
+          options: { animatable: true, minValue: 0, maxValue: 2 },
+          get(this: GrassDisturber, value) {
+            value.num[0] = this.strength;
+          },
+          set(this: GrassDisturber, value) {
+            this.strength = value.num[0];
+          }
+        },
+        {
+          name: 'Enabled',
+          description: 'Whether the disturber pushes the grass; turn it off while the node is off the ground',
+          type: 'bool',
+          default: true,
+          get(this: GrassDisturber, value) {
+            value.bool[0] = this.enabled;
+          },
+          set(this: GrassDisturber, value) {
+            this.enabled = value.bool[0];
           }
         }
       ]);
