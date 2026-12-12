@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/editor",
+      "comment": "Selecting a node with a large hierarchy, such as a foliage system, no longer costs much CPU every frame: the selection box takes the bounds of batch groups as they are instead of walking their meshes, and is computed once a frame.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/editor"
+}
