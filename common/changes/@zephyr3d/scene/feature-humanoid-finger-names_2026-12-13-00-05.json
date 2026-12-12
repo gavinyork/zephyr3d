@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Recognise humanoid finger joints numbered with a leading zero, such as index_01 (Unreal mannequin), f_index.01 (Rigify) and indexFinger01, so retargeted animations from these rigs now move the fingers too instead of leaving the hands in their rest pose.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}
