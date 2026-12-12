@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/loaders",
+      "comment": "FBX import now honours the axis system the file declares, so models and animations saved Z-up (as Blender and 3ds Max write them) stand upright and face +Z instead of lying on their back, and their animations retarget correctly onto other humanoids. Y-up files import as before; re-import Z-up files to pick this up.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/loaders"
+}

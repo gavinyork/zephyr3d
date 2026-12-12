@@ -399,9 +399,18 @@ function getProperty70Scalar(node: FbxNode | null, propertyName: string) {
 
 function getGlobalSettings(root: FbxNode): FbxGlobalSettings {
   const globalSettings = getChild(root, 'GlobalSettings');
-  const unitScaleFactor = getProperty70Scalar(globalSettings, 'UnitScaleFactor');
+  const read = (name: string) => {
+    const value = getProperty70Scalar(globalSettings, name);
+    return value !== null && Number.isFinite(value) ? value : undefined;
+  };
   return {
-    unitScaleFactor: Number.isFinite(unitScaleFactor) ? (unitScaleFactor ?? undefined) : undefined
+    unitScaleFactor: read('UnitScaleFactor'),
+    upAxis: read('UpAxis'),
+    upAxisSign: read('UpAxisSign'),
+    frontAxis: read('FrontAxis'),
+    frontAxisSign: read('FrontAxisSign'),
+    coordAxis: read('CoordAxis'),
+    coordAxisSign: read('CoordAxisSign')
   };
 }
 

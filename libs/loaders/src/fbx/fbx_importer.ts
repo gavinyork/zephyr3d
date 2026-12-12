@@ -54,6 +54,8 @@ import type {
 type FbxImportContext = {
   document: FbxDocument;
   unitScale: number;
+  /** Rotation from the file's axes to the engine's, null when they already agree */
+  axisConversion: Nullable<Matrix4x4>;
   objects: FbxObjectMap;
   connectionChildren: Map<number, FbxConnection[]>;
   connectionParents: Map<number, FbxConnection[]>;
@@ -243,6 +245,44 @@ function scaleTuple3(value: [number, number, number], unitScale: number): [numbe
 function getDocumentUnitScale(document: FbxDocument) {
   const unitScaleFactor = document.globalSettings.unitScaleFactor;
   return Number.isFinite(unitScaleFactor) && unitScaleFactor! > 0 ? unitScaleFactor! * 0.01 : 1;
+}
+
+/**
+ * Rotation taking the axes the file is written in to the engine's: X right, Y up and Z towards the
+ * viewer, the way a model faces. Files from Z-up tools (right X, up Z, front -Y) need it to stand
+ * up. Null when the axes already agree, and for left-handed axes, which no rotation converts.
+ */
+function getDocumentAxisConversion(document: FbxDocument): Nullable<Matrix4x4> {
+  const settings = document.globalSettings;
+  const axis = (index: number | undefined, sign: number | undefined, fallback: number) => {
+    const v = [0, 0, 0];
+    v[index === 0 || index === 1 || index === 2 ? index : fallback] = sign !== undefined && sign < 0 ? -1 : 1;
+    return v;
+  };
+  const right = axis(settings.coordAxis, settings.coordAxisSign, 0);
+  const up = axis(settings.upAxis, settings.upAxisSign, 1);
+  const front = axis(settings.frontAxis, settings.frontAxisSign, 2);
+  if (right[0] === 1 && up[1] === 1 && front[2] === 1) {
+    return null;
+  }
+  // Right-handed axes have right x up = front; anything else is mirrored or degenerate
+  const cross = [
+    right[1] * up[2] - right[2] * up[1],
+    right[2] * up[0] - right[0] * up[2],
+    right[0] * up[1] - right[1] * up[0]
+  ];
+  if (cross[0] !== front[0] || cross[1] !== front[1] || cross[2] !== front[2]) {
+    console.warn('FBX: the file uses left-handed axes, which are imported unconverted');
+    return null;
+  }
+  // The file's right, up and front axes are the rows, so they land on X, Y and Z
+  const m = Matrix4x4.identity();
+  for (let c = 0; c < 3; c++) {
+    m[c * 4] = right[c];
+    m[c * 4 + 1] = up[c];
+    m[c * 4 + 2] = front[c];
+  }
+  return m;
 }
 
 function getEulerOrder(order: number): EulerAngleOrder {
@@ -1423,6 +1463,27 @@ function matrixFromFloat64ArrayScaled(array: Nullable<Float64Array | Float32Arra
   return matrix;
 }
 
+/**
+ * The axis conversion is applied the way the FBX SDK converts a scene's axis system: it is
+ * folded into the transforms of the top-level models (and their animation) and into the
+ * world-space matrices the file stores, so every world transform becomes conversion * file world
+ * and the meshes and inverse binds, relative to their nodes, stay as they are.
+ */
+function composeModelLocalMatrix(
+  model: FbxModelData,
+  ctx: FbxImportContext,
+  transform: FbxTransformData = model.transform
+) {
+  const local = composeFbxLocalMatrix(transform, model.parentId != null);
+  return model.parentId == null && ctx.axisConversion ? local.multiplyLeft(ctx.axisConversion) : local;
+}
+
+/** A world-space matrix stored in the file (bind poses, cluster links), in engine units and axes */
+function readWorldMatrix(array: Nullable<Float64Array | Float32Array>, ctx: FbxImportContext) {
+  const matrix = matrixFromFloat64ArrayScaled(array, ctx.unitScale);
+  return ctx.axisConversion ? matrix.multiplyLeft(ctx.axisConversion) : matrix;
+}
+
 function isUnitTuple3(value: [number, number, number], epsilon = 1e-4) {
   return (
     Math.abs(value[0] - 1) <= epsilon &&
@@ -1447,7 +1508,7 @@ function shouldPreferSourceLocalTransform(source: Nullable<FbxModelData>, ctx: F
 function resolveImportedLocalMatrix(modelData: FbxModelData, ctx: FbxImportContext) {
   const bindWorld = ctx.bindWorldMap.get(modelData.id);
   if (!bindWorld || shouldPreferSourceLocalTransform(modelData, ctx)) {
-    return composeFbxLocalMatrix(modelData.transform, modelData.parentId != null);
+    return composeModelLocalMatrix(modelData, ctx);
   }
   const parentWorld =
     modelData.parentId != null ? computeModelWorldMatrix(modelData.parentId, ctx, ctx.bindWorldCache) : null;
@@ -1469,7 +1530,7 @@ function resolveClusterInverseBind(
   const meshBindWorld = computeModelWorldMatrix(modelData.id, ctx, new Map());
   if (cluster.transformLink) {
     return Matrix4x4.multiply(
-      matrixFromFloat64ArrayScaled(cluster.transformLink, ctx.unitScale).inplaceInvertAffine(),
+      readWorldMatrix(cluster.transformLink, ctx).inplaceInvertAffine(),
       meshBindWorld
     );
   }
@@ -1497,7 +1558,7 @@ function computeModelWorldMatrix(
   if (!model) {
     return Matrix4x4.identity();
   }
-  const local = composeFbxLocalMatrix(model.transform, model.parentId != null);
+  const local = composeModelLocalMatrix(model, ctx);
   const world: Matrix4x4 =
     model.parentId != null
       ? Matrix4x4.multiply(computeModelWorldMatrix(model.parentId, ctx, cache), local)
@@ -1514,8 +1575,7 @@ function applyClusterBindPose(cluster: FbxClusterData, jointNode: AssetHierarchy
   if (!bindWorldOverride && !cluster.transformLink) {
     return;
   }
-  const bindWorld =
-    bindWorldOverride ?? matrixFromFloat64ArrayScaled(cluster.transformLink ?? null, ctx.unitScale);
+  const bindWorld = bindWorldOverride ?? readWorldMatrix(cluster.transformLink ?? null, ctx);
   const source = ctx.modelMap.get(cluster.boneModelId) ?? null;
   if (shouldPreferSourceLocalTransform(source, ctx)) {
     ctx.bindWorldCache.set(cluster.boneModelId, bindWorld);
@@ -1540,7 +1600,7 @@ function buildBindWorldMap(ctx: FbxImportContext) {
       return;
     }
     if (overwrite || !ctx.bindWorldMap.has(modelId)) {
-      ctx.bindWorldMap.set(modelId, matrixFromFloat64ArrayScaled(matrix, ctx.unitScale));
+      ctx.bindWorldMap.set(modelId, readWorldMatrix(matrix, ctx));
     }
   };
 
@@ -2051,8 +2111,8 @@ function buildAnimatedLocalSample(
     rotation,
     scale
   };
-  const restLocal = composeFbxLocalMatrix(modelData.transform, modelData.parentId != null);
-  const animatedLocal = composeFbxLocalMatrix(transform, modelData.parentId != null);
+  const restLocal = composeModelLocalMatrix(modelData, ctx);
+  const animatedLocal = composeModelLocalMatrix(modelData, ctx, transform);
   const importedLocal = getImportedLocalMatrix(modelData, ctx);
   const deltaLocal = Matrix4x4.multiply(animatedLocal, new Matrix4x4(restLocal).inplaceInvertAffine());
   const local = Matrix4x4.multiply(deltaLocal, importedLocal);
@@ -2298,6 +2358,7 @@ function createImportContext(document: FbxDocument, basePath: string, vfs: VFS):
   return {
     document,
     unitScale: getDocumentUnitScale(document),
+    axisConversion: getDocumentAxisConversion(document),
     objects: document.objects,
     connectionChildren: connectionMaps.children,
     connectionParents: connectionMaps.parents,

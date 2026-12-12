@@ -35,6 +35,15 @@ export interface FbxObjectMap {
 
 export interface FbxGlobalSettings {
   unitScaleFactor?: number;
+  /** Axis pointing up: 0 for X, 1 for Y, 2 for Z, signed by `upAxisSign` */
+  upAxis?: number;
+  upAxisSign?: number;
+  /** Axis pointing towards the viewer, the way a model faces, signed by `frontAxisSign` */
+  frontAxis?: number;
+  frontAxisSign?: number;
+  /** Axis pointing right, signed by `coordAxisSign` */
+  coordAxis?: number;
+  coordAxisSign?: number;
 }
 
 export interface FbxDocument {
