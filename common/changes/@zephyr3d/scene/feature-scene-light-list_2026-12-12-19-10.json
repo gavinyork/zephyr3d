@@ -1,0 +1,15 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Humanoid animations copied from a rig whose root joint is turned differently, such as a Z-up rig from Blender, keep the hips rising and sinking instead of moving them sideways, so the feet stay on the ground.",
+      "type": "patch"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "MToon surfaces in shadow show their shade colour again where shadows come from the screen-space shadow mask, instead of going dark with only the indirect light left.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}
