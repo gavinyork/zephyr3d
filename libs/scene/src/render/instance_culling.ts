@@ -40,6 +40,8 @@ const SORT_SLOTS = SORT_SIZE / WORKGROUP_SIZE;
 const SORT_CULLED = 0xffffffff;
 /** Bits of a sort key below the level of detail, holding the depth */
 const SORT_LEVEL_SHIFT = 28;
+/** Largest depth part of a sort key */
+const SORT_DEPTH_MAX = (1 << SORT_LEVEL_SHIFT) - 1;
 /**
  * vec4s of the view instances are culled for: the 6 planes of the cull camera, the level of detail
  * view (position, 1 if perspective), its parameters (screen multiple, distance scale, 0, 0) and the
@@ -74,6 +76,11 @@ export interface InstanceCullingDraw {
   lodCount: number;
   /** Primitive the arguments draw */
   primitive: Primitive;
+  /**
+   * Whether the visible instances are sorted far to near, those of transparent draws, whose levels
+   * are then drawn coarsest first; otherwise near to far, finest level first
+   */
+  backToFront: boolean;
   /**
    * Byte offset of the arguments of the first level for the edges of the primitive in a wireframe
    * view, laid out as the solid ones: culling writes them with twice the index count and first
@@ -121,8 +128,10 @@ interface CullDispatch {
  * fills for the view right before its draws: every instance's local bounds, transformed by the
  * world matrix in its instance data, are tested against the planes of the view's cull camera the
  * same way {@link CullVisitor} tests bounding boxes on the CPU, and the instances left are packed
- * into a copy of the instance data, near to far from the cull camera so that the nearest
- * instances of a batch fill the depth buffer first. Vertex shaders and materials read it as usual.
+ * into a copy of the instance data, sorted by depth from the cull camera: near to far for opaque
+ * draws, so that the nearest instances of a batch fill the depth buffer first, far to near for
+ * transparent ones, so that they blend over what lies behind. Vertex shaders and materials read it
+ * as usual.
  *
  * The instance data, its copy, the bounds, the batch descriptors and the draw arguments of all
  * culled queues live in the shared pages of the culling pool (see CullPage). One dispatch culls the
@@ -188,10 +197,13 @@ export class InstanceCuller {
    *
    * @param items - Instanced batches of the queue
    * @param instanceInfo - Instance data block of each batched drawable
+   * @param frontToBack - Batches whose visible instances are sorted near to far, those of opaque
+   *   draws; those of the others, transparent draws, are sorted far to near
    */
   rebuild(
     items: RenderQueueItem[],
-    instanceInfo: Map<Drawable, { bindGroup: CachedBindGroup; offset: number }>
+    instanceInfo: Map<Drawable, { bindGroup: CachedBindGroup; offset: number }>,
+    frontToBack: ReadonlySet<RenderQueueItem>
   ) {
     this._slots.clear();
     this._lastParent = null;
@@ -220,7 +232,8 @@ export class InstanceCuller {
         const run = page.allocateBatches(list.length - next);
         this._runs.push(run);
         for (let i = 0; i < run.count; i++) {
-          this.describeBatch(list[next + i], run.window, run.start + i);
+          const item = list[next + i];
+          this.describeBatch(item, run.window, run.start + i, frontToBack.has(item));
         }
         // Only the slots of this queue: the other slots of the window hold the instance counts
         // their last culling wrote, which draws still to come in the frame may read
@@ -355,7 +368,7 @@ export class InstanceCuller {
     this._runs.length = 0;
   }
   /** Writes the descriptor and draw arguments of a batch to its slot, and points its draw at them */
-  private describeBatch(item: RenderQueueItem, window: CullWindow, batchSlot: number) {
+  private describeBatch(item: RenderQueueItem, window: CullWindow, batchSlot: number, frontToBack: boolean) {
     const data = item.instanceData!;
     const primitive = item.drawable.getPrimitive()!;
     const group = this._groups.get(data.bindGroup)!;
@@ -390,12 +403,15 @@ export class InstanceCuller {
     if (lodCount > 1) {
       primitive.lods.forEach((lod, i) => (batch[b + 8 + i] = lod.screenSize));
     }
+    // After the screen sizes, see CullWindow.batchData
+    batch[b + 15] = frontToBack ? 1 : -1;
     data.culled = {
       bindGroup: group.outputBindGroup.get()!,
       argsBuffer: window.args,
       argsOffset: argsBase * ARGS_U32 * 4,
       lodCount,
       primitive,
+      backToFront: !frontToBack,
       edgeArgsOffset: DEBUG_VIEWS ? (WINDOW_ARGS + argsBase) * ARGS_U32 * 4 : -1
     };
   }
@@ -727,6 +743,7 @@ export class InstanceCuller {
               this.levelEnd.setAt(this.lid, 0);
             });
             this.$l.sortView = this.cullView.at(VIEW_SORT);
+            this.$l.frontToBack = pb.greaterThan(this.batches.at(pb.add(this.batchIndex, 3)).w, 0);
             this.$for(pb.uint('s'), 0, SORT_SLOTS, function () {
               this.$l.k = pb.add(pb.mul(this.s, WORKGROUP_SIZE), this.lid);
               this.$l.key = pb.uint(SORT_CULLED);
@@ -740,14 +757,16 @@ export class InstanceCuller {
                 );
                 this.$if(pb.notEqual(this.v, 0), function () {
                   // Depth of the instance's origin, whose bits as a float not below zero order as
-                  // the depths do: the lowest ones make room for the level
+                  // the depths do: the lowest ones make room for the level. Inverted for batches
+                  // drawn far to near.
                   this.$l.depth = pb.max(
                     pb.add(pb.dot(this.sortView.xyz, this.src.at(pb.add(this.base, 3)).xyz), this.sortView.w),
                     0
                   );
+                  this.$l.depthBits = pb.sar(pb.floatBitsToUint(this.depth), 32 - SORT_LEVEL_SHIFT);
                   this.key = pb.add(
                     pb.sal(pb.sub(this.v, 1), SORT_LEVEL_SHIFT),
-                    pb.sar(pb.floatBitsToUint(this.depth), 32 - SORT_LEVEL_SHIFT)
+                    pb.select(pb.sub(SORT_DEPTH_MAX, this.depthBits), this.depthBits, this.frontToBack)
                   );
                 });
               });

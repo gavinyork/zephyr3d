@@ -926,14 +926,22 @@ export class RenderQueue extends Disposable {
     }
     if (this._instanceCuller) {
       const items: RenderQueueItem[] = [];
-      for (const list of lists) {
-        for (const info of list) {
+      // Batches of the opaque lists, the first four, whose instances are drawn near to far; those
+      // of the transparent ones are drawn far to near
+      const frontToBack = new Set<RenderQueueItem>();
+      for (let i = 0; i < lists.length; i++) {
+        for (const info of lists[i]) {
           if (info.renderQueue === this) {
-            items.push(...info.instanceItemList, ...info.skinInstanceItemList);
+            for (const item of [...info.instanceItemList, ...info.skinInstanceItemList]) {
+              items.push(item);
+              if (i < 4) {
+                frontToBack.add(item);
+              }
+            }
           }
         }
       }
-      this._instanceCuller.rebuild(items, this._instanceInfo);
+      this._instanceCuller.rebuild(items, this._instanceInfo, frontToBack);
     }
     return this;
   }
