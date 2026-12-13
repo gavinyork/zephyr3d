@@ -6,9 +6,10 @@ import type { Scene } from './scene';
 import type { Mesh } from './mesh';
 import type { SceneNode } from './scene_node';
 import { BoundingBox, type BoundingVolume } from '../utility/bounding_volume';
-import { Matrix4x4 } from '@zephyr3d/base';
+import { Matrix4x4, Vector3 } from '@zephyr3d/base';
 
 const tmpMatrix = new Matrix4x4();
+const tmpEye = new Vector3();
 
 /** Child meshes of a batch group split by how they are drawn, collected at tag */
 interface BatchGroupMeshSplit {
@@ -263,7 +264,11 @@ export class BatchGroup extends GraphNode {
       // have neither their object colors nor a place in the picking lookup
       queueInfo.queue.registerObjectColors();
     }
-    cullVisitor.pushRenderQueue(queueInfo.queue);
+    // Drawn nearest first among the queues pushed to the view, measured to the center of the
+    // group's bounds
+    const bounds = this.getWorldBoundingVolume()?.toAABB();
+    const eye = cullVisitor.camera?.getWorldPosition(tmpEye);
+    cullVisitor.pushRenderQueue(queueInfo.queue, bounds && eye ? Vector3.distance(bounds.center, eye) : 0);
     // Culled, and their levels selected, in the view's queue as if they were not in the group
     for (const mesh of split.dynamic) {
       cullVisitor.visit(mesh);

@@ -147,8 +147,8 @@ export class CullVisitor implements Visitor<SceneNode | OctreeNode> {
     this._onDrawn?.(drawable.getNode(), drawable);
   }
   /** @internal */
-  pushRenderQueue(renderQueue: RenderQueue) {
-    this.renderQueue.pushRenderQueue(renderQueue);
+  pushRenderQueue(renderQueue: RenderQueue, sortDistance = 0) {
+    this.renderQueue.pushRenderQueue(renderQueue, sortDistance);
   }
   /**
    * Visits a node

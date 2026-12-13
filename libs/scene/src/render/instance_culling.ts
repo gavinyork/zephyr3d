@@ -1,7 +1,7 @@
 import { DEBUG_VIEWS, DRef } from '@zephyr3d/base';
 import type { Nullable } from '@zephyr3d/base';
 import type { BindGroup, GPUDataBuffer, GPUProgram } from '@zephyr3d/device';
-import { Vector3 } from '@zephyr3d/base';
+import { Vector3, Vector4 } from '@zephyr3d/base';
 import type { Camera } from '../camera/camera';
 import type { Mesh } from '../scene/mesh';
 import { getDevice } from '../app/api';
@@ -25,18 +25,30 @@ import {
 import type { CullBatchRun, CullPage, CullWindow } from './instance_culling_pool';
 
 const tmpViewPos = new Vector3();
+const tmpViewAxis = new Vector4();
 
 /** Threads of one workgroup, culling the instances of one batch */
 const WORKGROUP_SIZE = 64;
 /** Most instances one batch can hold */
 const MAX_BATCH_INSTANCES = MAX_BOUNDS_SLOTS;
+/** Keys a batch sorts, the power of two holding its instances */
+const SORT_LOG2 = Math.ceil(Math.log2(MAX_BATCH_INSTANCES));
+const SORT_SIZE = 1 << SORT_LOG2;
+/** Sort keys each thread looks after */
+const SORT_SLOTS = SORT_SIZE / WORKGROUP_SIZE;
+/** Key of an instance culled away, sorted after every visible one */
+const SORT_CULLED = 0xffffffff;
+/** Bits of a sort key below the level of detail, holding the depth */
+const SORT_LEVEL_SHIFT = 28;
 /**
  * vec4s of the view instances are culled for: the 6 planes of the cull camera, the level of detail
- * view (position, 1 if perspective) and its parameters (screen multiple, distance scale, 0, 0)
+ * view (position, 1 if perspective), its parameters (screen multiple, distance scale, 0, 0) and the
+ * plane through the cull camera facing where it looks, the depths visible instances are sorted by
  */
-const VIEW_VEC4S = 8;
+const VIEW_VEC4S = 9;
 const VIEW_LOD = 6;
 const VIEW_LOD_PARAMS = 7;
+const VIEW_SORT = 8;
 /**
  * Worklist buffers kept, used in turn by the dispatches of a frame: a frame dispatching the same
  * worklists as the last one in the same order uploads none
@@ -108,8 +120,9 @@ interface CullDispatch {
  * draws. Instead each batch draws indirectly from arguments and instance data that a compute pass
  * fills for the view right before its draws: every instance's local bounds, transformed by the
  * world matrix in its instance data, are tested against the planes of the view's cull camera the
- * same way {@link CullVisitor} tests bounding boxes on the CPU, and the instances left are packed,
- * in order, into a copy of the instance data. Vertex shaders and materials read it as usual.
+ * same way {@link CullVisitor} tests bounding boxes on the CPU, and the instances left are packed
+ * into a copy of the instance data, near to far from the cull camera so that the nearest
+ * instances of a batch fill the depth buffer first. Vertex shaders and materials read it as usual.
  *
  * The instance data, its copy, the bounds, the batch descriptors and the draw arguments of all
  * culled queues live in the shared pages of the culling pool (see CullPage). One dispatch culls the
@@ -386,7 +399,10 @@ export class InstanceCuller {
       edgeArgsOffset: DEBUG_VIEWS ? (WINDOW_ARGS + argsBase) * ARGS_U32 * 4 : -1
     };
   }
-  /** Planes of the cull camera, those masked out by it made ones everything is inside of */
+  /**
+   * Planes of the cull camera, those masked out by it made ones everything is inside of, and the
+   * plane the depths of instances are sorted by
+   */
   private static setPlanes(camera: Camera) {
     const planes = this._viewData;
     const frustumPlanes = camera.frustum.planes;
@@ -399,6 +415,15 @@ export class InstanceCuller {
       planes[i * 4 + 2] = enabled ? p.c : 0;
       planes[i * 4 + 3] = enabled ? p.d : 1e30;
     }
+    // The camera looks down its -Z axis
+    const pos = camera.getWorldPosition(tmpViewPos);
+    const axis = camera.worldMatrix.getRow(2, tmpViewAxis);
+    const len = Math.hypot(axis.x, axis.y, axis.z) || 1;
+    const sort = VIEW_SORT * 4;
+    planes[sort] = -axis.x / len;
+    planes[sort + 1] = -axis.y / len;
+    planes[sort + 2] = -axis.z / len;
+    planes[sort + 3] = (axis.x * pos.x + axis.y * pos.y + axis.z * pos.z) / len;
   }
   /** View position and projection scale the levels of detail are measured with, as computeBoundsScreenRadiusSquared */
   private static setLodView(camera: Camera) {
@@ -517,11 +542,13 @@ export class InstanceCuller {
           this.src = pb.vec4[0]().storageBufferReadonly(0);
           this.dst = pb.vec4[0]().storageBuffer(0);
           this.bounds = pb.vec4[0]().storageBufferReadonly(0);
-          this.visibility = pb.uint[MAX_BATCH_INSTANCES]().workgroup();
-          this.position = pb.uint[MAX_BATCH_INSTANCES]().workgroup();
-          // Visible instances per level, then where the next instance of each level goes
-          this.levelCount = pb.uint[MAX_LODS]().workgroup();
-          this.levelNext = pb.uint[MAX_LODS]().workgroup();
+          // Sort key of each instance (level of detail, then depth; culled ones last) and the
+          // instance it belongs to, sorted together
+          this.sortKey = pb.uint[SORT_SIZE]().workgroup();
+          this.sortIndex = pb.uint[SORT_SIZE]().workgroup();
+          // Range of sorted positions holding the visible instances of each level
+          this.levelFirst = pb.uint[MAX_LODS]().workgroup();
+          this.levelEnd = pb.uint[MAX_LODS]().workgroup();
           pb.func('classify', [pb.uint('base'), pb.uint('slot'), pb.uint('batchIndex')], function () {
             this.$l.lodView = this.cullView.at(VIEW_LOD);
             this.$l.lodParams = this.cullView.at(VIEW_LOD_PARAMS);
@@ -693,101 +720,145 @@ export class InstanceCuller {
             this.$l.nearSq = this.batchRange.y;
             this.$l.farSq = this.batchRange.z;
             this.$l.fadeWidth = this.batchRange.w;
-            this.$l.chunks = pb.div(pb.add(this.count, WORKGROUP_SIZE - 1), WORKGROUP_SIZE);
             // Barriers stay at the top level of the entry point, where control flow is
             // uniform: the loops around them read bounds from buffers WGSL takes for non-uniform
-            this.$for(pb.uint('c'), 0, this.chunks, function () {
-              this.$l.k = pb.add(pb.mul(this.c, WORKGROUP_SIZE), this.lid);
+            this.$if(pb.lessThan(this.lid, MAX_LODS), function () {
+              this.levelFirst.setAt(this.lid, 0);
+              this.levelEnd.setAt(this.lid, 0);
+            });
+            this.$l.sortView = this.cullView.at(VIEW_SORT);
+            this.$for(pb.uint('s'), 0, SORT_SLOTS, function () {
+              this.$l.k = pb.add(pb.mul(this.s, WORKGROUP_SIZE), this.lid);
+              this.$l.key = pb.uint(SORT_CULLED);
               this.$if(pb.lessThan(this.k, this.count), function () {
                 this.$l.rel = pb.mul(this.k, this.stride);
-                this.visibility.setAt(
-                  this.k,
-                  this.classify(
-                    pb.add(this.first, this.rel),
-                    pb.add(this.boundsBase, pb.div(pb.add(this.localFirst, this.rel), MIN_INSTANCE_VEC4S)),
-                    this.batchIndex
-                  )
+                this.$l.base = pb.add(this.first, this.rel);
+                this.$l.v = this.classify(
+                  this.base,
+                  pb.add(this.boundsBase, pb.div(pb.add(this.localFirst, this.rel), MIN_INSTANCE_VEC4S)),
+                  this.batchIndex
                 );
-              });
-            });
-            pb.workgroupBarrier();
-            // Order preserving positions of the visible instances, a few hundred at most, grouped
-            // by level: the instances of a level follow those of the finer levels, and each level
-            // draws from its own arguments, starting at its first instance
-            this.$if(pb.equal(this.lid, 0), function () {
-              this.$for(pb.uint('l'), 0, MAX_LODS, function () {
-                this.levelCount.setAt(this.l, 0);
-              });
-              this.$for(pb.uint('i'), 0, this.count, function () {
-                this.$l.v = this.visibility.at(this.i);
                 this.$if(pb.notEqual(this.v, 0), function () {
-                  this.$l.lv = pb.sub(this.v, 1);
-                  this.levelCount.setAt(this.lv, pb.add(this.levelCount.at(this.lv), 1));
+                  // Depth of the instance's origin, whose bits as a float not below zero order as
+                  // the depths do: the lowest ones make room for the level
+                  this.$l.depth = pb.max(
+                    pb.add(pb.dot(this.sortView.xyz, this.src.at(pb.add(this.base, 3)).xyz), this.sortView.w),
+                    0
+                  );
+                  this.key = pb.add(
+                    pb.sal(pb.sub(this.v, 1), SORT_LEVEL_SHIFT),
+                    pb.sar(pb.floatBitsToUint(this.depth), 32 - SORT_LEVEL_SHIFT)
+                  );
                 });
               });
-              this.$l.start = pb.uint(0);
-              this.$for(pb.uint('l'), 0, this.lodCount, function () {
-                this.$l.a = pb.mul(pb.add(this.argsBase, this.l), ARGS_U32);
-                this.args.setAt(pb.add(this.a, 1), this.levelCount.at(this.l));
-                this.args.setAt(pb.add(this.a, 4), this.start);
-                if (DEBUG_VIEWS) {
-                  // The same instances for the wireframe edges, whose index buffer holds 6 edge
-                  // indices per triangle, twice the triangle indices
-                  this.$l.e = pb.add(this.a, WINDOW_ARGS * ARGS_U32);
-                  this.args.setAt(this.e, pb.mul(this.args.at(this.a), 2));
-                  this.args.setAt(pb.add(this.e, 1), this.levelCount.at(this.l));
-                  this.args.setAt(pb.add(this.e, 2), pb.mul(this.args.at(pb.add(this.a, 2)), 2));
-                  this.args.setAt(pb.add(this.e, 4), this.start);
-                }
-                this.levelNext.setAt(this.l, this.start);
-                this.start = pb.add(this.start, this.levelCount.at(this.l));
-              });
-              this.$for(pb.uint('i'), 0, this.count, function () {
-                this.$l.v = this.visibility.at(this.i);
-                this.$if(pb.notEqual(this.v, 0), function () {
-                  this.$l.lv = pb.sub(this.v, 1);
-                  this.position.setAt(this.i, this.levelNext.at(this.lv));
-                  this.levelNext.setAt(this.lv, pb.add(this.levelNext.at(this.lv), 1));
-                });
-              });
+              this.sortKey.setAt(this.k, this.key);
+              this.sortIndex.setAt(this.k, this.k);
             });
             pb.workgroupBarrier();
-            this.$for(pb.uint('c'), 0, this.chunks, function () {
-              this.$l.k = pb.add(pb.mul(this.c, WORKGROUP_SIZE), this.lid);
-              this.$if(pb.lessThan(this.k, this.count), function () {
-                this.$if(pb.notEqual(this.visibility.at(this.k), 0), function () {
-                  this.$l.src0 = pb.add(this.first, pb.mul(this.k, this.stride));
-                  this.$l.dst0 = pb.add(this.first, pb.mul(this.position.at(this.k), this.stride));
-                  this.$for(pb.uint('j'), 0, this.stride, function () {
-                    this.dst.setAt(pb.add(this.dst0, this.j), this.src.at(pb.add(this.src0, this.j)));
-                  });
-                  // Dither amount of the instance in the w of its framestamp vector, read by
-                  // MeshMaterial: 0 drawn whole, toward 1 fading out, from -1 fading in
-                  this.$if(pb.greaterThan(this.fadeWidth, 0), function () {
-                    this.$l.eyeDist = pb.distance(
-                      this.src.at(pb.add(this.src0, 3)).xyz,
-                      this.cullView.at(VIEW_LOD).xyz
+            // Bitonic sort: the visible instances grouped by level, finer levels first, near to
+            // far within a level, the culled ones last. Each pass compares half the keys with the
+            // other half, a few pairs per thread.
+            this.$for(pb.uint('sortStage'), 1, SORT_LOG2 + 1, function () {
+              this.$for(pb.uint('sortPass'), 0, this.sortStage, function () {
+                // Distance between the keys compared, as a power of two
+                this.$l.span = pb.sub(pb.sub(this.sortStage, 1), this.sortPass);
+                this.$l.gap = pb.sal(pb.uint(1), this.span);
+                this.$for(pb.uint('q'), 0, SORT_SLOTS >> 1, function () {
+                  this.$l.pair = pb.add(pb.mul(this.q, WORKGROUP_SIZE), this.lid);
+                  this.$l.i = pb.add(
+                    pb.sal(pb.sar(this.pair, this.span), pb.add(this.span, 1)),
+                    pb.compAnd(this.pair, pb.sub(this.gap, 1))
+                  );
+                  this.$l.j = pb.add(this.i, this.gap);
+                  this.$l.ki = this.sortKey.at(this.i);
+                  this.$l.kj = this.sortKey.at(this.j);
+                  this.$l.ascending = pb.equal(pb.compAnd(this.i, pb.sal(pb.uint(1), this.sortStage)), 0);
+                  this.$if(
+                    pb.or(
+                      pb.and(this.ascending, pb.greaterThan(this.ki, this.kj)),
+                      pb.and(pb.not(this.ascending), pb.lessThan(this.ki, this.kj))
+                    ),
+                    function () {
+                      this.sortKey.setAt(this.i, this.kj);
+                      this.sortKey.setAt(this.j, this.ki);
+                      this.$l.ii = this.sortIndex.at(this.i);
+                      this.sortIndex.setAt(this.i, this.sortIndex.at(this.j));
+                      this.sortIndex.setAt(this.j, this.ii);
+                    }
+                  );
+                });
+                pb.workgroupBarrier();
+              });
+            });
+            // The instances in their sorted places, and where the instances of each level start
+            // and end: each level draws from its own arguments, starting at its first instance
+            this.$for(pb.uint('s'), 0, SORT_SLOTS, function () {
+              this.$l.p = pb.add(pb.mul(this.s, WORKGROUP_SIZE), this.lid);
+              this.$l.key = this.sortKey.at(this.p);
+              this.$if(pb.notEqual(this.key, SORT_CULLED), function () {
+                this.$l.level = pb.sar(this.key, SORT_LEVEL_SHIFT);
+                this.$l.prev = pb.sar(this.sortKey.at(pb.sub(pb.max(this.p, 1), 1)), SORT_LEVEL_SHIFT);
+                this.$l.next = pb.sar(
+                  this.sortKey.at(pb.min(pb.add(this.p, 1), SORT_SIZE - 1)),
+                  SORT_LEVEL_SHIFT
+                );
+                this.$if(pb.or(pb.equal(this.p, 0), pb.notEqual(this.prev, this.level)), function () {
+                  this.levelFirst.setAt(this.level, this.p);
+                });
+                this.$if(
+                  pb.or(pb.equal(this.p, SORT_SIZE - 1), pb.notEqual(this.next, this.level)),
+                  function () {
+                    this.levelEnd.setAt(this.level, pb.add(this.p, 1));
+                  }
+                );
+                this.$l.src0 = pb.add(this.first, pb.mul(this.sortIndex.at(this.p), this.stride));
+                this.$l.dst0 = pb.add(this.first, pb.mul(this.p, this.stride));
+                this.$for(pb.uint('j'), 0, this.stride, function () {
+                  this.dst.setAt(pb.add(this.dst0, this.j), this.src.at(pb.add(this.src0, this.j)));
+                });
+                // Dither amount of the instance in the w of its framestamp vector, read by
+                // MeshMaterial: 0 drawn whole, toward 1 fading out, from -1 fading in
+                this.$if(pb.greaterThan(this.fadeWidth, 0), function () {
+                  this.$l.eyeDist = pb.distance(
+                    this.src.at(pb.add(this.src0, 3)).xyz,
+                    this.cullView.at(VIEW_LOD).xyz
+                  );
+                  this.$l.dither = pb.float(0);
+                  this.$if(pb.greaterThanEqual(this.farSq, 0), function () {
+                    this.$l.fadeOut = pb.div(
+                      pb.sub(this.eyeDist, pb.sub(pb.sqrt(this.farSq), this.fadeWidth)),
+                      this.fadeWidth
                     );
-                    this.$l.dither = pb.float(0);
-                    this.$if(pb.greaterThanEqual(this.farSq, 0), function () {
-                      this.$l.fadeOut = pb.div(
-                        pb.sub(this.eyeDist, pb.sub(pb.sqrt(this.farSq), this.fadeWidth)),
-                        this.fadeWidth
-                      );
-                      this.dither = pb.clamp(this.fadeOut, 0, 1);
-                    });
-                    this.$if(pb.greaterThan(this.nearSq, 0), function () {
-                      this.$l.fadeIn = pb.div(pb.sub(this.eyeDist, pb.sqrt(this.nearSq)), this.fadeWidth);
-                      this.$if(pb.lessThan(this.fadeIn, 1), function () {
-                        this.dither = pb.sub(pb.clamp(this.fadeIn, 0, 1), 1);
-                      });
-                    });
-                    this.$l.stampAt = pb.add(this.dst0, 4);
-                    this.$l.stamp = this.dst.at(this.stampAt);
-                    this.dst.setAt(this.stampAt, pb.vec4(this.stamp.xyz, this.dither));
+                    this.dither = pb.clamp(this.fadeOut, 0, 1);
                   });
+                  this.$if(pb.greaterThan(this.nearSq, 0), function () {
+                    this.$l.fadeIn = pb.div(pb.sub(this.eyeDist, pb.sqrt(this.nearSq)), this.fadeWidth);
+                    this.$if(pb.lessThan(this.fadeIn, 1), function () {
+                      this.dither = pb.sub(pb.clamp(this.fadeIn, 0, 1), 1);
+                    });
+                  });
+                  this.$l.stampAt = pb.add(this.dst0, 4);
+                  this.$l.stamp = this.dst.at(this.stampAt);
+                  this.dst.setAt(this.stampAt, pb.vec4(this.stamp.xyz, this.dither));
                 });
               });
+            });
+            pb.workgroupBarrier();
+            this.$if(pb.lessThan(this.lid, this.lodCount), function () {
+              this.$l.a = pb.mul(pb.add(this.argsBase, this.lid), ARGS_U32);
+              this.$l.start = this.levelFirst.at(this.lid);
+              this.$l.n = pb.sub(this.levelEnd.at(this.lid), this.start);
+              this.args.setAt(pb.add(this.a, 1), this.n);
+              this.args.setAt(pb.add(this.a, 4), this.start);
+              if (DEBUG_VIEWS) {
+                // The same instances for the wireframe edges, whose index buffer holds 6 edge
+                // indices per triangle, twice the triangle indices
+                this.$l.e = pb.add(this.a, WINDOW_ARGS * ARGS_U32);
+                this.args.setAt(this.e, pb.mul(this.args.at(this.a), 2));
+                this.args.setAt(pb.add(this.e, 1), this.n);
+                this.args.setAt(pb.add(this.e, 2), pb.mul(this.args.at(pb.add(this.a, 2)), 2));
+                this.args.setAt(pb.add(this.e, 4), this.start);
+              }
             });
           });
         }
