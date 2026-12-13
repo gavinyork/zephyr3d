@@ -269,6 +269,8 @@ export class RenderQueue extends Disposable {
   private _instanceCuller: Nullable<InstanceCuller>;
   /** @internal Queues pushed into this one, which may cull their instances for its view */
   private readonly _childQueues: RenderQueue[];
+  /** @internal Distance from the view of each opaque item list pushed from another queue */
+  private readonly _childDistances: Map<RenderItemListInfo, number>;
   /**
    * Creates an instance of a render queue
    * @param renderPass - The render pass to which the render queue belongs
@@ -312,6 +314,7 @@ export class RenderQueue extends Disposable {
     this._lodCamera = null;
     this._instanceCuller = culling ? new InstanceCuller() : null;
     this._childQueues = [];
+    this._childDistances = new Map();
   }
   /**
    * Cull the instances of the queues pushed into this one for its view, before drawing it.
@@ -526,8 +529,11 @@ export class RenderQueue extends Disposable {
   /**
    * Push items from another render queue
    * @param queue - The render queue to be pushed
+   * @param sortDistance - Distance from the view to the center of the bounds of what the queue
+   *   draws. The opaque items of pushed queues are drawn nearest first, after this queue's own, so
+   *   that near objects fill the depth buffer before those they hide.
    */
-  pushRenderQueue(queue: RenderQueue) {
+  pushRenderQueue(queue: RenderQueue, sortDistance = 0) {
     if (queue._instanceCuller) {
       this._childQueues.push(queue);
     }
@@ -543,6 +549,16 @@ export class RenderQueue extends Disposable {
     this._itemList.opaque.unlit.push(...newItemLists.opaque.unlit);
     this._itemList.transmission.lit.push(...newItemLists.transmission.lit);
     this._itemList.transmission.unlit.push(...newItemLists.transmission.unlit);
+    for (const list of [
+      newItemLists.opaque.lit,
+      newItemLists.opaque.unlit,
+      newItemLists.transmission.lit,
+      newItemLists.transmission.unlit
+    ]) {
+      for (const info of list) {
+        this._childDistances.set(info, sortDistance);
+      }
+    }
     this._itemList.transparent.lit.push(...newItemLists.transparent.lit);
     this._itemList.transparent.unlit.push(...newItemLists.transparent.unlit);
     this._itemList.transmission_trans.lit.push(...newItemLists.transmission_trans.lit);
@@ -789,6 +805,7 @@ export class RenderQueue extends Disposable {
     this._ref = { ref: this, valid: true };
     this._instanceInfo.clear();
     this._childQueues.length = 0;
+    this._childDistances.clear();
     this._objectColorMaps.length = 0;
     this._objectColorMaps.push(new Map());
     this._objectColorsRegistered = false;
@@ -819,6 +836,12 @@ export class RenderQueue extends Disposable {
     const itemList = this._itemList!;
     if (!this.itemList) {
       return this;
+    }
+    if (this._childDistances.size > 0) {
+      this.sortPushedLists(itemList.opaque.lit);
+      this.sortPushedLists(itemList.opaque.unlit);
+      this.sortPushedLists(itemList.transmission.lit);
+      this.sortPushedLists(itemList.transmission.unlit);
     }
     const lists = [
       itemList.opaque.lit,
@@ -913,6 +936,21 @@ export class RenderQueue extends Disposable {
       this._instanceCuller.rebuild(items, this._instanceInfo);
     }
     return this;
+  }
+  /**
+   * Orders item lists front to back: this queue's own first, then those pushed from other queues,
+   * nearest first. Every list keeps its render bundles, whatever its place.
+   */
+  private sortPushedLists(lists: RenderItemListInfo[]) {
+    if (lists.length > 2) {
+      const distances = this._childDistances;
+      // Stable, so lists as near as each other keep the order they were pushed in
+      lists.sort(
+        (a, b) =>
+          (a.renderQueue === this ? -1 : (distances.get(a) ?? 0)) -
+          (b.renderQueue === this ? -1 : (distances.get(b) ?? 0))
+      );
+    }
   }
   binaryInsert(itemList: RenderQueueItem[], item: RenderQueueItem) {
     let left = 0;
