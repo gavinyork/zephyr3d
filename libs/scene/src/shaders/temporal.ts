@@ -552,6 +552,11 @@ export function temporalResolve(
         // edge and disocclusion terms still take this frame whole
         this.alpha = pb.mul(this.alpha, this.coverage);
       }
+      // Blended surfaces over the pixel take at least the share of this frame their TAA strength
+      // leaves (w holds the smallest strength of them, 1 where there are none), whatever covers
+      // the pixel, so small particles moving across a still background are not faded into it.
+      // Read at the pixel itself: they write no depth for the closest tap to find them by.
+      this.alpha = pb.max(this.alpha, pb.sub(1, this.velocitySample.w));
       this.alpha = pb.clamp(pb.add(this.alpha, this.screenFactor, this.disocclusionFactor), 0, 1);
       this.$l.resolvedColor = pb.vec3();
       if (debug === TAA_DEBUG_CURRENT_COLOR) {

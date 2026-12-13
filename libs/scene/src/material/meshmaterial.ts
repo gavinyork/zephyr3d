@@ -607,7 +607,9 @@ export class MeshMaterial extends Material implements Clonable<MeshMaterial> {
    * Off by default, and only meaningful with `blendMode !== 'none'`: blended
    * geometry is normally absent from the prepass, so it writes no velocity and a
    * temporal filter reprojects it with whatever is behind it. Turning this on
-   * adds it to a motion-vector-only pass over the transparent queue.
+   * makes it write its own velocity in the motion-vector-only pass over the
+   * transparent queue; otherwise it writes its {@link MeshMaterial.TAAStrength}
+   * there and nothing else.
    *
    * Right for geometry that is dense enough to own its pixels - hair, foliage
    * cards - where one velocity per pixel is a fair summary. Wrong for genuinely
@@ -621,9 +623,16 @@ export class MeshMaterial extends Material implements Clonable<MeshMaterial> {
     this.useFeature(FEATURE_TRANSPARENT_MOTION_VECTOR, !!val);
   }
   /**
-   * TAA strength in [0, 1].
-   * - Higher values generally imply stronger accumulation.
-   * - The value is mapped when writing motion-vector outputs during depth pass.
+   * TAA strength in [0, 1]: how much of each pixel the temporal filter takes from the earlier
+   * frames, the rest coming from the current one. 1 - 1/16 by default.
+   *
+   * @remarks
+   * Lower values keep fast or tiny things from being smeared or thinned out by the filter, at
+   * the cost of more shimmer. On a blended material without
+   * {@link MeshMaterial.transparentMotionVector} it applies to the pixels the material covers,
+   * whatever is behind them, and only ever lowers the strength there: small moving particles,
+   * which the filter would otherwise fade into the background, stay visible at 0.75, which takes
+   * a quarter of the current frame.
    */
   get TAAStrength() {
     return this._taaStrength;
@@ -923,14 +932,22 @@ export class MeshMaterial extends Material implements Clonable<MeshMaterial> {
       // rejected, but never written: the prepass depth is what the light pass
       // and every screen-space effect read, and blended geometry does not
       // belong in it.
-      stateSet.defaultBlendingState();
+      if (this.featureUsed(FEATURE_TRANSPARENT_MOTION_VECTOR)) {
+        stateSet.defaultBlendingState();
+        stateSet.defaultColorState();
+      } else {
+        // The TAA strength alone, in w, which every other writer sets to 1; the velocity and
+        // the strength of what is behind are left as they are. The smallest strength of the
+        // blended layers covering a pixel wins.
+        stateSet.useBlendingState().enable(true).setBlendFunc('one', 'one').setBlendEquation('min', 'min');
+        stateSet.useColorState().setColorMask(false, false, false, true);
+      }
       stateSet.useDepthState().enableTest(true).enableWrite(false);
       if (ctx.forceCullMode || this._cullMode !== 'back') {
         stateSet.useRasterizerState().cullMode = ctx.forceCullMode || this._cullMode;
       } else {
         stateSet.defaultRasterizerState();
       }
-      stateSet.defaultColorState();
       stateSet.defaultStencilState();
       return;
     }
@@ -1599,14 +1616,12 @@ export class MeshMaterial extends Material implements Clonable<MeshMaterial> {
           }
         }
         const depthPass = that.drawContext.renderPass! as DepthPass;
-        if (depthPass.motionVectorOnly) {
-          // The whole transparent queue is submitted to this pass; a material
-          // that has not opted in leaves the velocity underneath it alone,
-          // which for a see-through surface is the right answer.
-          if (!that.featureUsed(FEATURE_TRANSPARENT_MOTION_VECTOR)) {
-            pb.discard();
-          }
-        } else {
+        // The whole transparent queue is submitted to the motion-vector-only pass; a material
+        // that has not opted in leaves the velocity underneath it alone, which for a see-through
+        // surface is the right answer, and writes its TAA strength only (see updateRenderStates)
+        const strengthOnly =
+          depthPass.motionVectorOnly && !that.featureUsed(FEATURE_TRANSPARENT_MOTION_VECTOR);
+        if (!depthPass.motionVectorOnly) {
           this.$l.depth = ShaderHelper.nonLinearDepthToLinearNormalized(this, this.$builtins.fragCoord.z);
           if (depthPass.encodeDepth) {
             this.$outputs.zFragmentOutput = encodeNormalizedFloatToRGBA(this, this.depth);
@@ -1615,7 +1630,15 @@ export class MeshMaterial extends Material implements Clonable<MeshMaterial> {
           }
         }
         if (that.drawContext.motionVectors) {
-          if (that.featureUsed(FEATURE_DISABLE_TAA)) {
+          if (strengthOnly) {
+            // Only w gets through the color mask; opted out of TAA, the current frame alone
+            this.$outputs.zMotionVector = pb.vec4(
+              0,
+              0,
+              0,
+              that.featureUsed(FEATURE_DISABLE_TAA) ? 0 : pb.sub(1, pb.div(this.zTAAStrength, 50000))
+            );
+          } else if (that.featureUsed(FEATURE_DISABLE_TAA)) {
             this.$outputs.zMotionVector = pb.vec4(6e4, 6e4, 1, 1);
           } else {
             if (this.$inputs.zMotionVectorPosCurrent && this.$inputs.zMotionVectorPosPrev) {
