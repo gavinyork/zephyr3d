@@ -614,7 +614,8 @@ export class ParticleEmitter extends applyMixins(GraphNode, mixinDrawable) imple
         Math.abs(forces.windInfluence) *
         ParticleForcesModule.WIND_SPEED *
         wind.strength *
-        (1 + WIND_NOISE_MAX * (wind.gustStrength + wind.detailStrength));
+        (1 + WIND_NOISE_MAX * (wind.gustStrength + wind.detailStrength)) *
+        wind.eddySpeedBound;
     }
     const g = forces.gravity;
     const accel = Math.hypot(g.x, g.y, g.z) + PARTICLE_NOISE_MAX * Math.max(0, forces.noise.strength) * scale;
@@ -823,22 +824,10 @@ export class ParticleEmitter extends applyMixins(GraphNode, mixinDrawable) imple
     p.noiseStrength = Math.max(0, noise.strength) * noiseScale;
     p.noiseFrequency = Math.max(0, noise.frequency) / Math.max(noiseScale, 1e-6);
     p.noiseOffset.set(this._noiseOffset);
-    // The scene's wind blows along the ground
+    // The scene's wind, sampled where each particle is
     const wind = this.getWind();
     p.wind = wind;
-    if (wind) {
-      const [wx, wz] = wind.directionXZ;
-      const k = this.forces.windInfluence * ParticleForcesModule.WIND_SPEED;
-      tmpVec3c.setXYZ(wx * k, 0, wz * k);
-      if (!worldSpace) {
-        this.invWorldMatrix.transformVectorAffine(tmpVec3c, tmpVec3c);
-      }
-      p.windScale[0] = tmpVec3c.x;
-      p.windScale[1] = tmpVec3c.y;
-      p.windScale[2] = tmpVec3c.z;
-    } else {
-      p.windScale.fill(0);
-    }
+    p.windInfluence = wind ? this.forces.windInfluence : 0;
     const collision = this.collision;
     p.collisionMode = PARTICLE_COLLISION_IDS[collision.mode] ?? PARTICLE_COLLISION_IDS.none;
     p.bounce = Math.min(Math.max(collision.bounce, 0), 1);

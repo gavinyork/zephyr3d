@@ -34,7 +34,7 @@ const WORKGROUP_SIZE = 64;
 /** Most workgroups along one dimension of a dispatch (the WebGPU default limit) */
 const MAX_GROUPS_X = 65535;
 /** vec4 of the float parameters, see GpuParticleSim.packParams */
-const PARAM_VEC4S = 30;
+const PARAM_VEC4S = 33;
 
 /** What a program of the simulation is compiled for */
 interface GpuSimVariant {
@@ -42,6 +42,8 @@ interface GpuSimVariant {
   worldSpace: boolean;
   noise: boolean;
   wind: boolean;
+  /** Whether the wind's eddies buffet the particles, with the wind */
+  eddies: boolean;
   /** See PARTICLE_COLLISION_IDS */
   collision: number;
   /** Levels of the global SDF, for SDF collision */
@@ -127,12 +129,13 @@ export class GpuParticleSim {
       shapeType: p.shapeType,
       worldSpace: p.worldSpace,
       noise: p.noiseStrength > 0,
-      wind: !!p.wind && (p.windScale[0] !== 0 || p.windScale[1] !== 0 || p.windScale[2] !== 0),
+      wind: !!p.wind && p.windInfluence !== 0,
+      eddies: !!p.wind && p.windInfluence !== 0 && p.wind.eddyStrength > 0,
       collision,
       sdfLevels: collision === PARTICLE_COLLISION_IDS.sdf ? sdf!.levels : 0
     };
     const key = `${variant.shapeType}:${variant.worldSpace ? 1 : 0}:${variant.noise ? 1 : 0}:${
-      variant.wind ? 1 : 0
+      variant.wind ? (variant.eddies ? 2 : 1) : 0
     }:${variant.collision}:${variant.sdfLevels}`;
     const program = GpuParticleSim.getProgram(variant, key);
     let bindGroup = this._bindGroup.get();
@@ -201,10 +204,11 @@ export class GpuParticleSim {
     put(17, no[0], no[1], no[2], 0);
     put(18, no[3], no[4], no[5], 0);
     put(19, no[6], no[7], no[8], 0);
-    put(20, p.windScale[0], p.windScale[1], p.windScale[2], 0);
+    put(20, p.windInfluence, 0, 0, 0);
     if (p.wind) {
-      // The current frame of the wind
+      // The current frame of the wind, and its eddies
       f.set(p.wind.shaderParams.subarray(0, 16), 21 * 4);
+      f.set(p.wind.eddyShaderParams, 30 * 4);
     }
     put(25, p.plane[0], p.plane[1], p.plane[2], p.plane[3]);
     put(26, p.bounce, p.friction, p.lifetimeLoss, p.radiusFactor);
@@ -453,10 +457,10 @@ function collideSDF(scope: PBInsideFunctionScope, worldSpace: boolean, levels: n
 
 /** Builds the simulation program of a variant */
 function buildProgram(variant: GpuSimVariant): GPUProgram {
-  const { shapeType, worldSpace, noise, wind, collision, sdfLevels } = variant;
+  const { shapeType, worldSpace, noise, wind, eddies, collision, sdfLevels } = variant;
   const device = getDevice();
   const program = device.buildComputeProgram({
-    label: `ParticleSim${shapeType}${worldSpace ? 'W' : 'L'}${noise ? 'N' : ''}${wind ? 'A' : ''}C${collision}`,
+    label: `ParticleSim${shapeType}${worldSpace ? 'W' : 'L'}${noise ? 'N' : ''}${wind ? 'A' : ''}${eddies ? 'E' : ''}C${collision}`,
     workgroupSize: [WORKGROUP_SIZE, 1, 1],
     compute(pb) {
       this.pInts = pb.uvec4[3]().uniform(0);
@@ -465,9 +469,9 @@ function buildProgram(variant: GpuSimVariant): GPUProgram {
       // 10: (randomize direction, 0, 0, 0); 11: (life min, max, speed min, max);
       // 12: (size min, max, rotation min, max); 13: (angular velocity min, max, 0, 0);
       // 14: color A; 15: color B; 16: (noise strength, frequency, 0, 0); 17-19: noise offsets;
-      // 20: (wind scale, 0); 21-24: wind of this frame; 25: plane (normal, distance);
+      // 20: (wind influence, 0, 0, 0); 21-24: wind of this frame; 25: plane (normal, distance);
       // 26: (bounce, friction, lifetime loss, radius factor); 27-29: inverse world matrix
-      // columns, with its translation in w
+      // columns, with its translation in w; 30-32: eddies of the wind
       this.pParams = pb.vec4[PARAM_VEC4S]().uniform(0);
       this.pLut = pb.vec4[PARTICLE_LUT_SIZE * 2]().uniform(0);
       this.pState = pb.vec4[0]().storageBuffer(0);
@@ -578,21 +582,29 @@ function buildProgram(variant: GpuSimVariant): GPUProgram {
           // Drag toward the air, with the scene's wind where the particle is
           this.$l.air = this.pParams.at(7).xyz;
           if (wind) {
+            // The air's velocity in world space, eddies included
             this.$l.wpos = worldSpace ? this.s0.xyz : toWorld(this, this.s0.xyz);
-            this.air = pb.add(
-              this.air,
-              pb.mul(
-                this.pParams.at(20).xyz,
-                WindField.shaderPush(
-                  this,
-                  this.wpos.xz,
-                  this.pParams.at(21),
-                  this.pParams.at(22),
-                  this.pParams.at(23),
-                  this.pParams.at(24)
-                )
-              )
+            this.$l.wvel = pb.mul(
+              WindField.shaderVelocity(
+                this,
+                this.wpos,
+                this.pParams.at(21),
+                this.pParams.at(22),
+                this.pParams.at(23),
+                this.pParams.at(24),
+                eddies ? [this.pParams.at(30), this.pParams.at(31), this.pParams.at(32)] : null
+              ),
+              this.pParams.at(20).x
             );
+            if (!worldSpace) {
+              // Into the emitter's space
+              this.wvel = pb.add(
+                pb.mul(this.pParams.at(27).xyz, this.wvel.x),
+                pb.mul(this.pParams.at(28).xyz, this.wvel.y),
+                pb.mul(this.pParams.at(29).xyz, this.wvel.z)
+              );
+            }
+            this.air = pb.add(this.air, this.wvel);
           }
           this.$l.decay = pb.exp(pb.mul(pb.neg(this.pParams.at(5).w), this.stepDt));
           this.nvel = pb.add(this.air, pb.mul(pb.sub(this.nvel, this.air), this.decay));

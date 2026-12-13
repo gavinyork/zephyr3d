@@ -1,10 +1,12 @@
-import type { Vector3 } from '@zephyr3d/base';
+import type { Nullable, Vector3 } from '@zephyr3d/base';
 import type { PBInsideFunctionScope, PBShaderExp } from '@zephyr3d/device';
 import {
+  PARTICLE_NOISE_MAX,
   PARTICLE_NOISE_PERIOD,
   PARTICLE_NOISE_SCROLL,
   PARTICLE_NOISE_START,
-  particleCurlNoise
+  particleCurlNoise,
+  particleCurlNoiseShader
 } from './particle/particle_noise';
 
 /**
@@ -25,6 +27,8 @@ const DETAIL_EVOLUTION = 0.7;
 const CLOCK_PERIOD = 86400;
 /** Number of vec4 in the shader parameters of one frame, see WindField.shaderParams */
 const PARAMS_PER_FRAME = 4;
+/** Number of vec4 in the shader parameters of the eddies, see WindField.eddyShaderParams */
+const EDDY_PARAMS = 3;
 /** Rms of each component of the curl noise the eddies are made of (measured over random points) */
 const EDDY_NOISE_RMS = 0.62;
 /**
@@ -114,15 +118,18 @@ export function windNoise3(x: number, y: number, z: number): number {
  * with both noises in about [-1, 1].
  *
  * Those layers are seen from afar, across a field. Close up, the air is also buffeted by eddies
- * about the size of a person, which make hair and cloth flutter: {@link WindField.sampleVelocity}
- * adds them to the air's velocity as curl noise (Bridson et al., "Curl-Noise for Procedural Fluid
- * Flow", SIGGRAPH 2007) carried along by the wind, the way turbulence is swept past a fixed point
- * (Taylor, "The Spectrum of Turbulence", 1938), and slowly changing shape as it goes.
+ * about the size of a person, which make hair, cloth and floating particles flutter:
+ * {@link WindField.sampleVelocity} adds them to the air's velocity as curl noise (Bridson et al.,
+ * "Curl-Noise for Procedural Fluid Flow", SIGGRAPH 2007) carried along by the wind, the way
+ * turbulence is swept past a fixed point (Taylor, "The Spectrum of Turbulence", 1938), and slowly
+ * changing shape as it goes.
  *
  * Systems that react to the wind (grass, foliage, particles...) sample it either on the CPU with
- * {@link WindField.sample} or in shaders with {@link WindField.shaderPush}, using the parameters
- * of {@link WindField.shaderParams}. Those carry the current and the previous frame, so a vertex
- * shader can place a vertex where it was last frame and output a correct motion vector.
+ * {@link WindField.sample} and {@link WindField.sampleVelocity}, or in shaders with
+ * {@link WindField.shaderPush} and {@link WindField.shaderVelocity}, using the parameters of
+ * {@link WindField.shaderParams} and {@link WindField.eddyShaderParams}. The former carry the
+ * current and the previous frame, so a vertex shader can place a vertex where it was last frame
+ * and output a correct motion vector.
  *
  * @public
  */
@@ -146,6 +153,8 @@ export class WindField {
   private _eddyScale: number;
   /** Offsets of the three potentials of the eddies' curl noise, in eddy cells */
   private readonly _eddies: Float64Array;
+  /** vec4[EDDY_PARAMS], see WindField.eddyShaderParams */
+  private readonly _eddyParams: Float32Array<ArrayBuffer>;
   /** vec4[2 * PARAMS_PER_FRAME]: current frame then previous frame */
   private readonly _params: Float32Array<ArrayBuffer>;
   private _hasPrev: boolean;
@@ -164,6 +173,7 @@ export class WindField {
     this._eddyStrength = 0.25;
     this._eddyScale = 1;
     this._eddies = new Float64Array(PARTICLE_NOISE_START);
+    this._eddyParams = new Float32Array(EDDY_PARAMS * 4);
     this._params = new Float32Array(8 * PARAMS_PER_FRAME);
     this._hasPrev = false;
     this._time = 0;
@@ -229,8 +239,8 @@ export class WindField {
   }
   /**
    * How hard eddies about the size of a person buffet what the wind carries, such as hair and cloth
-   * on spring bones (the grass does not feel them): the spread of the air speed as a share of the
-   * wind speed. 0.2 to 0.3 is a breeze over open ground; 0 is a smooth stream.
+   * on spring bones and particles (the grass does not feel them): the spread of the air speed as a
+   * share of the wind speed. 0.2 to 0.3 is a breeze over open ground; 0 is a smooth stream.
    */
   get eddyStrength() {
     return this._eddyStrength;
@@ -250,6 +260,14 @@ export class WindField {
     const a = (this._direction * Math.PI) / 180;
     return [Math.cos(a), Math.sin(a)];
   }
+  /**
+   * Largest factor the eddies raise the speed of the air by, for bounds: the curl noise is at most
+   * PARTICLE_NOISE_MAX long, and the speed across and upward spreads less than along
+   * @internal
+   */
+  get eddySpeedBound() {
+    return 1 + (PARTICLE_NOISE_MAX * this._eddyStrength) / EDDY_NOISE_RMS;
+  }
   /** Wind clock in seconds, wrapping once a day; drives oscillations such as grass sway */
   get time() {
     return this._time;
@@ -260,6 +278,25 @@ export class WindField {
    */
   get shaderParams(): Float32Array<ArrayBuffer> {
     return this._params;
+  }
+  /**
+   * Shader parameters of the eddies of the current frame, 3 vec4: the offsets of the three
+   * potentials of their curl noise in xyz, with 1 / eddyScale in the first w and the eddy factor
+   * (eddyStrength over the spread of the noise) in the second. Pass them to
+   * {@link WindField.shaderVelocity}.
+   */
+  get eddyShaderParams(): Float32Array<ArrayBuffer> {
+    const e = this._eddyParams;
+    const o = this._eddies;
+    for (let i = 0; i < 3; i++) {
+      e[i * 4] = o[i * 3];
+      e[i * 4 + 1] = o[i * 3 + 1];
+      e[i * 4 + 2] = o[i * 3 + 2];
+    }
+    e[3] = 1 / this._eddyScale;
+    e[7] = this._eddyStrength / EDDY_NOISE_RMS;
+    e[11] = 0;
+    return e;
   }
   /**
    * Advances the wind by one frame. Called once per frame by the scene.
@@ -483,5 +520,67 @@ export class WindField {
       }
     );
     return pb.getGlobalScope()[funcPush](worldXZ, p0, p1, p2, p3) as PBShaderExp;
+  }
+  /**
+   * Declares the wind shader functions and returns the velocity of the air at a world position,
+   * the same as {@link WindField.sampleVelocity}
+   *
+   * @param scope - Current shader scope
+   * @param worldPos - World position (vec3)
+   * @param p0 - First vec4 of the frame parameters, see {@link WindField.shaderParams}
+   * @param p1 - Second vec4
+   * @param p2 - Third vec4
+   * @param p3 - Fourth vec4
+   * @param eddies - The three vec4 of {@link WindField.eddyShaderParams}, or null to leave the
+   *   eddies out, as when their strength is 0
+   * @returns Velocity of the air in world units per second (vec3)
+   */
+  static shaderVelocity(
+    scope: PBInsideFunctionScope,
+    worldPos: PBShaderExp,
+    p0: PBShaderExp,
+    p1: PBShaderExp,
+    p2: PBShaderExp,
+    p3: PBShaderExp,
+    eddies: Nullable<[PBShaderExp, PBShaderExp, PBShaderExp]>
+  ): PBShaderExp {
+    const pb = scope.$builder;
+    const speed = pb.mul(WindField.shaderPush(scope, worldPos.xz, p0, p1, p2, p3), WindField.AIR_SPEED);
+    const dir = p0.xy;
+    if (!eddies) {
+      const funcAlong = 'Z_windAlongVelocity';
+      pb.func(funcAlong, [pb.float('speed'), pb.vec2('dir')], function () {
+        this.$return(pb.vec3(pb.mul(this.dir.x, this.speed), 0, pb.mul(this.dir.y, this.speed)));
+      });
+      return pb.getGlobalScope()[funcAlong](speed, dir) as PBShaderExp;
+    }
+    const [e0, e1, e2] = eddies;
+    const noise = particleCurlNoiseShader(scope, pb.mul(worldPos, e0.w), e0.xyz, e1.xyz, e2.xyz);
+    const funcVelocity = 'Z_windEddyVelocity';
+    // See sampleVelocity()
+    pb.func(
+      funcVelocity,
+      [pb.float('speed'), pb.vec2('dir'), pb.vec3('n'), pb.float('eddyFactor')],
+      function () {
+        this.$l.k = pb.mul(this.eddyFactor, this.speed);
+        this.$l.along = pb.add(
+          this.speed,
+          pb.mul(pb.add(pb.mul(this.n.x, this.dir.x), pb.mul(this.n.z, this.dir.y)), this.k)
+        );
+        this.$l.across = pb.mul(
+          pb.sub(pb.mul(this.n.z, this.dir.x), pb.mul(this.n.x, this.dir.y)),
+          this.k,
+          EDDY_ACROSS
+        );
+        this.$return(
+          pb.vec3(
+            pb.sub(pb.mul(this.along, this.dir.x), pb.mul(this.across, this.dir.y)),
+            pb.mul(this.n.y, this.k, EDDY_UP),
+            pb.add(pb.mul(this.along, this.dir.y), pb.mul(this.across, this.dir.x))
+          )
+        );
+      }
+    );
+    return pb.getGlobalScope()[funcVelocity](speed, dir, noise, e1.w) as PBShaderExp;
   }
 }

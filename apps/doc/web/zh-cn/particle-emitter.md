@@ -119,7 +119,7 @@
 - `forces.gravity`：世界空间的加速度，地球重力是 `(0, -9.8, 0)`。
 - `forces.drag`：粒子被空气带动的强弱，单位 1/秒，表示速度趋近空气速度的快慢。烟、雪、树叶取大值，火花取小值。
 - `forces.airVelocity`：空气的速度（世界空间）。
-- `forces.windInfluence`：把场景风 `scene.env.wind` 的多少叠加到空气速度上。风在每个粒子所在的位置采样，阵风扫过时粒子会一片一片地被吹动；风的推力 1 相当于 10 m/s。
+- `forces.windInfluence`：把场景风 `scene.env.wind` 的多少叠加到空气速度上。风在每个粒子所在的位置采样，阵风扫过时粒子会一片一片地被吹动；风里的涡流（场景风的 `eddyStrength`、`eddyScale`）还会让粒子顺着风打旋、忽上忽下。风的推力 1 相当于 10 m/s。
 
 > **空气速度和风都要靠阻力才起作用。** `drag` 为 0 时粒子完全不受空气影响，设了 `airVelocity` 或 `windInfluence` 也看不到效果。
 
