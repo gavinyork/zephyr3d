@@ -62,6 +62,10 @@ function createMockDrawContext(overrides: Record<string, unknown> = {}) {
     colorFormat: 'rgba8unorm',
     renderWidth: 1920,
     renderHeight: 1080,
+    // The post effects after an upscaling one run at the output size; the same as the render
+    // size unless the camera renders at a reduced resolution.
+    outputWidth: 1920,
+    outputHeight: 1080,
     finalFramebuffer: null,
     camera: {
       sssStrength: 1,
@@ -72,6 +76,8 @@ function createMockDrawContext(overrides: Record<string, unknown> = {}) {
       setPostSSSActive: () => {},
       // Likewise the builder switches SSR on only when the frame draws a receiver.
       setSSRActive: () => {},
+      // Whether GPU picking or a visibility measurement needs per-object colors this frame.
+      needsObjectColors: () => false,
       ...cameraOverrides
     },
     // The VirtualTextureUpdate module asks the scene for its virtual texture clients on every
@@ -305,7 +311,7 @@ describe('Forward+ render graph builder', () => {
       ssrTemporal: false,
       ssrCalcThickness: false,
       HiZ: false,
-      getPickResultResolveFunc: () => null
+      needsObjectColors: () => false
     };
     const baseRenderQueue = {
       needSceneColor: () => true,
@@ -349,7 +355,7 @@ describe('Forward+ render graph builder', () => {
       ssrTemporal: false,
       ssrCalcThickness: false,
       HiZ: false,
-      getPickResultResolveFunc: () => null
+      needsObjectColors: () => false
     };
     const sssInfo = { materialList: new Set([{ subsurfaceProfile: {} }]) };
     const emptyBundle = { lit: [], unlit: [] };
@@ -390,7 +396,7 @@ describe('Forward+ render graph builder', () => {
       ssrTemporal: false,
       ssrCalcThickness: false,
       HiZ: false,
-      getPickResultResolveFunc: () => null
+      needsObjectColors: () => false
     };
     const emptyBundle = { lit: [], unlit: [] };
     const renderQueue = {
@@ -556,7 +562,7 @@ describe('Forward+ render graph builder', () => {
       SSS: false,
       postSSS: false,
       ssrCalcThickness: false,
-      getPickResultResolveFunc: () => null
+      needsObjectColors: () => false
     };
     const renderQueue = {
       needSceneColor: () => false,
@@ -1405,18 +1411,18 @@ describe('Forward+ pipeline customization', () => {
     expect(lightPassReads).not.toContain('shadowMask');
   });
 
-  test('pre-light scene passes read ShadowMask before rendering shaded scene copies', () => {
-    const { graph } = buildForwardPlusGraphForTest(
-      createOptions({ shadowMask: true, needSceneColor: true, sss: true, sceneNormal: true }),
-      { needSceneColor: true, shadowedLights: [{}] }
-    );
-
-    for (const passName of ['SceneColorGrab', 'SSSProfile']) {
-      const reads = graph.passes
-        .find((pass) => pass.name === passName)
-        ?.reads.map((resource) => resource.name);
-      expect(reads).toContain('shadowMask');
-    }
+  test.each([
+    // The grab pass renders the refraction background only while the light pass writes no
+    // surface targets; otherwise the light pass copies it off its own target.
+    ['SceneColorGrab', createOptions({ shadowMask: true, needSceneColor: true })],
+    ['SSSProfile', createOptions({ shadowMask: true, sss: true, sceneNormal: true })]
+  ])('pre-light scene pass %s reads ShadowMask before rendering a shaded scene copy', (passName, options) => {
+    const { graph } = buildForwardPlusGraphForTest(options, {
+      needSceneColor: options.needSceneColor,
+      shadowedLights: [{}]
+    });
+    const reads = graph.passes.find((pass) => pass.name === passName)?.reads.map((resource) => resource.name);
+    expect(reads).toContain('shadowMask');
   });
 
   test('TransparentPass reads ShadowMask so it outlives LightPass', () => {
