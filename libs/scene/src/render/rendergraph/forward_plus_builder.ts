@@ -2538,8 +2538,9 @@ let _skyMVBox: Nullable<Primitive> = null;
  * materials run with depth test on and depth write off, so the scene depth is
  * left as the opaque pass built it.
  *
- * Materials that have not opted in discard, which leaves the velocity beneath
- * them intact. See {@link MeshMaterial.transparentMotionVector} for why that is
+ * Materials that have not opted in write their TAA strength alone, which
+ * leaves the velocity beneath them intact. See
+ * {@link MeshMaterial.transparentMotionVector} for why that is
  * the right default and where the approximation breaks.
  * @internal
  */

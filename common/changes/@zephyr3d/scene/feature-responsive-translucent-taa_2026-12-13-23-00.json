@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "TAAStrength now works on blended materials without motion vectors: the pixels they cover take at least the share of the current frame it leaves, so small moving particles such as drifting seeds or sparks are no longer faded into the background by TAA. Set it to around 0.5 or lower on such particle materials; the default leaves them as before.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}

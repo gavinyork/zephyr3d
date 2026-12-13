@@ -34,7 +34,8 @@ export class DepthPass extends RenderPass {
    * which for hair swinging in front of a still background means reprojecting it
    * as if it were still. This mode fills that in: same pass, same shaders, but
    * the framebuffer carries the motion vector attachment only, nothing writes
-   * depth, and materials that have not opted in discard.
+   * depth, and materials that have not opted in write their TAA strength alone,
+   * leaving the velocity behind them as it is.
    *
    * It cannot be exact. One velocity per pixel cannot describe several blended
    * layers, so the value that survives is whichever fragment landed last rather
