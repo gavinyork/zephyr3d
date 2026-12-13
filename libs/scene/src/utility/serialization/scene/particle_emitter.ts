@@ -732,7 +732,7 @@ export function getParticleEmitterClass(): SerializableClass {
         {
           name: 'WindInfluence',
           description:
-            "Share of the scene's wind added to the air's velocity, gusts included; moves particles only when Drag is above 0",
+            "How much the scene's wind carries the particles along: they drift with its gusts and swirl up and down in its eddies (the scene's Wind EddyStrength and EddySize). Moves particles only when Drag is above 0",
           type: 'float',
           default: 0,
           options: { group: 'Forces', minValue: 0, maxValue: 10 },

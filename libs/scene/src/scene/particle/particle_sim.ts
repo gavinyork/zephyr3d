@@ -1,4 +1,5 @@
 import type { Nullable } from '@zephyr3d/base';
+import { Vector3 } from '@zephyr3d/base';
 import type { WindField } from '../wind';
 import type { ParticleLUT } from './particle_lut';
 import { PARTICLE_LUT_SIZE } from './particle_lut';
@@ -99,8 +100,8 @@ export class ParticleSimParams {
   readonly noiseOffset = new Float64Array(9);
   /** Scene wind, null for none */
   wind: Nullable<WindField> = null;
-  /** Air velocity per unit of the wind's push, simulation space */
-  readonly windScale = new Float64Array(3);
+  /** Share of the wind's air velocity added to the air's */
+  windInfluence = 0;
   /** See PARTICLE_COLLISION_IDS */
   collisionMode = 0;
   /** Plane in simulation space: unit normal (0..2), and its distance from the origin (3) */
@@ -110,7 +111,7 @@ export class ParticleSimParams {
   lifetimeLoss = 0;
   /** Collision radius in simulation units per unit of the particle's size before the emitter's scale */
   radiusFactor = 0;
-  /** Inverse of world, for colliding local particles in world space */
+  /** Inverse of world, for colliding local particles in world space and for the wind */
   readonly invWorld = new Float64Array(16);
 }
 
@@ -125,6 +126,7 @@ export const PARTICLE_COLLISION_IDS = {
 } as const;
 
 const noiseOut = new Float64Array(3);
+const windVelocity = new Vector3();
 
 /** Position (0..2) and direction (3..5) from the shape */
 const shapeOut = new Float64Array(6);
@@ -334,9 +336,8 @@ export class CpuParticleSim {
     const noiseStrength = p.noiseStrength;
     const noiseFrequency = p.noiseFrequency;
     const wind = p.wind;
-    const windX = p.windScale[0];
-    const windY = p.windScale[1];
-    const windZ = p.windScale[2];
+    const windInfluence = p.windInfluence;
+    const inv = p.invWorld;
     const collisionMode = p.collisionMode;
     const planeX = p.plane[0];
     const planeY = p.plane[1];
@@ -430,15 +431,29 @@ export class CpuParticleSim {
       let airY = ay;
       let airZ = az;
       if (wind) {
-        const push = worldSpace
-          ? wind.sample(px, pz)
-          : wind.sample(
-              m[0] * px + m[4] * py + m[8] * pz + m[12],
-              m[2] * px + m[6] * py + m[10] * pz + m[14]
-            );
-        airX += windX * push;
-        airY += windY * push;
-        airZ += windZ * push;
+        // The air's velocity in world space, eddies included
+        if (worldSpace) {
+          wind.sampleVelocity(px, py, pz, windVelocity);
+        } else {
+          wind.sampleVelocity(
+            m[0] * px + m[4] * py + m[8] * pz + m[12],
+            m[1] * px + m[5] * py + m[9] * pz + m[13],
+            m[2] * px + m[6] * py + m[10] * pz + m[14],
+            windVelocity
+          );
+        }
+        const wx = windVelocity.x * windInfluence;
+        const wy = windVelocity.y * windInfluence;
+        const wz = windVelocity.z * windInfluence;
+        if (worldSpace) {
+          airX += wx;
+          airY += wy;
+          airZ += wz;
+        } else {
+          airX += inv[0] * wx + inv[4] * wy + inv[8] * wz;
+          airY += inv[1] * wx + inv[5] * wy + inv[9] * wz;
+          airZ += inv[2] * wx + inv[6] * wy + inv[10] * wz;
+        }
       }
       vx = airX + (vx - airX) * decay;
       vy = airY + (vy - airY) * decay;

@@ -631,8 +631,8 @@ export class MeshMaterial extends Material implements Clonable<MeshMaterial> {
    * the cost of more shimmer. On a blended material without
    * {@link MeshMaterial.transparentMotionVector} it applies to the pixels the material covers,
    * whatever is behind them, and only ever lowers the strength there: small moving particles,
-   * which the filter would otherwise fade into the background, stay visible at 0.75, which takes
-   * a quarter of the current frame.
+   * which the filter would otherwise fade into the background, stay visible at 0.5 or lower, 0.5
+   * taking half of the current frame.
    */
   get TAAStrength() {
     return this._taaStrength;

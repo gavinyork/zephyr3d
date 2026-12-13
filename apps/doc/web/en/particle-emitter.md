@@ -119,7 +119,7 @@ Each step adds the accelerations of gravity and noise, pulls the velocity toward
 - `forces.gravity`: acceleration in world space; the earth's is `(0, -9.8, 0)`.
 - `forces.drag`: how strongly the air carries the particles, in 1/s, the rate their velocity approaches the air's. High for smoke, snow and leaves, low for sparks.
 - `forces.airVelocity`: the velocity of the air, in world space.
-- `forces.windInfluence`: how much of the scene's wind `scene.env.wind` adds to the air's velocity. The wind is sampled where each particle is, so gusts sweep through the particles in patches; a wind push of 1 is 10 m/s.
+- `forces.windInfluence`: how much of the scene's wind `scene.env.wind` adds to the air's velocity. The wind is sampled where each particle is, so gusts sweep through the particles in patches, and the wind's eddies (its `eddyStrength` and `eddyScale`) swirl them sideways and up and down as they drift. A wind push of 1 is 10 m/s.
 
 > **Air velocity and wind only act through drag.** With `drag` 0 the particles ignore the air, and `airVelocity` and `windInfluence` have no visible effect.
 

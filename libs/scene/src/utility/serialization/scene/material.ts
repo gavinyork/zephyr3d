@@ -2061,7 +2061,7 @@ export function getMeshMaterialClass(): SerializableClass[] {
           {
             name: 'TAAStrength',
             description:
-              'How much TAA smooths this material over frames. Lower keeps small or fast things such as sparks and drifting particles from smearing or fading out, at the cost of more shimmer; around 0.75 suits small particles',
+              'How much TAA smooths this material over frames. Lower keeps small or fast things such as sparks and drifting particles from smearing or fading out, at the cost of more shimmer; 0.5 or lower suits small particles',
             type: 'float',
             options: {
               minValue: 0,

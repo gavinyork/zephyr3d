@@ -253,8 +253,9 @@ export class ParticleForcesModule {
   readonly airVelocity = new Vector3(0, 0, 0);
   /**
    * Share of the scene's wind (`scene.env.wind`) added to the air's velocity; moves particles
-   * only when drag is above 0. The wind is sampled where each particle is, gusts included; a
-   * push of 1 is {@link ParticleForcesModule.WIND_SPEED} meters per second.
+   * only when drag is above 0. The wind is sampled where each particle is, gusts and eddies
+   * included (see {@link WindField.eddyStrength}); a push of 1 is
+   * {@link ParticleForcesModule.WIND_SPEED} meters per second.
    */
   windInfluence = 0;
   /** Curl noise */

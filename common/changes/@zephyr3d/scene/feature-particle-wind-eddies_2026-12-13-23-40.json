@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Particles carried by the scene's wind (forces.windInfluence) now also swirl in its eddies, sideways and up and down, the same way hair and cloth do, on both the GPU and CPU simulations; the wind's eddyStrength and eddyScale control how much and how large. Existing effects that use the wind will drift less evenly than before.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}
