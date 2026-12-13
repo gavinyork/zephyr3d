@@ -1328,6 +1328,7 @@ export class FoliageSystem extends GraphNode {
               material.transmissionAtlas = await manager.fetchTexture<Texture2D>(files.subsurface);
             }
             material.frames = info.settings.frames;
+            material.frameFronts = info.frameFronts ?? null;
             material.hemisphere = info.settings.hemisphere;
             material.setBounds(info.center, info.radius);
             material.debugOutput = layer._impostorDebug;

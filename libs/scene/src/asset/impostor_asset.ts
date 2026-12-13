@@ -13,7 +13,7 @@ import type { ImpostorBakePart, ImpostorBakeSettings } from '../render/impostor/
 export const IMPOSTOR_DIR = '/assets/.impostor';
 
 /** Version of the impostor files, bumped when their layout changes @public */
-export const IMPOSTOR_VERSION = 1;
+export const IMPOSTOR_VERSION = 2;
 
 /**
  * Description of a baked impostor, `impostor.json` beside its atlases
@@ -32,6 +32,8 @@ export interface ImpostorInfo {
   radius: number;
   /** Edge of the normal-depth and occlusion atlases */
   detailSize: number;
+  /** How far the object reaches towards the view in each frame, see ImpostorMaterial.frameFronts */
+  frameFronts?: number[];
   /** Whether the asset lets light through from behind, with a subsurface atlas */
   subsurface?: boolean;
 }

@@ -19,6 +19,17 @@ const atlasUVs = new WeakMap<object, PBShaderExp[]>();
 /** Atlas coordinate of the frame a shadow is cast from, per fragment shader main scope */
 const shadowAtlasUVs = new WeakMap<object, PBShaderExp>();
 const tmpGrid = new Vector4();
+/**
+ * Radii added to how far each frame reaches towards the view (see frameFronts), for the object
+ * between the frames' directions reaching a little further than they show and for features
+ * thinner than a texel
+ */
+const FRONT_MARGIN = 0.02;
+
+/** Vectors holding how far each frame reaches towards the view, four frames to a vector */
+function frontSlots(frames: number) {
+  return Math.max(1, Math.ceil((frames * frames) / 4));
+}
 
 /**
  * What an impostor shows instead of its lit colour, to check the baked atlases, see
@@ -55,8 +66,8 @@ const DEBUG_OUTPUTS: readonly ImpostorDebugOutput[] = [
  * The mesh is a quad with corners at (±1, ±1, 0) and the bounding box of the baked object, drawn
  * with the object's transform (uniform scale):
  *
- * - The quad faces the view and is pushed towards it by the bounding radius, so the ground the
- *   object stands on does not cut it.
+ * - The quad faces the view and is pushed towards it as far as the frames show the object reaching
+ *   (see frameFronts), so the ground the object stands on does not cut it.
  * - The view direction in the object's space picks a cell of the frame grid, cut along its
  *   diagonal; the triangle it falls in gives three frames and their barycentric weights.
  * - Each vertex's view ray is intersected with the plane each frame was captured on, giving the
@@ -76,6 +87,8 @@ export class ImpostorMaterial extends PBRMetallicRoughnessMaterial implements Cl
   private _center: [number, number, number];
   private _radius: number;
   private _frames: number;
+  private _frameFronts: Nullable<number[]>;
+  private _fronts: Float32Array<ArrayBuffer>;
   private _hemisphere: boolean;
   private _parallax: number;
   private _debugOutput: ImpostorDebugOutput;
@@ -88,6 +101,9 @@ export class ImpostorMaterial extends PBRMetallicRoughnessMaterial implements Cl
     this._center = [0, 0, 0];
     this._radius = 1;
     this._frames = 12;
+    this._frameFronts = null;
+    this._fronts = new Float32Array(0);
+    this.updateFronts();
     this._hemisphere = true;
     this._parallax = 1;
     this._debugOutput = 'none';
@@ -110,6 +126,7 @@ export class ImpostorMaterial extends PBRMetallicRoughnessMaterial implements Cl
       this.transmissionAtlas = other.transmissionAtlas;
       this.setBounds(other._center, other._radius);
       this.frames = other.frames;
+      this.frameFronts = other.frameFronts;
       this.hemisphere = other.hemisphere;
       this.parallax = other.parallax;
     }
@@ -158,8 +175,45 @@ export class ImpostorMaterial extends PBRMetallicRoughnessMaterial implements Cl
     return this._frames;
   }
   set frames(val: number) {
-    this._frames = Math.max(2, Math.floor(val));
+    const frames = Math.max(2, Math.floor(val));
+    if (frames !== this._frames) {
+      const resized = frontSlots(frames) !== frontSlots(this._frames);
+      this._frames = frames;
+      this.updateFronts();
+      if (resized) {
+        this.optionChanged(true);
+      }
+    }
     this.uniformChanged();
+  }
+  /**
+   * How far the object reaches towards the view in each frame, in radii from the centre of the
+   * bounds (2·depth - 1 of its frontmost texel), frame (i, j) at j·frames + i; null when unknown,
+   * as in impostors baked before it was recorded, the object then taken to reach the bounds.
+   *
+   * @remarks
+   * The quad is pushed that far towards the view rather than a whole radius: anything behind the
+   * object within its bounds, a wall it stands before, would be drawn over.
+   */
+  get frameFronts(): Nullable<readonly number[]> {
+    return this._frameFronts;
+  }
+  set frameFronts(val: Nullable<readonly number[]>) {
+    this._frameFronts = val ? [...val] : null;
+    this.updateFronts();
+    this.uniformChanged();
+  }
+  /** Packs frameFronts for the vertex shader, with FRONT_MARGIN added */
+  private updateFronts() {
+    const count = this._frames * this._frames;
+    const slots = frontSlots(this._frames);
+    if (this._fronts.length !== slots * 4) {
+      this._fronts = new Float32Array(slots * 4);
+    }
+    const fronts = this._frameFronts?.length === count ? this._frameFronts : null;
+    for (let i = 0; i < slots * 4; i++) {
+      this._fronts[i] = fronts && i < count ? Math.min(1, fronts[i] + FRONT_MARGIN) : 1;
+    }
   }
   /** Whether the frames only cover views from above the horizon */
   get hemisphere() {
@@ -210,6 +264,29 @@ export class ImpostorMaterial extends PBRMetallicRoughnessMaterial implements Cl
     scope.zImpostorBounds = pb.vec4().uniform(2);
     scope.zImpostorGrid = pb.vec4().uniform(2);
     declareGridFunctions(scope);
+    if (this.drawContext.renderPass!.type !== RENDER_PASS_TYPE_SHADOWMAP) {
+      const slots = frontSlots(this._frames);
+      scope.zImpostorFronts = pb.vec4[slots]().uniform(2);
+      // How far the surface reaches towards the view in a frame, in radii (see frameFronts), four
+      // frames to a vector
+      pb.func('Z_impostorFront', [pb.vec2('frame')], function () {
+        this.$l.index = pb.add(pb.mul(this.frame.y, this.zImpostorGrid.x), this.frame.x);
+        this.$l.slot = pb.clamp(pb.floor(pb.mul(this.index, 0.25)), 0, slots - 1);
+        this.$l.lane = pb.sub(this.index, pb.mul(this.slot, 4));
+        this.$l.v = this.zImpostorFronts.at(pb.int(this.slot));
+        this.$return(
+          pb.select(
+            pb.select(
+              pb.select(this.v.x, this.v.y, pb.greaterThan(this.lane, 0.5)),
+              this.v.z,
+              pb.greaterThan(this.lane, 1.5)
+            ),
+            this.v.w,
+            pb.greaterThan(this.lane, 2.5)
+          )
+        );
+      });
+    }
     scope.$inputs.zImpostorCorner = pb.vec3().attrib('position');
     scope.$l.worldMatrix = ShaderHelper.getWorldMatrix(scope);
     scope.$l.scale = pb.max(pb.length(scope.worldMatrix[0].xyz), 1e-6);
@@ -231,10 +308,58 @@ export class ImpostorMaterial extends PBRMetallicRoughnessMaterial implements Cl
     scope.$l.toCamera = pb.normalize(
       pb.select(pb.sub(scope.cameraPos, scope.pivot), scope.cameraWorld[2].xyz, scope.ortho)
     );
-    // The quad, facing the view and pushed towards it by the radius. Casting shadows it is pushed
-    // away from the light instead, or it would shadow itself: its pixels then lie behind the
-    // depth it casts
-    const push = this.drawContext.renderPass!.type === RENDER_PASS_TYPE_SHADOWMAP ? -1 : 1;
+    // In the object's space, the view direction picks the frames
+    scope.$l.dirObj = pb.normalize(pb.mul(scope.invRot, scope.toCamera));
+    scope.$l.frames = scope.zImpostorGrid.x;
+    scope.$l.grid = pb.mul(scope.Z_impostorVectorToGrid(scope.dirObj), pb.sub(scope.frames, 1));
+    scope.$l.cell = pb.clamp(pb.floor(scope.grid), pb.vec2(0), pb.vec2(pb.sub(scope.frames, 2)));
+    scope.$l.fr = pb.clamp(pb.sub(scope.grid, scope.cell), pb.vec2(0), pb.vec2(1));
+    // The cell cut along its diagonal
+    scope.$l.second = pb.select(pb.vec2(0, 1), pb.vec2(1, 0), pb.greaterThan(scope.fr.x, scope.fr.y));
+    scope.$l.weights = pb.vec3(
+      pb.min(pb.sub(1, scope.fr.x), pb.sub(1, scope.fr.y)),
+      pb.abs(pb.sub(scope.fr.x, scope.fr.y)),
+      pb.min(scope.fr.x, scope.fr.y)
+    );
+    // The quad faces the view, pushed towards it as far as the surface the frames show can reach
+    // (see frameFronts): the depth they show, blended by these weights, never passes the weighted
+    // reach of each, so no part of the surface lies before the quad and the ground it stands on
+    // does not cut it, while what lies behind that surface, but within the bounds, is not drawn
+    // over. Casting shadows it is pushed away from the light instead, by a whole radius, or it
+    // would shadow itself: its pixels then lie behind the depth it casts
+    if (this.drawContext.renderPass!.type === RENDER_PASS_TYPE_SHADOWMAP) {
+      scope.$l.push = pb.float(-1);
+    } else {
+      scope.$l.push = pb.dot(
+        scope.weights,
+        pb.vec3(
+          scope.Z_impostorFront(scope.cell),
+          scope.Z_impostorFront(pb.add(scope.cell, scope.second)),
+          scope.Z_impostorFront(pb.add(scope.cell, pb.vec2(1)))
+        )
+      );
+    }
+    // Seen in perspective, the bounding sphere's outline on the quad's plane, nearer than the
+    // sphere's centre by less than a radius, spans more than a radius: the quad grows to hold it.
+    // The camera within a few radii of the object is held off, the quad then growing without bound
+    scope.$l.distance = pb.max(
+      pb.length(pb.sub(scope.cameraPos, scope.pivot)),
+      pb.mul(scope.worldRadius, 1.05)
+    );
+    scope.$l.extent = pb.select(
+      pb.clamp(
+        pb.div(
+          pb.sub(scope.distance, pb.mul(scope.push, scope.worldRadius)),
+          pb.sqrt(
+            pb.sub(pb.mul(scope.distance, scope.distance), pb.mul(scope.worldRadius, scope.worldRadius))
+          )
+        ),
+        1,
+        4
+      ),
+      pb.float(1),
+      scope.ortho
+    );
     scope.$l.up = pb.select(
       pb.vec3(0, 1, 0),
       pb.vec3(0, 0, -1),
@@ -246,22 +371,20 @@ export class ImpostorMaterial extends PBRMetallicRoughnessMaterial implements Cl
       scope.pivot,
       pb.mul(
         pb.add(
-          pb.mul(scope.quadX, scope.$inputs.zImpostorCorner.x),
-          pb.mul(scope.quadY, scope.$inputs.zImpostorCorner.y),
-          pb.mul(scope.toCamera, push)
+          pb.mul(scope.quadX, scope.$inputs.zImpostorCorner.x, scope.extent),
+          pb.mul(scope.quadY, scope.$inputs.zImpostorCorner.y, scope.extent),
+          pb.mul(scope.toCamera, scope.push)
         ),
         scope.worldRadius
       )
     );
     scope.$outputs.worldPos = scope.worldPos;
-    // Towards the view and the world radius, to place the surface at its baked depth
-    scope.$outputs.zImpostorPush = pb.vec4(scope.toCamera, scope.worldRadius);
+    // Towards the view by the world radius, and the push, to place the surface at its baked depth
+    scope.$outputs.zImpostorPush = pb.vec4(pb.mul(scope.toCamera, scope.worldRadius), scope.push);
     ShaderHelper.resolveMotionVector(scope, scope.worldPos, scope.worldPos);
     scope.$l.csPos = pb.mul(ShaderHelper.getViewProjectionMatrix(scope), pb.vec4(scope.worldPos, 1));
     ShaderHelper.setClipSpacePosition(scope, scope.csPos);
-    // In the object's space: the view direction picks the frames, the ray through the vertex
-    // finds where it crosses each frame's plane
-    scope.$l.dirObj = pb.normalize(pb.mul(scope.invRot, scope.toCamera));
+    // In the object's space, the ray through the vertex finds where it crosses each frame's plane
     scope.$l.vertexObj = pb.add(
       scope.center,
       pb.div(pb.mul(scope.invRot, pb.sub(scope.worldPos, scope.pivot)), scope.scale)
@@ -275,18 +398,8 @@ export class ImpostorMaterial extends PBRMetallicRoughnessMaterial implements Cl
       pb.neg(scope.dirObj),
       scope.ortho
     );
-    scope.$l.frames = scope.zImpostorGrid.x;
-    scope.$l.grid = pb.mul(scope.Z_impostorVectorToGrid(scope.dirObj), pb.sub(scope.frames, 1));
-    scope.$l.cell = pb.clamp(pb.floor(scope.grid), pb.vec2(0), pb.vec2(pb.sub(scope.frames, 2)));
-    scope.$l.fr = pb.clamp(pb.sub(scope.grid, scope.cell), pb.vec2(0), pb.vec2(1));
-    // The cell cut along its diagonal
-    scope.$l.second = pb.select(pb.vec2(0, 1), pb.vec2(1, 0), pb.greaterThan(scope.fr.x, scope.fr.y));
     scope.$outputs.zImpostorFrame = pb.vec4(scope.cell, scope.second);
-    scope.$outputs.zImpostorWeights = pb.vec3(
-      pb.min(pb.sub(1, scope.fr.x), pb.sub(1, scope.fr.y)),
-      pb.abs(pb.sub(scope.fr.x, scope.fr.y)),
-      pb.min(scope.fr.x, scope.fr.y)
-    );
+    scope.$outputs.zImpostorWeights = scope.weights;
     scope.$l.uvRay0 = scope.Z_impostorFrameUV(scope.cell, scope.vertexObj, scope.rayObj);
     scope.$l.uvRay1 = scope.Z_impostorFrameUV(
       pb.add(scope.cell, scope.second),
@@ -347,13 +460,12 @@ export class ImpostorMaterial extends PBRMetallicRoughnessMaterial implements Cl
   /**
    * Where the surface the frames show lies, for a point of the quad: along the view by its baked
    * depth, (depth - 0.5)·2R from the centre of the bounds, depth being 1 at the front. The quad is
-   * pushed a radius towards the view, or away from a light it casts shadows of.
+   * pushed towards the view, or away from a light it casts shadows of, see vertexShader.
    */
   private impostorSurfacePos(scope: PBInsideFunctionScope, quadPos: PBShaderExp, depth: PBShaderExp) {
     const pb = scope.$builder;
-    const toView = scope.$inputs.zImpostorPush;
-    const push = this.drawContext.renderPass!.type === RENDER_PASS_TYPE_SHADOWMAP ? -1 : 1;
-    return pb.add(quadPos, pb.mul(toView.xyz, toView.w, pb.sub(pb.sub(pb.mul(depth, 2), 1), push)));
+    const push = scope.$inputs.zImpostorPush;
+    return pb.add(quadPos, pb.mul(push.xyz, pb.sub(pb.sub(pb.mul(depth, 2), 1), push.w)));
   }
   /** The three frames' atlas coordinates, each shifted by its depth along the view */
   private impostorAtlasUVs(scope: PBInsideFunctionScope) {
@@ -610,7 +722,7 @@ export class ImpostorMaterial extends PBRMetallicRoughnessMaterial implements Cl
     return this.sampleORM(scope).x;
   }
   protected _createHash() {
-    return `${super._createHash()}:${this._subsurfaceTexture.get() ? 1 : 0}`;
+    return `${super._createHash()}:${this._subsurfaceTexture.get() ? 1 : 0}:${frontSlots(this._frames)}`;
   }
   supportsSurfaceCapture() {
     return false;
@@ -629,6 +741,9 @@ export class ImpostorMaterial extends PBRMetallicRoughnessMaterial implements Cl
     );
     bindGroup.setValue('zImpostorBounds', tmpBounds);
     bindGroup.setValue('zImpostorGrid', tmpGrid);
+    if (ctx.renderPass!.type !== RENDER_PASS_TYPE_SHADOWMAP) {
+      bindGroup.setValue('zImpostorFronts', this._fronts);
+    }
     if (this.needFragmentColorInput(ctx)) {
       bindGroup.setValue('zImpostorDebug', DEBUG_OUTPUTS.indexOf(this._debugOutput));
     }
