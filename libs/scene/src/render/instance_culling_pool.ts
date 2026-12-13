@@ -53,7 +53,7 @@ export class CullWindow {
    * Per batch, BATCH_VEC4S vec4s: (first vec4 of the instances in their block, instance count,
    * vec4s per instance, slot of the block in the page), (level count, squared nearest draw distance,
    * squared farthest draw distance or -1 for none, draw distance fade width), then the screen sizes
-   * of levels 1 to 7, the last component unused
+   * of levels 1 to 7, and last 1 if the visible instances are sorted near to far, -1 if far to near
    */
   readonly batchData: Float32Array<ArrayBuffer>;
   /** The solid draw arguments as uploaded, instance counts and first instances left 0 */

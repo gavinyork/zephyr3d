@@ -597,8 +597,10 @@ export class Material extends Disposable implements Clonable<Material>, IDisposa
     } else if (ctx.instanceData) {
       const culled = ctx.instanceData.culled;
       if (culled && culled.primitive === primitive) {
-        // One draw per level of detail culling spread the instances over, empty ones included
-        for (let i = 0; i < culled.lodCount; i++) {
+        // One draw per level of detail culling spread the instances over, empty ones included;
+        // coarsest first for instances sorted far to near, the coarser levels being the farther
+        for (let k = 0; k < culled.lodCount; k++) {
+          const i = culled.backToFront ? culled.lodCount - 1 - k : k;
           primitive.drawIndirect(
             culled.argsBuffer,
             culled.argsOffset + i * 20,

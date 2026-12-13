@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "On WebGPU the instances of transparent batches kept by GPU culling are now sorted far to near, with their coarsest level of detail drawn first, so overlapping instanced transparent objects blend in the right order from any viewpoint.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}
