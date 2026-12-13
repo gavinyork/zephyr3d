@@ -106,6 +106,8 @@ export class ImpostorBakeService {
         center: result.center,
         radius: result.radius,
         detailSize: result.detailSize,
+        // Rounded up, so the quad is never pushed less far than the object reaches
+        frameFronts: result.frameFronts.map((v) => Math.ceil(v * 1000) / 1000),
         subsurface: !!result.subsurface
       };
       await vfs.writeFile(files.info, JSON.stringify(info, null, 2), { encoding: 'utf8', create: true });

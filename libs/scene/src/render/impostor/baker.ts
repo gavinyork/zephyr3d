@@ -90,6 +90,12 @@ export interface ImpostorBakeResult {
   subsurface: Nullable<Uint8Array>;
   /** Edge of the normal-depth and occlusion atlases */
   detailSize: number;
+  /**
+   * How far the object reaches towards the view in each frame, in radii from the centre: 2·d - 1
+   * for the largest depth d of its covered texels (-1 for a frame it does not cover), frame (i, j)
+   * at j·frames + i. See ImpostorMaterial.frameFronts.
+   */
+  frameFronts: number[];
   /** Meshes whose material could only give its colour, see MeshMaterial.supportsSurfaceCapture */
   uncapturedMaterials: string[];
 }
@@ -250,6 +256,21 @@ export class ImpostorBaker {
     for (let p = 0; p < size * size; p++) {
       coverage[p] = base[p * 4 + 3] > 0 ? 1 : 0;
     }
+    const frameFronts: number[] = [];
+    for (let j = 0; j < s.frames; j++) {
+      for (let i = 0; i < s.frames; i++) {
+        let front = -1;
+        for (let y = j * cell; y < (j + 1) * cell; y++) {
+          for (let x = i * cell; x < (i + 1) * cell; x++) {
+            const p = y * size + x;
+            if (coverage[p]) {
+              front = Math.max(front, normalDepth[p * 4 + 3]);
+            }
+          }
+        }
+        frameFronts.push(front < 0 ? -1 : (2 * front) / 255 - 1);
+      }
+    }
     let transmits = false;
     for (let p = 0; p < size * size && !transmits; p++) {
       transmits =
@@ -266,6 +287,7 @@ export class ImpostorBaker {
       orm: downsample(orm, size, detailSize),
       subsurface: transmits ? downsample(subsurface, size, detailSize) : null,
       detailSize,
+      frameFronts,
       uncapturedMaterials: [...uncaptured]
     };
   }
