@@ -750,6 +750,9 @@ export class GLTFImporter extends AbstractModelImporter {
   }
 
   private _buildJointDynamicsSpringBones(gltf: GLTFContent, model: SharedModel) {
+    if (!model.springBones.length && !model.springBoneColliders.length) {
+      return;
+    }
     // Colliders with the same node and shape become one shared object, so the springs listing
     // them refer to the same collider and the scene builds a single node for it
     const colliderMap = new Map<AssetSpringBoneCollider, AssetJointDynamicsCollider>();
@@ -783,6 +786,10 @@ export class GLTFImporter extends AbstractModelImporter {
       }
     }
 
+    // Collider-only models still need the conversions above, but no skin weight scan.
+    if (!model.springBones.length) {
+      return;
+    }
     const usedNodes = this._collectNodesMovingContent(gltf, model);
     const subtreeUsed = new Map<AssetHierarchyNode, boolean>();
     for (const spring of model.springBones) {

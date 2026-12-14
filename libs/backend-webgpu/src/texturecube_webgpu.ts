@@ -103,13 +103,16 @@ export class WebGPUTextureCube extends WebGPUBaseTexture implements TextureCube<
       );
     }
     const tmpBuffer = this._device.createBuffer(size, { usage: 'read' });
-    await this.copyPixelDataToBuffer(x, y, w, h, face, mipLevel, tmpBuffer);
-    await tmpBuffer.getBufferSubData(
-      new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength),
-      0,
-      size
-    );
-    tmpBuffer.dispose();
+    try {
+      this.copyPixelDataToBuffer(x, y, w, h, face, mipLevel, tmpBuffer);
+      await tmpBuffer.getBufferSubData(
+        new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength),
+        0,
+        size
+      );
+    } finally {
+      tmpBuffer.dispose();
+    }
   }
   readPixelsToBuffer(
     x: number,

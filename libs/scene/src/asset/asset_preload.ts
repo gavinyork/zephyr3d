@@ -240,9 +240,14 @@ export class AssetPreloadTask {
     return { ...this._progress };
   }
   private dedupe(requests: AssetRequest[]) {
+    // In-memory lists may override the VFS even though recordings omit such requests.
     const seen = new Set<string>();
     return requests.filter((request) => {
-      const key = getRequestKey(request);
+      const key = this._assetManager.getScopedCacheKey(
+        getRequestKey(request),
+        request.options,
+        request.type === 'texture' || request.type === 'primitive'
+      );
       if (seen.has(key)) {
         return false;
       }

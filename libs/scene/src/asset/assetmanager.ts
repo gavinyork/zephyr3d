@@ -326,6 +326,8 @@ export class AssetManager {
     [url: string]: Promise<any>;
   };
   /** @internal */
+  private readonly _vfsIds = new WeakMap<VFS, number>();
+  private _nextVfsId = 1;
   private readonly _cacheKeysByPath: Map<string, Set<string>>;
   /** @internal */
   private readonly _cachePathByKey: Map<string, string>;
@@ -501,6 +503,35 @@ export class AssetManager {
         return this._jsonDatas;
     }
   }
+  // Scope requests to the file system that supplies their bytes. Explicit overrides
+  // bypass source redirects even when they name the default VFS.
+  /** @internal */
+  getScopedCacheKey(key: string, options?: BaseFetchOptions, redirectable = false) {
+    const vfs = options?.overrideVFS ?? this.vfs;
+    let id = this._vfsIds.get(vfs);
+    if (id === undefined) {
+      id = this._nextVfsId++;
+      this._vfsIds.set(vfs, id);
+    }
+    const direct = redirectable && this.assetSourceResolver && options?.overrideVFS;
+    return id + (direct ? 'd:' : ':') + key;
+  }
+  private cacheRequest(kind: AssetCacheKind, key: string, url: string, request: Promise<unknown>) {
+    this.getCache(kind)[key] = request;
+    this.trackCacheEntry(kind, key, url);
+    // Invalidation may have started a replacement load before this one settles.
+    const drop = () => {
+      if (this.getCache(kind)[key] === request) {
+        this.removeCacheEntry(kind, key);
+      }
+    };
+    request.then((value) => {
+      // JSON null is a valid document. Other loaders use null to report failure.
+      if (value == null && kind !== 'json') {
+        drop();
+      }
+    }, drop);
+  }
   private getCacheToken(kind: AssetCacheKind, key: string) {
     return `${kind}\0${key}`;
   }
@@ -556,8 +587,8 @@ export class AssetManager {
    * @param url - Resource URL or VFS path.
    * @returns `true` if a cache entry existed and was removed.
    */
-  releaseFontAsset(url: string) {
-    return this.removeCacheEntry('font', url);
+  releaseFontAsset(url: string, options?: BaseFetchOptions) {
+    return this.removeCacheEntry('font', this.getScopedCacheKey(url, options));
   }
   /**
    * Remove one material entry from cache.
@@ -565,8 +596,8 @@ export class AssetManager {
    * @param url - Material asset path.
    * @returns `true` if an entry existed and was removed.
    */
-  invalidateMaterial(url: string) {
-    return this.removeCacheEntry('material', url);
+  invalidateMaterial(url: string, options?: BaseFetchOptions) {
+    return this.removeCacheEntry('material', this.getScopedCacheKey(url, options));
   }
   /**
    * Register a texture loader (highest priority first).
@@ -607,12 +638,11 @@ export class AssetManager {
     options?: BaseFetchOptions
   ) {
     this.notifyRequest('text', url, options, !postProcess && !httpRequest);
-    const hash = httpRequest?.urlResolver?.(url) ?? url;
+    const hash = this.getScopedCacheKey(httpRequest?.urlResolver?.(url) ?? url, options);
     let P = this._textDatas[hash];
     if (!P) {
       P = this.loadTextData(url, postProcess, options?.overrideVFS);
-      this._textDatas[hash] = P;
-      this.trackCacheEntry('text', hash, url);
+      this.cacheRequest('text', hash, url, P);
     }
     return P;
   }
@@ -634,12 +664,11 @@ export class AssetManager {
     options?: BaseFetchOptions
   ): Promise<T> {
     this.notifyRequest('json', url, options, !postProcess && !httpRequest);
-    const hash = httpRequest?.urlResolver?.(url) ?? url;
+    const hash = this.getScopedCacheKey(httpRequest?.urlResolver?.(url) ?? url, options);
     let P = this._jsonDatas[hash] as Promise<T>;
     if (!P) {
       P = this.loadJsonData<T>(url, postProcess, options?.overrideVFS);
-      this._jsonDatas[hash] = P;
-      this.trackCacheEntry('json', hash, url);
+      this.cacheRequest('json', hash, url, P);
     }
     return P;
   }
@@ -661,19 +690,18 @@ export class AssetManager {
     options?: BaseFetchOptions
   ) {
     this.notifyRequest('binary', url, options, !postProcess && !httpRequest);
-    const hash = httpRequest?.urlResolver?.(url) ?? url;
+    const hash = this.getScopedCacheKey(httpRequest?.urlResolver?.(url) ?? url, options);
     let P = this._binaryDatas[hash];
     if (!P) {
       P = this.loadBinaryData(url, postProcess, options?.overrideVFS);
-      this._binaryDatas[hash] = P;
-      this.trackCacheEntry('binary', hash, url);
+      this.cacheRequest('binary', hash, url, P);
     }
     return P;
   }
   /**
    * Fetch a font asset via VFS.
    *
-   * - Cached per URL only.
+   * - Cached per VFS and URL.
    * - `options` are applied only when the font is first loaded for that URL.
    * - If the URL is already cached, later calls ignore `options` and reuse the cached FontAsset.
    *
@@ -683,22 +711,22 @@ export class AssetManager {
    */
   async fetchFontAsset(url: string, options?: FontAssetFetchOptions) {
     this.notifyRequest('font', url, options);
-    const hash = url;
+    const hash = this.getScopedCacheKey(url, options);
     let P = this._fontAssets[hash];
     if (!P) {
-      P = new Promise<Nullable<FontAsset>>((resolve, reject) => {
-        this.loadBinaryData(url, null, options?.overrideVFS)
-          .then((data) => {
-            resolve(data ? FontAsset.fromBuffer(data, options) : null);
-          })
-          .catch((err) => {
-            reject(
-              new Error(`Failed to load font asset from ${url}: ${err instanceof Error ? err.message : err}`)
-            );
-          });
-      });
-      this._fontAssets[hash] = P;
-      this.trackCacheEntry('font', hash, url);
+      P = this.loadBinaryData(url, null, options?.overrideVFS)
+        .then((data) => (data ? FontAsset.fromBuffer(data, options) : null))
+        .catch((err) => {
+          throw new Error(
+            'Failed to load font asset from ' + url + ': ' + (err instanceof Error ? err.message : err)
+          );
+        });
+      this.cacheRequest('font', hash, url, P);
+      const font = await P;
+      if (font && this._fontAssets[hash] === P) {
+        this._fontAssets[hash] = font;
+      }
+      return font;
     }
     return P;
   }
@@ -707,18 +735,17 @@ export class AssetManager {
    * @param url - Resource URL or VFS path.
    * @returns The cached FontAsset if it exists and is loaded, or null if not cached or still loading.
    */
-  getFontAsset(url: string): Nullable<FontAsset> {
-    const hash = url;
+  getFontAsset(url: string, options?: BaseFetchOptions): Nullable<FontAsset> {
+    const hash = this.getScopedCacheKey(url, options);
     return this._fontAssets[hash] instanceof Promise ? null : (this._fontAssets[hash] ?? null);
   }
   async fetchBluePrint(url: string, options?: BaseFetchOptions) {
     this.notifyRequest('blueprint', url, options);
-    const hash = url;
+    const hash = this.getScopedCacheKey(url, options);
     let P = this._bluePrints[hash];
     if (!P) {
       P = this.loadBluePrint(url, options?.overrideVFS);
-      this._bluePrints[hash] = P;
-      this.trackCacheEntry('blueprint', hash, url);
+      this.cacheRequest('blueprint', hash, url, P);
     }
     return P;
   }
@@ -734,14 +761,13 @@ export class AssetManager {
     options?: BaseFetchOptions
   ): Promise<Nullable<T>> {
     this.notifyRequest('material', url, options);
-    const hash = url;
+    const hash = this.getScopedCacheKey(url, options);
     let P = this._materials[hash] as Promise<Nullable<T>> | DWeakRef<T>;
     if (P instanceof DWeakRef && P.get() && !P.get()!.disposed) {
       return P.get()!;
     } else if (!P || P instanceof DWeakRef) {
       P = this.loadMaterial<T>(url, false, options?.overrideVFS);
-      this._materials[hash] = P;
-      this.trackCacheEntry('material', hash, url);
+      this.cacheRequest('material', hash, url, P);
     }
     const material = await P;
     if (this._materials[hash] === P) {
@@ -761,14 +787,13 @@ export class AssetManager {
     options?: BaseFetchOptions
   ): Promise<Nullable<T>> {
     this.notifyRequest('primitive', url, options);
-    const hash = url;
+    const hash = this.getScopedCacheKey(url, options, true);
     let P = this._primitives[hash] as Promise<Nullable<T>> | DWeakRef<T>;
     if (P instanceof DWeakRef && P.get() && !P.get()!.disposed) {
       return P.get()!;
     } else if (!P || P instanceof DWeakRef) {
       P = this.loadPrimitive<T>(url, options?.overrideVFS);
-      this._primitives[hash] = P;
-      this.trackCacheEntry('primitive', hash, url);
+      this.cacheRequest('primitive', hash, url, P);
     }
     const primitive = await P;
     if (this._primitives[hash] === P) {
@@ -802,7 +827,7 @@ export class AssetManager {
         options.overrideVFS
       ) as Promise<T>;
     } else {
-      const hash = this.getHash('2d', url, options);
+      const hash = this.getScopedCacheKey(this.getHash('2d', url, options), options, true);
       let P = this._textures[hash] as Promise<T> | DWeakRef<T>;
       if (P instanceof DWeakRef && P.get() && !P.get()!.disposed) {
         return P.get()!;
@@ -815,8 +840,7 @@ export class AssetManager {
           null,
           options?.overrideVFS
         ) as Promise<T>;
-        this._textures[hash] = P;
-        this.trackCacheEntry('texture', hash, url);
+        this.cacheRequest('texture', hash, url, P);
       }
       const tex: T = await P;
       if (this._textures[hash] === P) {
@@ -839,14 +863,16 @@ export class AssetManager {
   async fetchModelData(url: string, options?: ModelFetchOptions) {
     this.notifyRequest('model', url, options);
     // The same model with and without levels of detail are different models
-    const hash = options?.generateLods ? `${url}#lod:${JSON.stringify(options.generateLods)}` : url;
+    const hash = this.getScopedCacheKey(
+      options?.generateLods ? `${url}#lod:${JSON.stringify(options.generateLods)}` : url,
+      options
+    );
     let P = this._models[hash];
     if (P instanceof DWeakRef && P.get() && !P.get()!.disposed) {
       return P.get()!;
     } else if (!P || P instanceof DWeakRef) {
       P = this.loadModel(url, options, options?.overrideVFS);
-      this._models[hash] = P;
-      this.trackCacheEntry('model', hash, url);
+      this.cacheRequest('model', hash, url, P);
     }
     const sharedModel = await P;
     if (this._models[hash] === P) {
@@ -1061,14 +1087,18 @@ export class AssetManager {
   async reloadBluePrintMaterials(filter?: (m: PBRBluePrintMaterial) => boolean) {
     const promises: Promise<Nullable<Material>>[] = [];
     const paths: string[] = [];
+    const prefix = this.getScopedCacheKey('');
     for (const k of Object.keys(this._materials)) {
+      if (!k.startsWith(prefix)) {
+        continue;
+      }
       const m = this._materials[k];
       if (m instanceof Promise) {
         promises.push(m);
-        paths.push(k);
+        paths.push(k.slice(prefix.length));
       } else if (m instanceof DWeakRef && !!m.get()) {
         promises.push(Promise.resolve(m.get()!));
-        paths.push(k);
+        paths.push(k.slice(prefix.length));
       }
     }
     const materials = await Promise.all(promises);
@@ -1488,8 +1518,8 @@ export class AssetManager {
       order: this.getReverseTopologicalOrderFromRoots(gs, nodeMap, roots)!.order.reverse()
     };
   }
-  invalidateBluePrint(path: string) {
-    this.removeCacheEntry('blueprint', path);
+  invalidateBluePrint(path: string, options?: BaseFetchOptions) {
+    this.removeCacheEntry('blueprint', this.getScopedCacheKey(path, options));
   }
   async loadBluePrint(path: string, vfs?: VFS) {
     try {
@@ -1586,14 +1616,14 @@ export class AssetManager {
     const redirected = await this.resolveAssetSource(url, 'texture', vfs);
     const data =
       redirected?.data ?? ((await this.readFileFromVFS(url, { encoding: 'binary' }, vfs)) as ArrayBuffer);
-    mimeType = redirected?.mimeType ?? mimeType ?? this.vfs.guessMIMEType(url);
+    mimeType = redirected?.mimeType ?? mimeType ?? (vfs ?? this.vfs).guessMIMEType(url);
     for (const loader of AssetManager._textureLoaders) {
       if (!loader.supportMIMEType(mimeType)) {
         continue;
       }
       const tex = await this.doLoadTexture(loader, mimeType, data, !!srgb, samplerOptions, texture);
       if (tex) {
-        tex.name = this.vfs.basename(url);
+        tex.name = (vfs ?? this.vfs).basename(url);
       }
       return tex;
     }

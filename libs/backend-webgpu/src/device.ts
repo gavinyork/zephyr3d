@@ -1034,40 +1034,53 @@ export class WebGPUDevice extends BaseDevice {
   }
   async readPixels(index: number, x: number, y: number, w: number, h: number, buffer: TypedArray) {
     const fb = this.getFramebuffer();
-    const colorAttachment = fb
-      ? (fb.getColorAttachments()[index]?.object as GPUTexture)
-      : this.backbufferTexture;
-    const texFormat = fb
-      ? fb.getColorAttachments()[index]?.format
-      : textureFormatInvMap[this._backBufferFormat];
-    if (colorAttachment && texFormat) {
-      const pixelSize = getTextureFormatBlockSize(texFormat);
+    const format = fb ? fb.getColorAttachment(index)?.format : textureFormatInvMap[this._backBufferFormat];
+    if (format) {
+      const pixelSize = getTextureFormatBlockSize(format);
       const bufferSize = w * h * pixelSize;
       const stagingBuffer = this.createBuffer(bufferSize, {
         usage: 'read'
       });
-      this.readPixelsToBuffer(0, x, y, w, h, stagingBuffer);
-      const data = new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
-      await stagingBuffer.getBufferSubData(data);
-      stagingBuffer.dispose();
+      try {
+        this.readPixelsToBuffer(index, x, y, w, h, stagingBuffer);
+        const data = new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
+        await stagingBuffer.getBufferSubData(data);
+      } finally {
+        stagingBuffer.dispose();
+      }
     } else {
-      console.error('readPixels() failed: no color attachment0 or unrecoganized color attachment format');
+      console.error('readPixels() failed: missing color attachment or unrecognized format');
     }
   }
   readPixelsToBuffer(index: number, x: number, y: number, w: number, h: number, buffer: GPUDataBuffer) {
     const fb = this.getFramebuffer();
-    const colorAttachment = fb
-      ? (fb.getColorAttachments()[index]?.object as GPUTexture)
-      : this.backbufferTexture;
-    const texFormat = fb
-      ? fb.getColorAttachments()[index]?.format
-      : textureFormatInvMap[this._backBufferFormat];
+    const attachment = fb?.getColorAttachment(index);
+    const colorAttachment = fb ? (attachment?.object as GPUTexture) : this.backbufferTexture;
+    const texFormat = fb ? attachment?.format : textureFormatInvMap[this._backBufferFormat];
     if (colorAttachment && texFormat) {
-      WebGPUBaseTexture.copyTexturePixelsToBuffer(this, colorAttachment, texFormat, x, y, w, h, 0, 0, buffer);
-    } else {
-      console.error(
-        'readPixelsToBuffer() failed: no color attachment0 or unrecoganized color attachment format'
+      const layer =
+        !fb || !attachment
+          ? 0
+          : attachment.isTextureCube()
+            ? fb.getColorAttachmentCubeFace(index)
+            : attachment.isTexture2DArray() || attachment.isTexture3D()
+              ? fb.getColorAttachmentLayer(index)
+              : 0;
+      const level = fb?.getColorAttachmentMipLevel(index) ?? 0;
+      WebGPUBaseTexture.copyTexturePixelsToBuffer(
+        this,
+        colorAttachment,
+        texFormat,
+        x,
+        y,
+        w,
+        h,
+        layer,
+        level,
+        buffer
       );
+    } else {
+      console.error('readPixelsToBuffer() failed: missing color attachment or unrecognized format');
     }
   }
   looseContext() {

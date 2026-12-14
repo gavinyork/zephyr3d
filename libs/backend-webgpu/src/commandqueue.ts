@@ -34,7 +34,6 @@ export class CommandQueueImmediate {
   private _texturesAwaitingSyncEnd: WebGPUBaseTexture[];
   private readonly _device: WebGPUDevice;
   private _drawcallCounter: number;
-  private _readbackTempBuffers: GPUBuffer[];
   private _submitWaiters: Array<() => void>;
   /** Debug groups pushed and not popped, outermost first: those the next command goes in */
   private _debugGroups: string[];
@@ -50,7 +49,6 @@ export class CommandQueueImmediate {
     this._renderPass = new WebGPURenderPass(device);
     this._computePass = new WebGPUComputePass(device);
     this._drawcallCounter = 0;
-    this._readbackTempBuffers = [];
     this._submitWaiters = [];
     this._debugGroups = [];
     this._encoderDebugGroups = [];
@@ -168,19 +166,14 @@ export class CommandQueueImmediate {
   /**
    * Encode a texture/buffer readback copy into the current command stream so it is
    * submitted together with the rest of the frame instead of forcing an immediate,
-   * standalone `queue.submit()`. Temporary buffers are destroyed after the next submit.
+   * standalone `queue.submit()`.
    */
-  encodeReadback(encode: (encoder: GPUCommandEncoder) => void, tempBuffers?: GPUBuffer[]): void {
+  encodeReadback(encode: (encoder: GPUCommandEncoder) => void): void {
     // What is read back may be a texture whose mipmaps were put off
     this.endAllBodyPasses();
     this._renderPass.flushDeferredMipmaps();
     const encoder = this.getEncoder();
     encode(encoder);
-    if (tempBuffers) {
-      for (const buffer of tempBuffers) {
-        this._readbackTempBuffers.push(buffer);
-      }
-    }
   }
   /**
    * Resolve once everything recorded so far has been submitted. Used by readbacks
@@ -460,14 +453,6 @@ export class CommandQueueImmediate {
       this._device.uploadStaging.flush(this._device.device.queue);
       this._device.device.queue.submit(commandBuffers);
       this._device.onTimestampCommandBuffersSubmitted();
-    }
-    // Destroy readback staging buffers now that the copy commands referencing them have
-    // been submitted (WebGPU keeps them alive until the GPU work completes).
-    if (this._readbackTempBuffers.length > 0) {
-      for (const buffer of this._readbackTempBuffers) {
-        buffer.destroy();
-      }
-      this._readbackTempBuffers.length = 0;
     }
     // Notify readbacks waiting for their copy to be submitted before mapping.
     if (this._submitWaiters.length > 0) {

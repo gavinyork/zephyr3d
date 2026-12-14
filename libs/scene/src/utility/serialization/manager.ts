@@ -296,6 +296,7 @@ export class ResourceManager {
   private readonly _assetManager: AssetManager;
   private readonly _editorMode: boolean;
   private _allocated: WeakMap<any, string>;
+  private readonly _fontSources = new WeakMap<object, VFS>();
   private _materialsByAssetId: Map<string, Set<DWeakRef<Material>>>;
   private _prefabContentCache: Map<string, Promise<Nullable<{ type: string; data: object }>>> | null;
   /**
@@ -1184,8 +1185,8 @@ export class ResourceManager {
    *
    * @param id - Material identifier or path.
    */
-  invalidateMaterial(id: string) {
-    this._assetManager.invalidateMaterial(id);
+  invalidateMaterial(id: string, options?: BaseFetchOptions) {
+    this._assetManager.invalidateMaterial(id, options);
   }
   /**
    * Reload specific blue print materials
@@ -1200,8 +1201,8 @@ export class ResourceManager {
    * Mark specific blue print as changed
    * @param path - BluePrint file path
    */
-  invalidateBluePrint(path: string) {
-    this._assetManager.invalidateBluePrint(path);
+  invalidateBluePrint(path: string, options?: BaseFetchOptions) {
+    this._assetManager.invalidateBluePrint(path, options);
   }
   /**
    * Register a model loader by MIME type.
@@ -1227,25 +1228,39 @@ export class ResourceManager {
    * Load a font asset by path and track the allocation for reverse lookup.
    */
   async fetchFontAsset(path: string, options?: FontAssetFetchOptions) {
-    const id = this.VFS.normalizePath(path);
+    const vfs = options?.overrideVFS ?? this.VFS;
+    const id = vfs.normalizePath(path);
     const fontAsset = await this._assetManager.fetchFontAsset(id, options);
     if (fontAsset) {
       this._allocated.set(fontAsset, id);
+      this._fontSources.set(fontAsset, vfs);
     }
     return fontAsset;
   }
   /**
    * Returns the cached font asset if it is already loaded.
    */
-  getFontAsset(path: string) {
-    return this._assetManager.getFontAsset(this.VFS.normalizePath(path));
+  getFontAsset(path: string, options?: BaseFetchOptions) {
+    return this._assetManager.getFontAsset((options?.overrideVFS ?? this.VFS).normalizePath(path), options);
   }
   /**
    * Releases a cached font asset.
    */
-  releaseFontAsset(asset: unknown | string) {
-    const path = typeof asset === 'string' ? asset : this.getAssetId(asset);
-    return path ? this._assetManager.releaseFontAsset(this.VFS.normalizePath(path)) : false;
+  releaseFontAsset(asset: unknown, options?: BaseFetchOptions) {
+    if (typeof asset === 'string') {
+      const path = (options?.overrideVFS ?? this.VFS).normalizePath(asset);
+      return this._assetManager.releaseFontAsset(path, options);
+    }
+    const path = this.getAssetId(asset);
+    if (!path || !asset || typeof asset !== 'object') {
+      return false;
+    }
+    const source = { overrideVFS: this._fontSources.get(asset) ?? options?.overrideVFS };
+    // A caller may still own a font that was replaced after invalidation.
+    return (
+      this._assetManager.getFontAsset(path, source) === asset &&
+      this._assetManager.releaseFontAsset(path, source)
+    );
   }
   /**
    * Load a prefab content.

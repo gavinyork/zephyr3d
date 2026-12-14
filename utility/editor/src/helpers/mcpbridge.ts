@@ -1,3 +1,10 @@
+import {
+  applyPropertyUpdates,
+  createPropertyValueBuffer,
+  getEmbeddedArrayClasses,
+  getEmbeddedObjectClasses,
+  getObjectEditableProperties
+} from './mcppropertyupdates';
 import type { Editor } from '../core/editor';
 import type { PipelineCacheData, PipelinePrecompilePriority } from '@zephyr3d/device';
 import type { Camera } from '@zephyr3d/scene';
@@ -350,34 +357,6 @@ function describeEmbeddedClassProperties(props: any[], ancestors: Set<unknown>) 
     });
 }
 
-/**
- * Classes an object property embeds (a wave generator, an interaction field...), or null when the
- * property is not an embedded object: asset references are object properties too, set by path.
- */
-function getEmbeddedObjectClasses(prop: any) {
-  return prop?.type === 'object' ? resolveObjectTypes(prop) : null;
-}
-
-/**
- * Classes the elements of an object_array property embed (the waves of a Gerstner generator...),
- * or null when they are not registered classes the bridge can build.
- */
-function getEmbeddedArrayClasses(prop: any) {
-  return prop?.type === 'object_array' ? resolveObjectTypes(prop) : null;
-}
-
-/** Registered classes of a property's objectTypes, or null for none */
-function resolveObjectTypes(prop: any) {
-  const ctors = prop?.options?.objectTypes;
-  if (!Array.isArray(ctors) || ctors.length === 0) {
-    return null;
-  }
-  const classes = ctors
-    .map((ctor: any) => (ctor ? getEngine().resourceManager.getClassByConstructor(ctor) : null))
-    .filter((cls: any) => !!cls);
-  return classes.length > 0 ? classes : null;
-}
-
 /** An embedded object as { class, properties } with every readable property, nested objects included */
 function serializeEmbeddedObject(obj: unknown, depth: number): unknown {
   if (!obj || typeof obj !== 'object') {
@@ -405,217 +384,6 @@ function serializeEmbeddedObject(obj: unknown, depth: number): unknown {
     }
   }
   return { class: cls.name, properties };
-}
-
-/**
- * Sets an embedded object property from null (remove it) or { class?, properties? }: class creates
- * a new object of that type, the same way the property grid does, and properties sets fields on it
- * (or on the current object), recursing into nested embedded objects. Returns an error or null.
- */
-async function setEmbeddedObjectProperty(
-  prop: any,
-  target: object,
-  rawValue: unknown,
-  path: string
-): Promise<string | null> {
-  const classes = getEmbeddedObjectClasses(prop)!;
-  const names = classes.map((cls: any) => cls.name).join(', ');
-  if (rawValue === null) {
-    if (prop.isNullable && !prop.isNullable.call(target, 0)) {
-      return `Property "${path}" cannot be null`;
-    }
-    await prop.set.call(target, { ...createPropertyValueBuffer(), object: [null] });
-    return null;
-  }
-  if (typeof rawValue !== 'object' || Array.isArray(rawValue)) {
-    return `Property "${path}" embeds an object (${names}): pass null, or { class?, properties? }`;
-  }
-  const { class: className, properties } = rawValue as { class?: unknown; properties?: unknown };
-  if (className !== undefined && typeof className !== 'string') {
-    return `Property "${path}": class must be one of ${names}`;
-  }
-  const current = createPropertyValueBuffer();
-  prop.get.call(target, current);
-  let obj = (current.object[0] as object | null | undefined) ?? null;
-  const currentClass = obj ? getEngine().resourceManager.getClassByObject(obj) : null;
-  if (!obj && className === undefined && classes.length > 1) {
-    return `Property "${path}" is empty: give class, one of ${names}`;
-  }
-  const wanted = className ?? currentClass?.name ?? classes[0].name;
-  if (!obj || currentClass?.name !== wanted) {
-    const cls = classes.find((item: any) => item.name === wanted);
-    if (!cls) {
-      return `Property "${path}": unknown class "${wanted}", expected one of ${names}`;
-    }
-    obj = prop.create ? prop.create.call(target, cls.ctor, 0) : new cls.ctor();
-    await prop.set.call(target, { ...createPropertyValueBuffer(), object: [obj] });
-  }
-  if (properties === undefined) {
-    return null;
-  }
-  return setEmbeddedObjectFields(obj!, properties, path, String(wanted));
-}
-
-/**
- * Sets fields of an embedded object from { name: value }, recursing into nested embedded objects
- * and object arrays. Returns an error or null.
- */
-async function setEmbeddedObjectFields(
-  obj: object,
-  properties: unknown,
-  path: string,
-  className: string
-): Promise<string | null> {
-  if (!properties || typeof properties !== 'object' || Array.isArray(properties)) {
-    return `Property "${path}": properties must be an object of { name: value }`;
-  }
-  const nestedProps = getObjectEditableProperties(obj);
-  for (const [name, value] of Object.entries(properties as Record<string, unknown>)) {
-    const nested = nestedProps.find((item) => item.name === name);
-    if (!nested) {
-      return `Property "${path}" (${className}) has no property "${name}"; it has ${nestedProps
-        .map((item) => item.name)
-        .join(', ')}`;
-    }
-    if (getEmbeddedArrayClasses(nested) && isEmbeddedArrayElementUpdate(value)) {
-      const err = await updateEmbeddedArrayElements(nested, obj, value, `${path}.${name}`);
-      if (err) {
-        return err;
-      }
-      continue;
-    }
-    if (!nested.set) {
-      return `Property "${path}.${name}" is read-only`;
-    }
-    if (getEmbeddedArrayClasses(nested)) {
-      if (nested.readonly) {
-        return `Property "${path}.${name}" is a read-only array: set fields of its elements with { index?, properties }`;
-      }
-      const err = await setEmbeddedArrayProperty(nested, obj, value, `${path}.${name}`);
-      if (err) {
-        return err;
-      }
-      continue;
-    }
-    if (nested.type === 'object_array') {
-      return `Property "${path}.${name}" is an object_array, which cannot be set through MCP`;
-    }
-    if (getEmbeddedObjectClasses(nested)) {
-      const err = await setEmbeddedObjectProperty(nested, obj, value, `${path}.${name}`);
-      if (err) {
-        return err;
-      }
-      continue;
-    }
-    const parsed = parseEditablePropertyValue(nested, value);
-    if (parsed.err) {
-      return `${path}: ${parsed.err}`;
-    }
-    await nested.set.call(obj, parsed.value as any);
-  }
-  return null;
-}
-
-/**
- * Replaces an object array property (the waves of a Gerstner generator...) from an array of
- * { class?, properties? }: each entry creates an object of its class, the first of the element
- * types when omitted, with the given fields, and the property is set to all of them at once, the
- * way loading a scene does. Returns an error or null.
- */
-async function setEmbeddedArrayProperty(
-  prop: any,
-  target: object,
-  rawValue: unknown,
-  path: string
-): Promise<string | null> {
-  const classes = getEmbeddedArrayClasses(prop)!;
-  const names = classes.map((cls: any) => cls.name).join(', ');
-  if (!Array.isArray(rawValue)) {
-    return `Property "${path}" is an array of objects (${names}): pass an array of { class?, properties? }, which replaces the whole array`;
-  }
-  const objects: object[] = [];
-  for (let i = 0; i < rawValue.length; i++) {
-    const item = rawValue[i];
-    const itemPath = `${path}[${i}]`;
-    if (!item || typeof item !== 'object' || Array.isArray(item)) {
-      return `Property "${itemPath}": pass { class?, properties? }`;
-    }
-    const { class: className, properties } = item as { class?: unknown; properties?: unknown };
-    if (className !== undefined && typeof className !== 'string') {
-      return `Property "${itemPath}": class must be one of ${names}`;
-    }
-    const cls = className === undefined ? classes[0] : classes.find((c: any) => c.name === className);
-    if (!cls) {
-      return `Property "${itemPath}": unknown class "${className}", expected one of ${names}`;
-    }
-    const obj = prop.create ? prop.create.call(target, cls.ctor, i) : new cls.ctor();
-    if (properties !== undefined) {
-      const err = await setEmbeddedObjectFields(obj, properties, itemPath, cls.name);
-      if (err) {
-        return err;
-      }
-    }
-    objects.push(obj);
-  }
-  await prop.set.call(target, { ...createPropertyValueBuffer(), object: objects });
-  return null;
-}
-
-/**
- * Whether an object array property value asks to update the elements in place, { index?,
- * properties }, rather than to replace the array with an array of { class?, properties? }
- */
-function isEmbeddedArrayElementUpdate(rawValue: unknown) {
-  return !!rawValue && typeof rawValue === 'object' && !Array.isArray(rawValue);
-}
-
-/**
- * Sets fields of the elements an object array property holds, in place, from { index?, properties
- * }: index picks an element or a list of them, all of them when omitted. The elements stay the
- * same objects, as when editing them one by one in the property grid, so this also works where the
- * array itself is read-only (the joint dynamics of a character, whose modifiers belong to its
- * skeleton). Returns an error or null.
- */
-async function updateEmbeddedArrayElements(
-  prop: any,
-  target: object,
-  rawValue: unknown,
-  path: string
-): Promise<string | null> {
-  const { index, properties } = rawValue as { index?: unknown; properties?: unknown };
-  if (properties === undefined) {
-    return `Property "${path}": give properties, the fields to set on the elements`;
-  }
-  const current = createPropertyValueBuffer();
-  prop.get.call(target, current as any);
-  const elements = (current.object ?? []) as (object | null)[];
-  let indices: number[];
-  if (index === undefined) {
-    indices = elements.map((_, i) => i);
-  } else if (typeof index === 'number') {
-    indices = [index];
-  } else if (Array.isArray(index) && index.every((i) => typeof i === 'number')) {
-    indices = index as number[];
-  } else {
-    return `Property "${path}": index must be an element index or an array of them`;
-  }
-  for (const i of indices) {
-    if (!Number.isInteger(i) || i < 0 || i >= elements.length) {
-      return `Property "${path}": no element ${i}, the array has ${elements.length}`;
-    }
-  }
-  for (const i of indices) {
-    const obj = elements[i];
-    if (!obj) {
-      return `Property "${path}[${i}]" is empty`;
-    }
-    const cls = getEngine().resourceManager.getClassByObject(obj);
-    const err = await setEmbeddedObjectFields(obj, properties, `${path}[${i}]`, cls?.name ?? 'object');
-    if (err) {
-      return err;
-    }
-  }
-  return null;
 }
 
 function toSnakeCase(value: string): string {
@@ -1040,23 +808,6 @@ function notifyScriptPropertiesChanged(sceneChanged: boolean) {
   }
 }
 
-function createPropertyValueBuffer(): PropertyValue {
-  return {
-    num: [0, 0, 0, 0],
-    str: ['', '', '', ''],
-    bool: [false, false, false, false],
-    object: []
-  };
-}
-
-function getObjectEditableProperties(target: object | null | undefined) {
-  if (!target) {
-    return [];
-  }
-  const cls = getEngine().resourceManager.getClassByObject(target);
-  return cls ? getEngine().resourceManager.getAllPropertiesByClass(cls) : [];
-}
-
 function serializeEditablePropertyValue(prop: any, target: object, depth = 0) {
   if (!prop.get) {
     return {
@@ -1104,69 +855,6 @@ function serializeEditablePropertyValue(prop: any, target: object, depth = 0) {
   return {
     value: null,
     err: `Property "${prop.name}" of type ${prop.type} is not supported`
-  };
-}
-
-function parseEditablePropertyValue(prop: any, rawValue: unknown) {
-  const value = createPropertyValueBuffer();
-  if (typeof rawValue === 'boolean') {
-    if (prop.type !== 'bool') {
-      return {
-        value: null,
-        err: `Property "${prop.name}" expects ${prop.type}; boolean value is not accepted`
-      };
-    }
-    value.bool[0] = rawValue;
-    return { value, err: null };
-  }
-  if (typeof rawValue === 'string') {
-    if (prop.type !== 'string' && prop.type !== 'object') {
-      return {
-        value: null,
-        err: `Property "${prop.name}" expects ${prop.type}; string value is not accepted`
-      };
-    }
-    value.str[0] = rawValue;
-    return { value, err: null };
-  }
-  if (typeof rawValue === 'number') {
-    if (prop.type !== 'float' && prop.type !== 'int') {
-      return {
-        value: null,
-        err: `Property "${prop.name}" expects ${prop.type}; number value is not accepted`
-      };
-    }
-    value.num[0] = rawValue;
-    return { value, err: null };
-  }
-  if (Array.isArray(rawValue)) {
-    let count = 0;
-    if (prop.type === 'vec2' || prop.type === 'int2') {
-      count = 2;
-    } else if (prop.type === 'vec3' || prop.type === 'int3' || prop.type === 'rgb') {
-      count = 3;
-    } else if (prop.type === 'vec4' || prop.type === 'int4' || prop.type === 'rgba') {
-      count = 4;
-    } else {
-      return {
-        value: null,
-        err: `Property "${prop.name}" has unsupported type ${prop.type}; cannot set from an array`
-      };
-    }
-    if (rawValue.length !== count || rawValue.some((item) => typeof item !== 'number')) {
-      return {
-        value: null,
-        err: `Property "${prop.name}" expects ${prop.type}; provide an array of exactly ${count} numbers`
-      };
-    }
-    for (let i = 0; i < count; i++) {
-      value.num[i] = rawValue[i];
-    }
-    return { value, err: null };
-  }
-  return {
-    value: null,
-    err: `Invalid value for property "${prop.name}"; expected value compatible with type ${prop.type}`
   };
 }
 
@@ -3344,97 +3032,14 @@ ${err.stack}`
             err: `Cannot resolve material class for asset: ${path}`
           };
         }
-        const props = getEngine().resourceManager.getAllPropertiesByClass(materialClass);
-        for (const p of properties) {
-          let propertyName = p.property_name as string;
-          if (typeof propertyName !== 'string' || !propertyName.trim()) {
-            return {
-              err: 'material_set_properties requires each property update to include non-empty `property_name`'
-            };
-          }
-          propertyName = propertyName.trim();
-          const prop = props.find((prop) => prop.name === propertyName);
-          if (!prop) {
-            return {
-              err: `Unknown material property "${propertyName}" for ${path}. Use material_get_property_list first and pass one of its property_name/name values.`
-            };
-          }
-          if (!prop.set) {
-            return {
-              err: `Material property "${prop.name}" is read-only and cannot be set`
-            };
-          }
-          if (prop.type === 'object_array') {
-            return {
-              err: `material_set_properties does not support object_array property "${prop.name}"`
-            };
-          }
-          const value: PropertyValue = {
-            num: [0, 0, 0, 0],
-            str: ['', '', '', ''],
-            bool: [false, false, false, false],
-            object: []
-          };
-          if (typeof p.value === 'boolean') {
-            if (prop.type !== 'bool') {
-              return {
-                err: `Property "${prop.name}" expects ${prop.type}; boolean value is not accepted`
-              };
-            } else {
-              value.bool[0] = p.value;
-            }
-          } else if (typeof p.value === 'string') {
-            if (prop.type !== 'string' && prop.type !== 'object') {
-              return {
-                err: `Property "${prop.name}" expects ${prop.type}; string value is not accepted`
-              };
-            } else {
-              value.str[0] = p.value;
-            }
-          } else if (typeof p.value === 'number') {
-            if (prop.type !== 'float' && prop.type !== 'int') {
-              return {
-                err: `Property "${prop.name}" expects ${prop.type}; number value is not accepted`
-              };
-            } else {
-              value.num[0] = p.value;
-            }
-          } else if (Array.isArray(p.value)) {
-            let n = 0;
-            if (prop.type === 'vec2' || prop.type === 'int2') {
-              n = 2;
-            } else if (prop.type === 'vec3' || prop.type === 'int3' || prop.type === 'rgb') {
-              n = 3;
-            } else if (prop.type === 'vec4' || prop.type === 'int4' || prop.type === 'rgba') {
-              n = 4;
-            } else {
-              return {
-                err: `Property "${prop.name}" has unsupported type ${prop.type}; cannot set from an array`
-              };
-            }
-            if (p.value.length !== n || p.value.some((val) => typeof val !== 'number')) {
-              return {
-                err: `Property "${prop.name}" expects ${prop.type}; provide an array of exactly ${n} numbers`
-              };
-            }
-            for (let i = 0; i < n; i++) {
-              value.num[i] = p.value[i];
-            }
-          } else {
-            return {
-              err: `Invalid value for material property "${prop.name}"; expected value compatible with type ${prop.type}`
-            };
-          }
-          await prop.set.call(material, value as any);
-        }
-        json.data = await getEngine().resourceManager.serializeObject(material);
-        await ProjectService.VFS.writeFile(path, JSON.stringify(json, null, 2), {
-          encoding: 'utf8',
-          create: true
+        const err = await applyPropertyUpdates(material, 'material', properties, async () => {
+          json.data = await getEngine().resourceManager.serializeObject(material);
+          await ProjectService.VFS.writeFile(path, JSON.stringify(json, null, 2), {
+            encoding: 'utf8',
+            create: true
+          });
         });
-        return {
-          err: null
-        };
+        return { err };
       } catch (err) {
         return {
           err: `${err}`
@@ -3519,61 +3124,9 @@ ${err.stack}`
             err: 'scene_set_properties requires `properties` as an array of { property_name, value } objects'
           };
         }
-        const props = getObjectEditableProperties(scene);
-        for (const update of properties) {
-          const propertyName = typeof update?.property_name === 'string' ? update.property_name.trim() : '';
-          if (!propertyName) {
-            return {
-              err: 'scene_set_properties requires each property update to include non-empty `property_name`'
-            };
-          }
-          const resolved = findEditableProperty(props, propertyName, 'scene', 'scene_get_property_list');
-          if (resolved.err) {
-            return {
-              err: resolved.err
-            };
-          }
-          if (!resolved.prop.set) {
-            return {
-              err: `Scene property "${resolved.prop.name}" is read-only and cannot be set`
-            };
-          }
-          if (getEmbeddedArrayClasses(resolved.prop)) {
-            const err = await setEmbeddedArrayProperty(
-              resolved.prop,
-              scene,
-              update.value,
-              resolved.prop.name
-            );
-            if (err) {
-              return { err };
-            }
-            continue;
-          }
-          if (resolved.prop.type === 'object_array') {
-            return {
-              err: `scene_set_properties does not support object_array property "${resolved.prop.name}"`
-            };
-          }
-          if (getEmbeddedObjectClasses(resolved.prop)) {
-            const err = await setEmbeddedObjectProperty(
-              resolved.prop,
-              scene,
-              update.value,
-              resolved.prop.name
-            );
-            if (err) {
-              return { err };
-            }
-            continue;
-          }
-          const parsed = parseEditablePropertyValue(resolved.prop, update.value);
-          if (parsed.err) {
-            return {
-              err: parsed.err
-            };
-          }
-          await resolved.prop.set.call(scene, parsed.value as any);
+        const err = await applyPropertyUpdates(scene, 'scene', properties);
+        if (err) {
+          return { err };
         }
         eventBus.dispatchEvent('refresh_properties');
         eventBus.dispatchEvent('scene_changed');
@@ -3732,78 +3285,9 @@ ${err.stack}`
             err: 'node_set_properties requires `properties` as an array of { property_name, value } objects'
           };
         }
-        const props = getObjectEditableProperties(node.node);
-        for (const update of properties) {
-          const propertyName = typeof update?.property_name === 'string' ? update.property_name.trim() : '';
-          if (!propertyName) {
-            return {
-              err: 'node_set_properties requires each property update to include non-empty `property_name`'
-            };
-          }
-          const resolved = findEditableProperty(props, propertyName, 'node', 'node_get_property_list');
-          if (resolved.err) {
-            return {
-              err: resolved.err
-            };
-          }
-          if (getEmbeddedArrayClasses(resolved.prop) && isEmbeddedArrayElementUpdate(update.value)) {
-            const err = await updateEmbeddedArrayElements(
-              resolved.prop,
-              node.node,
-              update.value,
-              resolved.prop.name
-            );
-            if (err) {
-              return { err };
-            }
-            continue;
-          }
-          if (!resolved.prop.set) {
-            return {
-              err: `Node property "${resolved.prop.name}" is read-only and cannot be set`
-            };
-          }
-          if (getEmbeddedArrayClasses(resolved.prop)) {
-            if (resolved.prop.readonly) {
-              return {
-                err: `Node property "${resolved.prop.name}" is a read-only array: set fields of its elements with { index?, properties }`
-              };
-            }
-            const err = await setEmbeddedArrayProperty(
-              resolved.prop,
-              node.node,
-              update.value,
-              resolved.prop.name
-            );
-            if (err) {
-              return { err };
-            }
-            continue;
-          }
-          if (resolved.prop.type === 'object_array') {
-            return {
-              err: `node_set_properties does not support object_array property "${resolved.prop.name}"`
-            };
-          }
-          if (getEmbeddedObjectClasses(resolved.prop)) {
-            const err = await setEmbeddedObjectProperty(
-              resolved.prop,
-              node.node,
-              update.value,
-              resolved.prop.name
-            );
-            if (err) {
-              return { err };
-            }
-            continue;
-          }
-          const parsed = parseEditablePropertyValue(resolved.prop, update.value);
-          if (parsed.err) {
-            return {
-              err: parsed.err
-            };
-          }
-          await resolved.prop.set.call(node.node, parsed.value as any);
+        const err = await applyPropertyUpdates(node.node, 'node', properties);
+        if (err) {
+          return { err };
         }
         eventBus.dispatchEvent('refresh_properties');
         eventBus.dispatchEvent('scene_changed');

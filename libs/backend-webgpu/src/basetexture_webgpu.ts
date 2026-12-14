@@ -560,8 +560,7 @@ export abstract class WebGPUBaseTexture<
     const rowStride = blocksPerRow * blockSize;
     const bufferStride = (rowStride + 255) & ~255;
     const size = blocksPerCol * rowStride;
-    const sizeAligned = blocksPerCol * bufferStride;
-    return { size, sizeAligned, strideAligned: bufferStride, stride: rowStride, numRows: blocksPerCol };
+    return { size, strideAligned: bufferStride, stride: rowStride, numRows: blocksPerCol };
   }
   /** @internal */
   static copyTexturePixelsToBuffer(
@@ -582,68 +581,35 @@ export abstract class WebGPUBaseTexture<
       );
       return;
     }
-    const { size, sizeAligned, stride, strideAligned, numRows } = this.calculateBufferSizeForCopy(
-      w,
-      h,
-      format
-    );
+    const { size, stride, strideAligned, numRows } = this.calculateBufferSizeForCopy(w, h, format);
     if (buffer.byteLength < size) {
       console.error(
         `copyTexturePixelsToBuffer() failed: destination buffer size is ${buffer.byteLength}, should be at least ${size}`
       );
       return;
     }
-    const tmpBuffer = device.gpuCreateBuffer(
-      {
-        label: 'ReadbackTemp',
-        size: sizeAligned,
-        usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC
-      },
-      'ReadbackTemp'
-    );
-    // Encode the copy into the frame's command stream instead of submitting a standalone
-    // command buffer. This keeps the copy ordered after any preceding render (same stream)
-    // and avoids a mid-frame `queue.submit()` that would otherwise pollute GPU timings of
-    // whichever pass triggered the readback (e.g. GPU picking).
-    device.commandQueue.encodeReadback(
-      (encoder) => {
+    // A single block row needs no bytesPerRow. Its destination offset only has to
+    // align to a texel block, so narrow R8/R16 rows can be packed without a
+    // copyBufferToBuffer (which requires four-byte offsets and sizes).
+    const destination = buffer.object as GPUBuffer;
+    device.commandQueue.encodeReadback((encoder) => {
+      if (stride === strideAligned || numRows === 1) {
         encoder.copyTextureToBuffer(
-          {
-            texture: texture,
-            mipLevel: level ?? 0,
-            origin: {
-              x: x,
-              y: y,
-              z: layer ?? 0
-            }
-          },
-          {
-            buffer: tmpBuffer,
-            offset: 0,
-            bytesPerRow: strideAligned
-          },
-          {
-            width: w,
-            height: h,
-            depthOrArrayLayers: 1
-          }
+          { texture, mipLevel: level, origin: { x, y, z: layer } },
+          { buffer: destination, bytesPerRow: strideAligned },
+          { width: w, height: h }
         );
-        if (size !== sizeAligned) {
-          for (let i = 0; i < numRows; i++) {
-            encoder.copyBufferToBuffer(
-              tmpBuffer,
-              i * strideAligned,
-              buffer.object as GPUBuffer,
-              i * stride,
-              stride
-            );
-          }
-        } else {
-          encoder.copyBufferToBuffer(tmpBuffer, 0, buffer.object as GPUBuffer, 0, size);
-        }
-      },
-      [tmpBuffer]
-    );
+        return;
+      }
+      const blockHeight = getTextureFormatBlockHeight(format);
+      for (let row = 0; row < numRows; row++) {
+        encoder.copyTextureToBuffer(
+          { texture, mipLevel: level, origin: { x, y: y + row * blockHeight, z: layer } },
+          { buffer: destination, offset: row * stride },
+          { width: w, height: blockHeight }
+        );
+      }
+    });
   }
   /** @internal */
   protected uploadRaw(
