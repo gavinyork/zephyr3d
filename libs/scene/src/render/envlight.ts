@@ -113,6 +113,11 @@ export type EnvProbeSample = {
   irradiance: PBShaderExp;
   /** float: the sky visibility, 0..1 */
   skyVisibility: PBShaderExp;
+  /**
+   * vec4: the same at the negated normal, for the light through the surface from behind, where
+   * asked for, see {@link EnvironmentLighting.sampleProbes}
+   */
+  backIrradiance?: PBShaderExp;
 };
 
 /**
@@ -224,6 +229,10 @@ export abstract class EnvironmentLighting extends Disposable {
    * most of the cost of shading a surface the volume covers. Declares the result in `scope`, so
    * at most once there.
    *
+   * With `back` the same walk also gives the irradiance at -normal, for surfaces lit through from
+   * behind (see MeshMaterial.getSubsurfaceColor): one more texel per probe instead of walking the
+   * volume again from the other side, see {@link sampleProbeIrradianceAndSky}.
+   *
    * @returns The sample, null where the volume does not cover the draw or without a `worldPos`
    *   varying, where the two need none
    * @internal
@@ -231,7 +240,8 @@ export abstract class EnvironmentLighting extends Disposable {
   sampleProbes(
     scope: PBInsideFunctionScope,
     normal: PBShaderExp,
-    ctx?: DrawContext
+    ctx?: DrawContext,
+    back = false
   ): Nullable<EnvProbeSample> {
     const pb = scope.$builder;
     if (!ctx || !getProbeVolumeForDraw(ctx)) {
@@ -243,16 +253,22 @@ export abstract class EnvironmentLighting extends Disposable {
       return null;
     }
     scope.$l.zProbeSkyVisibility = pb.float(0);
+    if (back) {
+      scope.$l.zProbeBackIrradiance = pb.vec3(0);
+    }
     scope.$l.zProbeIrradiance = sampleProbeIrradianceAndSky(
       scope,
       worldPos,
       normal,
       pb.sub(global.camera.position.xyz, worldPos),
-      scope.zProbeSkyVisibility as PBShaderExp
+      scope.zProbeSkyVisibility as PBShaderExp,
+      back ? (scope.zProbeBackIrradiance as PBShaderExp) : undefined
     );
+    const irradiance = scope.zProbeIrradiance as PBShaderExp;
     return {
-      irradiance: scope.zProbeIrradiance as PBShaderExp,
-      skyVisibility: scope.zProbeSkyVisibility as PBShaderExp
+      irradiance,
+      skyVisibility: scope.zProbeSkyVisibility as PBShaderExp,
+      backIrradiance: back ? pb.vec4(scope.zProbeBackIrradiance as PBShaderExp, irradiance.a) : undefined
     };
   }
   /**

@@ -38,6 +38,7 @@ export class DlgImportOptions extends DialogRenderer<SaveOptions[]> {
       importSkeletons: model.skeletons.length > 0,
       importAnimations: model.animations.length > 0,
       importJointDynamics: model.jointDynamicsSpringBones.length > 0,
+      skipUnusedJointDynamics: true,
       // Opt-in, so importing never changes how a project ships unless asked to
       compressTextures: false,
       compressVertices: false,
@@ -174,6 +175,34 @@ export class DlgImportOptions extends DialogRenderer<SaveOptions[]> {
       }
     }
     if (!hasJointDynamics) {
+      ImGui.PopStyleVar();
+    }
+    // Springs whose bones no drawn vertex is weighted to only cost simulation time
+    const numUnusedJointDynamics = hasJointDynamics
+      ? this._models[this._current].jointDynamicsSpringBones.filter((jd) => jd.unused).length
+      : 0;
+    const canSkipJointDynamics =
+      hasJointDynamics && this._options[this._current].importJointDynamics && numUnusedJointDynamics > 0;
+    if (!canSkipJointDynamics) {
+      ImGui.PushStyleVar(ImGui.StyleVar.Alpha, ImGui.GetStyle().Alpha * 0.5);
+    }
+    const skipUnusedJointDynamics = [
+      canSkipJointDynamics && this._options[this._current].skipUnusedJointDynamics !== false
+    ] as [boolean];
+    if (
+      ImGui.Checkbox(
+        `Skip Unweighted Spring Chains (${numUnusedJointDynamics}/${this._models[this._current].jointDynamicsSpringBones.length})`,
+        skipUnusedJointDynamics
+      )
+    ) {
+      if (canSkipJointDynamics) {
+        this._options[this._current].skipUnusedJointDynamics = skipUnusedJointDynamics[0];
+      }
+    }
+    if (ImGui.IsItemHovered()) {
+      ImGui.SetTooltip('Leave out spring chains whose bones move no vertex, they only cost simulation time');
+    }
+    if (!canSkipJointDynamics) {
       ImGui.PopStyleVar();
     }
 

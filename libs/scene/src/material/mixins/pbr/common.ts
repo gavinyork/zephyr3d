@@ -1748,8 +1748,13 @@ export function mixinPBRCommon<T extends typeof MeshMaterial>(BaseCls: T) {
           // Irradiance already carries the environment strength; only specular takes it here
           this.$l.diffuseOcclusion = this.ambientOcclusion;
           this.$l.NoV = pb.clamp(pb.dot(this.normal, this.viewVec), 0.0001, 1);
+          // Light through the surface from behind: the sky light reaching its back comes through
+          // it, so the irradiance at -N is wanted too, read in the same walk over the probes
+          const subsurfaceColor = ctx.env!.light.envLight.hasIrradiance()
+            ? that.getSubsurfaceColor(this)
+            : null;
           // The probes sampled once, for the sky's specular occlusion and the irradiance below
-          const probes = ctx.env!.light.envLight.sampleProbes(this, this.normal, ctx);
+          const probes = ctx.env!.light.envLight.sampleProbes(this, this.normal, ctx, !!subsurfaceColor);
           // Darkens sky reflection where probes see little sky; not what SSR rays hit
           this.$l.skySpecularOcclusion = ctx.env!.light.envLight.getSkySpecularOcclusion(
             this,
@@ -1890,11 +1895,15 @@ export function mixinPBRCommon<T extends typeof MeshMaterial>(BaseCls: T) {
               this.irradiance,
               this.diffuseOcclusion
             );
-            const subsurfaceColor = that.getSubsurfaceColor(this);
             if (subsurfaceColor) {
               // The sky light reaching the back of the surface comes through it, so the
               // sky is sampled at -N
-              this.$l.backIrradiance = ctx.env!.light.envLight.getIrradiance(this, pb.neg(this.normal), ctx);
+              this.$l.backIrradiance = ctx.env!.light.envLight.getIrradiance(
+                this,
+                pb.neg(this.normal),
+                ctx,
+                probes?.backIrradiance
+              );
               this.iblDiffuse = pb.add(
                 this.iblDiffuse,
                 pb.mul(subsurfaceColor, this.backIrradiance, this.diffuseOcclusion, 1 / Math.PI)

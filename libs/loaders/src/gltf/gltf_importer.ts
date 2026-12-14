@@ -177,6 +177,7 @@ type GLTFMToonAssetMaterial = AssetUnlitMaterial & {
   uvAnimationRotationSpeedFactor?: number;
   transparentWithZWrite?: boolean;
   renderQueueOffsetNumber?: number;
+  distantDetailBoost?: number;
 };
 
 type GLTFLoadedMeshPrimitive = {
@@ -216,6 +217,8 @@ const VRM_BASE_GRAVITY_ACCELERATION = 9.8 * VRM_GRAVITY_ACCELERATION_SCALE;
 const VRM_GRAVITY_POWER_TO_ACCELERATION = 9.8 * VRM_GRAVITY_ACCELERATION_SCALE;
 const VRM_STIFFNESS_TO_FRAME_HARDNESS = 0.05;
 const VRM_DRAGFORCE_SCALE = 0.5;
+/** MToonMaterial.distantDetailBoost of the blended MToon layers */
+const VRM_DISTANT_DETAIL_BOOST = 0.5;
 const VRMA_LOOK_AT_EXPRESSION_NAMES = new Set(['lookUp', 'lookDown', 'lookLeft', 'lookRight']);
 
 /** @internal */
@@ -361,9 +364,14 @@ export class GLTFImporter extends AbstractModelImporter {
   }
   /** @internal */
   private _loadSpringBones(gltf: GLTFContent, model: SharedModel) {
-    this._loadVRMC0SpringBones(gltf, model);
-    this._loadVRMC1SpringBones(gltf, model);
-    this._buildJointDynamicsSpringBones(model);
+    // A file carrying both the 1.0 and the 0.x extension describes the same springs twice, so
+    // loading both would simulate every chain twice; prefer 1.0, as the expressions do
+    if (gltf.extensions?.VRMC_springBone) {
+      this._loadVRMC1SpringBones(gltf, model);
+    } else {
+      this._loadVRMC0SpringBones(gltf, model);
+    }
+    this._buildJointDynamicsSpringBones(gltf, model);
   }
 
   /** @internal */
@@ -741,24 +749,42 @@ export class GLTFImporter extends AbstractModelImporter {
     return null;
   }
 
-  private _buildJointDynamicsSpringBones(model: SharedModel) {
+  private _buildJointDynamicsSpringBones(gltf: GLTFContent, model: SharedModel) {
+    // Colliders with the same node and shape become one shared object, so the springs listing
+    // them refer to the same collider and the scene builds a single node for it
     const colliderMap = new Map<AssetSpringBoneCollider, AssetJointDynamicsCollider>();
     const flatPlaneMap = new Map<AssetSpringBoneCollider, AssetJointDynamicsFlatPlane>();
+    const collidersByKey = new Map<string, AssetJointDynamicsCollider>();
+    const flatPlanesByKey = new Map<string, AssetJointDynamicsFlatPlane>();
     const nodeKeys = new Map<AssetHierarchyNode, number>();
     model.nodes.forEach((node, index) => nodeKeys.set(node, index));
     for (const collider of model.springBoneColliders) {
       const converted = this._toJointDynamicsCollider(collider);
       if (converted) {
-        colliderMap.set(collider, converted);
-        model.jointDynamicsColliders.push(converted);
+        const key = this._getJointDynamicsColliderKey(converted, nodeKeys);
+        let shared = collidersByKey.get(key);
+        if (!shared) {
+          shared = converted;
+          collidersByKey.set(key, shared);
+          model.jointDynamicsColliders.push(shared);
+        }
+        colliderMap.set(collider, shared);
         continue;
       }
       const flatPlane = this._toJointDynamicsFlatPlane(collider);
       if (flatPlane) {
-        flatPlaneMap.set(collider, flatPlane);
+        const key = this._getJointDynamicsFlatPlaneKey(flatPlane, nodeKeys);
+        let shared = flatPlanesByKey.get(key);
+        if (!shared) {
+          shared = flatPlane;
+          flatPlanesByKey.set(key, shared);
+        }
+        flatPlaneMap.set(collider, shared);
       }
     }
 
+    const usedNodes = this._collectNodesMovingContent(gltf, model);
+    const subtreeUsed = new Map<AssetHierarchyNode, boolean>();
     for (const spring of model.springBones) {
       const chains = spring.rootBones
         ? this._collectJointDynamicsChainsFromRoots(spring.rootBones)
@@ -766,23 +792,17 @@ export class GLTFImporter extends AbstractModelImporter {
       if (chains.length === 0 || spring.joints.length === 0) {
         continue;
       }
-      const colliders: AssetJointDynamicsCollider[] = [];
-      const flatPlanes: AssetJointDynamicsFlatPlane[] = [];
-      const colliderKeys = new Set<string>();
-      const flatPlaneKeys = new Set<string>();
+      const colliders = new Set<AssetJointDynamicsCollider>();
+      const flatPlanes = new Set<AssetJointDynamicsFlatPlane>();
       for (const group of spring.colliderGroups) {
         for (const collider of group.colliders) {
           const converted = colliderMap.get(collider);
-          const colliderKey = converted ? this._getJointDynamicsColliderKey(converted, nodeKeys) : '';
-          if (converted && !colliderKeys.has(colliderKey)) {
-            colliderKeys.add(colliderKey);
-            colliders.push(converted);
+          if (converted) {
+            colliders.add(converted);
           }
           const flatPlane = flatPlaneMap.get(collider);
-          const flatPlaneKey = flatPlane ? this._getJointDynamicsFlatPlaneKey(flatPlane, nodeKeys) : '';
-          if (flatPlane && !flatPlaneKeys.has(flatPlaneKey)) {
-            flatPlaneKeys.add(flatPlaneKey);
-            flatPlanes.push(flatPlane);
+          if (flatPlane) {
+            flatPlanes.add(flatPlane);
           }
         }
       }
@@ -790,11 +810,82 @@ export class GLTFImporter extends AbstractModelImporter {
         name: spring.name,
         center: spring.center,
         chains,
-        colliders,
-        flatPlanes,
-        controllerConfig: this._mapSpringJointsToControllerConfig(spring.joints, chains.length > 1)
+        colliders: [...colliders],
+        flatPlanes: [...flatPlanes],
+        controllerConfig: this._mapSpringJointsToControllerConfig(spring.joints, chains.length > 1),
+        unused: !chains.some((chain) => this._subtreeMovesContent(chain.start, usedNodes, subtreeUsed))
       });
     }
+  }
+
+  /**
+   * Nodes whose motion shows on screen: bones with weight on a drawn vertex (one the indices of
+   * its primitive refer to), nodes holding a mesh, and nodes carrying a spring collider, which
+   * moves the chains colliding with it. Every bone of a skin whose weights cannot be read counts.
+   */
+  private _collectNodesMovingContent(gltf: GLTFContent, model: SharedModel): Set<AssetHierarchyNode> {
+    const used = new Set<AssetHierarchyNode>();
+    for (const node of gltf._nodes) {
+      if (!node?.mesh) {
+        continue;
+      }
+      used.add(node);
+      const joints = node.skeleton?.joints;
+      if (!joints) {
+        continue;
+      }
+      for (const subMesh of node.mesh.subMeshes) {
+        const blendIndices = subMesh.rawBlendIndices;
+        const blendWeights = subMesh.rawJointWeights;
+        if (!blendIndices || !blendWeights) {
+          for (const joint of joints) {
+            used.add(joint);
+          }
+          continue;
+        }
+        const stride = subMesh.rawSkinInfluenceCount ?? 4;
+        const numVertices = Math.floor(blendWeights.length / stride);
+        const indices = subMesh.primitive?.indices ?? null;
+        let drawn: Nullable<Uint8Array> = null;
+        if (indices) {
+          drawn = new Uint8Array(numVertices);
+          for (let i = 0; i < indices.length; i++) {
+            drawn[indices[i]] = 1;
+          }
+        }
+        for (let v = 0; v < numVertices; v++) {
+          if (drawn && !drawn[v]) {
+            continue;
+          }
+          for (let k = v * stride; k < v * stride + stride; k++) {
+            if (blendWeights[k] > 0) {
+              const joint = joints[blendIndices[k]];
+              if (joint) {
+                used.add(joint);
+              }
+            }
+          }
+        }
+      }
+    }
+    for (const collider of model.springBoneColliders) {
+      used.add(collider.node);
+    }
+    return used;
+  }
+
+  /** Whether the node or anything below it is in `used` */
+  private _subtreeMovesContent(
+    node: AssetHierarchyNode,
+    used: Set<AssetHierarchyNode>,
+    memo: Map<AssetHierarchyNode, boolean>
+  ): boolean {
+    let result = memo.get(node);
+    if (result === undefined) {
+      result = used.has(node) || node.children.some((child) => this._subtreeMovesContent(child, used, memo));
+      memo.set(node, result);
+    }
+    return result;
   }
 
   private _collectJointDynamicsChains(joints: AssetSpringBoneJoint[]) {
@@ -884,7 +975,7 @@ export class GLTFImporter extends AbstractModelImporter {
     const frameHardness = Math.max(0, Math.min(1, stiffness * VRM_STIFFNESS_TO_FRAME_HARDNESS));
     const frameResistance = Math.max(0, Math.min(1, 1 - dragForce * VRM_DRAGFORCE_SCALE));
     return {
-      enableBroadPhase: false,
+      enableBroadPhase: true,
       enableSurfaceCollision: false,
       subSteps: VRM_SPRING_BONE_SUBSTEPS,
       gravity,
@@ -2403,7 +2494,10 @@ export class GLTFImporter extends AbstractModelImporter {
       uvAnimationScrollYSpeedFactor: mtoon.uvAnimationScrollYSpeedFactor,
       uvAnimationRotationSpeedFactor: mtoon.uvAnimationRotationSpeedFactor,
       transparentWithZWrite: mtoon.transparentWithZWrite,
-      renderQueueOffsetNumber: mtoon.renderQueueOffsetNumber
+      renderQueueOffsetNumber: mtoon.renderQueueOffsetNumber,
+      // The blended MToon layers of an avatar are its face details, eyelines, irises and highlights,
+      // which fade into the face a few metres away without it
+      distantDetailBoost: common.alphaMode === 'blend' ? VRM_DISTANT_DETAIL_BOOST : undefined
     };
     return mtoonMaterial;
   }

@@ -84,7 +84,7 @@ if (rig) {
 | `relaxation` | Constraint iterations per substep |
 | `rootSlideLimit` | Maximum system-local root movement left as relative physics lag after large root motion; `-1` disables compensation |
 | `blendRatio` | Blend from physics to animation; `0` is full physics, `1` is full animation |
-| `enableBroadPhase` | Enables broad-phase pruning for collision tests |
+| `enableBroadPhase` | Enables broad-phase pruning for collision tests; it only skips tests that cannot hit, so results do not change. On by default |
 | `enableSurfaceCollision` | Enables surface/triangle collision |
 | `preserveTwist` | Preserves initial axial twist when writing rotations back |
 | `angleLimitConfig` | Post-simulation bone angle limits |

@@ -69,6 +69,7 @@ export async function importModelAsset(_editor: Editor, params: any) {
     importSkeletons: params.import_skeletons !== false && model.skeletons.length > 0,
     importAnimations: params.import_animations !== false && model.animations.length > 0,
     importJointDynamics: model.jointDynamicsSpringBones.length > 0,
+    skipUnusedJointDynamics: params.skip_unused_joint_dynamics !== false,
     rebuildPrefab: true,
     rebuildMaterial: true,
     compressTextures: !!params.compress_textures,

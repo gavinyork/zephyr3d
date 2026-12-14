@@ -16,8 +16,17 @@ import { ColliderForce, type BoneNode, type ColliderR, type GrabberR, type Trans
 import type { SkeletonBindPose } from '../skeleton';
 
 const _quat = new Quaternion();
+const _vec3 = new Vector3();
 
 const _defaultTA = createTransformAccess(new SceneNode(null), false);
+
+function copyVector3(v: Vector3, out?: Vector3): Vector3 {
+  return out ? out.setXYZ(v.x, v.y, v.z) : new Vector3(v.x, v.y, v.z);
+}
+
+function copyQuaternion(q: Quaternion, out?: Quaternion): Quaternion {
+  return out ? out.setXYZW(q.x, q.y, q.z, q.w) : new Quaternion(q.x, q.y, q.z, q.w);
+}
 
 /**
  * Create a transform adapter that lets the joint dynamics solver read from and write to a SceneNode.
@@ -30,31 +39,31 @@ const _defaultTA = createTransformAccess(new SceneNode(null), false);
 export function createTransformAccess(obj: SceneNode, exposeNode = true): TransformAccess {
   return {
     ...(exposeNode ? { node: obj } : {}),
-    getWorldPosition(): Vector3 {
-      return obj.getWorldPosition();
+    getWorldPosition(out?: Vector3): Vector3 {
+      return obj.getWorldPosition(out);
     },
-    getWorldRotation(): Quaternion {
-      const q = new Quaternion();
+    getWorldRotation(out?: Quaternion): Quaternion {
+      const q = out ?? new Quaternion();
       obj.worldMatrix.decompose(null, q, null);
       return q;
     },
-    getWorldScale(): Vector3 {
-      const s = new Vector3();
+    getWorldScale(out?: Vector3): Vector3 {
+      const s = out ?? new Vector3();
       obj.worldMatrix.decompose(s, null, null);
       return s;
     },
-    getLocalPosition(): Vector3 {
-      return obj.position.clone();
+    getLocalPosition(out?: Vector3): Vector3 {
+      return copyVector3(obj.position, out);
     },
-    getLocalRotation(): Quaternion {
-      return obj.rotation.clone();
+    getLocalRotation(out?: Quaternion): Quaternion {
+      return copyQuaternion(obj.rotation, out);
     },
-    getLocalScale(): Vector3 {
-      return obj.scale.clone();
+    getLocalScale(out?: Vector3): Vector3 {
+      return copyVector3(obj.scale, out);
     },
     setWorldPosition(p: Vector3): void {
       if (obj.parent) {
-        obj.position = obj.parent.invWorldMatrix.transformPointAffine(p);
+        obj.position = obj.parent.invWorldMatrix.transformPointAffine(p, _vec3);
       } else {
         obj.position.set(p);
       }
@@ -63,7 +72,7 @@ export function createTransformAccess(obj: SceneNode, exposeNode = true): Transf
       // Convert world rotation to local space.
       if (obj.parent) {
         obj.parent.worldMatrix.decompose(null, _quat, null);
-        Quaternion.multiply(Quaternion.inverse(_quat), q, obj.rotation);
+        Quaternion.multiply(Quaternion.inverse(_quat, _quat), q, obj.rotation);
       } else {
         obj.rotation.set(q);
       }
@@ -88,31 +97,31 @@ function createOffsetTransformAccess(
   const offset = localOffset.clone();
   return {
     ...(exposeNode ? { node: obj } : {}),
-    getWorldPosition(): Vector3 {
-      return obj.worldMatrix.transformPointAffine(offset);
+    getWorldPosition(out?: Vector3): Vector3 {
+      return obj.worldMatrix.transformPointAffine(offset, out);
     },
-    getWorldRotation(): Quaternion {
-      const q = new Quaternion();
+    getWorldRotation(out?: Quaternion): Quaternion {
+      const q = out ?? new Quaternion();
       obj.worldMatrix.decompose(null, q, null);
       return q;
     },
-    getWorldScale(): Vector3 {
-      const s = new Vector3();
+    getWorldScale(out?: Vector3): Vector3 {
+      const s = out ?? new Vector3();
       obj.worldMatrix.decompose(s, null, null);
       return s;
     },
-    getLocalPosition(): Vector3 {
-      return obj.position.clone();
+    getLocalPosition(out?: Vector3): Vector3 {
+      return copyVector3(obj.position, out);
     },
-    getLocalRotation(): Quaternion {
-      return obj.rotation.clone();
+    getLocalRotation(out?: Quaternion): Quaternion {
+      return copyQuaternion(obj.rotation, out);
     },
-    getLocalScale(): Vector3 {
-      return obj.scale.clone();
+    getLocalScale(out?: Vector3): Vector3 {
+      return copyVector3(obj.scale, out);
     },
     setWorldPosition(p: Vector3): void {
       if (obj.parent) {
-        obj.position = obj.parent.invWorldMatrix.transformPointAffine(p);
+        obj.position = obj.parent.invWorldMatrix.transformPointAffine(p, _vec3);
       } else {
         obj.position.set(p);
       }
@@ -120,7 +129,7 @@ function createOffsetTransformAccess(
     setWorldRotation(q: Quaternion): void {
       if (obj.parent) {
         obj.parent.worldMatrix.decompose(null, _quat, null);
-        Quaternion.multiply(Quaternion.inverse(_quat), q, obj.rotation);
+        Quaternion.multiply(Quaternion.inverse(_quat, _quat), q, obj.rotation);
       } else {
         obj.rotation.set(q);
       }
@@ -688,7 +697,7 @@ export class JointDynamicsSystem {
       fakeWaveSpeed: 0,
       fakeWavePower: 0,
       angleLimitConfig: { angleLimit: -1, limitFromRoot: false },
-      enableBroadPhase: false,
+      enableBroadPhase: true,
       preserveTwist: true,
       curves: {
         gravityScale: InterpolatorScalar.constant(1),

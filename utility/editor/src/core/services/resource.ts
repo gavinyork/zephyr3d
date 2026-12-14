@@ -18,6 +18,8 @@ export type SaveOptions = {
   importSkeletons: boolean;
   importAnimations: boolean;
   importJointDynamics: boolean;
+  /** Leave out the joint dynamics springs the importer marked as unused; on by default */
+  skipUnusedJointDynamics?: boolean;
   rebuildPrefab?: boolean;
   rebuildMaterial?: boolean;
   sourceReference?: boolean;
@@ -377,7 +379,8 @@ export class ResourceService {
           saveSkeletons,
           saveAnimations,
           saveJointDynamics,
-          getEngine().resourceManager.VFS
+          getEngine().resourceManager.VFS,
+          saveOptions?.skipUnusedJointDynamics ?? true
         );
         const numSkeletons = node.animationSet?.skeletons?.length ?? 0;
         const numAnimations = node.animationSet?.getAnimationNames().length ?? 0;

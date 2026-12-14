@@ -365,21 +365,28 @@ export interface PointInit {
 /**
  * Transform adapter used by the solver to read and write bone state.
  *
+ * @remarks
+ * The getters take an optional `out` object that the solver passes to avoid allocating every
+ * frame. An implementation may write into it and return it, or ignore it and return another
+ * object; the solver always uses the returned value. Returned objects are kept by the solver and
+ * may be passed back as `out` later, so a getter must not return an object it keeps changing
+ * itself (return a copy instead).
+ *
  * @public
  */
 export interface TransformAccess {
   /** Read world-space position */
-  getWorldPosition(): Vector3;
+  getWorldPosition(out?: Vector3): Vector3;
   /** Read world-space rotation */
-  getWorldRotation(): Quaternion;
+  getWorldRotation(out?: Quaternion): Quaternion;
   /** Read world-space scale (product of all ancestor scales and own local scale) */
-  getWorldScale(): Vector3;
+  getWorldScale(out?: Vector3): Vector3;
   /** Read local-space position (relative to parent) */
-  getLocalPosition(): Vector3;
+  getLocalPosition(out?: Vector3): Vector3;
   /** Read local-space rotation (relative to parent) */
-  getLocalRotation(): Quaternion;
+  getLocalRotation(out?: Quaternion): Quaternion;
   /** Read local scale */
-  getLocalScale(): Vector3;
+  getLocalScale(out?: Vector3): Vector3;
   /** Write world-space position (implementation must convert to local if parented) */
   setWorldPosition(p: Vector3): void;
   /** Write world-space rotation (implementation must convert to local if parented) */

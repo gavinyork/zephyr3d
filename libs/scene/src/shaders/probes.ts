@@ -363,6 +363,11 @@ export function probeMaturity(scope: PBInsideFunctionScope, data: PBShaderExp) {
  * axis of {@link PROBE_FEEDBACK_AXES} is read instead of their maps. The `sky` channel reads the
  * sky visibility in place of the irradiance; `both` reads the irradiance and also gives the sky
  * visibility, weighted alike, in `skyVisibility`.
+ *
+ * With `backIrradiance` (`both` only) the irradiance at -n comes out there too, from the same
+ * probes: each reads one more texel, weighted as for n but for the wrap term, which favours the
+ * probes behind the surface. It stands in for a second walk at -n from a point biased the other
+ * way, which only thin surfaces lit through from behind ask for, where the two points are close.
  * @internal
  */
 function sampleProbeLevel(
@@ -373,21 +378,28 @@ function sampleProbeLevel(
   n: PBShaderExp,
   channel: 'irradiance' | 'sky' | 'both',
   axis: Nullable<PBShaderExp> = null,
-  skyVisibility: Nullable<PBShaderExp> = null
+  skyVisibility: Nullable<PBShaderExp> = null,
+  backIrradiance: Nullable<PBShaderExp> = null
 ) {
   const pb = scope.$builder;
   const feedback = !!axis;
   const sky = channel === 'sky';
   const both = channel === 'both';
+  const back = !!backIrradiance;
   if (both && (feedback || !skyVisibility)) {
     throw new Error('sampleProbeLevel(): both channels are read from the maps into skyVisibility');
+  }
+  if (back && !both) {
+    throw new Error('sampleProbeLevel(): the irradiance at -n is read along with both channels only');
   }
   const funcName = feedback
     ? 'Z_sampleProbeLevelFeedback'
     : sky
       ? 'Z_sampleProbeLevelSky'
       : both
-        ? 'Z_sampleProbeLevelAndSky'
+        ? back
+          ? 'Z_sampleProbeLevelAndSkyBack'
+          : 'Z_sampleProbeLevelAndSky'
         : 'Z_sampleProbeLevel';
   const params = [pb.int('level'), pb.vec3('p'), pb.vec3('biased'), pb.vec3('n')];
   if (feedback) {
@@ -395,6 +407,9 @@ function sampleProbeLevel(
   }
   if (both) {
     params.push(pb.float('skyVisibility').out());
+  }
+  if (back) {
+    params.push(pb.vec3('backIrradiance').out());
   }
   pb.func(funcName, params, function () {
     this.$l.p0 = this[PROBE_PARAMS].at(0);
@@ -408,6 +423,10 @@ function sampleProbeLevel(
     this.$l.sum = pb.vec3(0);
     if (both) {
       this.$l.skySum = pb.float(0);
+    }
+    if (back) {
+      this.$l.backSum = pb.vec3(0);
+      this.$l.wsumBack = pb.float(0);
     }
     this.$l.wsum = pb.float(0);
     this.$l.wfull = pb.float(0);
@@ -449,6 +468,9 @@ function sampleProbeLevel(
       if (!feedback) {
         this.$l.invIrrSize = pb.div(pb.vec2(1), this.p1.xy);
         this.$l.normalOct = probeTileOct(this, this.n);
+        if (back) {
+          this.$l.backOct = probeTileOct(this, pb.neg(this.n));
+        }
       }
       for (let i = 0; i < 8; i++) {
         const off = [i & 1, (i >> 1) & 1, (i >> 2) & 1];
@@ -468,6 +490,11 @@ function sampleProbeLevel(
           // Wrap shading: a probe behind the surface still contributes a little
           this.$l.wrap = pb.mul(pb.add(pb.dot(this.dirToProbe, this.n), 1), 0.5);
           this.$l.w = pb.add(pb.mul(this.wrap, this.wrap), 0.2);
+          if (back) {
+            // The same for -n: the probes behind the surface face its back
+            this.$l.wrapBack = pb.sub(1, this.wrap);
+            this.$l.wBack = pb.add(pb.mul(this.wrapBack, this.wrapBack), 0.2);
+          }
           // Chebyshev visibility of the point as the probe sees the surface
           this.$l.toBiased = pb.sub(this.biased, this.pp);
           this.$l.dist = pb.length(this.toBiased);
@@ -488,13 +515,25 @@ function sampleProbeLevel(
           this.$if(pb.greaterThan(this.dist, this.mean), function () {
             this.$l.dd = pb.sub(this.dist, this.mean);
             this.$l.cheb = pb.div(this.variance, pb.add(this.variance, pb.mul(this.dd, this.dd)));
-            this.w = pb.mul(this.w, pb.max(pb.mul(this.cheb, this.cheb, this.cheb), 0.05));
+            this.$l.chebWeight = pb.max(pb.mul(this.cheb, this.cheb, this.cheb), 0.05);
+            this.w = pb.mul(this.w, this.chebWeight);
+            if (back) {
+              this.wBack = pb.mul(this.wBack, this.chebWeight);
+            }
           });
           // Crush tiny weights to avoid noise from a nearly-blocked probe
           this.$if(pb.lessThan(this.w, 0.2), function () {
             this.w = pb.mul(this.w, pb.div(pb.mul(this.w, this.w), 0.04));
           });
           this.w = pb.mul(this.w, this.tri);
+          if (back) {
+            // The crush above without a branch: w * w^2 / 0.04 below 0.2, w from there on
+            this.wBack = pb.mul(
+              this.wBack,
+              pb.min(pb.div(pb.mul(this.wBack, this.wBack), 0.04), 1),
+              this.tri
+            );
+          }
           this.$l.irr = feedback
             ? this[PROBE_FEEDBACK].at(pb.add(pb.mul(this[`i${i}`], 6), this.axis))
             : pb.textureSampleLevel(
@@ -503,17 +542,31 @@ function sampleProbeLevel(
                 0
               );
           this.wfull = pb.add(this.wfull, this.w);
-          this.w = pb.mul(this.w, probeMaturity(this, this[`d${i}`]));
+          this.$l.maturityWeight = probeMaturity(this, this[`d${i}`]);
+          this.w = pb.mul(this.w, this.maturityWeight);
           this.sum = pb.add(this.sum, pb.mul(sky ? pb.vec3(this.irr.a) : this.irr.rgb, this.w));
           if (both) {
             this.skySum = pb.add(this.skySum, pb.mul(this.irr.a, this.w));
           }
           this.wsum = pb.add(this.wsum, this.w);
+          if (back) {
+            this.wBack = pb.mul(this.wBack, this.maturityWeight);
+            this.$l.irrBack = pb.textureSampleLevel(
+              this[PROBE_IRRADIANCE],
+              probeTileUV(this, this.tile, this.backOct, this.p0.z, this.invIrrSize),
+              0
+            );
+            this.backSum = pb.add(this.backSum, pb.mul(this.irrBack.rgb, this.wBack));
+            this.wsumBack = pb.add(this.wsumBack, this.wBack);
+          }
         });
       }
     });
     if (both) {
       this.skyVisibility = pb.div(this.skySum, pb.max(this.wsum, 1e-5));
+    }
+    if (back) {
+      this.backIrradiance = pb.div(this.backSum, pb.max(this.wsumBack, 1e-5));
     }
     this.$return(
       pb.vec4(
@@ -526,7 +579,9 @@ function sampleProbeLevel(
     feedback
       ? scope[funcName](level, p, biased, n, axis)
       : both
-        ? scope[funcName](level, p, biased, n, skyVisibility)
+        ? back
+          ? scope[funcName](level, p, biased, n, skyVisibility, backIrradiance)
+          : scope[funcName](level, p, biased, n, skyVisibility)
         : scope[funcName](level, p, biased, n)
   ) as PBShaderExp;
 }
@@ -574,6 +629,10 @@ export function sampleProbeIrradiance(
  * mode, and in `skyVisibility` (a float variable) the sky visibility its `sky` mode does, from one
  * walk over the probes: the two read the same texels with the same weights, and sampling the
  * volume is most of the cost of shading a surface it covers.
+ *
+ * With `backIrradiance` (a vec3 variable) the irradiance at -normal comes out there too, scaled
+ * like the returned one and covered as far, from the same walk (see {@link sampleProbeLevel}):
+ * for surfaces lit through from behind, which otherwise walk the probes a second time.
  * @internal
  */
 export function sampleProbeIrradianceAndSky(
@@ -581,9 +640,19 @@ export function sampleProbeIrradianceAndSky(
   worldPos: PBShaderExp,
   normal: PBShaderExp,
   toViewer: PBShaderExp,
-  skyVisibility: PBShaderExp
+  skyVisibility: PBShaderExp,
+  backIrradiance?: PBShaderExp
 ) {
-  return probeSample(scope, worldPos, normal, toViewer, 'surfaceAndSky', 0, skyVisibility);
+  return probeSample(
+    scope,
+    worldPos,
+    normal,
+    toViewer,
+    'surfaceAndSky',
+    0,
+    skyVisibility,
+    backIrradiance ?? null
+  );
 }
 
 function probeSample(
@@ -593,18 +662,22 @@ function probeSample(
   toViewer: PBShaderExp,
   mode: 'surface' | 'feedback' | 'sky' | 'surfaceAndSky',
   axis: number | PBShaderExp,
-  skyVisibility: Nullable<PBShaderExp>
+  skyVisibility: Nullable<PBShaderExp>,
+  backIrradiance: Nullable<PBShaderExp> = null
 ) {
   const pb = scope.$builder;
   const feedback = mode === 'feedback';
   const both = mode === 'surfaceAndSky';
+  const back = both && !!backIrradiance;
   const funcName =
     mode === 'surface'
       ? 'Z_sampleProbeIrradiance'
       : feedback
         ? 'Z_sampleProbeIrradianceFeedback'
         : both
-          ? 'Z_sampleProbeIrradianceAndSky'
+          ? back
+            ? 'Z_sampleProbeIrradianceAndSkyBack'
+            : 'Z_sampleProbeIrradianceAndSky'
           : 'Z_sampleProbeSkyVisibility';
   const params = [pb.vec3('p'), pb.vec3('n'), pb.vec3('toViewer')];
   if (feedback) {
@@ -612,6 +685,9 @@ function probeSample(
   }
   if (both) {
     params.push(pb.float('skyVisibility').out());
+  }
+  if (back) {
+    params.push(pb.vec3('backIrradiance').out());
   }
   pb.func(funcName, params, function () {
     this.$l.p0 = this[PROBE_PARAMS].at(0);
@@ -624,6 +700,9 @@ function probeSample(
     this.$l.accW = pb.float(0);
     if (both) {
       this.$l.accSky = pb.float(0);
+    }
+    if (back) {
+      this.$l.accBack = pb.vec3(0);
     }
     this.$for(pb.int('l'), 0, PROBE_MAX_LEVELS, function () {
       this.$if(
@@ -641,6 +720,9 @@ function probeSample(
       if (both) {
         this.$l.levelSky = pb.float(0);
       }
+      if (back) {
+        this.$l.levelBack = pb.vec3(0);
+      }
       this.$l.s = sampleProbeLevel(
         this,
         this.l,
@@ -649,7 +731,8 @@ function probeSample(
         this.n,
         mode === 'sky' ? 'sky' : both ? 'both' : 'irradiance',
         feedback ? this.axis : null,
-        both ? this.levelSky : null
+        both ? this.levelSky : null,
+        back ? this.levelBack : null
       );
       this.$if(pb.greaterThan(this.s.a, 1e-5), function () {
         // Distance in probes to the edge of the window centred on the anchor, (n - 1) / 2 - 0.5
@@ -672,6 +755,9 @@ function probeSample(
         if (both) {
           this.accSky = pb.add(this.accSky, pb.mul(this.levelSky, this.share));
         }
+        if (back) {
+          this.accBack = pb.add(this.accBack, pb.mul(this.levelBack, this.share));
+        }
         this.accW = pb.add(this.accW, this.share);
       });
     });
@@ -679,13 +765,18 @@ function probeSample(
     if (both) {
       this.skyVisibility = pb.div(this.accSky, pb.max(this.accW, 1e-4));
     }
+    if (back) {
+      this.backIrradiance = pb.mul(pb.div(this.accBack, pb.max(this.accW, 1e-4)), this.p2.x);
+    }
     this.$return(pb.vec4(mode === 'surface' || both ? pb.mul(this.e, this.p2.x) : this.e, this.accW));
   });
   return (
     feedback
       ? scope[funcName](worldPos, normal, toViewer, axis)
       : both
-        ? scope[funcName](worldPos, normal, toViewer, skyVisibility)
+        ? back
+          ? scope[funcName](worldPos, normal, toViewer, skyVisibility, backIrradiance)
+          : scope[funcName](worldPos, normal, toViewer, skyVisibility)
         : scope[funcName](worldPos, normal, toViewer)
   ) as PBShaderExp;
 }

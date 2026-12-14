@@ -48,6 +48,7 @@ const ToonMaterialBase = applyMaterialMixins(
 export class MToonMaterial extends ToonMaterialBase {
   private static readonly FEATURE_OUTLINE_WIDTH_MODE = this.defineFeature();
   private static readonly FEATURE_OUTLINE_TANGENT_NORMALS = this.defineFeature();
+  private static readonly FEATURE_DISTANT_DETAIL = this.defineFeature();
   private readonly _shadeColorFactor: Vector3;
   private readonly _matcapFactor: Vector3;
   private readonly _parametricRimColorFactor: Vector3;
@@ -67,6 +68,8 @@ export class MToonMaterial extends ToonMaterialBase {
   private _emissiveStrength: number;
   private _transparentWithZWrite: boolean;
   private _renderQueueOffsetNumber: number;
+  private _distantDetailBoost: number;
+  private _distantDetailStart: number;
   constructor() {
     super();
     this._shadeColorFactor = new Vector3(0, 0, 0);
@@ -88,6 +91,8 @@ export class MToonMaterial extends ToonMaterialBase {
     this._emissiveStrength = 1;
     this._transparentWithZWrite = false;
     this._renderQueueOffsetNumber = 0;
+    this._distantDetailBoost = 0;
+    this._distantDetailStart = 0.0005;
     this.outlineWidthMode = 'none';
     this.outlineUsesTangentNormals = false;
   }
@@ -283,6 +288,46 @@ export class MToonMaterial extends ToonMaterialBase {
       this.uniformChanged();
     }
   }
+  /**
+   * How strongly a blended layer is kept legible once it is small on screen, 0 to leave it as it is.
+   *
+   * @remarks
+   * Thin blended layers such as eyelines, irises and their highlights shrink to a few pixels a few
+   * metres away, where the temporal filter spreads them over their neighbours and they fade into
+   * the surface below. Past {@link MToonMaterial.distantDetailStart}, every doubling of the size a
+   * pixel covers on the surface raises a gain by this amount: dark parts of the layer get more
+   * opaque and darker, so a line keeps its weight, and bright parts (highlights) fade, so they do
+   * not wash the dark ones out. Up close nothing changes. Only blended materials are affected.
+   *
+   * The split between dark and bright reads the layer's own colour, assuming the transparent texels
+   * of the texture are black, as exporters usually leave them. 0.5 suits the face layers of VRM models.
+   */
+  get distantDetailBoost(): number {
+    return this._distantDetailBoost;
+  }
+  set distantDetailBoost(val: number) {
+    const boost = Math.max(val, 0);
+    if (boost !== this._distantDetailBoost) {
+      this._distantDetailBoost = boost;
+      this.useFeature(MToonMaterial.FEATURE_DISTANT_DETAIL, boost > 0);
+      this.uniformChanged();
+    }
+  }
+  /**
+   * Size a pixel covers on the surface, in world units, from which
+   * {@link MToonMaterial.distantDetailBoost} takes effect. 0.0005 (half a millimetre) by default,
+   * which a 1080p view with a 30 degree field of view reaches about a metre away.
+   */
+  get distantDetailStart(): number {
+    return this._distantDetailStart;
+  }
+  set distantDetailStart(val: number) {
+    const start = Math.max(val, 1e-6);
+    if (start !== this._distantDetailStart) {
+      this._distantDetailStart = start;
+      this.uniformChanged();
+    }
+  }
   clone(): MToonMaterial {
     const other = new MToonMaterial();
     other.copyFrom(this);
@@ -312,6 +357,8 @@ export class MToonMaterial extends ToonMaterialBase {
     this.uvAnimationRotationSpeedFactor = other.uvAnimationRotationSpeedFactor;
     this.emissiveColor = other.emissiveColor;
     this.emissiveStrength = other.emissiveStrength;
+    this.distantDetailBoost = other.distantDetailBoost;
+    this.distantDetailStart = other.distantDetailStart;
   }
   getQueueType() {
     return this.isTransparentPass(0) ? QUEUE_TRANSPARENT : QUEUE_OPAQUE;
@@ -400,6 +447,56 @@ export class MToonMaterial extends ToonMaterialBase {
       bindGroup.setValue('outlineColorFactor', this._outlineColorFactor);
       bindGroup.setValue('outlineLightingMixFactor', this._outlineLightingMixFactor);
     }
+    if (pass === 0 && this.needFragmentColorInput(ctx) && this.usesDistantDetail(ctx)) {
+      bindGroup.setValue('distantDetailBoost', this._distantDetailBoost);
+      bindGroup.setValue('distantDetailStart', this._distantDetailStart);
+    }
+  }
+  /** Whether the light pass of this material runs applyDistantDetail */
+  private usesDistantDetail(ctx: DrawContext): boolean {
+    return (
+      !!this.featureUsed<boolean>(MToonMaterial.FEATURE_DISTANT_DETAIL) &&
+      this.blendMode !== 'none' &&
+      ctx.renderPass!.type === RENDER_PASS_TYPE_LIGHT
+    );
+  }
+  /**
+   * Thickens and darkens the dark parts of a blended layer and fades its bright ones as it gets
+   * small on screen, see {@link MToonMaterial.distantDetailBoost}. Rewrites the albedo alpha in
+   * scope and returns the factor for the lit colour.
+   */
+  private applyDistantDetail(scope: PBInsideFunctionScope): PBShaderExp {
+    const pb = scope.$builder;
+    const worldPos = scope.$inputs.worldPos;
+    // The size a pixel covers on the surface; one more unit of gain each time it doubles past the start
+    scope.$l.detailPixelSize = pb.max(pb.length(pb.dpdx(worldPos)), pb.length(pb.dpdy(worldPos)));
+    scope.$l.detailGain = pb.add(
+      1,
+      pb.mul(
+        scope.distantDetailBoost,
+        pb.log2(pb.max(pb.div(scope.detailPixelSize, scope.distantDetailStart), 1))
+      )
+    );
+    scope.$l.detailAlpha = pb.clamp(scope.albedo.a, 0, 1);
+    // The colour the layer has where it covers the texel: the coarser mips average the black of
+    // the transparent texels into it. Dark (ink) and bright (highlight) parts go opposite ways.
+    scope.$l.detailInk = pb.sub(
+      1,
+      pb.smoothStep(
+        0.25,
+        0.6,
+        pb.dot(pb.div(scope.albedo.rgb, pb.max(scope.detailAlpha, 1e-3)), pb.vec3(0.2126, 0.7152, 0.0722))
+      )
+    );
+    scope.albedo = pb.vec4(
+      scope.albedo.rgb,
+      pb.mix(
+        pb.div(scope.detailAlpha, scope.detailGain),
+        pb.sub(1, pb.pow(pb.sub(1, scope.detailAlpha), scope.detailGain)),
+        scope.detailInk
+      )
+    );
+    return pb.mix(1, pb.pow(scope.detailGain, -0.5), scope.detailInk);
   }
   private usesAnimatedUV(): boolean {
     return (
@@ -778,6 +875,12 @@ export class MToonMaterial extends ToonMaterialBase {
         scope.$l.uv = this.getMToonBaseUV(scope);
         scope.$l.albedo = this.sampleAlbedo(scope, scope.uv);
         if (this.drawContext.renderPass!.type === RENDER_PASS_TYPE_LIGHT) {
+          const distantDetail = this.usesDistantDetail(this.drawContext);
+          if (distantDetail) {
+            scope.distantDetailBoost = pb.float().uniform(2);
+            scope.distantDetailStart = pb.float().uniform(2);
+            scope.$l.detailDarken = this.applyDistantDetail(scope);
+          }
           scope.$l.normal = this.sampleNormal(scope, this.getMToonNormalUV(scope));
           scope.$l.shadingShift = scope.shadingShiftFactor;
           if (this.shadingShiftTexture) {
@@ -811,6 +914,9 @@ export class MToonMaterial extends ToonMaterialBase {
             pb.add(scope.directLighting, scope.giLighting, scope.rim, scope.emission),
             scope.albedo.a
           );
+          if (distantDetail) {
+            scope.outColor = pb.vec4(pb.mul(scope.outColor.rgb, scope.detailDarken), scope.outColor.a);
+          }
           this.outputFragmentColor(
             scope,
             scope.$inputs.worldPos,

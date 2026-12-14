@@ -3,6 +3,7 @@
 import {
   Quaternion,
   Vector3,
+  Vector4,
   Matrix4x4,
   degree2radian,
   radian2degree,
@@ -28,6 +29,7 @@ import {
   collisionDetection,
   checkSurfaceCollision,
   type CollisionResult,
+  type LineCollisionResult,
   type SurfaceCheckResult
 } from './collision';
 
@@ -41,6 +43,92 @@ const _broadPhaseSegmentDir = new Vector3();
 const _broadPhaseToCenter = new Vector3();
 const _broadPhaseClosestPoint = new Vector3();
 const _broadPhaseDelta = new Vector3();
+// Scratch values of the per-step passes below. The passes run once per controller per sub-step
+// (constraintUpdate once per relaxation), so keeping their temporaries here instead of creating
+// them on every call removes thousands of short-lived typed arrays a frame. None of them escapes
+// the call that fills it.
+const AXIS_X = new Vector3(1, 0, 0);
+const AXIS_Z = new Vector3(0, 0, 1);
+const _simRootSlideOffset = new Vector3();
+const _simRootDeltaSlide = new Vector3();
+const _simRotateAxis = new Vector3();
+const _simRootRotationOffset = new Quaternion();
+const _simRootDeltaRot = new Quaternion();
+const _colliderCurPos = new Vector3();
+const _colliderCurDir = new Quaternion();
+const _colliderCorner = new Vector3();
+const _colliderCenter = new Vector3();
+const _colliderTailCorner = new Vector3();
+const _colliderTailCenter = new Vector3();
+const _pass1CurrentTransformPos = new Vector3();
+const _pass1MoveDir = new Vector3();
+const _pass1ExtForce = new Vector3();
+const _pass1Displacement = new Vector3();
+const _pass1Restore = new Vector3();
+const _pass1TempVec0 = new Vector3();
+const _pass1TempVec1 = new Vector3();
+const _pass1PlaneOffset = new Vector3();
+const _pass1AirStep = new Vector3();
+const _surfaceResult: SurfaceCheckResult = {
+  hit: false,
+  intersectionPoint: new Vector3(),
+  pushOut: new Vector3(),
+  pointOnCollider: new Vector3(),
+  radius: 0
+};
+const _surfaceTriCenter = new Vector3();
+const _surfacePushDir = new Vector3();
+const _surfaceCenterToPt = new Vector3();
+const _surfaceIntersectToPt = new Vector3();
+const _surfacePushVec = new Vector3();
+const _postFixDelta = new Vector3();
+const _constraintDirection = new Vector3();
+const _constraintDirN = new Vector3();
+const _constraintDisp = new Vector3();
+const _constraintScaledDisp = new Vector3();
+const _constraintPointResultA: CollisionResult = { hit: false, point: new Vector3() };
+const _constraintPointResultB: CollisionResult = { hit: false, point: new Vector3() };
+const _constraintLineResult: LineCollisionResult = {
+  hit: false,
+  pointOnLine: new Vector3(),
+  pointOnCollider: new Vector3(),
+  radius: 0
+};
+const _constraintPushout = new Vector3();
+const _constraintSegment = new Vector3();
+const _constraintPointToA = new Vector3();
+const _constraintPointToB = new Vector3();
+const _constraintPushN = new Vector3();
+const _constraintPushVec = new Vector3();
+const _pass2CurTransformPos = new Vector3();
+const _pass2FakeWindOffset = new Vector3();
+const _pass2LookAt = new Matrix4x4();
+const _pass2Col = new Vector4();
+const _pass2Col1 = new Vector3();
+const _twistAxis = new Vector3();
+const _twistTargetDir = new Vector3();
+const _twistInitialNoTwist = new Quaternion();
+const _twistInitialAxis = new Vector3();
+const _twistSwingDelta = new Quaternion();
+const _twistNoTwist = new Quaternion();
+const _sceneParentRotation = new Quaternion();
+const _applyDirection = new Vector3();
+const _applyChildDir = new Vector3();
+const _applyAimVec = new Vector3();
+const _applyTargetDir = new Vector3();
+const _applyAimRot = new Quaternion();
+const _applyAimed = new Quaternion();
+const _applyLocalRot = new Quaternion();
+const _applyWorldRot = new Quaternion();
+const _applyInvParent = new Quaternion();
+const _applyEffectiveLocal = new Quaternion();
+const _applyTargetLocalAxis = new Vector3();
+let _applyComputed = new Uint8Array(0);
+const _angleBoneDir = new Vector3();
+const _angleParentBoneDir = new Vector3();
+const _angleAxis = new Vector3();
+const _angleRotation = new Quaternion();
+const _angleRotated = new Vector3();
 
 /**
  * Parameters for a single simulation step.
@@ -102,6 +190,10 @@ export interface SimulationParams {
  * Run the full simulation step. Mutates `pointsRW` and `collidersRW` in place.
  * Returns `{ positionsToTransform, fakeWaveCounter }`.
  *
+ * @param positionsToTransform - Optional array that receives the output positions. Vectors already
+ *   in it are overwritten in place and missing ones are created, so passing the array returned by
+ *   the previous call avoids allocating the output every frame. A new array is used when omitted.
+ *
  * @public
  */
 export function simulate(
@@ -114,10 +206,15 @@ export function simulate(
   grabbersR: readonly GrabberR[],
   grabbersRW: readonly GrabberRW[],
   movableLimitTargets: readonly Vector3[],
-  flatPlanes: readonly FlatPlane[]
+  flatPlanes: readonly FlatPlane[],
+  positionsToTransform?: Vector3[]
 ): { positionsToTransform: Vector3[]; fakeWaveCounter: number } {
   const pointCount = pointsR.length;
-  const positionsToTransform: Vector3[] = new Array(pointCount);
+  if (!positionsToTransform) {
+    positionsToTransform = new Array(pointCount);
+  } else if (positionsToTransform.length > pointCount) {
+    positionsToTransform.length = pointCount;
+  }
 
   let subSteps = params.subSteps;
   if (params.isPaused) {
@@ -126,20 +223,22 @@ export function simulate(
 
   let fakeWaveFreq = params.fakeWaveCounter;
 
-  let rootSlideOffset = Vector3.zero();
-  const rootDeltaSlide = Vector3.sub(params.rootPosition, params.previousRootPosition);
+  const rootSlideOffset = _simRootSlideOffset.setXYZ(0, 0, 0);
+  const rootDeltaSlide = Vector3.sub(params.rootPosition, params.previousRootPosition, _simRootDeltaSlide);
   const rootDeltaSlideLen = rootDeltaSlide.magnitude;
   if (params.rootSlideLimit >= 0 && rootDeltaSlideLen > params.rootSlideLimit) {
-    rootSlideOffset = Vector3.scale(
+    Vector3.scale(
       rootDeltaSlide,
-      (1.0 - params.rootSlideLimit / rootDeltaSlideLen) / subSteps
+      (1.0 - params.rootSlideLimit / rootDeltaSlideLen) / subSteps,
+      rootSlideOffset
     );
   }
 
-  let rootRotationOffset = Quaternion.identity();
+  const rootRotationOffset = _simRootRotationOffset.identity();
   const rootDeltaRot = Quaternion.multiply(
     params.rootRotation,
-    Quaternion.inverse(params.previousRootRotation)
+    Quaternion.inverse(params.previousRootRotation, _simRootDeltaRot),
+    _simRootDeltaRot
   );
   let rotateAngle = Math.acos(Math.max(-1, Math.min(1, rootDeltaRot.w))) * 2.0 * (180 / Math.PI);
   if (rotateAngle > 180) {
@@ -149,20 +248,18 @@ export function simulate(
   if (params.rootRotateLimit >= 0 && Math.abs(rotateAngle) > params.rootRotateLimit) {
     // Extract the rotation axis from the delta quaternion.
     const sinHalf = Math.sqrt(Math.max(0, 1 - rootDeltaRot.w * rootDeltaRot.w));
-    let rotateAxis: Vector3;
-    if (sinHalf > 0.0001) {
-      rotateAxis = new Vector3(rootDeltaRot.x / sinHalf, rootDeltaRot.y / sinHalf, rootDeltaRot.z / sinHalf);
-    } else {
-      rotateAxis = Vector3.axisPY();
-    }
+    const rotateAxis =
+      sinHalf > 0.0001
+        ? _simRotateAxis.setXYZ(rootDeltaRot.x / sinHalf, rootDeltaRot.y / sinHalf, rootDeltaRot.z / sinHalf)
+        : _simRotateAxis.setXYZ(0, 1, 0);
     let angle = rotateAngle > 0 ? rotateAngle - params.rootRotateLimit : rotateAngle + params.rootRotateLimit;
     angle /= subSteps;
-    rootRotationOffset = Quaternion.fromAxisAngle(rotateAxis, degree2radian(angle));
+    Quaternion.fromAxisAngle(rotateAxis, degree2radian(angle), rootRotationOffset);
   }
 
   if (params.isPaused) {
-    rootSlideOffset = rootDeltaSlide;
-    rootRotationOffset = rootDeltaRot;
+    rootSlideOffset.set(rootDeltaSlide);
+    rootRotationOffset.set(rootDeltaRot);
   }
 
   const stepTime = params.stepTime / subSteps;
@@ -246,12 +343,12 @@ function computeCapsule(
 }
 
 function colliderUpdate(collidersR: readonly ColliderR[], collidersRW: ColliderRW[], stepDelta: number) {
-  const curPos = new Vector3();
-  const curDir = new Quaternion();
-  const corner = new Vector3();
-  const center = new Vector3();
-  const tailCorner = new Vector3();
-  const tailCenter = new Vector3();
+  const curPos = _colliderCurPos;
+  const curDir = _colliderCurDir;
+  const corner = _colliderCorner;
+  const center = _colliderCenter;
+  const tailCorner = _colliderTailCorner;
+  const tailCenter = _colliderTailCenter;
   for (let i = 0; i < collidersR.length; i++) {
     const colR = collidersR[i];
     const colRW = collidersRW[i];
@@ -272,9 +369,9 @@ function colliderUpdate(collidersR: readonly ColliderR[], collidersRW: ColliderR
         Math.abs(colR.boxHalfExtents.y * ws.y),
         Math.abs(colR.boxHalfExtents.z * ws.z)
       );
-      curDir.transform(Vector3.axisPX(), colRW.boxAxes[0]);
-      curDir.transform(Vector3.axisPY(), colRW.boxAxes[1]);
-      curDir.transform(Vector3.axisPZ(), colRW.boxAxes[2]);
+      curDir.transform(AXIS_X, colRW.boxAxes[0]);
+      curDir.transform(AXIS_Y, colRW.boxAxes[1]);
+      curDir.transform(AXIS_Z, colRW.boxAxes[2]);
       colRW.boxAxes[0].inplaceNormalize();
       colRW.boxAxes[1].inplaceNormalize();
       colRW.boxAxes[2].inplaceNormalize();
@@ -372,15 +469,15 @@ function pointUpdatePass1(
   collidersR: readonly ColliderR[],
   collidersRW: readonly ColliderRW[]
 ) {
-  const currentTransformPos = new Vector3();
-  const moveDir = new Vector3();
-  const extForce = new Vector3();
-  const displacement = new Vector3();
-  const restore = new Vector3();
-  const tempVec0 = new Vector3();
-  const tempVec1 = new Vector3();
-  const planeOffset = new Vector3();
-  const airStep = new Vector3();
+  const currentTransformPos = _pass1CurrentTransformPos;
+  const moveDir = _pass1MoveDir;
+  const extForce = _pass1ExtForce;
+  const displacement = _pass1Displacement;
+  const restore = _pass1Restore;
+  const tempVec0 = _pass1TempVec0;
+  const tempVec1 = _pass1TempVec1;
+  const planeOffset = _pass1PlaneOffset;
+  const airStep = _pass1AirStep;
   for (let index = 0; index < pointsR.length; index++) {
     const ptR = pointsR[index];
     const ptRW = pointsRW[index];
@@ -539,18 +636,12 @@ function surfaceCollision(
   collidersRW: ColliderRW[],
   surfaceConstraints: readonly number[]
 ) {
-  const surfaceResult: SurfaceCheckResult = {
-    hit: false,
-    intersectionPoint: new Vector3(),
-    pushOut: new Vector3(),
-    pointOnCollider: new Vector3(),
-    radius: 0
-  };
-  const triCenter = new Vector3();
-  const pushDir = new Vector3();
-  const centerToPt = new Vector3();
-  const intersectToPt = new Vector3();
-  const pushVec = new Vector3();
+  const surfaceResult = _surfaceResult;
+  const triCenter = _surfaceTriCenter;
+  const pushDir = _surfacePushDir;
+  const centerToPt = _surfaceCenterToPt;
+  const intersectToPt = _surfaceIntersectToPt;
+  const pushVec = _surfacePushVec;
   for (let index = 0; index < surfaceConstraints.length; index += 6) {
     for (let i = 0; i < collidersR.length; i++) {
       const colR = collidersR[i];
@@ -680,7 +771,7 @@ function postCollisionVelocityFix(
         ny = 0,
         nz = 0;
       if (colR.boxHalfExtents) {
-        const delta = Vector3.sub(ptRW.positionCurrent, colRW.positionCurrent, new Vector3());
+        const delta = Vector3.sub(ptRW.positionCurrent, colRW.positionCurrent, _postFixDelta);
         nx = Vector3.dot(delta, colRW.boxAxes[0]);
         ny = Vector3.dot(delta, colRW.boxAxes[1]);
         nz = Vector3.dot(delta, colRW.boxAxes[2]);
@@ -761,24 +852,19 @@ function constraintUpdate(
   constraintShrinkLimit: number,
   enableBroadPhase: boolean
 ) {
-  const direction = new Vector3();
-  const dirN = new Vector3();
-  const disp = new Vector3();
-  const scaledDisp = new Vector3();
-  const pointResultA: CollisionResult = { hit: false, point: new Vector3() };
-  const pointResultB: CollisionResult = { hit: false, point: new Vector3() };
-  const lineResult = {
-    hit: false,
-    pointOnLine: new Vector3(),
-    pointOnCollider: new Vector3(),
-    radius: 0
-  };
-  const pushout = new Vector3();
-  const segment = new Vector3();
-  const pointToA = new Vector3();
-  const pointToB = new Vector3();
-  const pushN = new Vector3();
-  const pushVec = new Vector3();
+  const direction = _constraintDirection;
+  const dirN = _constraintDirN;
+  const disp = _constraintDisp;
+  const scaledDisp = _constraintScaledDisp;
+  const pointResultA = _constraintPointResultA;
+  const pointResultB = _constraintPointResultB;
+  const lineResult = _constraintLineResult;
+  const pushout = _constraintPushout;
+  const segment = _constraintSegment;
+  const pointToA = _constraintPointToA;
+  const pointToB = _constraintPointToB;
+  const pushN = _constraintPushN;
+  const pushVec = _constraintPushVec;
   for (let index = 0; index < constraints.length; index++) {
     const c = constraints[index];
     const ptRA = pointsR[c.indexA];
@@ -1005,8 +1091,8 @@ function pointUpdatePass2(
   fakeWavePower: number
 ) {
   let freq = fakeWaveFreq;
-  const curTransformPos = new Vector3();
-  const fakeWindOffset = new Vector3();
+  const curTransformPos = _pass2CurTransformPos;
+  const fakeWindOffset = _pass2FakeWindOffset;
   for (let index = 0; index < pointsR.length; index++) {
     const ptR = pointsR[index];
     const ptRW = pointsRW[index];
@@ -1018,8 +1104,9 @@ function pointUpdatePass2(
     if (isFakeWave && ptR.child === -1 && ptR.parent !== -1) {
       const A = pointsRW[ptR.parent].positionToTransform;
       const B = ptRW.positionToTransform;
-      const mAxis = Matrix4x4.lookAt(A, B, AXIS_Y);
-      const col1 = mAxis.getCol(1).xyz();
+      const mAxis = Matrix4x4.lookAt(A, B, AXIS_Y, _pass2LookAt);
+      const col = mAxis.getCol(1, _pass2Col);
+      const col1 = _pass2Col1.setXYZ(col.x, col.y, col.z);
       Vector3.lerp(ptRW.fakeWindDirection, col1, 0.5, ptRW.fakeWindDirection);
 
       freq += ptR.fakeWaveFreq;
@@ -1028,7 +1115,12 @@ function pointUpdatePass2(
       Vector3.add(ptRW.positionToTransform, fakeWindOffset, ptRW.positionToTransform);
     }
 
-    positionsToTransform[index] = ptRW.positionToTransform.clone();
+    const out = positionsToTransform[index];
+    if (out) {
+      out.set(ptRW.positionToTransform);
+    } else {
+      positionsToTransform[index] = ptRW.positionToTransform.clone();
+    }
   }
 }
 
@@ -1079,22 +1171,28 @@ function replaceLocalTwistFromReference(
     result.set(rotation);
     return result;
   }
-  const twistAxis = Vector3.normalize(ptR.boneAxis);
-  const targetDir = Vector3.normalize(targetAxis);
+  const twistAxis = Vector3.normalize(ptR.boneAxis, _twistAxis);
+  const targetDir = Vector3.normalize(targetAxis, _twistTargetDir);
   const initialNoTwist = Quaternion.multiply(
     ptR.initialLocalRotation,
-    Quaternion.inverse(ptR.initialLocalTwist)
+    Quaternion.inverse(ptR.initialLocalTwist, _twistInitialNoTwist),
+    _twistInitialNoTwist
   );
-  const initialAxis = initialNoTwist.transform(twistAxis);
+  const initialAxis = initialNoTwist.transform(twistAxis, _twistInitialAxis);
   if (initialAxis.magnitudeSq <= EPSILON * EPSILON) {
     result.set(rotation);
     return result;
   }
-  const swingDelta = Quaternion.unitVectorToUnitVector(Vector3.normalize(initialAxis), targetDir);
-  const noTwist = Quaternion.multiply(swingDelta, initialNoTwist);
+  const swingDelta = Quaternion.unitVectorToUnitVector(
+    Vector3.normalize(initialAxis, initialAxis),
+    targetDir,
+    _twistSwingDelta
+  );
+  const noTwist = Quaternion.multiply(swingDelta, initialNoTwist, _twistNoTwist);
   return Quaternion.multiply(noTwist, ptR.initialLocalTwist, result);
 }
 
+/** The returned quaternion may be scratch storage, so it has to be used before the next call */
 function getSceneParentWorldRotation(
   index: number,
   transformRotations: readonly Quaternion[],
@@ -1104,24 +1202,35 @@ function getSceneParentWorldRotation(
   if (sceneParentRotations?.[index]) {
     return sceneParentRotations[index];
   }
-  return Quaternion.multiply(transformRotations[index], Quaternion.inverse(transformLocalRotations[index]));
+  return Quaternion.multiply(
+    transformRotations[index],
+    Quaternion.inverse(transformLocalRotations[index], _sceneParentRotation),
+    _sceneParentRotation
+  );
 }
 
 function getPointParentWorldRotation(
   index: number,
   ptR: PointR,
   results: readonly ApplyResultOutput[],
+  computed: Uint8Array,
   transformRotations: readonly Quaternion[],
   transformLocalRotations: readonly Quaternion[],
   sceneParentRotations?: readonly (Quaternion | undefined)[]
 ): Quaternion {
   return ptR.parent !== -1
-    ? (results[ptR.parent]?.rotation ?? transformRotations[ptR.parent])
+    ? computed[ptR.parent]
+      ? results[ptR.parent].rotation
+      : transformRotations[ptR.parent]
     : getSceneParentWorldRotation(index, transformRotations, transformLocalRotations, sceneParentRotations);
 }
 
 /**
  * Computes transform outputs from the simulated point positions.
+ *
+ * @param out - Optional array that receives the outputs. Output objects already in it are
+ *   overwritten in place and missing ones are created, so passing the array returned by the
+ *   previous call avoids allocating the outputs every frame. A new array is used when omitted.
  *
  * @public
  */
@@ -1133,55 +1242,72 @@ export function applyResult(
   transformRotations: readonly Quaternion[],
   transformLocalRotations: readonly Quaternion[],
   preserveTwist: boolean,
-  sceneParentRotations?: readonly (Quaternion | undefined)[]
+  sceneParentRotations?: readonly (Quaternion | undefined)[],
+  out?: ApplyResultOutput[]
 ): ApplyResultOutput[] {
-  const results: ApplyResultOutput[] = new Array(pointsR.length);
+  const pointCount = pointsR.length;
+  const results: ApplyResultOutput[] = out ?? new Array(pointCount);
+  if (results.length > pointCount) {
+    results.length = pointCount;
+  }
+  // Which outputs this call has written. A reused array still holds the previous call's values,
+  // which must not stand in for a parent that has not been computed yet.
+  if (_applyComputed.length < pointCount) {
+    _applyComputed = new Uint8Array(pointCount);
+  }
+  const computed = _applyComputed;
+  computed.fill(0, 0, pointCount);
 
-  for (let index = 0; index < pointsR.length; index++) {
+  for (let index = 0; index < pointCount; index++) {
     const ptR = pointsR[index];
     const ptRW = pointsRW[index];
-    let worldRot = transformRotations[index];
-    let localRot = transformLocalRotations[index];
+    const localRot = _applyLocalRot;
+    const worldRot = _applyWorldRot;
+    let position: Vector3;
 
     if (ptR.weight >= EPSILON) {
       if (ptR.parent !== -1) {
-        const direction = Vector3.sub(ptRW.positionToTransform, positionsToTransform[ptR.parent]);
+        const direction = Vector3.sub(
+          ptRW.positionToTransform,
+          positionsToTransform[ptR.parent],
+          _applyDirection
+        );
         const realLen = direction.magnitude;
         if (realLen > EPSILON) {
-          ptRW.directionPrevious = direction;
+          ptRW.directionPrevious.set(direction);
         } else {
-          ptRW.positionToTransform = Vector3.add(positionsToTransform[ptR.parent], ptRW.directionPrevious);
+          Vector3.add(positionsToTransform[ptR.parent], ptRW.directionPrevious, ptRW.positionToTransform);
         }
       }
-      const pos = ptRW.positionToTransform;
-      localRot = ptR.initialLocalRotation.clone();
+      position = ptRW.positionToTransform;
+      localRot.set(ptR.initialLocalRotation);
 
       // Recompute world rotation from the parent and initial local rotation.
       const parentRot = getPointParentWorldRotation(
         index,
         ptR,
         results,
+        computed,
         transformRotations,
         transformLocalRotations,
         sceneParentRotations
       );
-      worldRot = Quaternion.multiply(parentRot, localRot);
+      Quaternion.multiply(parentRot, localRot, worldRot);
 
       // Aim toward the child with a shortest-arc rotation.
       if (ptR.child !== -1) {
-        const childDir = Vector3.sub(positionsToTransform[ptR.child], ptRW.positionToTransform);
+        const childDir = Vector3.sub(
+          positionsToTransform[ptR.child],
+          ptRW.positionToTransform,
+          _applyChildDir
+        );
         if (childDir.magnitudeSq > EPSILON) {
-          const aimVec = Vector3.normalize(worldRot.transform(ptR.boneAxis));
-          const targetDir = Vector3.normalize(childDir);
-          const aimRot = Quaternion.unitVectorToUnitVector(aimVec, targetDir);
+          const aimVec = Vector3.normalize(worldRot.transform(ptR.boneAxis, _applyAimVec), _applyAimVec);
+          const targetDir = Vector3.normalize(childDir, _applyTargetDir);
+          const aimRot = Quaternion.unitVectorToUnitVector(aimVec, targetDir, _applyAimRot);
           Quaternion.multiply(aimRot, worldRot, worldRot);
         }
       }
-      results[index] = {
-        position: pos,
-        rotation: worldRot,
-        localRotation: localRot
-      };
     } else {
       const childBlend =
         ptR.child !== -1 ? Math.max(pointsR[ptR.child].forceFadeRatio, blendRatio) : blendRatio;
@@ -1191,34 +1317,49 @@ export function applyResult(
         index,
         ptR,
         results,
+        computed,
         transformRotations,
         transformLocalRotations,
         sceneParentRotations
       );
-      localRot = transformLocalRotations[index].clone();
-      worldRot = Quaternion.multiply(parentRot, localRot);
+      localRot.set(transformLocalRotations[index]);
+      Quaternion.multiply(parentRot, localRot, worldRot);
 
       // Aim toward the simulated child, blended toward the animated direction.
       if (ptR.child !== -1) {
-        const childDir = Vector3.sub(positionsToTransform[ptR.child], ptRW.positionToTransform);
+        const childDir = Vector3.sub(
+          positionsToTransform[ptR.child],
+          ptRW.positionToTransform,
+          _applyChildDir
+        );
         if (childDir.magnitudeSq > EPSILON) {
-          const aimVec = Vector3.normalize(worldRot.transform(ptR.boneAxis));
-          const targetDir = Vector3.normalize(childDir);
-          const aimRot = Quaternion.unitVectorToUnitVector(aimVec, targetDir);
-          worldRot = Quaternion.slerp(Quaternion.multiply(aimRot, worldRot), worldRot, childBlend);
+          const aimVec = Vector3.normalize(worldRot.transform(ptR.boneAxis, _applyAimVec), _applyAimVec);
+          const targetDir = Vector3.normalize(childDir, _applyTargetDir);
+          const aimRot = Quaternion.unitVectorToUnitVector(aimVec, targetDir, _applyAimRot);
+          Quaternion.slerp(
+            Quaternion.multiply(aimRot, worldRot, _applyAimed),
+            worldRot,
+            childBlend,
+            worldRot
+          );
         }
       }
-      results[index] = {
-        position: ptRW.positionCurrentTransform,
-        rotation: worldRot,
-        localRotation: localRot
-      };
+      position = ptRW.positionCurrentTransform;
     }
+    const result = results[index];
+    if (result) {
+      result.position = position;
+      result.rotation.set(worldRot);
+      result.localRotation.set(localRot);
+    } else {
+      results[index] = { position, rotation: worldRot.clone(), localRotation: localRot.clone() };
+    }
+    computed[index] = 1;
   }
 
   // Post-process twist correction in parent-to-child order.
   if (preserveTwist) {
-    for (let index = 0; index < pointsR.length; index++) {
+    for (let index = 0; index < pointCount; index++) {
       const ptR = pointsR[index];
       if (ptR.child === -1) {
         continue;
@@ -1228,15 +1369,19 @@ export function applyResult(
         index,
         ptR,
         results,
+        computed,
         transformRotations,
         transformLocalRotations,
         sceneParentRotations
       );
-      const effectiveLocal = Quaternion.multiply(Quaternion.inverse(parentWorldRot), result.rotation);
-      const targetLocalAxis = effectiveLocal.transform(ptR.boneAxis);
-      const correctedLocal = replaceLocalTwistFromReference(effectiveLocal, ptR, targetLocalAxis);
-      result.localRotation = correctedLocal;
-      Quaternion.multiply(parentWorldRot, correctedLocal, result.rotation);
+      const effectiveLocal = Quaternion.multiply(
+        Quaternion.inverse(parentWorldRot, _applyInvParent),
+        result.rotation,
+        _applyEffectiveLocal
+      );
+      const targetLocalAxis = effectiveLocal.transform(ptR.boneAxis, _applyTargetLocalAxis);
+      replaceLocalTwistFromReference(effectiveLocal, ptR, targetLocalAxis, result.localRotation);
+      Quaternion.multiply(parentWorldRot, result.localRotation, result.rotation);
     }
   }
 
@@ -1269,20 +1414,27 @@ export function applyAngleLimits(
 
     const superParentPos = ptRp.parent !== -1 ? pointsRW[ptRp.parent].positionCurrent : ptRWp.positionCurrent;
 
-    const boneDir = Vector3.sub(ptRW.positionCurrent, ptRWp.positionCurrent);
-    let parentBoneDir = Vector3.sub(ptRWp.positionCurrent, superParentPos);
+    const boneDir = Vector3.sub(ptRW.positionCurrent, ptRWp.positionCurrent, _angleBoneDir);
+    let parentBoneDir = Vector3.sub(ptRWp.positionCurrent, superParentPos, _angleParentBoneDir);
 
     if (parentBoneDir.magnitude === 0 || config.limitFromRoot) {
-      parentBoneDir = Vector3.sub(ptRW.positionCurrentTransform, ptRWp.positionCurrentTransform);
+      parentBoneDir = Vector3.sub(
+        ptRW.positionCurrentTransform,
+        ptRWp.positionCurrentTransform,
+        _angleParentBoneDir
+      );
     }
 
     const angle = Vector3.angleBetween(parentBoneDir, boneDir);
     const remaining = radian2degree(angle) - config.angleLimit;
 
     if (remaining > 0) {
-      const axis = Vector3.cross(parentBoneDir, boneDir);
-      const rotated = Quaternion.fromAxisAngle(axis, degree2radian(-remaining)).transform(boneDir);
-      ptRW.positionCurrent = Vector3.add(ptRWp.positionCurrent, rotated);
+      const axis = Vector3.cross(parentBoneDir, boneDir, _angleAxis);
+      const rotated = Quaternion.fromAxisAngle(axis, degree2radian(-remaining), _angleRotation).transform(
+        boneDir,
+        _angleRotated
+      );
+      Vector3.add(ptRWp.positionCurrent, rotated, ptRW.positionCurrent);
     }
   }
 }

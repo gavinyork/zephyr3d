@@ -15,7 +15,14 @@ import {
   type BoneNode
 } from './types';
 import { buildConstraints, buildSurfaceFaces, type ConstraintBuildOptions } from './constraints';
-import { simulate, applyResult, applyAngleLimits, extractLocalTwist, type SimulationParams } from './solver';
+import {
+  simulate,
+  applyResult,
+  applyAngleLimits,
+  extractLocalTwist,
+  type ApplyResultOutput,
+  type SimulationParams
+} from './solver';
 import type { DeepPartial, Nullable } from '@zephyr3d/base';
 import { InterpolatorScalar, Vector3, Quaternion, Matrix4x4, clamp01 } from '@zephyr3d/base';
 import type { SceneNode } from '../../scene';
@@ -112,7 +119,10 @@ export interface ControllerConfig {
   fakeWavePower: number;
   /** Enable triangle-based surface collision (cloth vs colliders) */
   enableSurfaceCollision: boolean;
-  /** Enable broad-phase pruning before precise collider tests */
+  /**
+   * Enable broad-phase pruning before precise collider tests. The pruning is conservative, it only
+   * skips tests that cannot hit, so it changes no result. Default true.
+   */
   enableBroadPhase: boolean;
   /** Preserve each joint's initial local twist (axial roll) after physics simulation */
   preserveTwist: boolean;
@@ -250,6 +260,40 @@ export class JointDynamicsSystemController {
   private _isPaused = false;
   private _fadeState: 'none' | 'in' | 'out' = 'none';
   private readonly _airVelocities: Vector3[] = [];
+  // Per-frame storage of step(), reused so the frame loop does not allocate. The root pose
+  // buffers swap with _previousRootPosition/_previousRootRotation at the end of each step.
+  private _rootPositionBuffer = Vector3.zero();
+  private _rootRotationBuffer = Quaternion.identity();
+  private readonly _systemScaleBuffer = Vector3.zero();
+  private readonly _inputLocalRotations: Quaternion[] = [];
+  private readonly _transformRotations: Quaternion[] = [];
+  private readonly _sceneParentRotations: (Quaternion | undefined)[] = [];
+  private readonly _sceneParentRotationBuffers: Quaternion[] = [];
+  private readonly _applyOutputs: ApplyResultOutput[] = [];
+  private readonly _simulationParams: SimulationParams = {
+    isPaused: false,
+    stepTime: 0,
+    subSteps: 1,
+    rootPosition: Vector3.zero(),
+    previousRootPosition: Vector3.zero(),
+    rootSlideLimit: -1,
+    rootRotation: Quaternion.identity(),
+    previousRootRotation: Quaternion.identity(),
+    rootRotateLimit: -1,
+    windForce: Vector3.zero(),
+    airVelocities: undefined,
+    enableSurfaceCollision: false,
+    surfaceConstraints: [],
+    relaxation: 1,
+    constraintShrinkLimit: 0,
+    blendRatio: 0,
+    isFakeWave: false,
+    fakeWaveSpeed: 0,
+    fakeWavePower: 0,
+    fakeWaveCounter: 0,
+    collisionScale: 1.0,
+    enableBroadPhase: true
+  };
   private _fadeTimer = 0;
   private _fadeDuration = 0;
 
@@ -335,7 +379,7 @@ export class JointDynamicsSystemController {
     this._pointsR = allPoints.map((p) => this._createPointR(p));
     this._basePointParentLengths = this._pointsR.map((point) => point.parentLength);
     this._pointsRW = allPoints.map(() => this._createPointRW());
-    this._positionsToTransform = new Array(allPoints.length).fill(Vector3.zero());
+    this._positionsToTransform = allPoints.map(() => Vector3.zero());
     this._clearOutputTransformCache();
 
     this._collidersR = colliders.map((c) => c.r);
@@ -411,13 +455,16 @@ export class JointDynamicsSystemController {
     const rootSlideLimit =
       this._config.rootSlideLimit < 0 ? -1 : this._config.rootSlideLimit * this._currentSystemScale;
 
-    const rootPos = this._rootTransform.getWorldPosition();
-    const rootRot = this._rootTransform.getWorldRotation();
+    const rootPos = this._rootTransform.getWorldPosition(this._rootPositionBuffer);
+    const rootRot = this._rootTransform.getWorldRotation(this._rootRotationBuffer);
 
-    const inputLocalRotations = this._getInputLocalRotations();
+    const inputLocalRotations = this._getInputLocalRotations(this._inputLocalRotations);
     for (let i = 0; i < this._pointsRW.length; i++) {
-      this._pointsRW[i].positionPreviousTransform = this._pointsRW[i].positionCurrentTransform.clone();
-      this._pointsRW[i].positionCurrentTransform = this._pointInputTransforms[i].getWorldPosition();
+      const ptRW = this._pointsRW[i];
+      ptRW.positionPreviousTransform.set(ptRW.positionCurrentTransform);
+      ptRW.positionCurrentTransform = this._pointInputTransforms[i].getWorldPosition(
+        ptRW.positionCurrentTransform
+      );
     }
 
     let airVelocities: Vector3[] | undefined;
@@ -433,47 +480,48 @@ export class JointDynamicsSystemController {
 
     for (let i = 0; i < this._collidersRW.length; i++) {
       const t = this._colliderTransforms[i];
-      this._collidersRW[i].positionPreviousTransform = this._collidersRW[i].positionCurrentTransform.clone();
-      this._collidersRW[i].directionPreviousTransform =
-        this._collidersRW[i].directionCurrentTransform.clone();
-      this._collidersRW[i].positionCurrentTransform = t.getWorldPosition();
-      this._collidersRW[i].directionCurrentTransform = t.getWorldRotation();
-      this._collidersRW[i].worldScale = t.getWorldScale();
-      this._collidersRW[i].worldToLocal = Matrix4x4.compose(
-        this._collidersRW[i].worldScale,
-        this._collidersRW[i].directionCurrentTransform,
-        this._collidersRW[i].positionCurrentTransform
+      const colRW = this._collidersRW[i];
+      colRW.positionPreviousTransform.set(colRW.positionCurrentTransform);
+      colRW.directionPreviousTransform.set(colRW.directionCurrentTransform);
+      colRW.positionCurrentTransform = t.getWorldPosition(colRW.positionCurrentTransform);
+      colRW.directionCurrentTransform = t.getWorldRotation(colRW.directionCurrentTransform);
+      colRW.worldScale = t.getWorldScale(colRW.worldScale);
+      Matrix4x4.compose(
+        colRW.worldScale,
+        colRW.directionCurrentTransform,
+        colRW.positionCurrentTransform,
+        colRW.worldToLocal
       ).inplaceInvertAffine();
     }
 
     for (let i = 0; i < this._grabbersRW.length; i++) {
-      this._grabbersRW[i].position = this._grabberTransforms[i].getWorldPosition();
+      const grRW = this._grabbersRW[i];
+      grRW.position = this._grabberTransforms[i].getWorldPosition(grRW.position);
     }
 
-    const params: SimulationParams = {
-      isPaused: this._isPaused,
-      stepTime: deltaTime,
-      subSteps: this._config.subSteps,
-      rootPosition: rootPos,
-      previousRootPosition: this._previousRootPosition,
-      rootSlideLimit,
-      rootRotation: rootRot,
-      previousRootRotation: this._previousRootRotation,
-      rootRotateLimit: this._config.rootRotateLimit,
-      windForce: this._config.windForce,
-      airVelocities,
-      enableSurfaceCollision: this._config.enableSurfaceCollision,
-      surfaceConstraints: this._surfaceConstraints,
-      relaxation: this._config.relaxation,
-      constraintShrinkLimit: this._config.constraintShrinkLimit,
-      blendRatio,
-      isFakeWave: this._config.isFakeWave,
-      fakeWaveSpeed: this._config.fakeWaveSpeed,
-      fakeWavePower: this._config.fakeWavePower,
-      fakeWaveCounter: this._fakeWaveCounter,
-      collisionScale: 1.0,
-      enableBroadPhase: this._config.enableBroadPhase
-    };
+    const params = this._simulationParams;
+    params.isPaused = this._isPaused;
+    params.stepTime = deltaTime;
+    params.subSteps = this._config.subSteps;
+    params.rootPosition = rootPos;
+    params.previousRootPosition = this._previousRootPosition;
+    params.rootSlideLimit = rootSlideLimit;
+    params.rootRotation = rootRot;
+    params.previousRootRotation = this._previousRootRotation;
+    params.rootRotateLimit = this._config.rootRotateLimit;
+    params.windForce = this._config.windForce;
+    params.airVelocities = airVelocities;
+    params.enableSurfaceCollision = this._config.enableSurfaceCollision;
+    params.surfaceConstraints = this._surfaceConstraints;
+    params.relaxation = this._config.relaxation;
+    params.constraintShrinkLimit = this._config.constraintShrinkLimit;
+    params.blendRatio = blendRatio;
+    params.isFakeWave = this._config.isFakeWave;
+    params.fakeWaveSpeed = this._config.fakeWaveSpeed;
+    params.fakeWavePower = this._config.fakeWavePower;
+    params.fakeWaveCounter = this._fakeWaveCounter;
+    params.collisionScale = 1.0;
+    params.enableBroadPhase = this._config.enableBroadPhase;
 
     const result = simulate(
       params,
@@ -485,7 +533,8 @@ export class JointDynamicsSystemController {
       this._grabbersR,
       this._grabbersRW,
       this._movableLimitTargets,
-      this._flatPlanes
+      this._flatPlanes,
+      this._positionsToTransform
     );
 
     this._positionsToTransform = result.positionsToTransform;
@@ -495,9 +544,23 @@ export class JointDynamicsSystemController {
       applyAngleLimits(this._pointsR, this._pointsRW, this._config.angleLimitConfig);
     }
 
-    const transformRots = this._pointTransforms.map((t) => t.getWorldRotation());
+    const pointCount = this._pointTransforms.length;
+    const transformRots = this._transformRotations;
+    const sceneParentRots = this._sceneParentRotations;
+    const sceneParentRotBuffers = this._sceneParentRotationBuffers;
+    for (let i = 0; i < pointCount; i++) {
+      const transform = this._pointTransforms[i];
+      transformRots[i] = transform.getWorldRotation(transformRots[i]);
+      let parentRotBuffer = sceneParentRotBuffers[i];
+      if (!parentRotBuffer) {
+        parentRotBuffer = new Quaternion();
+        sceneParentRotBuffers[i] = parentRotBuffer;
+      }
+      sceneParentRots[i] = this._getSceneParentWorldRotation(transform, parentRotBuffer);
+    }
+    transformRots.length = pointCount;
+    sceneParentRots.length = pointCount;
     const transformLocalRots = inputLocalRotations;
-    const sceneParentRots = this._pointTransforms.map((t) => this._getSceneParentWorldRotation(t));
     const outputs = applyResult(
       this._pointsR,
       this._pointsRW,
@@ -506,15 +569,24 @@ export class JointDynamicsSystemController {
       transformRots,
       transformLocalRots,
       this._config.preserveTwist,
-      sceneParentRots
+      sceneParentRots,
+      this._applyOutputs
     );
 
     for (let i = 0; i < outputs.length; i++) {
       this._pointTransforms[i].setWorldPosition(outputs[i].position);
       this._pointTransforms[i].setWorldRotation(outputs[i].rotation);
     }
-    this._lastOutputLocalRotations = this._pointTransforms.map((t) => t.getLocalRotation());
+    const lastOutputLocalRots = this._lastOutputLocalRotations;
+    for (let i = 0; i < pointCount; i++) {
+      lastOutputLocalRots[i] = this._pointTransforms[i].getLocalRotation(lastOutputLocalRots[i]);
+    }
+    lastOutputLocalRots.length = pointCount;
 
+    // Keep this frame's root pose as the previous one, and recycle the old previous-frame objects
+    // as next frame's read buffers.
+    this._rootPositionBuffer = this._previousRootPosition;
+    this._rootRotationBuffer = this._previousRootRotation;
     this._previousRootPosition = rootPos;
     this._previousRootRotation = rootRot;
   }
@@ -1271,16 +1343,16 @@ export class JointDynamicsSystemController {
     if (!this._rootTransform) {
       return 1;
     }
-    const scale = this._rootTransform.getWorldScale();
+    const scale = this._rootTransform.getWorldScale(this._systemScaleBuffer);
     return Math.max((Math.abs(scale.x) + Math.abs(scale.y) + Math.abs(scale.z)) / 3, EPSILON);
   }
 
-  private _getSceneParentWorldRotation(transform: TransformAccess): Quaternion | undefined {
+  private _getSceneParentWorldRotation(transform: TransformAccess, out?: Quaternion): Quaternion | undefined {
     const parent = transform.node?.parent;
     if (!parent) {
       return undefined;
     }
-    const rotation = new Quaternion();
+    const rotation = out ?? new Quaternion();
     parent.worldMatrix.decompose(null, rotation, null);
     return rotation;
   }
@@ -1289,19 +1361,23 @@ export class JointDynamicsSystemController {
     this._lastOutputLocalRotations = [];
   }
 
-  private _getInputLocalRotations(): Quaternion[] {
-    return this._pointTransforms.map((transform, index) => {
-      const localRotation = transform.getLocalRotation();
+  /** Fills `out` (whose quaternions are reused) or a new array when omitted */
+  private _getInputLocalRotations(out: Quaternion[] = []): Quaternion[] {
+    const pointCount = this._pointTransforms.length;
+    for (let index = 0; index < pointCount; index++) {
+      const localRotation = this._pointTransforms[index].getLocalRotation(out[index]);
       const lastOutput = this._lastOutputLocalRotations[index];
       if (
         lastOutput &&
         Quaternion.angleBetween(localRotation, lastOutput) <= EPSILON &&
         this._pointsR[index]
       ) {
-        return this._pointsR[index].initialLocalRotation.clone();
+        localRotation.set(this._pointsR[index].initialLocalRotation);
       }
-      return localRotation;
-    });
+      out[index] = localRotation;
+    }
+    out.length = pointCount;
+    return out;
   }
 
   private _updateScaleDependentParameters(force = false): void {

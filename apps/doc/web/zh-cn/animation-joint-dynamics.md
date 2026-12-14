@@ -84,7 +84,7 @@ if (rig) {
 | `relaxation` | 每个子步的约束迭代次数 |
 | `rootSlideLimit` | 大幅根节点运动后最多保留的相对物理滞后距离，单位为系统本地空间；`-1` 表示关闭补偿 |
 | `blendRatio` | 物理到动画的混合比，`0` 为完整物理，`1` 为完整动画 |
-| `enableBroadPhase` | 是否启用碰撞 broad-phase 剪枝 |
+| `enableBroadPhase` | 是否启用碰撞 broad-phase 剪枝，只跳过不可能碰到的检测、不改变结果，默认开启 |
 | `enableSurfaceCollision` | 是否启用表面/三角面碰撞 |
 | `preserveTwist` | 写回旋转时是否保留初始轴向扭转 |
 | `angleLimitConfig` | 后处理骨骼角度限制 |

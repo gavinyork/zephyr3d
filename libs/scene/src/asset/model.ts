@@ -264,6 +264,8 @@ export interface AssetMToonMaterial extends AssetUnlitMaterial {
   uvAnimationRotationSpeedFactor?: number;
   transparentWithZWrite?: boolean;
   renderQueueOffsetNumber?: number;
+  /** See {@link MToonMaterial.distantDetailBoost} */
+  distantDetailBoost?: number;
 }
 
 /**
@@ -863,6 +865,13 @@ export interface AssetJointDynamicsSpringBone {
   controllerConfig: DeepPartial<ControllerConfig, 2>;
   colliders: AssetJointDynamicsCollider[];
   flatPlanes: AssetJointDynamicsFlatPlane[];
+  /**
+   * Set by the importer when moving the chains changes nothing on screen: no drawn vertex is
+   * skinned to their bones or the nodes below them, and no mesh or collider hangs below them.
+   * Layered clothing often ships such bone sets for layers that were left out of the model.
+   * {@link SharedModel.createSceneNode} leaves these springs out unless asked to keep them.
+   */
+  unused?: boolean;
 }
 
 /**
@@ -1709,11 +1718,21 @@ export class SharedModel extends Disposable {
       }
     }
   }
-  createJointDynamics(rootNode: SceneNode, nodeMap: Map<AssetHierarchyNode, SceneNode>) {
+  createJointDynamics(
+    rootNode: SceneNode,
+    nodeMap: Map<AssetHierarchyNode, SceneNode>,
+    skipUnusedJointDynamics = true
+  ) {
     if (rootNode.animationSet.rigs.length === 0) {
       return;
     }
+    // One scene node per collider, shared by every spring colliding with it: springs listing the
+    // same collider group would otherwise each put their own copy on the same bone
+    const colliderNodes = new Map<AssetJointDynamicsCollider, SceneNode>();
     for (const jd of this._jointDynamicsSpringBones) {
+      if (skipUnusedJointDynamics && jd.unused) {
+        continue;
+      }
       const chains = jd.chains
         .map((chain) => {
           const start = nodeMap.get(chain.start)!;
@@ -1726,24 +1745,31 @@ export class SharedModel extends Disposable {
           }
           return true;
         });
-      const rigs = rootNode.animationSet.rigs.filter((ref) => {
+      // Bones shared by several skins belong to each of their rigs, and all rigs apply their
+      // modifiers after the animation, so one modifier suffices; one per rig would simulate the
+      // same chains again
+      const rig = rootNode.animationSet.rigs.find((ref) => {
         const joints = ref.get()!.joints;
         return chains.every((chain) => joints.includes(chain.start));
       });
-      if (rigs.length === 0) {
+      if (!rig) {
         continue;
       }
       const colliders = jd.colliders
         .map((collider) => {
-          const parent = nodeMap.get(collider.node);
-          if (!parent) {
-            return null;
+          let node = colliderNodes.get(collider);
+          if (!node) {
+            const parent = nodeMap.get(collider.node);
+            if (!parent) {
+              return null;
+            }
+            node = new SceneNode(parent.scene);
+            node.name = collider.name ? `${collider.name}_JointDynamicsCollider` : 'JointDynamicsCollider';
+            node.parent = parent;
+            node.position.set(collider.localPosition);
+            node.rotation.set(collider.localRotation);
+            colliderNodes.set(collider, node);
           }
-          const node = new SceneNode(parent.scene);
-          node.name = collider.name ? `${collider.name}_JointDynamicsCollider` : 'JointDynamicsCollider';
-          node.parent = parent;
-          node.position.set(collider.localPosition);
-          node.rotation.set(collider.localRotation);
           return {
             r: { ...collider.collider },
             transform: createTransformAccess(node)
@@ -1772,22 +1798,19 @@ export class SharedModel extends Disposable {
         .filter((flatPlane): flatPlane is { up: Vector3; position: Vector3 } => {
           return !!flatPlane;
         });
-      for (const rig of rigs) {
-        const system = new JointDynamicsSystem(
-          {
-            chainConfig: {
-              chains,
-              systemRoot: rootNode
-            },
-            controllerConfig: jd.controllerConfig
+      const system = new JointDynamicsSystem(
+        {
+          chainConfig: {
+            chains,
+            systemRoot: rootNode
           },
-          colliders,
-          [],
-          flatPlanes
-        );
-        const modifier = new JointDynamicsModifier(system);
-        rig.get()!.modifiers.push(modifier);
-      }
+          controllerConfig: jd.controllerConfig
+        },
+        colliders,
+        [],
+        flatPlanes
+      );
+      rig.get()!.modifiers.push(new JointDynamicsModifier(system));
     }
   }
   private createMorphTargetGroups(rootNode: SceneNode, meshMap: Map<AssetSubMeshData, Mesh>) {
@@ -1889,6 +1912,12 @@ export class SharedModel extends Disposable {
         }
       : null;
   }
+  /**
+   * Builds the scene nodes of the model.
+   *
+   * @param skipUnusedJointDynamics - Leave out the joint dynamics springs whose motion changes nothing
+   *   on screen, see {@link AssetJointDynamicsSpringBone.unused}. Default true.
+   */
   async createSceneNode(
     manager: ResourceManager,
     scene: Scene,
@@ -1897,7 +1926,8 @@ export class SharedModel extends Disposable {
     saveSkeletons: boolean,
     saveAnimations: boolean,
     saveJointDynamics: boolean,
-    srcVFS: VFS
+    srcVFS: VFS,
+    skipUnusedJointDynamics = true
   ): Promise<SceneNode> {
     const group = new SceneNode(scene);
     const nodeMap: Map<AssetHierarchyNode, SceneNode> = new Map();
@@ -2067,7 +2097,7 @@ export class SharedModel extends Disposable {
       }
     }
     if (saveJointDynamics && saveSkeletons) {
-      this.createJointDynamics(group, nodeMap);
+      this.createJointDynamics(group, nodeMap, skipUnusedJointDynamics);
     }
     this.createMorphTargetGroups(group, meshMap);
     return group;
@@ -2625,6 +2655,9 @@ export class SharedModel extends Disposable {
       }
       if (mtoonAssetMaterial.renderQueueOffsetNumber !== undefined) {
         mtoonMaterial.renderQueueOffsetNumber = mtoonAssetMaterial.renderQueueOffsetNumber;
+      }
+      if (mtoonAssetMaterial.distantDetailBoost !== undefined) {
+        mtoonMaterial.distantDetailBoost = mtoonAssetMaterial.distantDetailBoost;
       }
       if (mtoonAssetMaterial.common.alphaMode === 'blend') {
         mtoonMaterial.blendMode = 'blend';

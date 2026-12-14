@@ -298,7 +298,9 @@ function describeEditableProperties(props: any[]) {
 const EMBEDDED_ARRAY_NOTE =
   'Array of objects of object_types: reads as [{ class, properties }]; set it with an array of ' +
   '{ class?, properties? } (class defaults to the first of object_types, properties as listed per ' +
-  'class in object_type_properties), which replaces the whole array';
+  'class in object_type_properties), which replaces the whole array, or with { index?, properties } ' +
+  'to set fields of the elements it holds in place (index: one element or a list, all when omitted), ' +
+  'the only way for a read-only array';
 
 /**
  * Property metadata of an embedded object's class, one level deep, plus the element fields of its
@@ -475,10 +477,20 @@ async function setEmbeddedObjectFields(
         .map((item) => item.name)
         .join(', ')}`;
     }
+    if (getEmbeddedArrayClasses(nested) && isEmbeddedArrayElementUpdate(value)) {
+      const err = await updateEmbeddedArrayElements(nested, obj, value, `${path}.${name}`);
+      if (err) {
+        return err;
+      }
+      continue;
+    }
     if (!nested.set) {
       return `Property "${path}.${name}" is read-only`;
     }
     if (getEmbeddedArrayClasses(nested)) {
+      if (nested.readonly) {
+        return `Property "${path}.${name}" is a read-only array: set fields of its elements with { index?, properties }`;
+      }
       const err = await setEmbeddedArrayProperty(nested, obj, value, `${path}.${name}`);
       if (err) {
         return err;
@@ -546,6 +558,63 @@ async function setEmbeddedArrayProperty(
     objects.push(obj);
   }
   await prop.set.call(target, { ...createPropertyValueBuffer(), object: objects });
+  return null;
+}
+
+/**
+ * Whether an object array property value asks to update the elements in place, { index?,
+ * properties }, rather than to replace the array with an array of { class?, properties? }
+ */
+function isEmbeddedArrayElementUpdate(rawValue: unknown) {
+  return !!rawValue && typeof rawValue === 'object' && !Array.isArray(rawValue);
+}
+
+/**
+ * Sets fields of the elements an object array property holds, in place, from { index?, properties
+ * }: index picks an element or a list of them, all of them when omitted. The elements stay the
+ * same objects, as when editing them one by one in the property grid, so this also works where the
+ * array itself is read-only (the joint dynamics of a character, whose modifiers belong to its
+ * skeleton). Returns an error or null.
+ */
+async function updateEmbeddedArrayElements(
+  prop: any,
+  target: object,
+  rawValue: unknown,
+  path: string
+): Promise<string | null> {
+  const { index, properties } = rawValue as { index?: unknown; properties?: unknown };
+  if (properties === undefined) {
+    return `Property "${path}": give properties, the fields to set on the elements`;
+  }
+  const current = createPropertyValueBuffer();
+  prop.get.call(target, current as any);
+  const elements = (current.object ?? []) as (object | null)[];
+  let indices: number[];
+  if (index === undefined) {
+    indices = elements.map((_, i) => i);
+  } else if (typeof index === 'number') {
+    indices = [index];
+  } else if (Array.isArray(index) && index.every((i) => typeof i === 'number')) {
+    indices = index as number[];
+  } else {
+    return `Property "${path}": index must be an element index or an array of them`;
+  }
+  for (const i of indices) {
+    if (!Number.isInteger(i) || i < 0 || i >= elements.length) {
+      return `Property "${path}": no element ${i}, the array has ${elements.length}`;
+    }
+  }
+  for (const i of indices) {
+    const obj = elements[i];
+    if (!obj) {
+      return `Property "${path}[${i}]" is empty`;
+    }
+    const cls = getEngine().resourceManager.getClassByObject(obj);
+    const err = await setEmbeddedObjectFields(obj, properties, `${path}[${i}]`, cls?.name ?? 'object');
+    if (err) {
+      return err;
+    }
+  }
   return null;
 }
 
@@ -3677,12 +3746,29 @@ ${err.stack}`
               err: resolved.err
             };
           }
+          if (getEmbeddedArrayClasses(resolved.prop) && isEmbeddedArrayElementUpdate(update.value)) {
+            const err = await updateEmbeddedArrayElements(
+              resolved.prop,
+              node.node,
+              update.value,
+              resolved.prop.name
+            );
+            if (err) {
+              return { err };
+            }
+            continue;
+          }
           if (!resolved.prop.set) {
             return {
               err: `Node property "${resolved.prop.name}" is read-only and cannot be set`
             };
           }
           if (getEmbeddedArrayClasses(resolved.prop)) {
+            if (resolved.prop.readonly) {
+              return {
+                err: `Node property "${resolved.prop.name}" is a read-only array: set fields of its elements with { index?, properties }`
+              };
+            }
             const err = await setEmbeddedArrayProperty(
               resolved.prop,
               node.node,

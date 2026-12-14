@@ -4775,7 +4775,7 @@ export class Matrix4x4 extends VectorBase {
    */
   static rotateRight(m: Matrix4x4, r: Matrix3x3 | Matrix4x4 | Quaternion, result?: Matrix4x4) {
     result = result || new Matrix4x4();
-    const b = r instanceof Quaternion ? new Matrix3x3(r) : r;
+    const b = r instanceof Quaternion ? r.toMatrix3x3(tmpRotationMatrix3x3) : r;
     const a00 = m[0];
     const a01 = m[1];
     const a02 = m[2];
@@ -4833,7 +4833,7 @@ export class Matrix4x4 extends VectorBase {
    */
   static rotateLeft(m: Matrix4x4, r: Matrix3x3 | Matrix4x4 | Quaternion, result?: Matrix4x4) {
     result = result || new Matrix4x4();
-    const a = r instanceof Quaternion ? new Matrix3x3(r) : r;
+    const a = r instanceof Quaternion ? r.toMatrix3x3(tmpRotationMatrix3x3) : r;
     const a00 = a.m00;
     const a01 = a.m10;
     const a02 = a.m20;
@@ -5730,7 +5730,7 @@ export class Matrix4x4 extends VectorBase {
     }
 
     if (rotation instanceof Quaternion) {
-      const rm = new Matrix3x3();
+      const rm = tmpRotationMatrix3x3;
       // columns packed into 3x3
       rm[0] = r0x;
       rm[1] = r0y;
@@ -5797,3 +5797,8 @@ export class Matrix4x4 extends VectorBase {
     return { real: r, dual: dual, scale: s };
   }
 }
+
+// Declared after Matrix4x4: the Matrix3x3 constructor tests `instanceof Matrix4x4`, which throws
+// while that class is still uninitialized. Only used by methods, so it exists by the time they run.
+/** Scratch rotation matrix for quaternion arguments of Matrix4x4 helpers, never escapes a call */
+const tmpRotationMatrix3x3 = new Matrix3x3();

@@ -1881,6 +1881,45 @@ function getMToonMaterialProps(manager: ResourceManager): PropertyAccessor<MToon
       isValid(this: MToonMaterial) {
         return !this.$isInstance;
       }
+    },
+    {
+      name: 'DistantDetailBoost',
+      description:
+        'How strongly a blended layer (eyeline, iris, highlight) is kept legible once it is small on screen, 0 for off',
+      type: 'float',
+      default: 0,
+      options: {
+        minValue: 0,
+        maxValue: 4
+      },
+      get(this: MToonMaterial, value) {
+        value.num[0] = this.distantDetailBoost;
+      },
+      set(this: MToonMaterial, value) {
+        this.distantDetailBoost = value.num[0];
+      },
+      isValid(this: MToonMaterial) {
+        return !this.$isInstance;
+      }
+    },
+    {
+      name: 'DistantDetailStart',
+      description: 'Size a pixel covers on the surface, in world units, from which Distant Detail Boost acts',
+      type: 'float',
+      default: 0.0005,
+      options: {
+        minValue: 0.00001,
+        maxValue: 0.01
+      },
+      get(this: MToonMaterial, value) {
+        value.num[0] = this.distantDetailStart;
+      },
+      set(this: MToonMaterial, value) {
+        this.distantDetailStart = value.num[0];
+      },
+      isValid(this: MToonMaterial) {
+        return !this.$isInstance;
+      }
     }
   ]);
 }

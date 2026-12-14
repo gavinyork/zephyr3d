@@ -117,6 +117,23 @@ const _triangleCp = new Vector3();
 const _triangleU = new Vector3();
 const _triangleV = new Vector3();
 const _triangleW = new Vector3();
+// Box tests run per point/segment and collider; their temporaries never leave the call (results
+// are copied by the write*Result helpers), so they are shared here instead of created per call.
+const _boxLocal = new Vector3();
+const _boxBound = new Vector3();
+const _boxPenetration = new Vector3();
+const _boxCorrection = new Vector3();
+const _boxResult = new Vector3();
+const _boxP1 = new Vector3();
+const _boxP2 = new Vector3();
+const _boxA = new Vector3();
+const _boxB = new Vector3();
+const _boxD = new Vector3();
+const _boxHitPoint = new Vector3();
+const _boxMins = [0, 0, 0];
+const _boxMaxs = [0, 0, 0];
+const _boxAv = [0, 0, 0];
+const _boxDv = [0, 0, 0];
 
 function writeCollisionResult(
   out: CollisionResult | undefined,
@@ -281,17 +298,17 @@ export function pushoutFromBox(
   out?: CollisionResult
 ): CollisionResult {
   const delta = Vector3.sub(point, colRW.positionCurrent, _pushoutSphereDirection);
-  const local = new Vector3(
+  const local = _boxLocal.setXYZ(
     Vector3.dot(delta, colRW.boxAxes[0]),
     Vector3.dot(delta, colRW.boxAxes[1]),
     Vector3.dot(delta, colRW.boxAxes[2])
   );
-  const target = new Vector3(
+  const target = _boxBound.setXYZ(
     halfExtents.x + pointRadius,
     halfExtents.y + pointRadius,
     halfExtents.z + pointRadius
   );
-  const penetration = new Vector3(
+  const penetration = _boxPenetration.setXYZ(
     target.x - Math.abs(local.x),
     target.y - Math.abs(local.y),
     target.z - Math.abs(local.z)
@@ -311,8 +328,9 @@ export function pushoutFromBox(
   }
   const value = axis === 0 ? local.x : axis === 1 ? local.y : local.z;
   const sign = value < 0 ? -1 : 1;
-  const result = point.clone();
-  const correction = Vector3.scale(colRW.boxAxes[axis], minPenetration * sign, new Vector3());
+  const result = _boxResult;
+  result.set(point);
+  const correction = Vector3.scale(colRW.boxAxes[axis], minPenetration * sign, _boxCorrection);
   Vector3.add(result, correction, result);
   return writeCollisionResult(out, true, result, !out);
 }
@@ -412,12 +430,12 @@ export function pushInFromBox(
   out?: CollisionResult
 ): CollisionResult {
   const delta = Vector3.sub(point, colRW.positionCurrent, _pushInSphereDirection);
-  const local = new Vector3(
+  const local = _boxLocal.setXYZ(
     Vector3.dot(delta, colRW.boxAxes[0]),
     Vector3.dot(delta, colRW.boxAxes[1]),
     Vector3.dot(delta, colRW.boxAxes[2])
   );
-  const excess = new Vector3(
+  const excess = _boxPenetration.setXYZ(
     Math.abs(local.x) - halfExtents.x,
     Math.abs(local.y) - halfExtents.y,
     Math.abs(local.z) - halfExtents.z
@@ -437,8 +455,8 @@ export function pushInFromBox(
   }
   const value = axis === 0 ? local.x : axis === 1 ? local.y : local.z;
   const sign = value < 0 ? -1 : 1;
-  const correction = Vector3.scale(colRW.boxAxes[axis], -correctionDistance * sign, new Vector3());
-  const result = Vector3.add(point, correction, new Vector3());
+  const correction = Vector3.scale(colRW.boxAxes[axis], -correctionDistance * sign, _boxCorrection);
+  const result = Vector3.add(point, correction, _boxResult);
   return writeCollisionResult(out, true, result, !out);
 }
 
@@ -592,25 +610,37 @@ function collisionDetectionBox(
   point2: Vector3,
   out?: LineCollisionResult
 ): LineCollisionResult {
-  const p1 = Vector3.sub(point1, colRW.positionCurrent, new Vector3());
-  const p2 = Vector3.sub(point2, colRW.positionCurrent, new Vector3());
-  const a = new Vector3(
+  const p1 = Vector3.sub(point1, colRW.positionCurrent, _boxP1);
+  const p2 = Vector3.sub(point2, colRW.positionCurrent, _boxP2);
+  const a = _boxA.setXYZ(
     Vector3.dot(p1, colRW.boxAxes[0]),
     Vector3.dot(p1, colRW.boxAxes[1]),
     Vector3.dot(p1, colRW.boxAxes[2])
   );
-  const b = new Vector3(
+  const b = _boxB.setXYZ(
     Vector3.dot(p2, colRW.boxAxes[0]),
     Vector3.dot(p2, colRW.boxAxes[1]),
     Vector3.dot(p2, colRW.boxAxes[2])
   );
-  const d = Vector3.sub(b, a, new Vector3());
+  const d = Vector3.sub(b, a, _boxD);
   let enter = 0;
   let exit = 1;
-  const mins = [-halfExtents.x, -halfExtents.y, -halfExtents.z];
-  const maxs = [halfExtents.x, halfExtents.y, halfExtents.z];
-  const av = [a.x, a.y, a.z];
-  const dv = [d.x, d.y, d.z];
+  const mins = _boxMins;
+  const maxs = _boxMaxs;
+  const av = _boxAv;
+  const dv = _boxDv;
+  mins[0] = -halfExtents.x;
+  mins[1] = -halfExtents.y;
+  mins[2] = -halfExtents.z;
+  maxs[0] = halfExtents.x;
+  maxs[1] = halfExtents.y;
+  maxs[2] = halfExtents.z;
+  av[0] = a.x;
+  av[1] = a.y;
+  av[2] = a.z;
+  dv[0] = d.x;
+  dv[1] = d.y;
+  dv[2] = d.z;
   for (let axis = 0; axis < 3; axis++) {
     if (Math.abs(dv[axis]) <= EPSILON) {
       if (av[axis] < mins[axis] || av[axis] > maxs[axis]) {
@@ -622,7 +652,9 @@ function collisionDetectionBox(
     let t0 = (mins[axis] - av[axis]) * inv;
     let t1 = (maxs[axis] - av[axis]) * inv;
     if (t0 > t1) {
-      [t0, t1] = [t1, t0];
+      const swap = t0;
+      t0 = t1;
+      t1 = swap;
     }
     enter = Math.max(enter, t0);
     exit = Math.min(exit, t1);
@@ -631,11 +663,9 @@ function collisionDetectionBox(
     }
   }
   const t = Math.max(0, Math.min(1, enter));
-  const hitPoint = Vector3.add(
-    point1,
-    Vector3.scale(Vector3.sub(point2, point1, new Vector3()), t, new Vector3()),
-    new Vector3()
-  );
+  const hitPoint = Vector3.sub(point2, point1, _boxHitPoint);
+  Vector3.scale(hitPoint, t, hitPoint);
+  Vector3.add(point1, hitPoint, hitPoint);
   return writeLineCollisionResult(out, true, hitPoint, hitPoint, 0, !out);
 }
 

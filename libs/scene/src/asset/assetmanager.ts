@@ -161,6 +161,12 @@ export type ModelFetchOptions = BaseFetchOptions & {
    */
   loadJointDynamics?: boolean;
   /**
+   * If true, leave out the joint dynamics springs whose motion changes nothing on screen (the
+   * importer marks these as unused, typically chains of bones that no vertex is weighted to).
+   * Default is true.
+   */
+  skipUnusedJointDynamics?: boolean;
+  /**
    * Generate levels of detail for the meshes of the model as it loads, true for the default
    * settings, see {@link SharedModel.generateLods}. Needs a model loader supporting it, as the
    * importers of the loaders package do. Default off.
@@ -876,7 +882,8 @@ export class AssetManager {
           options?.loadSkeletons ?? true,
           options?.loadAnimations ?? true,
           options?.loadJointDynamics ?? true,
-          options?.overrideVFS ?? getEngine().resourceManager.VFS
+          options?.overrideVFS ?? getEngine().resourceManager.VFS,
+          options?.skipUnusedJointDynamics ?? true
         );
       node.sharedModel = sharedModel.get();
       node.animationSet.resetSkeletonModifiers();

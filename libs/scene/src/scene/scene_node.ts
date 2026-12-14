@@ -273,6 +273,8 @@ export class SceneNode
   protected _tmpLocalMatrix: Matrix4x4;
   /** @internal Scratch world matrix to avoid allocations. */
   protected _tmpWorldMatrix: Matrix4x4;
+  /** @internal Storage of the inverse world matrix, created the first time it is needed. */
+  protected _tmpInvWorldMatrix: Nullable<Matrix4x4>;
 
   /** @internal Monotonically increasing tag for transform changes. */
   protected _transformTag: number;
@@ -344,6 +346,7 @@ export class SceneNode
     this._disableCallback = 0;
     this._tmpLocalMatrix = Matrix4x4.identity();
     this._tmpWorldMatrix = Matrix4x4.identity();
+    this._tmpInvWorldMatrix = null;
     this._scripts = [];
     this._gpuClothComponents = [];
     this._physics = null;
@@ -1657,7 +1660,10 @@ export class SceneNode
       this._worldMatrixDet = this._worldMatrix.det();
     }
     if (!this._invWorldMatrix) {
-      this._invWorldMatrix = Matrix4x4.invertAffine(this._worldMatrix);
+      // Reused like the world matrix: a node that moves every frame would otherwise allocate a
+      // new matrix each time the inverse is read
+      this._tmpInvWorldMatrix ??= new Matrix4x4();
+      this._invWorldMatrix = Matrix4x4.invertAffine(this._worldMatrix, this._tmpInvWorldMatrix);
     }
   }
 }
