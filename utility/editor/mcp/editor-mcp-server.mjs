@@ -2325,6 +2325,8 @@ const BASE_TOOLS = [
             'ClipmapTerrain',
             'FoliageSystem',
             'RoadSpline',
+            'River',
+            'RiverSpline',
             'Water',
             'ParticleSystem',
             'ParticleEmitter',

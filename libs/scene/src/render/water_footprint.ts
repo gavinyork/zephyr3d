@@ -84,14 +84,28 @@ function getMaskFormat(device: AbstractDevice): TextureFormat {
 }
 
 /**
+ * Triangle of the mesh a point of its local XZ plane falls in, with the point's
+ * barycentric weights on the triangle's three corners.
+ * @internal
+ */
+export interface WaterFootprintHit {
+  triangle: number;
+  w0: number;
+  w1: number;
+  w2: number;
+}
+
+/**
  * The outline of a water surface mesh: its triangles flattened onto the mesh's
  * local XZ plane, for telling on the CPU whether a point is over the water,
  * and a mask of the outline in world XZ, for the caustics to tell it on the
- * GPU.
+ * GPU. The local heights of the corners are kept too, for a mesh whose own
+ * heights are the still-water surface (see {@link Water.restSurface}).
  *
  * The triangles are read back from the GPU, so the CPU side is ready a few
  * frames after the footprint is made; until then {@link containsLocal} and
- * {@link containsWorldXZ} answer null. The mask needs no readback.
+ * {@link containsWorldXZ} answer null. The mask needs no readback. A mesh built
+ * on the CPU can hand its triangles over instead, and is ready at once.
  *
  * @internal
  */
@@ -99,6 +113,8 @@ export class WaterFootprint {
   private readonly _primitive: Primitive;
   /** Local (x, z) of the three corners of each triangle, six floats per triangle. */
   private _triangles: Nullable<Float32Array>;
+  /** Local y of the three corners of each triangle, three floats per triangle. */
+  private _heights: Nullable<Float32Array>;
   /** Local XZ bounds of the triangles: (minX, minZ, maxX, maxZ). */
   private readonly _bounds: Vector4;
   /** Cells of the containment grid along x and z. */
@@ -111,6 +127,10 @@ export class WaterFootprint {
   private _localArea: number;
   private _epsilon: number;
   private _disposed: boolean;
+  /** Scratch for {@link heightLocal}. */
+  private readonly _hit: WaterFootprintHit = { triangle: 0, w0: 0, w1: 0, w2: 0 };
+  /** Scratch for {@link raycastLocal}. */
+  private readonly _corners = new Float32Array(9);
   private _mask: Nullable<Texture2D>;
   private _maskFramebuffer: Nullable<FrameBuffer>;
   private _maskBindGroup: Nullable<BindGroup>;
@@ -119,11 +139,18 @@ export class WaterFootprint {
   /** World matrix the mask was drawn with, the entries the flattened mesh depends on. */
   private readonly _maskTransform: Float64Array;
   /**
-   * @param primitive - The surface mesh: a triangle list on its local y = 0 plane.
+   * @param primitive - The surface mesh, a triangle list.
+   * @param triangles - The mesh's local positions (three floats per vertex) and
+   *   triangle indices, when the caller has them on the CPU; read back from the
+   *   GPU otherwise.
    */
-  constructor(primitive: Primitive) {
+  constructor(
+    primitive: Primitive,
+    triangles?: { positions: ArrayLike<number>; indices: ArrayLike<number> }
+  ) {
     this._primitive = primitive;
     this._triangles = null;
+    this._heights = null;
     this._bounds = new Vector4();
     this._cellsX = 0;
     this._cellsZ = 0;
@@ -137,7 +164,11 @@ export class WaterFootprint {
     this._maskBindGroup = null;
     this._maskRect = new Vector4();
     this._maskTransform = new Float64Array(6).fill(NaN);
-    this._readOutline();
+    if (triangles) {
+      this._build(triangles.positions, triangles.indices);
+    } else {
+      this._readOutline();
+    }
   }
   /** Whether the triangles have been read back, so containment and area are known. */
   get ready() {
@@ -164,9 +195,21 @@ export class WaterFootprint {
    * null until {@link ready}.
    */
   containsLocal(x: number, z: number): Nullable<boolean> {
+    if (!this._triangles) {
+      return null;
+    }
+    return this.locateLocal(x, z, null);
+  }
+  /**
+   * Finds the triangle a point of the mesh's local XZ plane falls in.
+   * @param out - Receives the triangle and the point's barycentric weights on
+   *   its corners; may be null to only test.
+   * @returns Whether the point is inside the outline; false until {@link ready}.
+   */
+  locateLocal(x: number, z: number, out: Nullable<WaterFootprintHit>): boolean {
     const triangles = this._triangles;
     if (!triangles) {
-      return null;
+      return false;
     }
     const b = this._bounds;
     if (x < b.x || x > b.z || z < b.y || z > b.w) {
@@ -191,10 +234,126 @@ export class WaterFootprint {
       const e2 = (x0 - x2) * (z - z2) - (z0 - z2) * (x - x2);
       // Either winding
       if ((e0 >= -eps && e1 >= -eps && e2 >= -eps) || (e0 <= eps && e1 <= eps && e2 <= eps)) {
+        if (out) {
+          // e0, e1, e2 are twice the areas facing corners 2, 0 and 1
+          const sum = e0 + e1 + e2;
+          out.triangle = list[i];
+          if (Math.abs(sum) > 0) {
+            out.w0 = e1 / sum;
+            out.w1 = e2 / sum;
+            out.w2 = e0 / sum;
+          } else {
+            out.w0 = out.w1 = out.w2 = 1 / 3;
+          }
+        }
         return true;
       }
     }
     return false;
+  }
+  /**
+   * Local height of the mesh over a point of its local XZ plane, interpolated
+   * across the triangle the point falls in; null outside the outline or until
+   * {@link ready}.
+   */
+  heightLocal(x: number, z: number): Nullable<number> {
+    const hit = this._hit;
+    if (!this._heights || !this.locateLocal(x, z, hit)) {
+      return null;
+    }
+    const h = this._heights;
+    const o = hit.triangle * 3;
+    return h[o] * hit.w0 + h[o + 1] * hit.w1 + h[o + 2] * hit.w2;
+  }
+  /**
+   * Local positions of a triangle's three corners.
+   * @param out - Nine floats: x, y, z of each corner.
+   */
+  getTriangle(triangle: number, out: Float32Array | number[]) {
+    const t = this._triangles!;
+    const h = this._heights!;
+    for (let k = 0; k < 3; k++) {
+      out[k * 3] = t[triangle * 6 + k * 2];
+      out[k * 3 + 1] = h[triangle * 3 + k];
+      out[k * 3 + 2] = t[triangle * 6 + k * 2 + 1];
+    }
+  }
+  /**
+   * Distance along a ray in the mesh's local space to the nearest triangle it
+   * crosses, either side; null where it misses, or until {@link ready}.
+   * Visits the containment grid's cells along the ray's XZ track.
+   */
+  raycastLocal(ox: number, oy: number, oz: number, dx: number, dy: number, dz: number): Nullable<number> {
+    const triangles = this._triangles;
+    const heights = this._heights;
+    if (!triangles || !heights) {
+      return null;
+    }
+    const b = this._bounds;
+    // The stretch of the ray over the XZ bounds
+    let t0 = 0;
+    let t1 = Infinity;
+    const slab = (o: number, d: number, lo: number, hi: number) => {
+      if (Math.abs(d) < 1e-12) {
+        return o >= lo && o <= hi;
+      }
+      let a = (lo - o) / d;
+      let c = (hi - o) / d;
+      if (a > c) {
+        [a, c] = [c, a];
+      }
+      t0 = Math.max(t0, a);
+      t1 = Math.min(t1, c);
+      return t0 <= t1;
+    };
+    if (!slab(ox, dx, b.x, b.z) || !slab(oz, dz, b.y, b.w)) {
+      return null;
+    }
+    const sizeX = b.z - b.x || 1;
+    const sizeZ = b.w - b.y || 1;
+    const cellX = sizeX / this._cellsX;
+    const cellZ = sizeZ / this._cellsZ;
+    const start = this._cellStart!;
+    const list = this._cellTriangles!;
+    const corner = this._corners;
+    // Walks the cells the track crosses, in order along the ray (Amanatides and Woo)
+    const px = ox + dx * t0;
+    const pz = oz + dz * t0;
+    let cx = Math.max(0, Math.min(this._cellsX - 1, Math.floor((px - b.x) / cellX)));
+    let cz = Math.max(0, Math.min(this._cellsZ - 1, Math.floor((pz - b.y) / cellZ)));
+    const stepX = dx > 0 ? 1 : -1;
+    const stepZ = dz > 0 ? 1 : -1;
+    const deltaX = Math.abs(dx) > 1e-12 ? cellX / Math.abs(dx) : Infinity;
+    const deltaZ = Math.abs(dz) > 1e-12 ? cellZ / Math.abs(dz) : Infinity;
+    let nextX = Math.abs(dx) > 1e-12 ? (b.x + (cx + (dx > 0 ? 1 : 0)) * cellX - ox) / dx : Infinity;
+    let nextZ = Math.abs(dz) > 1e-12 ? (b.y + (cz + (dz > 0 ? 1 : 0)) * cellZ - oz) / dz : Infinity;
+    let best: Nullable<number> = null;
+    for (;;) {
+      const cell = cz * this._cellsX + cx;
+      for (let i = start[cell]; i < start[cell + 1]; i++) {
+        this.getTriangle(list[i], corner);
+        const d = intersectTriangle(ox, oy, oz, dx, dy, dz, corner);
+        if (d !== null && d >= 0 && (best === null || d < best)) {
+          best = d;
+        }
+      }
+      const leave = Math.min(nextX, nextZ);
+      // A hit before the track leaves this cell is nearer than any in a later one
+      if ((best !== null && best <= leave) || leave > t1) {
+        break;
+      }
+      if (nextX < nextZ) {
+        cx += stepX;
+        nextX += deltaX;
+      } else {
+        cz += stepZ;
+        nextZ += deltaZ;
+      }
+      if (cx < 0 || cx >= this._cellsX || cz < 0 || cz >= this._cellsZ) {
+        break;
+      }
+    }
+    return best;
   }
   /**
    * Whether a world XZ position is over the outline under a world matrix, or
@@ -297,6 +456,7 @@ export class WaterFootprint {
     this._maskBindGroup?.dispose();
     this._maskBindGroup = null;
     this._triangles = null;
+    this._heights = null;
     this._cellStart = null;
     this._cellTriangles = null;
   }
@@ -323,11 +483,16 @@ export class WaterFootprint {
     if (this._disposed) {
       return;
     }
+    this._build(positions, indices);
+  }
+  /** Builds the containment grid over the mesh's triangles. @internal */
+  private _build(positions: ArrayLike<number>, indices: ArrayLike<number>) {
     const count = Math.floor(indices.length / 3);
     if (count === 0) {
       return;
     }
     const triangles = new Float32Array(count * 6);
+    const heights = new Float32Array(count * 3);
     let minX = Infinity;
     let minZ = Infinity;
     let maxX = -Infinity;
@@ -340,6 +505,7 @@ export class WaterFootprint {
         const z = positions[v + 2];
         triangles[t * 6 + k * 2] = x;
         triangles[t * 6 + k * 2 + 1] = z;
+        heights[t * 3 + k] = positions[v + 1];
         minX = Math.min(minX, x);
         minZ = Math.min(minZ, z);
         maxX = Math.max(maxX, x);
@@ -400,6 +566,53 @@ export class WaterFootprint {
     this._cellTriangles = cellTriangles;
     this._localArea = area;
     this._epsilon = EDGE_EPSILON * (sizeX * sizeX + sizeZ * sizeZ);
+    this._heights = heights;
     this._triangles = triangles;
   }
+}
+
+/**
+ * Distance along a ray to a triangle it crosses, from either side (Moller and
+ * Trumbore), or null where it misses.
+ * @param c - The corners: x, y, z of each.
+ * @internal
+ */
+function intersectTriangle(
+  ox: number,
+  oy: number,
+  oz: number,
+  dx: number,
+  dy: number,
+  dz: number,
+  c: ArrayLike<number>
+): Nullable<number> {
+  const e1x = c[3] - c[0];
+  const e1y = c[4] - c[1];
+  const e1z = c[5] - c[2];
+  const e2x = c[6] - c[0];
+  const e2y = c[7] - c[1];
+  const e2z = c[8] - c[2];
+  const px = dy * e2z - dz * e2y;
+  const py = dz * e2x - dx * e2z;
+  const pz = dx * e2y - dy * e2x;
+  const det = e1x * px + e1y * py + e1z * pz;
+  if (Math.abs(det) < 1e-12) {
+    return null;
+  }
+  const inv = 1 / det;
+  const tx = ox - c[0];
+  const ty = oy - c[1];
+  const tz = oz - c[2];
+  const u = (tx * px + ty * py + tz * pz) * inv;
+  if (u < 0 || u > 1) {
+    return null;
+  }
+  const qx = ty * e1z - tz * e1y;
+  const qy = tz * e1x - tx * e1z;
+  const qz = tx * e1y - ty * e1x;
+  const v = (dx * qx + dy * qy + dz * qz) * inv;
+  if (v < 0 || u + v > 1) {
+    return null;
+  }
+  return (e2x * qx + e2y * qy + e2z * qz) * inv;
 }

@@ -54,6 +54,40 @@ import { RenderGraphExecutor } from '../render/rendergraph/executor';
 export type WaterRefractionMode = 'march' | 'offset';
 
 /**
+ * Where the still water of a mesh surface lies (see {@link Water.restSurface}).
+ *
+ * - `level`: on the mesh's local y = 0 plane, at the node's height. The water
+ *   is level; heights the vertices have are ignored.
+ * - `mesh`: on the mesh itself, a surface that may slope gently, as a river
+ *   descending its course does. The waves ride it.
+ *
+ * @public
+ */
+export type WaterRestSurface = 'level' | 'mesh';
+
+/** Global of the fragment shader holding the still water's normal on a sloped rest surface. */
+const REST_NORMAL_GLOBAL = 'zWaterRestNormal';
+
+/**
+ * The normal of waves raised over a sloped still surface: the waves' height is
+ * added to the surface's along world Y, so their slopes add.
+ *
+ * @param waveNormal - The waves' normal over level water.
+ * @param restNormal - The still surface's normal, facing up.
+ */
+function composeRestNormal(scope: PBInsideFunctionScope, waveNormal: PBShaderExp, restNormal: PBShaderExp) {
+  const pb = scope.$builder;
+  // (n.x / n.y + r.x / r.y, 1, n.z / n.y + r.z / r.y), times n.y r.y
+  return pb.normalize(
+    pb.vec3(
+      pb.add(pb.mul(waveNormal.x, restNormal.y), pb.mul(restNormal.x, waveNormal.y)),
+      pb.mul(waveNormal.y, restNormal.y),
+      pb.add(pb.mul(waveNormal.z, restNormal.y), pb.mul(restNormal.z, waveNormal.y))
+    )
+  );
+}
+
+/**
  * Debug view of the water shading, replacing the final colour with one of its
  * intermediate terms.
  *
@@ -279,6 +313,7 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
   private static readonly FEATURE_INFINITE = this.defineFeature();
   private static readonly FEATURE_DEBUG_OUTPUT = this.defineFeature();
   private static readonly FEATURE_SURFACE = this.defineFeature();
+  private static readonly FEATURE_REST_SURFACE = this.defineFeature();
   /** The pass drawing the open water, see {@link WaterMaterial.splitsOpenWater} */
   static readonly OPEN_WATER_PASS = 1;
   private static readonly _waveUpdateState: WeakMap<WaveGenerator, number> = new WeakMap();
@@ -482,6 +517,7 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
     this.useFeature(WaterMaterial.FEATURE_INFINITE, false);
     this.useFeature(WaterMaterial.FEATURE_DEBUG_OUTPUT, 'none' as WaterDebugOutput);
     this.useFeature(WaterMaterial.FEATURE_SURFACE, 'clipmap');
+    this.useFeature(WaterMaterial.FEATURE_REST_SURFACE, 'level' as WaterRestSurface);
     this.numPasses = 2;
   }
   /** {@inheritDoc Material.onDispose} */
@@ -567,7 +603,8 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
       effective = this._foamFieldGenerator;
       this._foamSource = new WaveFoamSource(base, this._foamField);
     }
-    if (effective && this._shoreWaves.height > 0) {
+    // The shore waves run up from one level: none on a sloped surface
+    if (effective && this._shoreWaves.height > 0 && !this.slopedRest) {
       this._shoreWaveGenerator = new ShoreWaveGenerator(effective, this._shoreWaves, this._foamSource!);
       this._foamFieldGenerator!.flowSource = this._shoreWaveGenerator;
       this._foamSource = this._shoreWaveGenerator;
@@ -637,8 +674,47 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
   }
   set surfaceMode(val: 'clipmap' | 'mesh') {
     if (val !== this.surfaceMode) {
+      const sloped = this.slopedRest;
       this.useFeature(WaterMaterial.FEATURE_SURFACE, val);
+      if (this.slopedRest !== sloped) {
+        this._rebuildEffectiveWaveGenerator();
+      }
     }
+  }
+  /**
+   * Where the still water lies on a mesh surface: `level` for the mesh's local
+   * y = 0 plane at the node's height, `mesh` for the mesh's own heights, a
+   * surface that may slope, as a river's does. Set by the water node; read only
+   * while {@link surfaceMode} is `mesh`.
+   * @internal
+   */
+  get restSurface(): WaterRestSurface {
+    return this.featureUsed<WaterRestSurface>(WaterMaterial.FEATURE_REST_SURFACE) ?? 'level';
+  }
+  set restSurface(val: WaterRestSurface) {
+    if (val !== this.restSurface) {
+      const sloped = this.slopedRest;
+      this.useFeature(WaterMaterial.FEATURE_REST_SURFACE, val);
+      if (this.slopedRest !== sloped) {
+        this._rebuildEffectiveWaveGenerator();
+      }
+    }
+  }
+  /**
+   * Whether the still water is the surface mesh's own, which may slope: the
+   * waves ride the mesh, and the shore waves, which need one level, are off.
+   * @internal
+   */
+  get slopedRest() {
+    return this.surfaceMode === 'mesh' && this.restSurface === 'mesh';
+  }
+  /**
+   * The normal of the still water in a fragment shader: the mesh's own on a
+   * sloped rest surface (see {@link slopedRest}), else straight up.
+   * @internal
+   */
+  private restUp(scope: PBInsideFunctionScope): PBShaderExp {
+    return this.slopedRest ? scope[REST_NORMAL_GLOBAL] : scope.$builder.vec3(0, 1, 0);
   }
   /** Whether fragments outside {@link region} are discarded: a bounded clipmap surface. */
   private get clippedToRegion() {
@@ -1226,14 +1302,28 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
     if (this.surfaceMode === 'mesh') {
       // (mesh vertex spacing in metres, 0, 0, 0)
       scope.surfaceParams = pb.vec4().uniform(2);
-      // The rest surface is the mesh's local y = 0 plane, at the node's world height: the
-      // level everything else (the submersion test, the caustics, the interaction field)
-      // takes the water to be at, whatever height the vertices were authored at.
-      scope.restWorldPos = pb.mul(
-        ShaderHelper.getWorldMatrix(scope),
-        pb.vec4(scope.$inputs.position.x, 0, scope.$inputs.position.z, 1)
-      ).xyz;
-      scope.restWorldPos.y = ShaderHelper.getWorldMatrix(scope)[3].y;
+      if (this.slopedRest) {
+        // The rest surface is the mesh itself, sloping as it does; the waves are
+        // added over it along world Y, as over a level surface, and their normal
+        // is tilted by its slope in the fragment shader (see composeRestNormal).
+        scope.$inputs.normal = pb.vec3().attrib('normal');
+        scope.restWorldPos = pb.mul(
+          ShaderHelper.getWorldMatrix(scope),
+          pb.vec4(scope.$inputs.position, 1)
+        ).xyz;
+        scope.$outputs.restNormal = pb.normalize(
+          pb.mul(ShaderHelper.getNormalMatrix(scope), pb.vec4(scope.$inputs.normal, 0)).xyz
+        );
+      } else {
+        // The rest surface is the mesh's local y = 0 plane, at the node's world height: the
+        // level everything else (the submersion test, the caustics, the interaction field)
+        // takes the water to be at, whatever height the vertices were authored at.
+        scope.restWorldPos = pb.mul(
+          ShaderHelper.getWorldMatrix(scope),
+          pb.vec4(scope.$inputs.position.x, 0, scope.$inputs.position.z, 1)
+        ).xyz;
+        scope.restWorldPos.y = ShaderHelper.getWorldMatrix(scope)[3].y;
+      }
       scope.$l.vertexSpacing = scope.surfaceParams.x;
     } else {
       scope.$inputs.clipmapInfo = pb.vec4().attrib('texCoord0');
@@ -1466,6 +1556,16 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
         !!(this._shoreWaveGenerator && this._foamFieldGenerator) &&
         slopeFootprint &&
         this.debugOutput !== 'swashFoamSources';
+      if (this.slopedRest) {
+        // The still water's normal, which the shading functions read in place of
+        // straight up (see restUp)
+        const global = pb.getGlobalScope();
+        if (!global[REST_NORMAL_GLOBAL]) {
+          // Global declarations precede every function in the generated source
+          global[REST_NORMAL_GLOBAL] = pb.vec3(0, 1, 0);
+        }
+        scope[REST_NORMAL_GLOBAL] = pb.normalize(scope.$inputs.restNormal);
+      }
       // Velocity the foam texture is carried at: the drift, which a generator
       // carrying foam of its own blends its water's into where its foam is
       scope.$l.foamFlow = pb.vec2(FOAM_DRIFT_VELOCITY.x, FOAM_DRIFT_VELOCITY.y);
@@ -1494,6 +1594,9 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
             scope.$inputs.restPos.xz,
             scope.normal.w
           );
+        }
+        if (that.slopedRest) {
+          s.normal = pb.vec4(composeRestNormal(s, scope.normal.xyz, that.restUp(s)), scope.normal.w);
         }
       };
       if (!deferWaves) {
@@ -1908,6 +2011,7 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
     underwater: PBShaderExp
   ) {
     const pb = scope.$builder;
+    const that = this;
     const march = this.refractionMode === 'march';
     // Only ever used as a difference of two UVs, so TAA jitter and clip-space Y
     // orientation cancel. Inverse of ShaderHelper.samplePositionFromDepth's mapping.
@@ -2049,7 +2153,9 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
         // normal), so calm water samples exactly the straight hit. The flat
         // normal carries the same facing flip so the two cancel from either side.
         this.$l.refractWave = pb.refract(this.eyeVecNorm, this.faceNormal, this.eta);
-        this.$l.refractFlatNormal = pb.vec3(0, pb.sign(this.faceNormal.y), 0);
+        this.$l.refractFlatNormal = that.slopedRest
+          ? pb.mul(that.restUp(this), pb.sign(pb.dot(this.faceNormal, that.restUp(this))))
+          : pb.vec3(0, pb.sign(this.faceNormal.y), 0);
         this.$l.refractFlat = pb.refract(this.eyeVecNorm, this.refractFlatNormal, this.eta);
         // Total internal reflection makes refract return zero.
         this.$l.refractDir = pb.add(this.waterCrossDir, pb.sub(this.refractWave, this.refractFlat));
@@ -2156,6 +2262,7 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
     foam: PBShaderExp
   ) {
     const pb = scope.$builder;
+    const that = this;
     pb.func(
       'waterSunScattering',
       [
@@ -2167,12 +2274,13 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
         pb.float('foam')
       ],
       function () {
-        this.$l.up = pb.vec3(0, 1, 0);
+        this.$l.up = that.restUp(this);
         // Directions inside the water. The sun travels opposite to `lightDir`.
         this.$l.Lw = pb.refract(pb.neg(this.lightDir), this.up, AIR_TO_WATER_ETA);
         this.$l.Vw = pb.refract(this.eyeVecNorm, this.up, AIR_TO_WATER_ETA);
-        this.$l.sy = pb.max(pb.neg(this.Lw.y), MIN_SUN_SLOPE);
-        this.$l.vy = pb.max(pb.neg(this.Vw.y), 1e-3);
+        // How fast each descends into the water, along the still water's normal
+        this.$l.sy = pb.max(pb.neg(that.slopedRest ? pb.dot(this.Lw, this.up) : this.Lw.y), MIN_SUN_SLOPE);
+        this.$l.vy = pb.max(pb.neg(that.slopedRest ? pb.dot(this.Vw, this.up) : this.Vw.y), 1e-3);
         this.$l.r = pb.div(this.vy, this.sy);
         this.$l.rr = pb.add(1, this.r);
         this.$l.cosTheta = pb.neg(pb.dot(this.Lw, this.Vw));
@@ -2386,9 +2494,10 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
           this.$l.normal = pb.normalize(this.worldNormal);
         } else {
           this.$l.normalScale = pb.clamp(pb.div(100, this.dist), 0, 1);
-          this.$l.normal = pb.normalize(
-            pb.mul(this.worldNormal, pb.vec3(this.normalScale, 1, this.normalScale))
-          );
+          // Flattened towards the still water with distance
+          this.$l.normal = that.slopedRest
+            ? pb.normalize(pb.mix(that.restUp(this), this.worldNormal, this.normalScale))
+            : pb.normalize(pb.mul(this.worldNormal, pb.vec3(this.normalScale, 1, this.normalScale)));
         }
         this.$l.roughness = that.waterRoughness(this, this.worldPos, this.restXZGrad);
         this.$l.wPos = this.scenePos;
@@ -2406,8 +2515,12 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
         // Diffuse-term normal, from the unflipped wave normal (the eye-facing
         // flip would point it into the lower hemisphere on any steep back
         // slope), mixed towards up as normal.y falls.
-        this.$l.diffuseWeight = pb.smoothStep(0, 0.5, this.normal.y);
-        this.$l.diffuseNormal = pb.normalize(pb.mix(pb.vec3(0, 1, 0), this.normal, this.diffuseWeight));
+        this.$l.diffuseWeight = pb.smoothStep(
+          0,
+          0.5,
+          that.slopedRest ? pb.dot(this.normal, that.restUp(this)) : this.normal.y
+        );
+        this.$l.diffuseNormal = pb.normalize(pb.mix(that.restUp(this), this.normal, this.diffuseWeight));
         // Eye below the rest plane, not `!frontFacing`: a choppy fold (J < 0)
         // flips the winding and would read as seen from below.
         this.$l.restLevel = pb.sub(this.worldPos.y, this.crestHeight);
@@ -2429,8 +2542,14 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
           this.$if(
             this.$choice(
               this.underwaterEye,
-              pb.lessThan(this.reflectVecW.y, 0),
-              pb.greaterThan(this.reflectVecW.y, 0)
+              pb.lessThan(
+                that.slopedRest ? pb.dot(this.reflectVecW, that.restUp(this)) : this.reflectVecW.y,
+                0
+              ),
+              pb.greaterThan(
+                that.slopedRest ? pb.dot(this.reflectVecW, that.restUp(this)) : this.reflectVecW.y,
+                0
+              )
             ),
             function () {
               this.reflectVec = pb.mul(ShaderHelper.getViewMatrix(this), pb.vec4(this.reflectVecW, 0)).xyz;
@@ -2834,9 +2953,12 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
           // in the rest plane, against the sun)^4 * sun-above-horizon fade.
           // Both cosines are floored.
           this.$l.sssToEye = pb.neg(this.eyeVecNorm);
-          this.$l.sssGrazing = pb.sub(1, pb.clamp(this.sssToEye.y, 0, 1));
+          this.$l.sssGrazing = pb.sub(
+            1,
+            pb.clamp(that.slopedRest ? pb.dot(this.sssToEye, that.restUp(this)) : this.sssToEye.y, 0, 1)
+          );
           this.sssGrazing = pb.mix(SSS_GRAZING_FLOOR, 1, pb.mul(this.sssGrazing, this.sssGrazing));
-          this.$l.sssMirror = pb.reflect(this.sssToEye, pb.vec3(0, 1, 0));
+          this.$l.sssMirror = pb.reflect(this.sssToEye, that.restUp(this));
           this.$l.sssAlign = pb.clamp(pb.dot(pb.neg(this.sssMirror), this.lightDir), 0, 1);
           this.sssAlign = pb.mul(this.sssAlign, this.sssAlign);
           this.sssAlign = pb.mix(SSS_SUN_ALIGN_FLOOR, 1, pb.mul(this.sssAlign, this.sssAlign));
@@ -2888,8 +3010,8 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
           this.lightContrib = pb.add(this.lightContrib, this.foamLight);
           this.$l.shadow = pb.vec3(1);
           if (shadow) {
-            // +Y, not the wave normal, which would jitter the lookup per pixel.
-            this.shadow = pb.vec3(that.calculateShadow(this, this.worldPos, pb.vec3(0, 1, 0), this.NoL));
+            // The still water's normal, not the wave normal, which would jitter the lookup per pixel.
+            this.shadow = pb.vec3(that.calculateShadow(this, this.worldPos, that.restUp(this), this.NoL));
             this.lightContrib = pb.mul(this.lightContrib, this.shadow);
           }
           this.foamRadiance = pb.add(this.foamRadiance, pb.mul(this.foamLight, this.shadow));

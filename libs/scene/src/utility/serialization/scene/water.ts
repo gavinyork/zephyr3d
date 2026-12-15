@@ -511,6 +511,7 @@ const WATER_PROPERTY_LAYOUT: { group: string; open?: boolean; props: [string, st
     open: true,
     props: [
       ['SurfaceMesh', 'Surface Mesh'],
+      ['RestSurface', 'Rest Surface'],
       ['WaveGenerator', 'Wave Generator'],
       ['Interaction', 'Interaction'],
       ['AnimationSpeed', 'Animation Speed'],
@@ -643,9 +644,19 @@ const WATER_PROPERTY_LAYOUT: { group: string; open?: boolean; props: [string, st
   }
 ];
 
+/**
+ * Groups of {@link WATER_PROPERTY_LAYOUT} that work from one water level, and
+ * so are hidden on still water that slopes (see `Water.restSurface`).
+ */
+const LEVEL_ONLY_GROUPS = new Set(['Shore/Waves', 'Shore/Waves/Foam', 'Caustics']);
+
 /** Gives the water's properties their group and label, ordered as {@link WATER_PROPERTY_LAYOUT}. */
 function layoutWaterProps<
-  T extends { name: string; options?: { group?: string; label?: string; defaultOpen?: boolean } }
+  T extends {
+    name: string;
+    options?: { group?: string; label?: string; defaultOpen?: boolean };
+    isHidden?: (this: Water, index: number, obj?: unknown) => boolean;
+  }
 >(props: T[]): T[] {
   const placement = new Map<string, { order: number; group: string; label: string; open: boolean }>();
   let order = 0;
@@ -663,6 +674,12 @@ function layoutWaterProps<
         label: prop.options?.label ?? place.label,
         ...(place.open ? { defaultOpen: true } : {})
       };
+      if (LEVEL_ONLY_GROUPS.has(place.group)) {
+        const hidden = prop.isHidden;
+        prop.isHidden = function (this: Water, index: number, obj?: unknown) {
+          return this.slopedSurface || (hidden?.call(this, index, obj) ?? false);
+        };
+      }
     }
   }
   // Stable: anything left out of the layout keeps its place after the rest
@@ -730,7 +747,7 @@ export function getWaterClass(manager: ResourceManager): SerializableClass {
           {
             name: 'SurfaceMesh',
             description:
-              'Mesh drawn as the water surface instead of the clipmap, for a pool, pond or moat of any outline; empty for the clipmap an open sea needs. The mesh must be a densely tessellated plane at its local y = 0: its outline is the water edge and its vertices are what the waves displace. The node world height is the water level. While a mesh is set the node is transformed in full and its scale scales the mesh; turn it about Y only.',
+              'Mesh drawn as the water surface instead of the clipmap, for a pool, pond or moat of any outline; empty for the clipmap an open sea needs. The mesh must be densely tessellated: its outline is the water edge and its vertices are what the waves displace. With RestSurface Level it is taken as a plane at its local y = 0 and the node world height is the water level. While a mesh is set the node is transformed in full and its scale scales the mesh; turn it about Y only.',
             type: 'object',
             default: null,
             options: {
@@ -738,6 +755,13 @@ export function getWaterClass(manager: ResourceManager): SerializableClass {
             },
             isNullable() {
               return true;
+            },
+            isHidden(this: Water) {
+              return this.generatesSurface;
+            },
+            isPersistent(this: Water) {
+              // Built by the node itself
+              return !this.generatesSurface;
             },
             get(this: Water, value) {
               value.str[0] = this.surfaceMesh ? (manager.getAssetId(this.surfaceMesh) ?? '') : '';
@@ -756,13 +780,38 @@ export function getWaterClass(manager: ResourceManager): SerializableClass {
             }
           },
           {
+            name: 'RestSurface',
+            description:
+              'Where the still water of the SurfaceMesh lies. Level takes the mesh as a plane at its local y = 0 and the node world height as the water level. Mesh takes the mesh own heights as the still water, a surface that may slope, as a river descending its course does, and raises the waves over it; the mesh needs upward normals and slopes up to about 15%. Shore waves, wall foam and caustics, which work from one level, are off on a sloped surface.',
+            type: 'string',
+            default: 'level',
+            options: {
+              enum: {
+                labels: ['Level', 'Mesh'],
+                values: ['level', 'mesh']
+              }
+            },
+            isHidden(this: Water) {
+              return !this.surfaceMesh || this.generatesSurface;
+            },
+            isPersistent(this: Water) {
+              return !this.generatesSurface;
+            },
+            get(this: Water, value) {
+              value.str[0] = this.restSurface;
+            },
+            set(this: Water, value) {
+              this.restSurface = value.str[0] === 'mesh' ? 'mesh' : 'level';
+            }
+          },
+          {
             name: 'GridScale',
             description: 'Scale of the water simulation grid',
             type: 'float',
             default: 1,
             options: { minValue: 0, maxValue: 1 },
             isHidden(this: Water) {
-              return !!this.surfaceMesh;
+              return !!this.surfaceMesh || this.generatesSurface;
             },
             get(this: Water, value) {
               value.num[0] = this.gridScale;
@@ -777,7 +826,7 @@ export function getWaterClass(manager: ResourceManager): SerializableClass {
             type: 'bool',
             default: false,
             isHidden(this: Water) {
-              return !!this.surfaceMesh;
+              return !!this.surfaceMesh || this.generatesSurface;
             },
             get(this: Water, value) {
               value.bool[0] = this.wireframe;
@@ -807,7 +856,7 @@ export function getWaterClass(manager: ResourceManager): SerializableClass {
             default: false,
             isHidden(this: Water) {
               // Only the clipmap reaches the horizon
-              return !!this.surfaceMesh;
+              return !!this.surfaceMesh || this.generatesSurface;
             },
             get(this: Water, value) {
               value.bool[0] = this.infinite;

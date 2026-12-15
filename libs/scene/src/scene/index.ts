@@ -27,3 +27,4 @@ export * from './raycast_visitor';
 export * from './script_attachment';
 export * from './foliage';
 export * from './road';
+export * from './river';

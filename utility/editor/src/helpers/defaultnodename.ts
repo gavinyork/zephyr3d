@@ -10,6 +10,7 @@ const ctorNameOverrides: Record<string, string> = {
   ClipmapTerrain: 'Terrain',
   FoliageSystem: 'Foliage',
   RoadSpline: 'Road',
+  RiverSpline: 'River Course',
   MSDFText: 'MSDFText'
 };
 

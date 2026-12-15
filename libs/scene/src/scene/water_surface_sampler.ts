@@ -12,6 +12,11 @@ export interface WaterSurfaceSource {
   readonly worldMatrix: { readonly m03: number; readonly m13: number; readonly m23: number };
   /** Wave clock of the surface, in seconds. */
   readonly waveTime: number;
+  /**
+   * World height of the still water over a world XZ position, for still water
+   * that is not level; the translation's height is the level without it.
+   */
+  getRestHeight?(x: number, z: number): number;
   /** Evaluate the displaced surface over world XZ positions. */
   getSurfacePoint(
     points: Vector3[],
@@ -386,7 +391,7 @@ export class WaterSurfaceSampler {
   /** @internal */
   private _sampleTable(table: Nullable<Float32Array>, x: number, z: number) {
     if (!table) {
-      return this._water.worldMatrix.m13;
+      return this._water.getRestHeight?.(x, z) ?? this._water.worldMatrix.m13;
     }
     const u = (x - this._originX) / this._spacing;
     const v = (z - this._originZ) / this._spacing;

@@ -807,6 +807,10 @@ export class WaterCausticsRenderer {
     if (!material?.causticsEnabled || !material.waveGenerator || !light.isDirectionLight()) {
       return false;
     }
+    // The photons are swept and projected at one level
+    if (water.slopedSurface) {
+      return false;
+    }
     // Sun too close to the horizon: the swept photon grid degenerates.
     return -light.directionAndCutoff.y >= MIN_SUN_ELEVATION;
   }

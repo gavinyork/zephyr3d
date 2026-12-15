@@ -79,6 +79,7 @@ import { getGrassDisturberClass, getSceneClass } from './scene/scene';
 import { getTerrainClass } from './scene/terrain';
 import { getFoliageLayerClass, getFoliageSystemClass } from './scene/foliage';
 import { getRoadControlPointClass, getRoadSplineClass } from './scene/road';
+import { getRiverClass, getRiverControlPointClass, getRiverSplineClass } from './scene/river';
 import {
   getWaterClass,
   getFFTWaveGeneratorClass,
@@ -371,6 +372,9 @@ export class ResourceManager {
         getFoliageLayerClass(),
         getRoadSplineClass(this),
         getRoadControlPointClass(),
+        getRiverClass(),
+        getRiverSplineClass(),
+        getRiverControlPointClass(),
         getFFTWaveGeneratorClass(),
         getFBMWaveGeneratorClass(),
         getGerstnerWaveGeneratorClass(),

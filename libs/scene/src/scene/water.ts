@@ -23,7 +23,7 @@ import {
   type WaterInteraction
 } from '../render/water_interaction';
 import type { ClipmapTerrain } from './terrain-cm/terrain-cm';
-import type { WaterDebugOutput, WaterRefractionMode } from '../material/water';
+import type { WaterDebugOutput, WaterRefractionMode, WaterRestSurface } from '../material/water';
 import type { AbstractDevice, BindGroup, FrameBuffer, GPUProgram, RenderStateSet } from '@zephyr3d/device';
 import type { WaveGenerator } from '../render/wavegenerator';
 import { QUEUE_OPAQUE } from '../values';
@@ -32,6 +32,7 @@ import type { Camera } from '../camera';
 import { getDevice } from '../app/api';
 import { TerrainWaterlineSource, WaterlineField } from '../render/sdf/waterline';
 import { WaterFootprint } from '../render/water_footprint';
+import type { WaterFootprintHit } from '../render/water_footprint';
 import { RenderGraphExecutor } from '../render/rendergraph/executor';
 
 /** Mean earth radius in meters, for the horizon distance. @internal */
@@ -142,6 +143,16 @@ export class Water extends applyMixins(GraphNode, mixinDrawable) implements Draw
   /** Outline of the surface mesh, while one is set. */
   private _footprint: Nullable<WaterFootprint> = null;
   /**
+   * Lowest and highest world height of the surface mesh's bounds, for a
+   * sloped rest surface (see {@link restSurface}); refreshed with the region.
+   */
+  private readonly _restRange = new Vector2(0, 0);
+  /** Scratch for the rest surface's queries. */
+  private readonly _restHit: WaterFootprintHit = { triangle: 0, w0: 0, w1: 0, w2: 0 };
+  private readonly _restCorners = new Float32Array(9);
+  /** {@link getRestHeight}, for the interaction field's disturbers. */
+  private readonly _restLevelAt = (x: number, z: number) => this.getRestHeight(x, z);
+  /**
    * Whether each camera was inside this body of water on its previous update;
    * the submerged test has a dead band around the surface, so it needs the
    * crossing direction.
@@ -207,10 +218,12 @@ export class Water extends applyMixins(GraphNode, mixinDrawable) implements Draw
    * water of any outline: a pool, a pond, a moat. Null, the default, for the
    * clipmap, which an open sea needs.
    *
-   * The mesh is a plane at its local y = 0, densely tessellated: its outline is
-   * the water's, and its vertices are what the waves displace, so they need to
-   * be about as close as the detail the waves are to show. Heights the vertices
-   * may have are ignored. The node's world height is the water level.
+   * The mesh is densely tessellated: its outline is the water's, and its
+   * vertices are what the waves displace, so they need to be about as close as
+   * the detail the waves are to show. By default it is a plane at its local
+   * y = 0, heights the vertices may have are ignored, and the node's world
+   * height is the water level; see {@link restSurface} for a mesh whose own
+   * heights are the still water.
    *
    * The node is transformed in full while a mesh is set, parents included, and
    * its scale scales the mesh rather than giving the extent of the water. Turn
@@ -222,15 +235,134 @@ export class Water extends applyMixins(GraphNode, mixinDrawable) implements Draw
     return this._surfaceMesh.get();
   }
   set surfaceMesh(val: Nullable<Primitive>) {
-    if (val !== this._surfaceMesh.get()) {
+    this.setSurfaceMesh(val);
+  }
+  /**
+   * Sets {@link surfaceMesh}, optionally with the mesh's triangles on the CPU,
+   * which spares reading them back from the GPU for the outline: a mesh built
+   * on the CPU knows its outline at once.
+   *
+   * @param val - The mesh, or null for the clipmap.
+   * @param triangles - The mesh's local positions, three floats per vertex, and
+   *   its triangle indices.
+   */
+  setSurfaceMesh(
+    val: Nullable<Primitive>,
+    triangles?: { positions: ArrayLike<number>; indices: ArrayLike<number> }
+  ) {
+    if (val !== this._surfaceMesh.get() || triangles) {
       this._surfaceMesh.set(val);
       this._footprint?.dispose();
-      this._footprint = val ? new WaterFootprint(val) : null;
+      this._footprint = val ? new WaterFootprint(val, triangles) : null;
       this.material.surfaceMode = val ? 'mesh' : 'clipmap';
       // Both transforms and the region depend on the surface (_onTransformChanged)
       this.invalidateTransform(true);
       this.invalidateWorldBoundingVolume(false);
     }
+  }
+  /**
+   * Where the still water of a {@link surfaceMesh} lies. `level`, the default,
+   * takes the mesh as a plane at its local y = 0 and the node's height as the
+   * water level. `mesh` takes the mesh's own heights as the still water, a
+   * surface that may slope, as a river descending its course does; the waves
+   * are raised over it.
+   *
+   * A sloped surface needs normals in the mesh, facing up, and is meant for
+   * gentle slopes, up to about 15%: the waves are laid out over world XZ and
+   * raised along world Y, so they stretch on a steeper one. The shore waves,
+   * the caustics and the interaction field's shallow-water depth, which all
+   * work from one level, are off on it. No effect on the clipmap.
+   */
+  get restSurface(): WaterRestSurface {
+    return this.material.restSurface;
+  }
+  set restSurface(val: WaterRestSurface) {
+    if (val !== this.material.restSurface) {
+      this.material.restSurface = val;
+      // The region and the height range take the mesh as its rest surface does
+      this.material.region = this.surfaceMeshRegion() ?? this.clipmapRegion();
+      this.invalidateWorldBoundingVolume(false);
+    }
+  }
+  /**
+   * Whether the still water is a sloped surface: a {@link surfaceMesh} with
+   * {@link restSurface} `mesh`.
+   */
+  get slopedSurface() {
+    return !!this.surfaceMesh && this.material.restSurface === 'mesh';
+  }
+  /**
+   * World height of the still water over a world XZ position: the water level,
+   * or on a sloped surface (see {@link restSurface}) the mesh's height there.
+   * A sloped surface answers the middle of its height range outside its
+   * outline, or before the outline is known.
+   */
+  getRestHeight(x: number, z: number): number {
+    if (!this.slopedSurface) {
+      return this.worldMatrix.m13;
+    }
+    return this.restHeightAt(x, z) ?? (this._restRange.x + this._restRange.y) * 0.5;
+  }
+  /**
+   * World height of a sloped surface's still water over a world XZ position,
+   * or null outside its outline or before the outline is known.
+   * @internal
+   */
+  restHeightAt(x: number, z: number): Nullable<number> {
+    const hit = this.locateRest(x, z);
+    if (!hit) {
+      return null;
+    }
+    const c = this._restCorners;
+    this._footprint!.getTriangle(hit.triangle, c);
+    const lx = c[0] * hit.w0 + c[3] * hit.w1 + c[6] * hit.w2;
+    const ly = c[1] * hit.w0 + c[4] * hit.w1 + c[7] * hit.w2;
+    const lz = c[2] * hit.w0 + c[5] * hit.w1 + c[8] * hit.w2;
+    const m = this.worldMatrix;
+    return m.m10 * lx + m.m11 * ly + m.m12 * lz + m.m13;
+  }
+  /**
+   * World normal of a sloped surface's still water over a world XZ position,
+   * facing up: that of the mesh triangle there. Straight up outside the outline.
+   * @internal
+   */
+  restNormalAt(x: number, z: number, out: Vector3): Vector3 {
+    const hit = this.locateRest(x, z);
+    if (!hit) {
+      return out.setXYZ(0, 1, 0);
+    }
+    const c = this._restCorners;
+    this._footprint!.getTriangle(hit.triangle, c);
+    const m = this.worldMatrix;
+    const p = [0, 3, 6].map((o) =>
+      m.transformPointAffine(new Vector3(c[o], c[o + 1], c[o + 2]), new Vector3())
+    );
+    const e1 = Vector3.sub(p[1], p[0], new Vector3());
+    const e2 = Vector3.sub(p[2], p[0], new Vector3());
+    Vector3.cross(e1, e2, out);
+    if (out.y < 0) {
+      out.scaleBy(-1);
+    }
+    const len = out.magnitude;
+    return len > 0 ? out.scaleBy(1 / len) : out.setXYZ(0, 1, 0);
+  }
+  /** The surface mesh's triangle over a world XZ position, on a sloped surface. @internal */
+  private locateRest(x: number, z: number): Nullable<WaterFootprintHit> {
+    const footprint = this._footprint;
+    if (!this.slopedSurface || !footprint?.ready) {
+      return null;
+    }
+    // Back onto the mesh's local XZ along world Y, as containsWorldXZ does
+    const m = this.worldMatrix;
+    const det = m.m00 * m.m22 - m.m02 * m.m20;
+    if (Math.abs(det) < 1e-12) {
+      return null;
+    }
+    const dx = x - m.m03;
+    const dz = z - m.m23;
+    const lx = (m.m22 * dx - m.m02 * dz) / det;
+    const lz = (m.m00 * dz - m.m20 * dx) / det;
+    return footprint.locateLocal(lx, lz, this._restHit) ? this._restHit : null;
   }
   /**
    * Whether a world XZ position is over this water: inside the outline of the
@@ -273,14 +405,18 @@ export class Water extends applyMixins(GraphNode, mixinDrawable) implements Draw
   /**
    * Distance along a ray in the node's local space to the rest surface of the
    * {@link surfaceMesh}, the mesh's local y = 0 plane, where it is inside the
-   * outline; null where it misses, or without a mesh. Before the outline is
-   * known, the plane within the mesh's bounds.
+   * outline, or on a sloped surface (see {@link restSurface}) the mesh's own
+   * triangles; null where it misses, or without a mesh. Before the outline is
+   * known, the plane within the mesh's bounds; a sloped surface misses.
    * @internal
    */
   raycastSurface(localRay: Ray): Nullable<number> {
     const surface = this.surfaceMesh;
     const dir = localRay.direction;
     const origin = localRay.origin;
+    if (surface && this.material.restSurface === 'mesh') {
+      return this._footprint?.raycastLocal(origin.x, origin.y, origin.z, dir.x, dir.y, dir.z) ?? null;
+    }
     if (!surface || Math.abs(dir.y) < 1e-8) {
       return null;
     }
@@ -952,7 +1088,7 @@ export class Water extends applyMixins(GraphNode, mixinDrawable) implements Draw
       const interaction = this.material.interaction;
       if (interaction) {
         interaction.resolveNodes(this.scene);
-        interaction.setWaterLevel(this.worldMatrix.m13);
+        interaction.setWaterLevel(this.worldMatrix.m13, this.slopedSurface ? this._restLevelAt : null);
       }
       this.material.update(frameId, this._waveTime);
       this.invalidateWorldBoundingVolume(false);
@@ -961,8 +1097,12 @@ export class Water extends applyMixins(GraphNode, mixinDrawable) implements Draw
   /** {@inheritDoc SceneNode.updatePerCamera} */
   updatePerCamera(camera: Camera, _elapsedInSeconds: number, _deltaInSeconds: number) {
     const mat = this._material.get();
-    if (mat && this.hidden) {
+    if (mat && (this.hidden || !this.hasSurface)) {
       // Not drawn: no surface to gather, no shore or foam field to step
+      if (!this.hasSurface) {
+        // Nothing to be under either
+        this.updateSubmergence(camera, mat);
+      }
       this.scene?.queuePerCameraUpdateNode(this);
       return;
     }
@@ -1006,12 +1146,16 @@ export class Water extends applyMixins(GraphNode, mixinDrawable) implements Draw
       this._openWaterFirst = null;
       this.updateSubmergence(camera, mat);
       const interaction = mat.interaction;
-      const wantsDepth = !!interaction && interaction.shallowDepth > 0;
-      if ((mat.shoreWaveHeight > 0 || wantsDepth) && this.scene?.sdf.enabled) {
+      // Still water that slopes has no one level for the waterline, the shore
+      // waves or the field's water depth to be taken at
+      const level = !this.slopedSurface;
+      const wantsDepth = level && !!interaction && interaction.shallowDepth > 0;
+      const wantsShore = level && mat.shoreWaveHeight > 0;
+      if ((wantsShore || wantsDepth) && this.scene?.sdf.enabled) {
         // The interaction field and the shore waves read the waterline at the rest level
         this.scene.sdf.global?.waterline.request(this.worldMatrix.m13);
       }
-      if (mat.shoreWaveHeight > 0) {
+      if (wantsShore) {
         // The waves and the beach's foam follow the terrain alone, in levels
         // out to the foam field's reach; the foam against walls, rocks and
         // piers the scene field's single level. Without a terrain the scene
@@ -1180,10 +1324,13 @@ export class Water extends applyMixins(GraphNode, mixinDrawable) implements Draw
    * @internal
    */
   private updateSubmergence(camera: Camera, mat: WaterMaterial) {
-    const surfaceY = this.worldMatrix.transformPointAffine(Vector3.zero()).y;
+    const camPos = camera.getWorldPosition();
+    // Still water that slopes is taken as level at its height under the camera
+    const surfaceY = this.slopedSurface
+      ? this.getRestHeight(camPos.x, camPos.z)
+      : this.worldMatrix.transformPointAffine(Vector3.zero()).y;
     let submerged = false;
-    if (!this.hidden && this.attached) {
-      const camPos = camera.getWorldPosition();
+    if (!this.hidden && this.attached && this.hasSurface) {
       // A bounded surface is only entered from within its own outline.
       const inside = mat.infinite || this.containsXZ(camPos.x, camPos.z);
       if (inside) {
@@ -1213,7 +1360,7 @@ export class Water extends applyMixins(GraphNode, mixinDrawable) implements Draw
     const horizontal = Math.hypot(fx, fz);
     let ahead = reach;
     if (fy < -1e-4) {
-      const t = (this.worldMatrix.m13 - camPos.y) / fy;
+      const t = (this.getRestHeight(camPos.x, camPos.z) - camPos.y) / fy;
       if (t > 0) {
         ahead = Math.min(reach, t * horizontal);
       }
@@ -1309,6 +1456,24 @@ export class Water extends applyMixins(GraphNode, mixinDrawable) implements Draw
     return true;
   }
   /**
+   * Whether the node builds its {@link surfaceMesh} itself, as a river does
+   * from its course: the mesh and {@link restSurface} are then not set from
+   * outside or saved.
+   * @internal
+   */
+  get generatesSurface(): boolean {
+    return false;
+  }
+  /**
+   * Whether there is a surface to draw: the clipmap, or a mesh. A node that
+   * builds its own mesh has none before it is built, or while there is
+   * nothing to build it from.
+   * @internal
+   */
+  get hasSurface(): boolean {
+    return !this.generatesSurface || !!this.surfaceMesh;
+  }
+  /**
    * {@inheritDoc SceneNode.computeBoundingVolume}
    */
   computeBoundingVolume() {
@@ -1327,18 +1492,23 @@ export class Water extends applyMixins(GraphNode, mixinDrawable) implements Draw
         return null;
       }
       const boundingBox = new BoundingBox();
+      // Still water that slopes spans the height range of its mesh
+      const sloped = this.slopedSurface;
+      const low = sloped ? this._restRange.x : p.y;
+      const high = sloped ? this._restRange.y : p.y;
       if (mat.waveGenerator) {
         mat.waveGenerator.calcClipmapTileAABB(
           mat.region.x,
           mat.region.z,
           mat.region.y,
           mat.region.w,
-          p.y,
+          low,
           boundingBox
         );
+        boundingBox.maxPoint.y += high - low;
       } else {
-        boundingBox.minPoint.setXYZ(mat.region.x, p.y, mat.region.y);
-        boundingBox.maxPoint.setXYZ(mat.region.z, p.y + 1, mat.region.w);
+        boundingBox.minPoint.setXYZ(mat.region.x, low, mat.region.y);
+        boundingBox.maxPoint.setXYZ(mat.region.z, high + 1, mat.region.w);
       }
       return boundingBox;
     }
@@ -1394,6 +1564,11 @@ export class Water extends applyMixins(GraphNode, mixinDrawable) implements Draw
    * it is drawn, so the corners of its local bounds there are the extremes.
    * @internal
    */
+  /**
+   * World XZ bounds of the {@link surfaceMesh}, null without one. Takes the
+   * mesh as its rest surface does: flattened onto its local y = 0, or with its
+   * own heights, whose world range it records in `_restRange`.
+   */
   private surfaceMeshRegion(): Nullable<Vector4> {
     const aabb = this._surfaceMesh?.get()?.getBoundingVolume()?.toAABB();
     if (!aabb) {
@@ -1402,15 +1577,20 @@ export class Water extends applyMixins(GraphNode, mixinDrawable) implements Draw
     const m = this.worldMatrix;
     const p = new Vector3();
     const region = new Vector4(Infinity, Infinity, -Infinity, -Infinity);
+    const heights = this._material?.get()?.restSurface === 'mesh' ? [aabb.minPoint.y, aabb.maxPoint.y] : [0];
+    this._restRange.setXY(Infinity, -Infinity);
     for (const x of [aabb.minPoint.x, aabb.maxPoint.x]) {
-      for (const z of [aabb.minPoint.z, aabb.maxPoint.z]) {
-        m.transformPointAffine(p.setXYZ(x, 0, z), p);
-        region.setXYZW(
-          Math.min(region.x, p.x),
-          Math.min(region.y, p.z),
-          Math.max(region.z, p.x),
-          Math.max(region.w, p.z)
-        );
+      for (const y of heights) {
+        for (const z of [aabb.minPoint.z, aabb.maxPoint.z]) {
+          m.transformPointAffine(p.setXYZ(x, y, z), p);
+          region.setXYZW(
+            Math.min(region.x, p.x),
+            Math.min(region.y, p.z),
+            Math.max(region.z, p.x),
+            Math.max(region.w, p.z)
+          );
+          this._restRange.setXY(Math.min(this._restRange.x, p.y), Math.max(this._restRange.y, p.y));
+        }
       }
     }
     return region;
@@ -1558,11 +1738,13 @@ export class Water extends applyMixins(GraphNode, mixinDrawable) implements Draw
         }
         const primitive = this._feedbackPrimitive.get()!;
         const vertices = new Float32Array(points.length * 4);
-        // The generators displace from the still-water level, so it replaces the caller's Y.
+        const restNormal = new Vector3();
+        // The generators displace from the still water, so its height replaces the caller's Y.
+        const sloped = this.slopedSurface;
         const level = this.worldMatrix.m13;
         for (let i = 0; i < points.length; i++) {
           vertices[i * 4 + 0] = points[i].x;
-          vertices[i * 4 + 1] = level;
+          vertices[i * 4 + 1] = sloped ? this.getRestHeight(points[i].x, points[i].z) : level;
           vertices[i * 4 + 2] = points[i].z;
           vertices[i * 4 + 3] = i;
         }
@@ -1629,6 +1811,10 @@ export class Water extends applyMixins(GraphNode, mixinDrawable) implements Draw
             hits[i].nx = norm[i * 4 + 0];
             hits[i].ny = norm[i * 4 + 1];
             hits[i].nz = norm[i * 4 + 2];
+            if (sloped) {
+              // The waves tilt the still water's normal, as the material composes them
+              this.composeRestNormal(hits[i], this.restNormalAt(points[i].x, points[i].z, restNormal));
+            }
           }
         }
       });
@@ -1636,6 +1822,21 @@ export class Water extends applyMixins(GraphNode, mixinDrawable) implements Draw
       release();
     }
     return hits;
+  }
+  /**
+   * Tilts a wave normal, worked out over level water, onto the still water's
+   * normal: the slopes add. As the material's `composeRestNormal`.
+   */
+  private composeRestNormal(hit: SurfacePointHit, r: Vector3) {
+    const x = hit.nx * r.y + r.x * hit.ny;
+    const y = hit.ny * r.y;
+    const z = hit.nz * r.y + r.z * hit.ny;
+    const len = Math.hypot(x, y, z);
+    if (len > 0) {
+      hit.nx = x / len;
+      hit.ny = y / len;
+      hit.nz = z / len;
+    }
   }
   /** @internal */
   private _createFeedbackProgram(device: AbstractDevice, waveGenerator: Nullable<WaveGenerator>) {

@@ -75,7 +75,7 @@ export class RaycastVisitor implements Visitor<SceneNode | OctreeNode> {
     return false;
   }
   visitWater(node: Water) {
-    if (!node.hidden && node.pickable) {
+    if (!node.hidden && node.pickable && node.hasSurface) {
       // updateVisitResult finds the hit point along the local ray
       this._ray.transform(node.invWorldMatrix, this._rayLocal);
       let d: Nullable<number>;

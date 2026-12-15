@@ -330,7 +330,12 @@ export class CullVisitor implements Visitor<SceneNode | OctreeNode> {
   }
   /** @internal */
   visitWater(node: Water) {
-    if (!node.hidden && !this._isShadowMapping && (node.gpuPickable || !this._isGPUPicking)) {
+    if (
+      !node.hidden &&
+      node.hasSurface &&
+      !this._isShadowMapping &&
+      (node.gpuPickable || !this._isGPUPicking)
+    ) {
       const clipState = this.getClipStateWithNode(node);
       if (clipState !== ClipState.NOT_CLIPPED) {
         this.push(this._camera, node);

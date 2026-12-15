@@ -928,6 +928,7 @@ export class WaterInteraction extends Disposable {
   private readonly _disturbers: WaterDisturber[];
   private readonly _disturberData: Float32Array<ArrayBuffer>;
   private _waterLevel: number;
+  private _levelAt: Nullable<(x: number, z: number) => number>;
   private _obstacleTexture: Nullable<Texture2D>;
   private _obstacleFramebuffer: Nullable<FrameBuffer>;
   private _obstacleProgram: Nullable<GPUProgram>;
@@ -1001,6 +1002,7 @@ export class WaterInteraction extends Disposable {
     this._disturbers = [];
     this._disturberData = new Float32Array(MAX_DISTURBERS * DISTURBER_STRIDE);
     this._waterLevel = 0;
+    this._levelAt = null;
     this._obstacleTexture = null;
     this._obstacleFramebuffer = null;
     this._obstacleProgram = null;
@@ -1348,10 +1350,15 @@ export class WaterInteraction extends Disposable {
   /**
    * Tell the field where the still-water surface is. Called by the water node
    * before each update.
+   *
+   * @param y - The water level.
+   * @param levelAt - For still water that slopes, its height over a world XZ
+   *   position, which each disturber's depth is then taken against.
    * @internal
    */
-  setWaterLevel(y: number) {
+  setWaterLevel(y: number, levelAt?: Nullable<(x: number, z: number) => number>) {
     this._waterLevel = y;
+    this._levelAt = levelAt ?? null;
   }
   /**
    * Tell the field what surface it is layered over: the ambient waves the
@@ -1530,7 +1537,8 @@ export class WaterInteraction extends Disposable {
       if (n >= MAX_DISTURBERS) {
         break;
       }
-      d._evaluate(this._waterLevel);
+      const m = d.node.worldMatrix;
+      d._evaluate(this._levelAt ? this._levelAt(m.m03, m.m23) : this._waterLevel);
       // The surface height read back for this slot at the last step is this
       // disturber's only if it held the same slot then
       const prevSurface = d._hasPrev && d._slot === n;
