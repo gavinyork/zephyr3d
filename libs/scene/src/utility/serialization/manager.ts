@@ -372,7 +372,7 @@ export class ResourceManager {
         getFoliageLayerClass(),
         getRoadSplineClass(this),
         getRoadControlPointClass(),
-        getRiverClass(),
+        getRiverClass(this),
         getRiverSplineClass(),
         getRiverControlPointClass(),
         getFFTWaveGeneratorClass(),

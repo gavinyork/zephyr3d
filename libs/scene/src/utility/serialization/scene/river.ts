@@ -1,6 +1,7 @@
 import { GraphNode, River, RiverControlPoint, RiverSpline, Water, type SceneNode } from '../../../scene';
 import type { RoadHandleMode } from '../../../scene';
 import { defineProps, type SerializableClass } from '../types';
+import type { ResourceManager } from '../manager';
 
 /** @internal */
 export function getRiverControlPointClass(): SerializableClass {
@@ -26,7 +27,7 @@ export function getRiverControlPointClass(): SerializableClass {
         },
         {
           name: 'Width',
-          description: 'River width at this point in meters, bank to bank; 0 uses the width of the course',
+          description: 'River width at this point in meters, bank to bank; 0 for the width the flow gives',
           type: 'float',
           default: 0,
           options: { minValue: 0, maxValue: 200 },
@@ -35,6 +36,33 @@ export function getRiverControlPointClass(): SerializableClass {
           },
           set(this: RiverControlPoint, value) {
             this.width = value.num[0];
+          }
+        },
+        {
+          name: 'Depth',
+          description: 'Mean depth of the water at this point in meters; 0 for the depth the flow gives',
+          type: 'float',
+          default: 0,
+          options: { minValue: 0, maxValue: 50 },
+          get(this: RiverControlPoint, value) {
+            value.num[0] = this.depth;
+          },
+          set(this: RiverControlPoint, value) {
+            this.depth = value.num[0];
+          }
+        },
+        {
+          name: 'Speed',
+          description:
+            'Mean speed of the water at this point in meters per second, which sets the depth the flow passes at; 0 for the speed the flow gives. Not used where Depth is set',
+          type: 'float',
+          default: 0,
+          options: { minValue: 0, maxValue: 20 },
+          get(this: RiverControlPoint, value) {
+            value.num[0] = this.speed;
+          },
+          set(this: RiverControlPoint, value) {
+            this.speed = value.num[0];
           }
         },
         {
@@ -156,16 +184,31 @@ export function getRiverSplineClass(): SerializableClass {
           }
         },
         {
-          name: 'Width',
-          description: 'River width in meters, bank to bank, at points whose own width is 0',
+          name: 'SourceFlow',
+          description:
+            'Flow at the source in cubic meters per second; the width, depth and speed of the course follow from it, and its flow is added to the outlet downstream of where it joins',
           type: 'float',
-          default: 3,
-          options: { minValue: 0.1, maxValue: 200 },
+          default: 0.5,
+          options: { minValue: 0.001, maxValue: 1000 },
           get(this: RiverSpline, value) {
-            value.num[0] = this.width;
+            value.num[0] = this.sourceFlow;
           },
           set(this: RiverSpline, value) {
-            this.width = value.num[0];
+            this.sourceFlow = value.num[0];
+          }
+        },
+        {
+          name: 'Outlet',
+          description:
+            'The course of the same river this one flows into, empty for none. The last point is meant to lie on the center line of the outlet, and is taken at the water level of the outlet there',
+          type: 'string',
+          default: '',
+          options: { sceneNode: { kind: 'node' } },
+          get(this: RiverSpline, value) {
+            value.str[0] = this.outletId;
+          },
+          set(this: RiverSpline, value) {
+            this.outletId = value.str[0] ?? '';
           }
         }
       ]);
@@ -174,7 +217,7 @@ export function getRiverSplineClass(): SerializableClass {
 }
 
 /** @internal */
-export function getRiverClass(): SerializableClass {
+export function getRiverClass(manager: ResourceManager): SerializableClass {
   return {
     ctor: River,
     name: 'River',
@@ -212,6 +255,75 @@ export function getRiverClass(): SerializableClass {
           },
           set(this: River, value) {
             this.bankOverlap = value.num[0];
+          }
+        },
+        {
+          name: 'WidthCoefficient',
+          description:
+            'Width in meters of a course carrying 1 cubic meter per second; the width grows with the square root of the flow. Larger for broad, shallow streams',
+          type: 'float',
+          default: 3,
+          options: { minValue: 0.01, maxValue: 100 },
+          get(this: River, value) {
+            value.num[0] = this.widthCoefficient;
+          },
+          set(this: River, value) {
+            this.widthCoefficient = value.num[0];
+          }
+        },
+        {
+          name: 'Roughness',
+          description:
+            "Manning's roughness of the bed, which with the slope sets how deep and fast the water runs: about 0.03 for a clean channel, 0.05 for a stony stream",
+          type: 'float',
+          default: 0.04,
+          options: { minValue: 0.005, maxValue: 0.2 },
+          get(this: River, value) {
+            value.num[0] = this.roughness;
+          },
+          set(this: River, value) {
+            this.roughness = value.num[0];
+          }
+        },
+        {
+          name: 'MaxSlope',
+          description:
+            'Steepest slope of the water surface that fitting the profile keeps to, 0.1 for 10%. Ground falling faster is where the river would need a fall',
+          type: 'float',
+          default: 0.1,
+          options: { minValue: 0.001, maxValue: 1 },
+          get(this: River, value) {
+            value.num[0] = this.maxSlope;
+          },
+          set(this: River, value) {
+            this.maxSlope = value.num[0];
+          }
+        },
+        {
+          name: 'TerrainBase',
+          description: 'The terrain before the river was fitted into it, kept by the editor',
+          type: 'embedded',
+          default: null,
+          phase: 1,
+          isHidden() {
+            return true;
+          },
+          get(this: River, value) {
+            // Without a base no path, so nothing is written (not isPersistent, which would skip
+            // loading it too)
+            value.str[0] = this.terrainBase ? `assets/.embedded.dir/${this.persistentId}-riverbase.bin` : '';
+            value.object[0] = Promise.resolve(this.terrainBase);
+          },
+          async set(this: River, value) {
+            if (!value.str[0]) {
+              return;
+            }
+            const data = await manager.readEmbeddedFile(value.str[0]).catch(() => null);
+            if (!data) {
+              console.error(`Load river terrain base failed: ${value.str[0]}`);
+              return;
+            }
+            this.terrainBase = data;
           }
         }
       ]);

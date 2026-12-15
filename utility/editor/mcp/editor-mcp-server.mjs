@@ -3249,6 +3249,150 @@ const BASE_TOOLS = [
     }
   },
   {
+    name: 'river_create',
+    description:
+      "Create a River on a ClipmapTerrain: water whose surface is built along its courses (RiverSpline children), each a smooth curve through control points from the source downstream. A point's height is the water level there; the level between points follows them without overshooting. Width, depth and speed follow from the flow: width = width_coefficient * sqrt(Q), depth and speed from Manning's formula with the water surface slope, so steep stretches run shallow and fast. A course can flow into another course of the same river (outlet): its last point should lie on the outlet's center line, it ends at the outlet's level there, and its flow adds to the outlet's downstream. With y_mode 'terrain' each point starts at the terrain height plus y_offset; then call river_fit_profile (or pass fit_profile) to fit the levels to the ground, and river_apply_terrain to carve the channel. The water look (color, waves, foam) is that of a Water node: change it with node_set_properties. Points are world positions; the river and its courses are placed at the origin of the terrain. Undoable as one step. Returns { node_id, course_ids, info (as river_get_info), err }.",
+    inputSchema: {
+      type: 'object',
+      required: ['terrain_id', 'courses'],
+      properties: {
+        terrain_id: { type: 'string', description: 'Persistent id of the ClipmapTerrain the river runs on.' },
+        courses: {
+          type: 'array',
+          description:
+            "The courses: { name?, points, source_flow?: m³/s at the source (default 0.5), outlet?: index of another course in this list it flows into }. points from the source downstream, world space: [x, z], [x, y, z], or { position, width?, depth?, speed? }; width/depth/speed set at a point scale the flow's values around it (0 = the flow's).",
+          items: { type: 'object' }
+        },
+        y_mode: {
+          type: 'string',
+          enum: ['terrain', 'given'],
+          default: 'terrain',
+          description:
+            "'terrain': every point's water level is the terrain height there plus y_offset. 'given': points must be [x, y, z] and y is the water level."
+        },
+        y_offset: { type: 'number', default: -0.3, description: "Added to the terrain height with y_mode 'terrain'." },
+        fit_profile: {
+          type: 'boolean',
+          default: false,
+          description: 'Run river_fit_profile after creating (bank_height and margin as there).'
+        },
+        name: { type: 'string' },
+        width_coefficient: {
+          type: 'number',
+          default: 3,
+          description: 'Width in meters of a course carrying 1 m³/s; larger for broad shallow streams.'
+        },
+        roughness: {
+          type: 'number',
+          default: 0.04,
+          description: "Manning's roughness of the bed: about 0.03 clean channel, 0.05 stony stream."
+        },
+        max_slope_percent: {
+          type: 'number',
+          default: 10,
+          description: 'Steepest fall of the water surface river_fit_profile keeps to; steeper ground is where a fall belongs.'
+        },
+        mesh_spacing: { type: 'number', default: 0.5, description: 'Meters between the surface mesh vertices.' },
+        bank_overlap: {
+          type: 'number',
+          default: 1,
+          description: 'Meters the surface reaches past the width on each side, under the banks.'
+        },
+        timeout_ms: { type: 'number', default: 30000 }
+      }
+    }
+  },
+  {
+    name: 'river_update',
+    description:
+      "Change a River: its settings (same names as river_create), its courses (courses: changes to existing ones by node_id), new courses (add_courses, as in river_create; an outlet there is the node id of an existing course or an index in add_courses) and courses to take away (remove_courses). A course change can replace all points (points), change some (patch, applied after points), set source_flow, outlet (node id of another course, '' for none) and name. Positions are world space, with y_mode/y_offset as in river_create. To insert or remove points, read them with river_get_info and pass the new list as points. node_id may be the River or one of its courses. Undoable as one step. Returns { info (as river_get_info), err }.",
+    inputSchema: {
+      type: 'object',
+      required: ['node_id'],
+      properties: {
+        node_id: { type: 'string', description: 'Persistent id of the River node or one of its RiverSpline courses.' },
+        courses: {
+          type: 'array',
+          description:
+            "Changes to existing courses: { node_id, name?, points?, patch?: [{ index, position?, width?, depth?, speed? }], source_flow?, outlet?: course node id or '' }.",
+          items: { type: 'object' }
+        },
+        add_courses: { type: 'array', description: 'New courses, as courses in river_create.', items: { type: 'object' } },
+        remove_courses: { type: 'array', description: 'Node ids of courses to take away.', items: { type: 'string' } },
+        y_mode: { type: 'string', enum: ['terrain', 'given'], default: 'terrain' },
+        y_offset: { type: 'number', default: -0.3 },
+        name: { type: 'string' },
+        width_coefficient: { type: 'number' },
+        roughness: { type: 'number' },
+        max_slope_percent: { type: 'number' },
+        mesh_spacing: { type: 'number' },
+        bank_overlap: { type: 'number' },
+        timeout_ms: { type: 'number', default: 30000 }
+      }
+    }
+  },
+  {
+    name: 'river_get_info',
+    description:
+      "Describe a River and the water along its courses: settings, world bounds, the ground kept by river_apply_terrain, and per course its length, fall, flows, junction with its outlet, the control points (world position at the water level, distance s, values set at the point, and the flow's flow/width/depth/speed/Froude number/slope there, terrain height and water above it) and a profile sampled every profile_spacing meters. Warnings: falls steeper than max slope (where a waterfall belongs), the level rising downstream, supercritical flow (Froude > 1, rapids), water above the ground beside the river (fit the terrain), tributaries ending off their outlet, outlets that are missing or loop, points off the terrain, courses with too few points. node_id may be the River or one of its courses. Returns { info, err }.",
+    inputSchema: {
+      type: 'object',
+      required: ['node_id'],
+      properties: {
+        node_id: { type: 'string', description: 'Persistent id of the River node or one of its RiverSpline courses.' },
+        profile_spacing: { type: 'number', default: 10, description: 'Meters between the profile samples of each course.' },
+        timeout_ms: { type: 'number', default: 30000 }
+      }
+    }
+  },
+  {
+    name: 'river_fit_profile',
+    description:
+      "Set the water levels of the control points of every course of a River to a profile fitted to the ground: the lowest ground across the course (its width plus margin on each side), less bank_height, sampled every meter and fitted in the least squares sense so the water never rises downstream and falls no faster than the river's max slope. The ground is that before river_apply_terrain changed it. Outlets are fitted first; a tributary's end keeps to the outlet's new level where it joins. Only the point levels change, and the level between points follows them, so where max_deviation is large add points there. Returns per course: max_deviation, max_above_target (where the water stands above the ground less bank_height, held by levees when the terrain is fitted), max_below_target (where the banks are cut deeper), at_max_slope stretches [s0, s1] (falls belong there). Use it before river_apply_terrain. Undoable. Returns { info (as river_get_info), fit, err }.",
+    inputSchema: {
+      type: 'object',
+      required: ['node_id'],
+      properties: {
+        node_id: { type: 'string', description: 'Persistent id of the River node or one of its courses.' },
+        bank_height: { type: 'number', default: 0.3, description: 'How far the water lies below the lowest ground across the course, meters.' },
+        margin: { type: 'number', default: 0.5, description: 'Meters beyond the width on each side where the ground counts.' },
+        timeout_ms: { type: 'number', default: 60000 }
+      }
+    }
+  },
+  {
+    name: 'river_apply_terrain',
+    description:
+      "Shape the terrain of a River to it, all its courses at once. action 'apply': within the width of each course the ground becomes the bed, a parabola across it below the water whose deepest point is bed_scale times the mean depth of the flow (min_depth at least); the deepest course wins where they meet. Beyond, the natural ground is cut down to banks rising from the waterline at bank_slope (horizontal per vertical) and, with levees, raised where it lies lower than bank_height above the water: up the bank to a crest levee_crest wide, then down at levee_slope; reaching at most max_reach. Grass is cleared up to grass_clear beyond the waterline, growing back over grass_fade and thinned where the ground changed; foliage instances along the water are removed; with bed_layer / bank_layer the bed and bank_paint meters of bank are painted with those detail layers. The ground as it was is kept with the river, and applying again first puts it back, so a moved river leaves no old channel behind (hand edits made near it since are lost then). action 'restore': put the kept ground back and drop it (removed foliage is not restored). action 'commit': drop the kept ground so the current terrain becomes the ground. Undoable. Returns { result: { courses, texels_changed, max_cut, max_fill, cut_volume_m3, fill_volume_m3, grass_texels_changed, foliage_removed, bounds, kept_tiles }, err }.",
+    inputSchema: {
+      type: 'object',
+      required: ['node_id'],
+      properties: {
+        node_id: { type: 'string', description: 'Persistent id of the River node or one of its courses.' },
+        action: { type: 'string', enum: ['apply', 'restore', 'commit'], default: 'apply' },
+        bank_height: { type: 'number', default: 0.3, description: 'Height of the levee crests above the water, meters.' },
+        bed_scale: { type: 'number', default: 1.5, description: 'Deepest point of the bed over the mean depth of the flow.' },
+        min_depth: { type: 'number', default: 0.2, description: 'Least depth of the deepest point of the bed, meters.' },
+        bank_slope: { type: 'number', default: 1.5, description: 'Bank slope from the waterline, horizontal per vertical.' },
+        toe_rounding: { type: 'number', default: 0.3, description: 'Meters over which a bank eases in from the waterline.' },
+        levees: { type: 'boolean', default: true, description: 'Raise levees where the ground beside the water is too low.' },
+        levee_crest: { type: 'number', default: 1, description: 'Width of a levee crest, meters.' },
+        levee_slope: { type: 'number', default: 2, description: 'Outer slope of a levee, horizontal per vertical.' },
+        max_reach: { type: 'number', default: 15, description: 'How far beyond the water the banks and levees may reach, meters.' },
+        crest_rounding: { type: 'number', default: 1, description: 'Meters over which banks and levees ease into the natural ground.' },
+        clear_grass: { type: 'boolean', default: true },
+        grass_clear: { type: 'number', default: 0.3, description: 'Grass cleared this far beyond the waterline, meters.' },
+        grass_fade: { type: 'number', default: 1, description: 'Distance over which grass grows back, meters.' },
+        clear_foliage: { type: 'boolean', default: true },
+        foliage_margin: { type: 'number', default: 1, description: 'Foliage removed this far beyond the waterline, meters.' },
+        bed_layer: { type: 'integer', minimum: 0, description: 'Detail layer painted over the bed; none when omitted.' },
+        bank_layer: { type: 'integer', minimum: 0, description: 'Detail layer painted along the banks; none when omitted.' },
+        bank_paint: { type: 'number', default: 1, description: 'Width of the painted bank beyond the waterline, meters.' },
+        timeout_ms: { type: 'number', default: 120000 }
+      }
+    }
+  },
+  {
     name: 'terrain_get_info',
     description:
       'Describe a ClipmapTerrain node: resolution, height map size and format, world region and cell size, height scale/base and the current height range in world units, splat map size, detail (texture) layers (including rvt_enabled, hex_tiling and hex_params per layer) and grass layers. Call it before terrain_generate to know the world extent. Returns { info, err }.',
@@ -3641,6 +3785,7 @@ const READONLY_TOOL_NAMES = new Set([
   'physics_list_presets',
   'node_get_physics',
   'foliage_get_info',
+  'river_get_info',
   'road_get_info',
   'terrain_sample_height',
   'sdf_query',
@@ -4811,6 +4956,22 @@ const handlers = {
   async road_apply_terrain(args) {
     const timeout = Number(args.timeout_ms ?? 120000);
     return bridge.send('road_apply_terrain', args, timeout + 5000);
+  },
+  async river_create(args) {
+    return bridge.send('river_create', args, Number(args.timeout_ms ?? 30000));
+  },
+  async river_update(args) {
+    return bridge.send('river_update', args, Number(args.timeout_ms ?? 30000));
+  },
+  async river_get_info(args) {
+    return bridge.send('river_get_info', args, Number(args.timeout_ms ?? 30000));
+  },
+  async river_fit_profile(args) {
+    return bridge.send('river_fit_profile', args, Number(args.timeout_ms ?? 60000));
+  },
+  async river_apply_terrain(args) {
+    const timeout = Number(args.timeout_ms ?? 120000);
+    return bridge.send('river_apply_terrain', args, timeout + 5000);
   },
   async terrain_get_info(args) {
     return bridge.send('terrain_get_info', { node_id: args.node_id }, Number(args.timeout_ms ?? 30000));

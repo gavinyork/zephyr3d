@@ -1,7 +1,7 @@
 import type { FileMetadata, IDisposable, Nullable, VFS } from '@zephyr3d/base';
 import { Disposable, Observable } from '@zephyr3d/base';
 import type { Scene, SceneNode, Camera, PropertyAccessor } from '@zephyr3d/scene';
-import { ClipmapTerrain, FoliageSystem, RoadSpline } from '@zephyr3d/scene';
+import { ClipmapTerrain, FoliageSystem, River, RiverSpline, RoadSpline } from '@zephyr3d/scene';
 import { ImGui } from '@zephyr3d/imgui';
 import type { MenuItemOptions } from '../components/menubar';
 import type { ToolBarItem } from '../components/toolbar';
@@ -11,6 +11,7 @@ import type { EditTool, EditToolContext } from '../views/edittools/edittool';
 import { TerrainEditTool } from '../views/edittools/terrain';
 import { FoliageEditTool } from '../views/edittools/foliage';
 import { RoadEditTool } from '../views/edittools/road';
+import { RiverEditTool } from '../views/edittools/river';
 import { ProjectService } from './services/project';
 import { DlgMessage } from '../views/dlg/messagedlg';
 import { DlgMessageBoxEx } from '../views/dlg/messageexdlg';
@@ -788,6 +789,12 @@ export class EditorPluginManager extends Observable<EditorEventMap> {
       id: 'zephyr3d.editor.road-edit-tool',
       canEdit: (obj) => obj instanceof RoadSpline,
       create: (obj, ctx) => (obj instanceof RoadSpline ? new RoadEditTool(obj, ctx) : null)
+    });
+    this.addEditToolFactory({
+      id: 'zephyr3d.editor.river-edit-tool',
+      canEdit: (obj) => obj instanceof River || (obj instanceof RiverSpline && !!obj.river),
+      create: (obj, ctx) =>
+        obj instanceof River || (obj instanceof RiverSpline && obj.river) ? new RiverEditTool(obj, ctx) : null
     });
   }
 

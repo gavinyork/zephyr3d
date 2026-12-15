@@ -1,5 +1,5 @@
 import type { Nullable } from '@zephyr3d/base';
-import { Vector3 } from '@zephyr3d/base';
+import { Matrix4x4, Vector3 } from '@zephyr3d/base';
 import type { Scene } from '../scene';
 import { GraphNode } from '../graph_node';
 import { Water } from '../water';
@@ -8,20 +8,26 @@ import { FBMWaveGenerator } from '../../render';
 import type { Camera } from '../../camera';
 import { BoundingBox } from '../../utility/bounding_volume';
 import type { WaterRestSurface } from '../../material/water';
-import type { RoadCurvePoint, RoadHandleMode } from '../road/road_curve';
+import type { RoadCurvePoint, RoadHandleMode, RoadProjection } from '../road/road_curve';
 import { RoadCurve } from '../road/road_curve';
 import { RiverProfile } from './river_profile';
-import type { RiverCourse } from './river_mesh';
+import type { RiverFlowParams, RiverInflow } from './river_hydraulics';
+import { RiverCourseState } from './river_hydraulics';
+import type { RiverCourse, RiverOutletSurface } from './river_mesh';
 import { buildRiverSurface } from './river_mesh';
+
+/** Flow model of a course that belongs to no river */
+const DEFAULT_FLOW: RiverFlowParams = { widthCoefficient: 3, roughness: 0.04 };
 
 /**
  * A control point of a {@link RiverSpline}
  *
  * @remarks
  * The point lies on the still water: its height is the water level there, which the level
- * between points follows without overshooting (see {@link RiverProfile}). Changing a property of
- * a point that belongs to a river rebuilds the river. The vectors returned by the getters are the
- * point's own: assign a new value to change them.
+ * between points follows without overshooting (see {@link RiverProfile}). Width, depth and speed
+ * follow from the flow (see {@link RiverCourseState}); a point can set any of them, which then
+ * holds around it. Changing a property of a point that belongs to a river rebuilds the river. The
+ * vectors returned by the getters are the point's own: assign a new value to change them.
  * @public
  */
 export class RiverControlPoint implements RoadCurvePoint {
@@ -29,18 +35,22 @@ export class RiverControlPoint implements RoadCurvePoint {
   _owner: Nullable<RiverSpline>;
   private readonly _position: Vector3;
   private _width: number;
+  private _depth: number;
+  private _speed: number;
   private _handleMode: RoadHandleMode;
   private readonly _inHandle: Vector3;
   private readonly _outHandle: Vector3;
   /**
    * Creates a control point
    * @param position - Position in the space of the river course, at the water level
-   * @param width - River width here, 0 for the course's default width
+   * @param width - River width here, 0 for the width of the flow
    */
   constructor(position?: Vector3, width = 0) {
     this._owner = null;
     this._position = position ? new Vector3(position) : new Vector3();
     this._width = Math.max(0, width);
+    this._depth = 0;
+    this._speed = 0;
     this._handleMode = 'auto';
     this._inHandle = new Vector3();
     this._outHandle = new Vector3();
@@ -53,7 +63,7 @@ export class RiverControlPoint implements RoadCurvePoint {
     this._position.set(val);
     this._changed();
   }
-  /** River width at this point in meters, bank to bank; 0 uses {@link RiverSpline.width} */
+  /** River width at this point in meters, bank to bank; 0 for the width of the flow */
   get width() {
     return this._width;
   }
@@ -61,6 +71,31 @@ export class RiverControlPoint implements RoadCurvePoint {
     val = Math.max(0, val);
     if (val !== this._width) {
       this._width = val;
+      this._changed();
+    }
+  }
+  /** Mean depth of the water at this point in meters; 0 for the depth of the flow */
+  get depth() {
+    return this._depth;
+  }
+  set depth(val: number) {
+    val = Math.max(0, val);
+    if (val !== this._depth) {
+      this._depth = val;
+      this._changed();
+    }
+  }
+  /**
+   * Mean speed of the water at this point in meters per second, which sets the depth the flow
+   * passes at; 0 for the speed of the flow. Not used where {@link depth} is set.
+   */
+  get speed() {
+    return this._speed;
+  }
+  set speed(val: number) {
+    val = Math.max(0, val);
+    if (val !== this._speed) {
+      this._speed = val;
       this._changed();
     }
   }
@@ -97,6 +132,8 @@ export class RiverControlPoint implements RoadCurvePoint {
   /** A copy of the point, not belonging to any river */
   clone() {
     const other = new RiverControlPoint(this._position, this._width);
+    other._depth = this._depth;
+    other._speed = this._speed;
     other._handleMode = this._handleMode;
     other._inHandle.set(this._inHandle);
     other._outHandle.set(this._outHandle);
@@ -108,6 +145,21 @@ export class RiverControlPoint implements RoadCurvePoint {
 }
 
 /**
+ * Where a tributary joins the course it flows into
+ * @public
+ */
+export interface RiverJunction {
+  /** The course it flows into */
+  outlet: RiverSpline;
+  /** Distance along the outlet's center line where it joins */
+  s: number;
+  /** Horizontal distance from the tributary's last point to the outlet's center line */
+  distance: number;
+  /** Water level of the outlet there, in the space of the tributary */
+  level: number;
+}
+
+/**
  * One course of a {@link River}: a spline through control points from the source downstream.
  *
  * @remarks
@@ -115,13 +167,18 @@ export class RiverControlPoint implements RoadCurvePoint {
  * center line is a chain of cubic Bezier segments through the points, as for a road (see
  * {@link RoadCurve}); the water level follows the heights of the points. Points are in the space
  * of this node, which is placed in the river by its own transform.
+ *
+ * A course can flow into another course of the same river, its {@link outlet}: it then ends on the
+ * outlet's center line, at the outlet's water level there, and its flow is added to the outlet's
+ * from there on.
  * @public
  */
 export class RiverSpline extends GraphNode {
   private _points: RiverControlPoint[];
-  private _width: number;
+  private _sourceFlow: number;
+  private _outletId: string;
   private _curve: Nullable<RoadCurve>;
-  private _profile: Nullable<RiverProfile>;
+  private _standalone: Nullable<RiverCourseState>;
   /**
    * Creates a river course
    * @param scene - The scene to which the node belongs
@@ -129,9 +186,10 @@ export class RiverSpline extends GraphNode {
   constructor(scene: Scene) {
     super(scene);
     this._points = [];
-    this._width = 3;
+    this._sourceFlow = 0.5;
+    this._outletId = '';
     this._curve = null;
-    this._profile = null;
+    this._standalone = null;
   }
   /** Number of control points */
   get numPoints() {
@@ -168,7 +226,7 @@ export class RiverSpline extends GraphNode {
   /**
    * Appends a control point downstream
    * @param position - Position in the space of the course, at the water level
-   * @param width - River width here, 0 for the default
+   * @param width - River width here, 0 for the width of the flow
    * @returns The new point
    */
   addPoint(position: Vector3, width = 0) {
@@ -188,39 +246,103 @@ export class RiverSpline extends GraphNode {
       this.invalidate();
     }
   }
-  /** River width in meters, bank to bank, at points whose own width is 0 */
-  get width() {
-    return this._width;
+  /** Flow at the source in m³/s; a tributary's flow is added downstream of where it joins */
+  get sourceFlow() {
+    return this._sourceFlow;
   }
-  set width(val: number) {
-    val = Math.max(0.1, val);
-    if (val !== this._width) {
-      this._width = val;
+  set sourceFlow(val: number) {
+    val = Math.max(0.001, val);
+    if (val !== this._sourceFlow) {
+      this._sourceFlow = val;
+      this.invalidate();
+    }
+  }
+  /**
+   * The course of the same river this one flows into, null for none. Its last point is meant to
+   * lie on the outlet's center line; it is taken there at the outlet's water level.
+   */
+  get outlet(): Nullable<RiverSpline> {
+    if (!this._outletId) {
+      return null;
+    }
+    for (const course of this.river?.courses ?? []) {
+      if (course !== this && course.persistentId === this._outletId) {
+        return course;
+      }
+    }
+    return null;
+  }
+  set outlet(val: Nullable<RiverSpline>) {
+    this.outletId = val && val !== this ? val.persistentId : '';
+  }
+  /** Persistent id of the {@link outlet}, empty for none */
+  get outletId() {
+    return this._outletId;
+  }
+  set outletId(val: string) {
+    val = val ?? '';
+    if (val !== this._outletId) {
+      this._outletId = val;
       this.invalidate();
     }
   }
   /** The center line, in the space of this node */
   get curve(): RoadCurve {
     if (!this._curve) {
-      this._curve = new RoadCurve(this._points, false, this._width);
+      this._curve = new RoadCurve(this._points, false, 1);
     }
     return this._curve;
-  }
-  /** The water level along the center line, in the space of this node */
-  get profile(): RiverProfile {
-    if (!this._profile) {
-      const curve = this.curve;
-      const s = this._points.map((_, i) => curve.getPointS(i));
-      this._profile = new RiverProfile(
-        s,
-        this._points.map((p) => p.position.y)
-      );
-    }
-    return this._profile;
   }
   /** Length of the center line */
   get length() {
     return this.curve.length;
+  }
+  /**
+   * The water along the course: level, flow, width, depth and speed, worked out with the rest of
+   * the river
+   */
+  get state(): RiverCourseState {
+    const state = this.river?.getCourseState(this);
+    if (state) {
+      return state;
+    }
+    if (!this._standalone) {
+      this._standalone = new RiverCourseState(this.courseInput(this.levels(), []), DEFAULT_FLOW);
+    }
+    return this._standalone;
+  }
+  /** The water level along the center line, in the space of this node */
+  get profile(): RiverProfile {
+    return this.state.profile;
+  }
+  /** Water level at a distance along the center line, in the space of this node */
+  levelAt(s: number) {
+    const state = this.state;
+    return state.sample(state.level, s);
+  }
+  /** Width bank to bank at a distance along the center line */
+  widthAt(s: number) {
+    const state = this.state;
+    return state.sample(state.width, s);
+  }
+  /** Mean depth at a distance along the center line */
+  depthAt(s: number) {
+    const state = this.state;
+    return state.sample(state.depth, s);
+  }
+  /** Flow in m³/s at a distance along the center line */
+  flowAt(s: number) {
+    const state = this.state;
+    return state.sample(state.flow, s);
+  }
+  /** Mean speed of the water at a distance along the center line */
+  speedAt(s: number) {
+    const state = this.state;
+    return state.sample(state.speed, s);
+  }
+  /** Where this course joins its {@link outlet}, null when it flows into none */
+  get junction(): Nullable<RiverJunction> {
+    return this.river?.getJunction(this) ?? null;
   }
   /** The river this course belongs to: its parent */
   get river(): Nullable<River> {
@@ -229,8 +351,24 @@ export class RiverSpline extends GraphNode {
   /** Schedules the river to be rebuilt; called by the methods changing the course */
   invalidate() {
     this._curve = null;
-    this._profile = null;
+    this._standalone = null;
     this.river?.invalidate();
+  }
+  /** @internal */
+  levels(): number[] {
+    return this._points.map((p) => p.position.y);
+  }
+  /** @internal */
+  courseInput(levels: number[], inflows: RiverInflow[]) {
+    return {
+      curve: this.curve,
+      levels,
+      widths: this._points.map((p) => p.width),
+      depths: this._points.map((p) => p.depth),
+      speeds: this._points.map((p) => p.speed),
+      sourceFlow: this._sourceFlow,
+      inflows
+    };
   }
   /** @internal */
   protected _onTransformChanged(invalidateLocal: boolean) {
@@ -255,6 +393,13 @@ export class RiverSpline extends GraphNode {
   }
 }
 
+/** The worked out state of the courses of a river */
+interface RiverNetwork {
+  courses: RiverSpline[];
+  states: Map<RiverSpline, RiverCourseState>;
+  junctions: Map<RiverSpline, RiverJunction>;
+}
+
 /**
  * A river: water whose surface is built along the {@link RiverSpline} courses under it.
  *
@@ -265,16 +410,25 @@ export class RiverSpline extends GraphNode {
  * waves suit a river best small: they are raised over the still water along world Y, which keeps
  * them right on the gentle slopes of a river, up to about 15%.
  *
- * The surface reaches {@link River.bankOverlap} past the width of the river on each side, under
- * the banks, so the waterline is where the terrain rises out of the water. It is built when a
- * course changes, and is not saved.
+ * The courses form a network: a tributary flows into another course (see
+ * {@link RiverSpline.outlet}), and the flow adds up downstream. Width, depth and speed follow from
+ * the flow (see {@link RiverCourseState}).
+ *
+ * The surface is as wide as the river plus {@link River.bankOverlap} on each side, under the
+ * banks, so the waterline is where the terrain rises out of the water. It is built when a course
+ * changes, and is not saved.
  * @public
  */
 export class River extends Water {
   private _meshSpacing: number;
   private _bankOverlap: number;
+  private _widthCoefficient: number;
+  private _roughness: number;
+  private _maxSlope: number;
+  private _terrainBase: Nullable<ArrayBuffer>;
   private _dirty: boolean;
   private _builtCourses: RiverSpline[];
+  private _network: Nullable<RiverNetwork>;
   /**
    * Creates a river
    * @param scene - The scene to which the node belongs
@@ -283,8 +437,13 @@ export class River extends Water {
     super(scene);
     this._meshSpacing = 0.5;
     this._bankOverlap = 1;
+    this._widthCoefficient = 3;
+    this._roughness = 0.04;
+    this._maxSlope = 0.1;
+    this._terrainBase = null;
     this._dirty = true;
     this._builtCourses = [];
+    this._network = null;
     this.material.restSurface = 'mesh';
     // Ripples on a stream rather than swell
     const waves = new FBMWaveGenerator();
@@ -322,6 +481,65 @@ export class River extends Water {
       this.invalidate();
     }
   }
+  /**
+   * Width in meters of a course carrying 1 m³/s; width grows with the square root of the flow.
+   * The style of the river: larger for broad, shallow streams
+   */
+  get widthCoefficient() {
+    return this._widthCoefficient;
+  }
+  set widthCoefficient(val: number) {
+    val = Math.max(0.01, val);
+    if (val !== this._widthCoefficient) {
+      this._widthCoefficient = val;
+      this.invalidate();
+    }
+  }
+  /** Manning's roughness of the bed: about 0.03 for a clean channel, 0.05 for a stony stream */
+  get roughness() {
+    return this._roughness;
+  }
+  set roughness(val: number) {
+    val = Math.max(0.005, val);
+    if (val !== this._roughness) {
+      this._roughness = val;
+      this.invalidate();
+    }
+  }
+  /**
+   * Steepest slope of the water surface fitting a profile keeps to, 0.1 for 10%. Ground that
+   * falls faster is where a river would need a fall
+   */
+  get maxSlope() {
+    return this._maxSlope;
+  }
+  set maxSlope(val: number) {
+    this._maxSlope = Math.min(Math.max(val, 0.001), 1);
+  }
+  /**
+   * The terrain before the river was fitted into it, kept by the editor so that fitting again
+   * after the river moved starts from the original ground. Saved with the river; the engine does
+   * not read it.
+   */
+  get terrainBase(): Nullable<ArrayBuffer> {
+    return this._terrainBase;
+  }
+  set terrainBase(val: Nullable<ArrayBuffer>) {
+    this._terrainBase = val && val.byteLength > 0 ? val : null;
+  }
+  /**
+   * The terrain the river is fitted into: the closest ClipmapTerrain ancestor
+   */
+  get terrain() {
+    let node = this.parent;
+    while (node) {
+      if (node.isClipmapTerrain()) {
+        return node;
+      }
+      node = node.parent;
+    }
+    return null;
+  }
   /** The courses of the river: the {@link RiverSpline} children */
   get courses(): RiverSpline[] {
     const courses: RiverSpline[] = [];
@@ -332,9 +550,36 @@ export class River extends Water {
     }
     return courses;
   }
-  /** Schedules the surface to be rebuilt; called when a course changes */
+  /** Schedules the network to be worked out and the surface built again; called when a course changes */
   invalidate() {
     this._dirty = true;
+    this._network = null;
+    this.scene?.queueUpdateNode(this);
+  }
+  /**
+   * The worked out state of a course of this river, null for a course that is not one of its
+   * courses with at least two points
+   * @internal
+   */
+  getCourseState(course: RiverSpline): Nullable<RiverCourseState> {
+    return this.network.states.get(course) ?? null;
+  }
+  /**
+   * Where a course joins its outlet, null when it flows into none
+   * @internal
+   */
+  getJunction(course: RiverSpline): Nullable<RiverJunction> {
+    return this.network.junctions.get(course) ?? null;
+  }
+  /** {@inheritDoc SceneNode.update} */
+  update(frameId: number, elapsedInSeconds: number) {
+    // Built every frame it changed, seen or not: until it is built the bounds are not those of the
+    // river, so waiting to be drawn could cull it for good
+    if (this.attached) {
+      this.refreshSurface();
+      this.scene?.queueUpdateNode(this);
+    }
+    super.update(frameId, elapsedInSeconds);
   }
   /** {@inheritDoc SceneNode.updatePerCamera} */
   updatePerCamera(camera: Camera, elapsedInSeconds: number, deltaInSeconds: number) {
@@ -343,17 +588,142 @@ export class River extends Water {
     }
     super.updatePerCamera(camera, elapsedInSeconds, deltaInSeconds);
   }
+  /** The network, worked out again if a course changed, or one was added or taken away */
+  private get network(): RiverNetwork {
+    if (!this._network || !this.sameCourses(this._network.courses)) {
+      this._network = this.computeNetwork();
+    }
+    return this._network;
+  }
+  /**
+   * Junctions first, outlets before their tributaries, since a tributary ends at its outlet's
+   * level; then the flows, tributaries before their outlets, since an outlet carries theirs
+   */
+  private computeNetwork(): RiverNetwork {
+    const courses = this.courses;
+    const valid = courses.filter((c) => c.numPoints >= 2);
+    const network: RiverNetwork = { courses, states: new Map(), junctions: new Map() };
+    // Outlets that lead back to a course make no junction
+    const outletOf = new Map<RiverSpline, RiverSpline>();
+    for (const c of valid) {
+      const o = c.outlet;
+      if (o && valid.includes(o)) {
+        outletOf.set(c, o);
+      }
+    }
+    for (const c of valid) {
+      const seen = new Set<RiverSpline>([c]);
+      for (let o = outletOf.get(c); o; o = outletOf.get(o)) {
+        if (seen.has(o)) {
+          outletOf.delete(c);
+          break;
+        }
+        seen.add(o);
+      }
+    }
+    // Levels, pinned at the junctions
+    const levels = new Map<RiverSpline, number[]>();
+    const levelsOf = (c: RiverSpline): number[] => {
+      let out = levels.get(c);
+      if (out) {
+        return out;
+      }
+      out = c.levels();
+      levels.set(c, out);
+      const o = outletOf.get(c);
+      if (o) {
+        const junction = this.findJunction(c, o, levelsOf(o));
+        if (junction) {
+          network.junctions.set(c, junction);
+          out[out.length - 1] = junction.level;
+        }
+      }
+      return out;
+    };
+    // Flows, adding up downstream
+    const endFlow = new Map<RiverSpline, number>();
+    const flowOut = (c: RiverSpline): number => {
+      let q = endFlow.get(c);
+      if (q === undefined) {
+        q = c.sourceFlow;
+        for (const t of valid) {
+          if (outletOf.get(t) === c && network.junctions.has(t)) {
+            q += flowOut(t);
+          }
+        }
+        endFlow.set(c, q);
+      }
+      return q;
+    };
+    for (const c of valid) {
+      levelsOf(c);
+    }
+    const params: RiverFlowParams = { widthCoefficient: this._widthCoefficient, roughness: this._roughness };
+    for (const c of valid) {
+      const inflows: RiverInflow[] = [];
+      for (const t of valid) {
+        const junction = network.junctions.get(t);
+        if (junction?.outlet === c) {
+          inflows.push({ s: junction.s, flow: flowOut(t) });
+        }
+      }
+      network.states.set(c, new RiverCourseState(c.courseInput(levelsOf(c), inflows), params));
+    }
+    return network;
+  }
+  /** Where a course's last point meets its outlet's center line, and the outlet's level there */
+  private findJunction(
+    course: RiverSpline,
+    outlet: RiverSpline,
+    outletLevels: number[]
+  ): Nullable<RiverJunction> {
+    const last = course.getPoint(course.numPoints - 1)!.position;
+    // Course space to outlet space, through the river
+    const toOutlet = Matrix4x4.multiplyAffine(
+      Matrix4x4.invertAffine(outlet.localMatrix as Matrix4x4, new Matrix4x4()),
+      course.localMatrix as Matrix4x4,
+      new Matrix4x4()
+    );
+    const p = toOutlet.transformPointAffine(last, new Vector3());
+    const curve = outlet.curve;
+    const projection: RoadProjection = { s: 0, lateral: 0, distance: 0, position: new Vector3() };
+    if (!curve.project(p.x, p.z, projection)) {
+      return null;
+    }
+    // The outlet's level there, by its own points as pinned
+    const n = outlet.numPoints;
+    const profile = new RiverProfile(
+      Array.from({ length: n }, (_, i) => curve.getPointS(i)),
+      outletLevels
+    );
+    const at = Matrix4x4.invertAffine(toOutlet, new Matrix4x4()).transformPointAffine(
+      new Vector3(projection.position.x, profile.evaluate(projection.s), projection.position.z),
+      new Vector3()
+    );
+    return { outlet, s: projection.s, distance: projection.distance, level: at.y };
+  }
   /** Builds the surface again if a course changed, or one was added or taken away */
   private refreshSurface() {
-    if (!this._dirty && this.sameCourses()) {
+    if (!this._dirty && this.sameCourses(this._builtCourses)) {
       return;
     }
     const courses = this.courses;
     this._dirty = false;
     this._builtCourses = courses;
-    const input: RiverCourse[] = courses
-      .filter((c) => c.numPoints >= 2)
-      .map((c) => ({ curve: c.curve, profile: c.profile, transform: c.localMatrix }));
+    const input: RiverCourse[] = [];
+    for (const c of courses) {
+      const state = this.getCourseState(c);
+      if (state) {
+        const junction = this.getJunction(c);
+        input.push({
+          curve: c.curve,
+          levelAt: (s) => state.sample(state.level, s),
+          widthAt: (s) => state.sample(state.width, s),
+          transform: c.localMatrix,
+          outlet: junction ? this.outletSurface(junction.outlet) : null
+        });
+      }
+    }
     const geometry = buildRiverSurface(input, {
       spacing: this._meshSpacing,
       bankOverlap: this._bankOverlap
@@ -371,15 +741,39 @@ export class River extends Water {
     primitive.setBoundingVolume(new BoundingBox(geometry.min, geometry.max));
     this.setSurfaceMesh(primitive, { positions: geometry.positions, indices: geometry.indices });
   }
-  /** Whether the courses are those the surface was built from, without allocating */
-  private sameCourses() {
+  /** Where points of the surface are relative to the surface of a course, for its tributaries */
+  private outletSurface(outlet: RiverSpline): Nullable<RiverOutletSurface> {
+    const state = this.getCourseState(outlet);
+    if (!state) {
+      return null;
+    }
+    const toWorld = outlet.localMatrix as Matrix4x4;
+    const toLocal = Matrix4x4.invertAffine(toWorld, new Matrix4x4());
+    const curve = outlet.curve;
+    const projection: RoadProjection = { s: 0, lateral: 0, distance: 0, position: new Vector3() };
+    const p = new Vector3();
+    const overlap = this._bankOverlap;
+    return (x, z, out) => {
+      toLocal.transformPointAffine(p.setXYZ(x, 0, z), p);
+      if (!curve.project(p.x, p.z, projection)) {
+        return false;
+      }
+      out.distance = projection.distance - (state.sample(state.width, projection.s) * 0.5 + overlap);
+      // Level across the outlet
+      p.y = state.sample(state.level, projection.s);
+      out.height = toWorld.transformPointAffine(p, p).y;
+      return true;
+    };
+  }
+  /** Whether the courses are those of a list, without allocating */
+  private sameCourses(list: RiverSpline[]) {
     let n = 0;
     for (const child of this._children) {
       const node = child.get();
-      if (node instanceof RiverSpline && node !== this._builtCourses[n++]) {
+      if (node instanceof RiverSpline && node !== list[n++]) {
         return false;
       }
     }
-    return n === this._builtCourses.length;
+    return n === list.length;
   }
 }

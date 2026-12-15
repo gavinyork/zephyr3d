@@ -91,6 +91,8 @@ import {
   setFoliageLayers
 } from './mcpfoliage';
 import { createRoad, fitRoadProfile, getRoadInfo, updateRoad } from './mcproad';
+import { createRiver, fitRiverProfileTool, getRiverInfo, updateRiver } from './mcpriver';
+import { applyRiverTerrain } from './riverterrain';
 import { applyRoadTerrain } from './roadterrain';
 import { findMcpNode, mcpNodeId, mcpNodeIdOrNull } from './mcpnodeid';
 
@@ -2048,6 +2050,32 @@ async function dispatch(editor: Editor, method: string, params: any): Promise<an
     case 'road_apply_terrain':
       try {
         return await applyRoadTerrain(getSceneController(editor), params);
+      } catch (err) {
+        return { result: null, err: String(err instanceof Error ? err.message : err) };
+      }
+    case 'river_create':
+      try {
+        return await createRiver(getSceneController(editor), params);
+      } catch (err) {
+        return { node_id: null, err: `${err instanceof Error ? err.message : err}` };
+      }
+    case 'river_update':
+      try {
+        return await updateRiver(getSceneController(editor), params);
+      } catch (err) {
+        return { info: null, err: `${err instanceof Error ? err.message : err}` };
+      }
+    case 'river_get_info':
+      return getRiverInfo(getSceneController(editor), params);
+    case 'river_fit_profile':
+      try {
+        return await fitRiverProfileTool(getSceneController(editor), params);
+      } catch (err) {
+        return { info: null, err: String(err instanceof Error ? err.message : err) };
+      }
+    case 'river_apply_terrain':
+      try {
+        return await applyRiverTerrain(getSceneController(editor), params);
       } catch (err) {
         return { result: null, err: String(err instanceof Error ? err.message : err) };
       }

@@ -26,6 +26,7 @@ import {
   Water,
   ClipmapTerrain,
   FoliageSystem,
+  River,
   RoadSpline,
   PerspectiveCamera,
   //OrthoCamera,
@@ -762,6 +763,13 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
               label: 'Road',
               action: () => {
                 this.handleAddNode(RoadSpline, 'Add road');
+                return true;
+              }
+            },
+            {
+              label: 'River',
+              action: () => {
+                this.handleAddNode(River, 'Add river');
                 return true;
               }
             }
@@ -1773,8 +1781,8 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
               case 'node': {
                 let parent: SceneNode = this.controller.model.scene.rootNode;
                 let position: Vector3 | undefined = pos;
-                if (this._ctorToBePlaced === RoadSpline) {
-                  // A road lies on the terrain it is placed on, in the space of the terrain
+                if (this._ctorToBePlaced === RoadSpline || this._ctorToBePlaced === River) {
+                  // A road or river lies on the terrain it is placed on, in the space of the terrain
                   let hit = this._pickResult?.target?.node ?? null;
                   while (hit && !hit.isClipmapTerrain()) {
                     hit = hit.parent;

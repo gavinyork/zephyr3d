@@ -6,6 +6,7 @@ import {
   BatchGroup,
   ClipmapTerrain,
   FoliageSystem,
+  RiverSpline,
   RoadSpline,
   Mesh,
   ParticleSystem,
@@ -61,6 +62,8 @@ class SceneData extends TreeViewData<SceneNode> {
         emoj = '🌴';
       } else if (node instanceof RoadSpline) {
         emoj = '🛣️';
+      } else if (node instanceof RiverSpline) {
+        emoj = '🏞️';
       } else if (node instanceof ParticleSystem || node instanceof ParticleEmitter) {
         emoj = '✨';
       } else if (node instanceof BaseLight) {

@@ -2,22 +2,45 @@ import type { Immutable, Matrix4x4, Nullable } from '@zephyr3d/base';
 import { Vector3 } from '@zephyr3d/base';
 import type { RoadCurve } from '../road/road_curve';
 import { createRoadFrame } from '../road/road_curve';
-import type { RiverProfile } from './river_profile';
 
 /** Fraction of the turning radius the inner half of a cross section may reach before it folds */
 const FOLD_LIMIT = 0.9;
+/** Shortest distance in meters over which a tributary's surface eases into its outlet's */
+const MIN_OUTLET_BLEND = 2;
+
+/**
+ * Where a point is relative to the surface of the course a tributary flows into
+ * @internal
+ */
+export interface RiverOutletPoint {
+  /** Horizontal distance to the edge of the outlet's surface, negative within it */
+  distance: number;
+  /** Height of the outlet's surface there */
+  height: number;
+}
+
+/**
+ * Finds where a point in the space of the surface is relative to an outlet's surface
+ * @returns false where the outlet has no surface to measure from
+ * @internal
+ */
+export type RiverOutletSurface = (x: number, z: number, out: RiverOutletPoint) => boolean;
 
 /**
  * One course of a river to build the surface of
  * @internal
  */
 export interface RiverCourse {
-  /** The center line and the widths along it, in the space of the course */
+  /** The center line, in the space of the course */
   curve: RoadCurve;
-  /** The water level along the center line */
-  profile: RiverProfile;
+  /** The water level at a distance along the center line */
+  levelAt: (s: number) => number;
+  /** The width bank to bank at a distance along the center line */
+  widthAt: (s: number) => number;
   /** From the space of the course to that of the surface, null for the same space */
   transform: Nullable<Immutable<Matrix4x4>>;
+  /** For a tributary, the surface of the course it flows into */
+  outlet?: Nullable<RiverOutletSurface>;
 }
 
 /**
@@ -50,6 +73,9 @@ interface CourseGrid {
   positions: Float32Array;
   rows: number;
   cols: number;
+  /** For a tributary, the distance of each vertex to the edge of its outlet's surface */
+  outletDistance: Nullable<Float32Array>;
+  outlet: Nullable<RiverOutletSurface>;
 }
 
 /**
@@ -58,7 +84,9 @@ interface CourseGrid {
  * under each bank. The banks the terrain raises around it cut the waterline.
  *
  * Inside a bend too tight for the strip, its inner half is narrowed so it does
- * not fold over itself.
+ * not fold over itself. A tributary's strip ends at the edge of its outlet's,
+ * cut along it, and eases into the outlet's height before it: the two surfaces
+ * meet without overlapping, which would show where they cross.
  *
  * @param courses - The courses
  * @param options - Tessellation and overlap
@@ -81,28 +109,19 @@ export function buildRiverSurface(
   if (grids.length === 0) {
     return null;
   }
-  let numVertices = 0;
-  let numIndices = 0;
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const indices: number[] = [];
   for (const g of grids) {
-    numVertices += (g.rows + 1) * (g.cols + 1);
-    numIndices += g.rows * g.cols * 6;
-  }
-  const positions = new Float32Array(numVertices * 3);
-  const normals = new Float32Array(numVertices * 3);
-  const indices = numVertices > 65535 ? new Uint32Array(numIndices) : new Uint16Array(numIndices);
-  const min = new Vector3(Infinity, Infinity, Infinity);
-  const max = new Vector3(-Infinity, -Infinity, -Infinity);
-  let base = 0;
-  let index = 0;
-  for (const g of grids) {
+    const base = positions.length / 3;
     const stride = g.cols + 1;
-    const p = g.positions;
-    positions.set(p, base * 3);
-    for (let i = 0; i < p.length; i += 3) {
-      min.setXYZ(Math.min(min.x, p[i]), Math.min(min.y, p[i + 1]), Math.min(min.z, p[i + 2]));
-      max.setXYZ(Math.max(max.x, p[i]), Math.max(max.y, p[i + 1]), Math.max(max.z, p[i + 2]));
+    const gridNormal = new Float32Array(g.positions.length);
+    gridNormals(g, gridNormal, 0);
+    for (let i = 0; i < g.positions.length; i++) {
+      positions.push(g.positions[i]);
+      normals.push(gridNormal[i]);
     }
-    gridNormals(g, normals, base * 3);
+    const clip = g.outletDistance ? triangleClipper(g, base, positions, normals, indices) : null;
     for (let k = 0; k < g.rows; k++) {
       for (let j = 0; j < g.cols; j++) {
         const a = base + k * stride + j;
@@ -110,17 +129,119 @@ export function buildRiverSurface(
         const c = a + stride;
         const d = c + 1;
         // Counter-clockwise seen from above: across is to the right of along
-        indices[index++] = a;
-        indices[index++] = b;
-        indices[index++] = c;
-        indices[index++] = b;
-        indices[index++] = d;
-        indices[index++] = c;
+        if (clip) {
+          clip(a, b, c);
+          clip(b, d, c);
+        } else {
+          indices.push(a, b, c, b, d, c);
+        }
       }
     }
-    base += (g.rows + 1) * stride;
   }
-  return { positions, normals, indices, min, max };
+  if (indices.length === 0) {
+    return null;
+  }
+  const min = new Vector3(Infinity, Infinity, Infinity);
+  const max = new Vector3(-Infinity, -Infinity, -Infinity);
+  for (let i = 0; i < positions.length; i += 3) {
+    min.setXYZ(
+      Math.min(min.x, positions[i]),
+      Math.min(min.y, positions[i + 1]),
+      Math.min(min.z, positions[i + 2])
+    );
+    max.setXYZ(
+      Math.max(max.x, positions[i]),
+      Math.max(max.y, positions[i + 1]),
+      Math.max(max.z, positions[i + 2])
+    );
+  }
+  const numVertices = positions.length / 3;
+  return {
+    positions: new Float32Array(positions),
+    normals: new Float32Array(normals),
+    indices: numVertices > 65535 ? new Uint32Array(indices) : new Uint16Array(indices),
+    min,
+    max
+  };
+}
+
+/**
+ * Emits the triangles of a tributary's grid cut along the edge of its outlet's surface: the part
+ * within is dropped, and the vertices made on the edge, one per grid edge it crosses, take the
+ * outlet's height there
+ */
+function triangleClipper(
+  g: CourseGrid,
+  base: number,
+  positions: number[],
+  normals: number[],
+  indices: number[]
+) {
+  const distance = g.outletDistance!;
+  const at: RiverOutletPoint = { distance: 0, height: 0 };
+  const made = new Map<number, number>();
+  const n = (g.rows + 1) * (g.cols + 1);
+  const cut = (v0: number, v1: number) => {
+    if (v0 > v1) {
+      [v0, v1] = [v1, v0];
+    }
+    const key = (v0 - base) * n + (v1 - base);
+    let v = made.get(key);
+    if (v === undefined) {
+      const d0 = distance[v0 - base];
+      const d1 = distance[v1 - base];
+      const t = d0 / (d0 - d1);
+      const o0 = v0 * 3;
+      const o1 = v1 * 3;
+      const x = positions[o0] + (positions[o1] - positions[o0]) * t;
+      let y = positions[o0 + 1] + (positions[o1 + 1] - positions[o0 + 1]) * t;
+      const z = positions[o0 + 2] + (positions[o1 + 2] - positions[o0 + 2]) * t;
+      if (g.outlet!(x, z, at)) {
+        y = at.height;
+      }
+      let nx = normals[o0] + (normals[o1] - normals[o0]) * t;
+      let ny = normals[o0 + 1] + (normals[o1 + 1] - normals[o0 + 1]) * t;
+      let nz = normals[o0 + 2] + (normals[o1 + 2] - normals[o0 + 2]) * t;
+      const l = Math.hypot(nx, ny, nz) || 1;
+      nx /= l;
+      ny /= l;
+      nz /= l;
+      v = positions.length / 3;
+      positions.push(x, y, z);
+      normals.push(nx, ny, nz);
+      made.set(key, v);
+    }
+    return v;
+  };
+  const polygon: number[] = [];
+  return (a: number, b: number, c: number) => {
+    const da = distance[a - base];
+    const db = distance[b - base];
+    const dc = distance[c - base];
+    if (da >= 0 && db >= 0 && dc >= 0) {
+      indices.push(a, b, c);
+      return;
+    }
+    if (da < 0 && db < 0 && dc < 0) {
+      return;
+    }
+    // The part outside, in order, then as a fan
+    polygon.length = 0;
+    const corners = [a, b, c];
+    const ds = [da, db, dc];
+    for (let i = 0; i < 3; i++) {
+      const j = (i + 1) % 3;
+      if (ds[i] >= 0) {
+        polygon.push(corners[i]);
+      }
+      if (ds[i] >= 0 !== ds[j] >= 0) {
+        polygon.push(cut(corners[i], corners[j]));
+      }
+    }
+    for (let i = 1; i + 1 < polygon.length; i++) {
+      indices.push(polygon[0], polygon[i], polygon[i + 1]);
+    }
+  };
 }
 
 /** Samples a course into a grid in the space of the surface, null for a course without length */
@@ -148,13 +269,18 @@ function sampleCourse(course: RiverCourse, spacing: number, overlap: number): Nu
     const l = Math.hypot(frame.tangent.x, frame.tangent.z);
     tx[k] = l > 1e-6 ? frame.tangent.x / l : 0;
     tz[k] = l > 1e-6 ? frame.tangent.z / l : -1;
-    half[k] = frame.width * 0.5 + overlap;
-    level[k] = course.profile.evaluate(s);
+    half[k] = course.widthAt(s) * 0.5 + overlap;
+    level[k] = course.levelAt(s);
     maxHalf = Math.max(maxHalf, half[k]);
   }
   const cols = Math.max(2, Math.ceil((2 * maxHalf) / spacing));
   const stride = cols + 1;
   const positions = new Float32Array(count * stride * 3);
+  const outlet = course.outlet ?? null;
+  const outletDistance = outlet ? new Float32Array(count * stride).fill(Infinity) : null;
+  const at: RiverOutletPoint = { distance: 0, height: 0 };
+  // Over about the tributary's width before its outlet's edge, its level eases into the outlet's
+  const blend = Math.max(MIN_OUTLET_BLEND, course.widthAt(length));
   const m = course.transform;
   const p = new Vector3();
   const ds = length / rows;
@@ -183,13 +309,24 @@ function sampleCourse(course: RiverCourse, spacing: number, overlap: number): Nu
       if (m) {
         m.transformPointAffine(p, p);
       }
+      if (outlet && outlet(p.x, p.z, at)) {
+        outletDistance![k * stride + j] = at.distance;
+        if (at.distance < blend) {
+          p.y += (at.height - p.y) * smoothstep(1 - at.distance / blend);
+        }
+      }
       const o = (k * stride + j) * 3;
       positions[o] = p.x;
       positions[o + 1] = p.y;
       positions[o + 2] = p.z;
     }
   }
-  return { positions, rows, cols };
+  return { positions, rows, cols, outletDistance, outlet };
+}
+
+function smoothstep(t: number) {
+  t = Math.min(Math.max(t, 0), 1);
+  return t * t * (3 - 2 * t);
 }
 
 /** Normals of a grid from the differences of its neighbors, facing up */
