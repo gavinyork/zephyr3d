@@ -3393,6 +3393,56 @@ const BASE_TOOLS = [
     }
   },
   {
+    name: 'river_trace',
+    description:
+      "Add a course to a River where water would run on the ground. With source [x, z]: follow the ground down from there, the steepest way, and out of pits and across flats by flooding them lowest first until lower ground is found. With sketch [[x, z], ...] from the source: the cheapest way near the sketch, each step costing its length, more the farther it strays (up to corridor meters), plus 20 m per meter of rise (cut). The ground is that before river_apply_terrain changed it. The path ends where it reaches a course of the river (join, default true: the new course then flows into it, its last point on that course's center line), at the edge of the terrain or standing water (level Water nodes), at the sketch's end, at the bottom of a pit that would have to fill more than max_climb to spill (the water would pool there), or after max_length. The path is smoothed, simplified (simplify meters) and split so points are at most max_point_spacing apart; the points lie at the ground plus y_offset. Then call river_fit_profile and river_apply_terrain. dry_run returns the path without adding it. Undoable. Returns { course_id, ends_at ('course' | 'outlet' | 'depression' | 'sketch_end' | 'max_length'), outlet_id, length, points, info (as river_get_info), err }.",
+    inputSchema: {
+      type: 'object',
+      required: ['node_id'],
+      properties: {
+        node_id: { type: 'string', description: 'Persistent id of the River node or one of its courses.' },
+        source: { type: 'array', items: { type: 'number' }, description: 'World [x, z] of the source, to follow the drainage down.' },
+        sketch: {
+          type: 'array',
+          items: { type: 'array', items: { type: 'number' } },
+          description: 'World [[x, z], ...] from the source, the rough way the course should take.'
+        },
+        corridor: { type: 'number', default: 30, description: 'How far in meters the path may stray from the sketch.' },
+        join: { type: 'boolean', default: true, description: 'End where the path reaches a course of the river and flow into it.' },
+        max_climb: {
+          type: 'number',
+          default: 1,
+          description: 'With source: deepest a pit may have to fill to spill, in meters; the path ends in a deeper one.'
+        },
+        name: { type: 'string' },
+        source_flow: { type: 'number', default: 0.5, description: 'Flow in m³/s at the source.' },
+        simplify: { type: 'number', default: 1.5, description: 'Farthest in meters the course may pass from the smoothed path.' },
+        max_point_spacing: { type: 'number', default: 20, description: 'Longest stretch in meters between control points.' },
+        max_length: { type: 'number', default: 5000, description: 'Longest path in meters.' },
+        y_offset: { type: 'number', default: -0.3, description: 'Water level of the points relative to the ground.' },
+        dry_run: { type: 'boolean', default: false, description: 'Only return the path.' },
+        timeout_ms: { type: 'number', default: 60000 }
+      }
+    }
+  },
+  {
+    name: 'terrain_find_depressions',
+    description:
+      "List the depressions of a ClipmapTerrain: ground where water would pool, found by Priority-Flood from the edges of the terrain and the ground under standing water (level Water nodes, rivers aside). Each with its lowest point, the level it spills over (spill_level) and where (pour_point), its deepest water, area and volume when full, and world bounds [minX, minZ, maxX, maxZ]; largest volume first. Nested depressions count as one, at the level they spill over together. With river_id, the ground before that river was fitted into the terrain. Nothing is changed: lakes are not made. Returns { depressions, total, standing_water_bodies, ms, err }.",
+    inputSchema: {
+      type: 'object',
+      required: ['terrain_id'],
+      properties: {
+        terrain_id: { type: 'string', description: 'Persistent id of the ClipmapTerrain.' },
+        river_id: { type: 'string', description: 'A River on the terrain: use the ground as it was before the river was carved.' },
+        min_depth: { type: 'number', default: 0.1, description: 'Least depth in meters of the deepest point.' },
+        min_area: { type: 'number', default: 20, description: 'Least area in square meters.' },
+        max_results: { type: 'integer', default: 20 },
+        timeout_ms: { type: 'number', default: 60000 }
+      }
+    }
+  },
+  {
     name: 'terrain_get_info',
     description:
       'Describe a ClipmapTerrain node: resolution, height map size and format, world region and cell size, height scale/base and the current height range in world units, splat map size, detail (texture) layers (including rvt_enabled, hex_tiling and hex_params per layer) and grass layers. Call it before terrain_generate to know the world extent. Returns { info, err }.',
@@ -3785,6 +3835,7 @@ const READONLY_TOOL_NAMES = new Set([
   'physics_list_presets',
   'node_get_physics',
   'foliage_get_info',
+  'terrain_find_depressions',
   'river_get_info',
   'road_get_info',
   'terrain_sample_height',
@@ -4972,6 +5023,12 @@ const handlers = {
   async river_apply_terrain(args) {
     const timeout = Number(args.timeout_ms ?? 120000);
     return bridge.send('river_apply_terrain', args, timeout + 5000);
+  },
+  async river_trace(args) {
+    return bridge.send('river_trace', args, Number(args.timeout_ms ?? 60000));
+  },
+  async terrain_find_depressions(args) {
+    return bridge.send('terrain_find_depressions', args, Number(args.timeout_ms ?? 60000));
   },
   async terrain_get_info(args) {
     return bridge.send('terrain_get_info', { node_id: args.node_id }, Number(args.timeout_ms ?? 30000));

@@ -367,8 +367,10 @@ export class Water extends applyMixins(GraphNode, mixinDrawable) implements Draw
   /**
    * Whether a world XZ position is over this water: inside the outline of the
    * {@link surfaceMesh}, or inside the extent of the clipmap. Before the
-   * outline of a mesh is known, inside its bounds.
-   * @internal
+   * outline of a mesh is known, inside its bounds. An {@link infinite} surface
+   * covers every position, which this does not account for.
+   * @param x - World X
+   * @param z - World Z
    */
   containsXZ(x: number, z: number): boolean {
     const inside = this._footprint?.containsWorldXZ(x, z, this.worldMatrix);

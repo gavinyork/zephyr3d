@@ -7,7 +7,9 @@
  * active. Points are picked on the screen, within a few pixels of where they are drawn. A dragged
  * point keeps its water level above the ground; Alt+drag moves it up and down instead. In Add mode
  * a click on the ground appends a point downstream; Ctrl+click inserts one where the course passes
- * nearest. Delete removes the selected point. Every change is one undoable command.
+ * nearest. Delete removes the selected point. In Trace mode a click on the ground adds a course
+ * running down the drainage from there; in Sketch mode a stroke over the ground adds one along it,
+ * the way water would take near it (see riverdrainage.ts). Every change is one undoable command.
  */
 import { Disposable, DRef, Quaternion, Vector3, randomUUID } from '@zephyr3d/base';
 import type { Nullable } from '@zephyr3d/base';
@@ -23,12 +25,18 @@ import { eventBus } from '../../core/eventbus';
 import { captureRiverState, fitRiverProfileOf, restoreRiverState } from '../../helpers/mcpriver';
 import type { RiverState } from '../../helpers/mcpriver';
 import { fitTerrainToRiver } from '../../helpers/riverterrain';
+import { traceRiverOf } from '../../helpers/riverdrainage';
 import { summarizeTerrainBase } from '../../helpers/roadbase';
 
 /** Screen distance in pixels within which a control point is picked */
 const PICK_RADIUS = 10;
 /** Most samples of a drawn center line */
 const MAX_LINE_SAMPLES = 600;
+/** Least distance in meters between the points of a sketch */
+const SKETCH_STEP = 1;
+
+/** What a click on the ground does */
+type Mode = 'edit' | 'add' | 'trace' | 'sketch';
 
 type Drag = {
   courseId: string;
@@ -49,7 +57,9 @@ export class RiverEditTool extends Disposable implements EditTool {
   private readonly _ctx: EditToolContext;
   /** Persistent id of the active course */
   private _courseId: string;
-  private _addMode: boolean;
+  private _mode: Mode;
+  /** World points of the sketch being drawn */
+  private _sketch: Nullable<Vector3[]>;
   private _selected: number;
   private _hover: Nullable<[string, number]>;
   /** Mouse position on the canvas, CSS pixels */
@@ -71,7 +81,8 @@ export class RiverEditTool extends Disposable implements EditTool {
     this._ctx = ctx;
     const first = target instanceof RiverSpline ? target : (river.courses[0] ?? null);
     this._courseId = first?.persistentId ?? '';
-    this._addMode = !first || first.numPoints < 2;
+    this._mode = !first || first.numPoints < 2 ? 'add' : 'edit';
+    this._sketch = null;
     this._selected = -1;
     this._hover = null;
     this._mouse = null;
@@ -91,7 +102,8 @@ export class RiverEditTool extends Disposable implements EditTool {
         evt.preventDefault();
       } else if (evt.key === 'Escape') {
         this._selected = -1;
-        this._addMode = false;
+        this._sketch = null;
+        this._mode = 'edit';
       }
     };
     window.addEventListener('keydown', this._onKeyDown);
@@ -124,6 +136,9 @@ export class RiverEditTool extends Disposable implements EditTool {
       return false;
     }
     this._mouse = [evt.offsetX, evt.offsetY];
+    if (this._sketch) {
+      return this.sketchEvent(evt);
+    }
     if (evt.type === 'pointermove') {
       if (this._drag) {
         this.dragTo(evt);
@@ -142,6 +157,17 @@ export class RiverEditTool extends Disposable implements EditTool {
     if (evt.type !== 'pointerdown' || evt.button !== 0) {
       return false;
     }
+    if (this._mode === 'trace' || this._mode === 'sketch') {
+      const ground = this.groundUnderMouse();
+      if (ground && !this._busy) {
+        if (this._mode === 'trace') {
+          this.trace({ source: [ground.x, ground.z] }, 'Trace');
+        } else {
+          this._sketch = [ground];
+        }
+      }
+      return true;
+    }
     const picked = this.pickPoint();
     if (picked) {
       this._courseId = picked[0];
@@ -149,7 +175,7 @@ export class RiverEditTool extends Disposable implements EditTool {
       this.beginDrag(picked[1], evt);
       return true;
     }
-    if (this._addMode || evt.ctrlKey) {
+    if (this._mode === 'add' || evt.ctrlKey) {
       const ground = this.groundUnderMouse();
       if (ground) {
         const course = this.course;
@@ -258,7 +284,7 @@ export class RiverEditTool extends Disposable implements EditTool {
     };
     this._courseId = id;
     this._selected = first ? 0 : -1;
-    this._addMode = true;
+    this._mode = 'add';
     this.commit(before, after, 'Add river course', false);
   }
   private removeCourse() {
@@ -277,6 +303,57 @@ export class RiverEditTool extends Disposable implements EditTool {
     this._courseId = after.courses[0]?.id ?? '';
     this._selected = -1;
     this.commit(before, after, 'Remove river course', false);
+  }
+  /** Draws the sketch while the button is down, then lays a course along it */
+  private sketchEvent(evt: PointerEvent) {
+    const sketch = this._sketch!;
+    if (evt.type === 'pointermove') {
+      const ground = this.groundUnderMouse();
+      const last = sketch[sketch.length - 1];
+      if (ground && Math.hypot(ground.x - last.x, ground.z - last.z) >= SKETCH_STEP) {
+        sketch.push(ground);
+      }
+    } else if (evt.type === 'pointerup') {
+      this._sketch = null;
+      if (sketch.length >= 2) {
+        this.trace({ sketch: sketch.map((p) => [p.x, p.z]) }, 'Sketch');
+      }
+    }
+    return true;
+  }
+  /** Adds a course down the drainage or along a sketch, see {@link traceRiverOf} */
+  private trace(params: Record<string, unknown>, label: string) {
+    const river = this.river;
+    if (!river || this._busy) {
+      return;
+    }
+    this._busy = true;
+    this._message = `${label}...`;
+    traceRiverOf(river, params, (command: Command<void>) => this._ctx.executeCommand(command))
+      .then((r) => {
+        if (r.err || !r.course_id) {
+          this._message = `${label} failed: ${r.err}`;
+          return;
+        }
+        this._courseId = r.course_id;
+        this._selected = -1;
+        const ends = (r as { ends_at?: string }).ends_at;
+        const into =
+          ends === 'depression'
+            ? 'ends in a depression, where it would pool'
+            : ends === 'course'
+              ? 'flows into a course'
+              : ends === 'max_length'
+                ? 'stopped at the length limit'
+                : 'leaves the terrain or reaches standing water';
+        this._message = `${label}: ${(r as { length?: number }).length} m, ${into}. Fit profile next`;
+      })
+      .catch((err) => {
+        this._message = `${label} failed: ${err instanceof Error ? err.message : err}`;
+      })
+      .finally(() => {
+        this._busy = false;
+      });
   }
   private pointWorld(course: RiverSpline, index: number) {
     return course.worldMatrix.transformPointAffine(course.getPoint(index)!.position, new Vector3());
@@ -512,6 +589,12 @@ export class RiverEditTool extends Disposable implements EditTool {
         drawList.AddLine(new ImGui.ImVec2(a[0], a[1]), new ImGui.ImVec2(b[0], b[1]), col, w);
       }
     };
+    if (this._sketch) {
+      const col = ImGui.GetColorU32(new ImGui.ImVec4(1, 0.8, 0.2, 0.9));
+      for (let i = 1; i < this._sketch.length; i++) {
+        line(this.project(this._sketch[i - 1]), this.project(this._sketch[i]), col, 2);
+      }
+    }
     for (const course of river.courses) {
       const active = course.persistentId === this._courseId;
       const m = course.worldMatrix;
@@ -567,14 +650,33 @@ export class RiverEditTool extends Disposable implements EditTool {
     if (ImGui.Begin('River', null, ImGui.WindowFlags.AlwaysAutoResize | ImGui.WindowFlags.NoResize)) {
       ImGui.Dummy(new ImGui.ImVec2(320, 0));
       this.renderCourses(river);
-      const add = [this._addMode] as [boolean];
-      if (ImGui.Checkbox('Add points', add)) {
-        this._addMode = add[0];
+      const modes: [Mode, string][] = [
+        ['edit', 'Edit'],
+        ['add', 'Add points'],
+        ['trace', 'Trace'],
+        ['sketch', 'Sketch']
+      ];
+      modes.forEach(([mode, label], i) => {
+        if (i > 0) {
+          ImGui.SameLine();
+        }
+        if (ImGui.RadioButton(label, this._mode === mode)) {
+          this._mode = mode;
+          this._sketch = null;
+        }
+      });
+      if (this._mode === 'trace') {
+        ImGui.TextDisabled('Click the ground: a new course down the drainage from there,');
+        ImGui.TextDisabled('flowing into the first course it reaches');
+      } else if (this._mode === 'sketch') {
+        ImGui.TextDisabled('Drag over the ground from the source: a new course the way');
+        ImGui.TextDisabled('water would take near the stroke');
+      } else {
+        ImGui.TextDisabled('Drag a point to move it, Alt+drag to raise it');
+        ImGui.TextDisabled('Add points: click the ground to append downstream');
+        ImGui.TextDisabled('Ctrl+click: insert where the course passes nearest');
+        ImGui.TextDisabled('Delete: remove the selected point');
       }
-      ImGui.TextDisabled('Drag a point to move it, Alt+drag to raise it');
-      ImGui.TextDisabled('Add points: click the ground to append downstream');
-      ImGui.TextDisabled('Ctrl+click: insert where the course passes nearest');
-      ImGui.TextDisabled('Delete: remove the selected point');
       ImGui.Separator();
       this.renderPointEditor();
       ImGui.Separator();

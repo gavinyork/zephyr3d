@@ -92,6 +92,7 @@ import {
 } from './mcpfoliage';
 import { createRoad, fitRoadProfile, getRoadInfo, updateRoad } from './mcproad';
 import { createRiver, fitRiverProfileTool, getRiverInfo, updateRiver } from './mcpriver';
+import { findTerrainDepressions, traceRiver } from './riverdrainage';
 import { applyRiverTerrain } from './riverterrain';
 import { applyRoadTerrain } from './roadterrain';
 import { findMcpNode, mcpNodeId, mcpNodeIdOrNull } from './mcpnodeid';
@@ -2078,6 +2079,18 @@ async function dispatch(editor: Editor, method: string, params: any): Promise<an
         return await applyRiverTerrain(getSceneController(editor), params);
       } catch (err) {
         return { result: null, err: String(err instanceof Error ? err.message : err) };
+      }
+    case 'river_trace':
+      try {
+        return await traceRiver(getSceneController(editor), params);
+      } catch (err) {
+        return { course_id: null, err: String(err instanceof Error ? err.message : err) };
+      }
+    case 'terrain_find_depressions':
+      try {
+        return await findTerrainDepressions(getSceneController(editor), params);
+      } catch (err) {
+        return { depressions: null, err: String(err instanceof Error ? err.message : err) };
       }
     case 'foliage_get_info':
       return getFoliageInfo(getSceneController(editor), params);
