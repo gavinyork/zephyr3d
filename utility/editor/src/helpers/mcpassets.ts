@@ -10,6 +10,7 @@ import { ProjectService } from '../core/services/project';
 import { ResourceService } from '../core/services/resource';
 import { DerivedAssetService } from '../core/services/derivedassets';
 import { eventBus } from '../core/eventbus';
+import { findMcpNode } from './mcpnodeid';
 
 function checkWritableDir(dir: string) {
   const path = ProjectService.VFS.normalizePath(dir);
@@ -99,7 +100,7 @@ export async function saveNodeAsPrefab(controller: SceneController | null, param
   if (!scene) {
     return { prefab_path: null, err: 'No scene is currently opened' };
   }
-  const node = scene.findNodeById(String(params.node_id ?? ''));
+  const node = findMcpNode(scene, String(params.node_id ?? ''));
   if (!node) {
     return { prefab_path: null, err: `Node not found in current scene: ${params.node_id}` };
   }

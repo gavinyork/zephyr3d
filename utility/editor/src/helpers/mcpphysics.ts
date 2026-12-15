@@ -13,6 +13,7 @@ import {
   RemovePhysicsCommand
 } from '../commands/physicscommands';
 import { eventBus } from '../core/eventbus';
+import { findMcpNode, mcpNodeId } from './mcpnodeid';
 
 /** Stable key of a preset, from its menu label: "Vehicle Chassis" -> "vehicle_chassis" */
 function presetKey(label: string) {
@@ -31,7 +32,7 @@ function findNode(controller: SceneController | null, id: unknown) {
   if (!nodeId) {
     return { node: null, err: 'Pass `node_id`, the persistent id of a scene node' };
   }
-  const node = scene.findNodeById(nodeId);
+  const node = findMcpNode(scene, nodeId);
   if (!node) {
     return { node: null, err: `Node not found in current scene: ${nodeId}` };
   }
@@ -198,7 +199,7 @@ function applyAllOverrides(node: SceneNode, physics: NodePhysics, params: any) {
         const meshes: string[] = [];
         node.iterate((child) => {
           if (child instanceof Mesh && meshes.length < 16) {
-            meshes.push(`${child.name || '(unnamed)'} ${child.persistentId}`);
+            meshes.push(`${child.name || '(unnamed)'} ${mcpNodeId(child)}`);
           }
           return false;
         });

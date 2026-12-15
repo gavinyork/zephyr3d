@@ -10,6 +10,7 @@ import { float2half, half2float, Vector4 } from '@zephyr3d/base';
 import { CustomCommand } from '../commands/scenecommands';
 import { eventBus } from '../core/eventbus';
 import type { TerrainFieldMessage, TerrainFieldResult, TerrainFieldTarget } from '../workers/terrain_field';
+import { findMcpNode, mcpNodeId } from './mcpnodeid';
 
 const DEFAULT_FIELD_TIMEOUT_MS = 120000;
 
@@ -24,7 +25,7 @@ export function findTerrain(controller: SceneController | null, id: unknown): Te
   if (!nodeId) {
     return { terrain: null, err: 'Pass `node_id`, the persistent id of a ClipmapTerrain node' };
   }
-  const node = scene.findNodeById(nodeId);
+  const node = findMcpNode(scene, nodeId);
   if (!node) {
     return { terrain: null, err: `Node not found in current scene: ${nodeId}` };
   }
@@ -310,10 +311,10 @@ export async function generateTerrainField(editor: Editor, controller: SceneCont
     timeoutMs
   );
   // Snapshot what is replaced so the generation can be undone
-  const terrainId = terrain.persistentId;
+  const terrainId = mcpNodeId(terrain);
   const scene = controller.model.scene;
   const getTarget = () => {
-    const node = scene.findNodeById(terrainId);
+    const node = findMcpNode(scene, terrainId);
     if (!(node instanceof ClipmapTerrain)) {
       throw new Error('The terrain no longer exists');
     }
@@ -632,7 +633,7 @@ function findTerrainOrOnly(controller: SceneController | null, id: unknown): Ter
           : 'The scene has several terrains; pass `node_id` to pick one'
     };
   }
-  return findTerrain(controller, terrains[0].persistentId);
+  return findTerrain(controller, mcpNodeId(terrains[0]));
 }
 
 export async function sampleTerrainHeight(controller: SceneController | null, params: any) {
@@ -685,5 +686,5 @@ export async function sampleTerrainHeight(controller: SceneController | null, pa
       inside: true
     });
   }
-  return { terrain_id: terrain.persistentId, samples, err: null };
+  return { terrain_id: mcpNodeId(terrain), samples, err: null };
 }

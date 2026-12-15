@@ -750,9 +750,7 @@ export function getFoliageSystemClass(manager: ResourceManager): SerializableCla
             if (!value.str[0]) {
               return;
             }
-            const data = (await manager.VFS.readFile(value.str[0], { encoding: 'binary' }).catch(
-              () => null
-            )) as ArrayBuffer;
+            const data = await manager.readEmbeddedFile(value.str[0]).catch(() => null);
             if (!data) {
               console.error(`Load foliage instances failed: ${value.str[0]}`);
               return;

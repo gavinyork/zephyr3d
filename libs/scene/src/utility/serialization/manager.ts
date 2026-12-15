@@ -8,7 +8,13 @@ import {
   type TypedArray,
   type VFS
 } from '@zephyr3d/base';
-import type { PropertyAccessor, PropertyType, PropertyValue, SerializableClass } from './types';
+import type {
+  PropertyAccessor,
+  PropertyType,
+  PropertyValue,
+  SceneFileOptions,
+  SerializableClass
+} from './types';
 import { getAABBClass } from './scene/misc';
 import { getScenePhysicsSettingsClass } from './scene/physics';
 import {
@@ -299,6 +305,7 @@ export class ResourceManager {
   private readonly _fontSources = new WeakMap<object, VFS>();
   private _materialsByAssetId: Map<string, Set<DWeakRef<Material>>>;
   private _prefabContentCache: Map<string, Promise<Nullable<{ type: string; data: object }>>> | null;
+  private _embeddedDir: Nullable<string> = null;
   /**
    * Create a ResourceManager bound to a virtual file system.
    *
@@ -1324,10 +1331,40 @@ export class ResourceManager {
    *
    * @returns A Promise resolving to the loaded `Scene`.
    */
-  async loadScene(filename: string): Promise<Nullable<Scene>> {
+  async loadScene(filename: string, options?: SceneFileOptions): Promise<Nullable<Scene>> {
     const content = (await this._vfs.readFile(filename, { encoding: 'utf8' })) as string;
     const json = JSON.parse(content);
-    return await this.deserializeObject<Scene>(null, json);
+    const previousEmbeddedDir = this._embeddedDir;
+    this._embeddedDir = options?.embeddedDir || previousEmbeddedDir;
+    try {
+      return await this.deserializeObject<Scene>(null, json);
+    } finally {
+      this._embeddedDir = previousEmbeddedDir;
+    }
+  }
+  /**
+   * Where the embedded file the scene names `path` is actually read and written.
+   *
+   * @remarks
+   * The scene always records the object's own path. Only while a scene is saved or loaded with
+   * {@link SceneFileOptions.embeddedDir} does the file live elsewhere, so the objects loaded from it
+   * keep their own paths and a later regular save writes where it always did.
+   *
+   * @param path - Path of the embedded file as the scene records it.
+   */
+  resolveEmbeddedPath(path: string) {
+    if (!this._embeddedDir) {
+      return path;
+    }
+    return `${this._embeddedDir.replace(/\/+$/, '')}/${path.replace(/^\/+/, '')}`;
+  }
+  /**
+   * Read an embedded file the scene names `path`, from where {@link resolveEmbeddedPath} puts it.
+   *
+   * @param path - Path of the embedded file as the scene records it.
+   */
+  async readEmbeddedFile(path: string) {
+    return (await this._vfs.readFile(this.resolveEmbeddedPath(path), { encoding: 'binary' })) as ArrayBuffer;
   }
   /**
    * Save a scene to a JSON file via VFS.
@@ -1338,13 +1375,16 @@ export class ResourceManager {
    *
    * @param scene - Scene to serialize and save.
    * @param filename - Destination path in VFS.
+   * @param options - Where the embedded files go, if not to their own paths.
    */
-  async saveScene(scene: Scene, filename: string): Promise<void> {
+  async saveScene(scene: Scene, filename: string, options?: SceneFileOptions): Promise<void> {
     const asyncTasks: Promise<unknown>[] = [];
     const previousPrefabContentCache = this._prefabContentCache;
     if (!previousPrefabContentCache) {
       this._prefabContentCache = new Map();
     }
+    const previousEmbeddedDir = this._embeddedDir;
+    this._embeddedDir = options?.embeddedDir || previousEmbeddedDir;
     try {
       const content = await this.serializeObject(scene, null, asyncTasks);
       await Promise.all(asyncTasks);
@@ -1354,6 +1394,7 @@ export class ResourceManager {
       });
     } finally {
       this._prefabContentCache = previousPrefabContentCache;
+      this._embeddedDir = previousEmbeddedDir;
     }
   }
   private rebuildGraphStructure(
@@ -1828,10 +1869,11 @@ export class ResourceManager {
           json[k] = relativePath;
           if (asyncTasks) {
             const resource = tmpVal.object[0];
+            const filePath = this.resolveEmbeddedPath(relativePath);
             asyncTasks.push(
               (async () => {
                 const buffer = (await resource) as ArrayBuffer;
-                await this.VFS.writeFile(relativePath, buffer, {
+                await this.VFS.writeFile(filePath, buffer, {
                   encoding: 'binary',
                   create: true
                 });

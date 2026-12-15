@@ -12,6 +12,7 @@ import type { Command } from '../core/command';
 import { eventBus } from '../core/eventbus';
 import { ensureNodeDefaultName } from './defaultnodename';
 import { summarizeTerrainBase } from './roadbase';
+import { findMcpNode, mcpNodeId } from './mcpnodeid';
 
 const MAX_POINTS = 2000;
 
@@ -90,7 +91,7 @@ export function findRoad(controller: Nullable<SceneController>, id: unknown) {
   if (!nodeId) {
     return { road: null, err: 'Pass `node_id`, the persistent id of a RoadSpline node' };
   }
-  const node = scene.findNodeById(nodeId);
+  const node = findMcpNode(scene, nodeId);
   if (!node) {
     return { road: null, err: `Node not found in current scene: ${nodeId}` };
   }
@@ -283,7 +284,7 @@ function findTerrainNode(scene: Scene, id: unknown) {
       err: 'Pass `terrain_id`, the persistent id of the ClipmapTerrain to lay the road on'
     };
   }
-  const node = scene.findNodeById(nodeId);
+  const node = findMcpNode(scene, nodeId);
   if (!(node instanceof ClipmapTerrain)) {
     return { terrain: null, err: `Node ${nodeId} is not a ClipmapTerrain` };
   }
@@ -302,12 +303,12 @@ export async function createRoad(controller: Nullable<SceneController>, params: 
   await terrain.whenHeightDataReady();
   const settings = await parseSettings(params);
   const points = buildPoints(toLocalOf(terrain), terrain, params.points ?? [], params);
-  const terrainId = terrain.persistentId;
+  const terrainId = mcpNodeId(terrain);
   let roadId = '';
   await controller.view.cmdManager.execute(
     new CustomCommand(
       () => {
-        const parent = scene.findNodeById(terrainId);
+        const parent = findMcpNode(scene, terrainId);
         if (!(parent instanceof ClipmapTerrain)) {
           throw new Error('The terrain no longer exists');
         }
@@ -324,13 +325,13 @@ export async function createRoad(controller: Nullable<SceneController>, params: 
         notifyChanged();
       },
       () => {
-        const road = scene.findNodeById(roadId);
+        const road = findMcpNode(scene, roadId);
         road?.remove();
         notifyChanged();
       }
     ).setDesc('Create road')
   );
-  const road = scene.findNodeById(roadId);
+  const road = findMcpNode(scene, roadId);
   return {
     node_id: roadId,
     info: road instanceof RoadSpline ? describeRoad(road) : null,
@@ -404,10 +405,10 @@ async function commitRoadState(
   after: RoadState,
   desc: string
 ) {
-  const id = road.persistentId;
+  const id = mcpNodeId(road);
   const scene = road.scene!;
   const getTarget = () => {
-    const node = scene.findNodeById(id);
+    const node = findMcpNode(scene, id);
     if (!(node instanceof RoadSpline)) {
       throw new Error('The road no longer exists');
     }
@@ -619,9 +620,9 @@ function describeRoad(road: RoadSpline, profileSpacing?: unknown) {
     return [round(frame.position.x, 2), round(frame.position.z, 2)];
   };
   return {
-    node_id: road.persistentId,
+    node_id: mcpNodeId(road),
     name: road.name,
-    terrain_id: terrain?.persistentId ?? null,
+    terrain_id: terrain ? mcpNodeId(terrain) : null,
     closed: road.closed,
     width: road.width,
     shoulder_width: road.shoulderWidth,

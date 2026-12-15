@@ -327,3 +327,22 @@ export type SerializableClass = {
    */
   getProps: () => PropertyAccessor<any>[];
 };
+
+/**
+ * Options for saving or loading a scene file.
+ *
+ * @public
+ */
+export type SceneFileOptions = {
+  /**
+   * Directory that holds the scene's embedded files (terrain maps, foliage instances and the like)
+   * in place of their own paths.
+   *
+   * @remarks
+   * A file the scene names `assets/.embedded.dir/x.bin` is written to or read from
+   * `<embeddedDir>/assets/.embedded.dir/x.bin`. The scene file still records the object's own path,
+   * so a snapshot kept this way leaves the live embedded files untouched, and the objects loaded
+   * from it save to their own paths again.
+   */
+  embeddedDir?: string;
+};

@@ -366,9 +366,7 @@ export function getRoadSplineClass(manager: ResourceManager): SerializableClass 
             if (!value.str[0]) {
               return;
             }
-            const data = (await manager.VFS.readFile(value.str[0], { encoding: 'binary' }).catch(
-              () => null
-            )) as ArrayBuffer;
+            const data = await manager.readEmbeddedFile(value.str[0]).catch(() => null);
             if (!data) {
               console.error(`Load road terrain base failed: ${value.str[0]}`);
               return;

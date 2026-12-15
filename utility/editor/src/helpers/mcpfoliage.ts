@@ -21,6 +21,7 @@ import {
   parsePaintStrokes,
   regenerateLayers
 } from './mcpfoliage_paint';
+import { findMcpNode, mcpNodeId } from './mcpnodeid';
 
 const DEFAULT_SCATTER_TIMEOUT_MS = 120000;
 
@@ -52,7 +53,7 @@ function findFoliage(controller: SceneController | null, id: unknown) {
   if (!nodeId) {
     return { foliage: null, err: 'Pass `node_id`, the persistent id of a FoliageSystem node' };
   }
-  const node = scene.findNodeById(nodeId);
+  const node = findMcpNode(scene, nodeId);
   if (!node) {
     return { foliage: null, err: `Node not found in current scene: ${nodeId}` };
   }
@@ -110,10 +111,10 @@ async function commitChange(
   desc: string,
   change: () => void | Promise<void>
 ) {
-  const id = foliage.persistentId;
+  const id = mcpNodeId(foliage);
   const scene = controller.model.scene;
   const getTarget = () => {
-    const node = scene.findNodeById(id);
+    const node = findMcpNode(scene, id);
     if (!(node instanceof FoliageSystem)) {
       throw new Error('The foliage system no longer exists');
     }
@@ -184,7 +185,7 @@ export function getFoliageInfo(controller: SceneController | null, params: any) 
   const m = foliage.worldMatrix;
   return {
     info: {
-      terrain_id: foliage.terrain?.persistentId ?? null,
+      terrain_id: foliage.terrain ? mcpNodeId(foliage.terrain) : null,
       world_offset: [m.m03, m.m13, m.m23],
       chunk_size: foliage.chunkSize,
       mask_cell_size: foliage.maskCellSize,

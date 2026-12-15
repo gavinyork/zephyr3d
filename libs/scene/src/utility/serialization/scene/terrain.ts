@@ -570,7 +570,7 @@ export function getTerrainClass(manager: ResourceManager): SerializableClass {
           async set(this: ClipmapTerrain, value) {
             if (value.str[0]) {
               const path = value.str[0];
-              const data = (await manager.VFS.readFile(path, { encoding: 'binary' })) as ArrayBuffer;
+              const data = await manager.readEmbeddedFile(path);
               if (!data) {
                 console.error('Load height map failed');
                 return;
@@ -609,7 +609,7 @@ export function getTerrainClass(manager: ResourceManager): SerializableClass {
           async set(this: ClipmapTerrain, value) {
             if (value.str[0]) {
               const path = value.str[0];
-              const data = (await manager.VFS.readFile(path, { encoding: 'binary' })) as ArrayBuffer;
+              const data = await manager.readEmbeddedFile(path);
               if (!data || data.byteLength < 4) {
                 console.error('Load grass data failed');
                 return;
@@ -655,7 +655,7 @@ export function getTerrainClass(manager: ResourceManager): SerializableClass {
           async set(this: ClipmapTerrain, value) {
             if (value.str[0]) {
               const path = value.str[0];
-              const data = (await manager.VFS.readFile(path, { encoding: 'binary' })) as ArrayBuffer;
+              const data = await manager.readEmbeddedFile(path);
               if (!data) {
                 console.error('Load height map failed');
                 return;

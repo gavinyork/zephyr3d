@@ -1,9 +1,10 @@
 /**
  * Water tools of the editor MCP bridge: the interaction field of a Water node.
  */
-import type { SceneNode, Water } from '@zephyr3d/scene';
+import type { Water } from '@zephyr3d/scene';
 import { WaterInteraction } from '@zephyr3d/scene';
 import type { SceneController } from '../controllers/scenecontroller';
+import { findMcpNode } from './mcpnodeid';
 
 /** Fields of a WaterInteraction the tool may set, by name. */
 const SETTABLE = [
@@ -47,7 +48,7 @@ export async function editWaterInteraction(controller: SceneController | null, p
   if (!scene) {
     return { interaction: null, err: 'No scene is currently opened' };
   }
-  const node = scene.findNodeById<SceneNode>(String(params.node_id ?? ''));
+  const node = findMcpNode(scene, String(params.node_id ?? ''));
   if (!node || !node.isWater()) {
     return { interaction: null, err: `Not a Water node: ${params.node_id}` };
   }

@@ -90,6 +90,7 @@ import {
 } from './mcpfoliage';
 import { createRoad, fitRoadProfile, getRoadInfo, updateRoad } from './mcproad';
 import { applyRoadTerrain } from './roadterrain';
+import { findMcpNode, mcpNodeId, mcpNodeIdOrNull } from './mcpnodeid';
 
 type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 type TreeData = { files: { name: string; size: number }[]; subDirs: { [name: string]: TreeData } };
@@ -542,7 +543,7 @@ function getNode<T extends SceneNode>(editor: Editor, id: string): { node: T; er
       err: 'No scene is currently opened; create or open a scene first'
     };
   }
-  const node = scene.findNodeById<T>(id);
+  const node = findMcpNode<T>(scene, id);
   if (!node) {
     return {
       node: null,
@@ -651,7 +652,7 @@ function getSelectedSceneNodes(editor: Editor): SceneNode[] {
 
 function serializeSelectedScriptNodes(scene: Scene, nodes: SceneNode[]) {
   return nodes.map((node) => ({
-    id: node.persistentId,
+    id: mcpNodeId(node),
     name: node.name,
     node_class: getNodeClassName(node),
     is_root: node === scene.rootNode
@@ -671,7 +672,7 @@ function serializeScriptHost(editor: Editor, hostType: 'scene' | 'node', host: S
   const node = host as SceneNode;
   return {
     type: 'node' as const,
-    node_id: node.persistentId,
+    node_id: mcpNodeId(node),
     name: node.name,
     node_class: getNodeClassName(node),
     is_root: node.scene ? node === node.scene.rootNode : false
@@ -1038,7 +1039,7 @@ function serializeCameraState(
   const viewCenter = controller?.getViewCenter?.() ?? null;
   const result = {
     camera: {
-      id: camera.persistentId,
+      id: mcpNodeId(camera),
       name: camera.name,
       node_class: getNodeClassName(camera),
       is_active: camera === scene?.mainCamera
@@ -1235,6 +1236,15 @@ function sceneCheckpointMetaPath(id: string) {
 }
 
 /**
+ * Where a checkpoint keeps its own copies of the scene's embedded files (terrain maps, foliage
+ * instances). Written to their own paths, those files are the saved scene's too: a checkpoint would
+ * overwrite them with unsaved edits, and a restore would read whatever they hold by then.
+ */
+function sceneCheckpointEmbeddedDir(id: string) {
+  return `${ASSISTANT_CHECKPOINT_DIR}/${id}.embedded`;
+}
+
+/**
  * A checkpoint this page session did not create, from its files on disk. The scene path comes from
  * the sidecar, and is empty for a snapshot made before sidecars were written.
  */
@@ -1278,7 +1288,7 @@ async function checkpointCurrentScene(editor: Editor, params: any): Promise<any>
   if (!(await ProjectService.VFS.exists(ASSISTANT_CHECKPOINT_DIR))) {
     await ProjectService.VFS.makeDirectory(ASSISTANT_CHECKPOINT_DIR, true);
   }
-  await getEngine().resourceManager.saveScene(scene, path);
+  await getEngine().resourceManager.saveScene(scene, path, { embeddedDir: sceneCheckpointEmbeddedDir(id) });
   const entry: SceneCheckpointEntry = {
     id,
     path,
@@ -1303,6 +1313,11 @@ async function checkpointCurrentScene(editor: Editor, params: any): Promise<any>
       } catch {
         // best-effort cleanup; a stale snapshot file is harmless
       }
+    }
+    try {
+      await ProjectService.VFS.deleteDirectory(sceneCheckpointEmbeddedDir(removed.id), true);
+    } catch {
+      // as above
     }
   }
   return {
@@ -1341,7 +1356,13 @@ async function restoreSceneCheckpoint(editor: Editor, params: any): Promise<any>
       err: `Checkpoint ${entry.id} was taken of ${entry.scenePath}, but ${openScenePath} is open; open that scene first`
     };
   }
-  const scene = await getEngine().resourceManager.loadScene(entry.path);
+  // A snapshot taken before checkpoints kept their own embedded files has none, and reads the
+  // scene's as it always did.
+  const embeddedDir = sceneCheckpointEmbeddedDir(entry.id);
+  const scene = await getEngine().resourceManager.loadScene(
+    entry.path,
+    (await ProjectService.VFS.exists(embeddedDir)) ? { embeddedDir } : undefined
+  );
   if (!scene) {
     return { restored: null, err: `Failed to load scene checkpoint from ${entry.path}` };
   }
@@ -1463,8 +1484,8 @@ function getSceneStats(scene: Scene): JsonValue {
     nodeCount,
     meshCount,
     lightCount,
-    sunLightNodeId: DirectionalLight.getSunLight(scene)?.persistentId ?? null,
-    mainCameraNodeId: scene.mainCamera?.persistentId ?? null,
+    sunLightNodeId: mcpNodeIdOrNull(DirectionalLight.getSunLight(scene)),
+    mainCameraNodeId: mcpNodeIdOrNull(scene.mainCamera),
     envLightType: scene.env?.light?.type ?? null
   };
 }
@@ -1752,7 +1773,7 @@ async function finishGeneratedModelJob(editor: Editor, job: GeneratedModelJob, m
       mesh.name = job.nodeName;
       mesh.parent = scene.rootNode;
       createdNode = {
-        id: mesh.persistentId,
+        id: mcpNodeId(mesh),
         name: mesh.name,
         nodeClass: 'Mesh'
       };
@@ -2191,7 +2212,7 @@ ${err.stack}`
         }
         const node = await getEngine().resourceManager.instantiatePrefab(scene.rootNode, params.path);
         return {
-          node_id: node.persistentId,
+          node_id: mcpNodeId(node),
           err: null
         };
       } catch (err) {
@@ -2274,7 +2295,7 @@ ${err.stack}`
         controller.view.createEditorProxy().createProxy(node);
         eventBus.dispatchEvent('scene_changed');
         return {
-          node_id: node.persistentId,
+          node_id: mcpNodeId(node),
           name: node.name,
           err: null
         };
@@ -2348,7 +2369,7 @@ ${err.stack}`
         const mesh = new Mesh(scene, primitive, material);
         mesh.parent = parent.node;
         return {
-          mesh_id: mesh.persistentId,
+          mesh_id: mcpNodeId(mesh),
           err: null
         };
       } catch (err) {
@@ -4019,7 +4040,7 @@ ${err.stack}`
         };
       }
       const parentId = typeof params.parent_id === 'string' ? params.parent_id.trim() : '';
-      const parentNode = parentId ? scene.findNodeById(parentId) : scene.rootNode;
+      const parentNode = parentId ? findMcpNode(scene, parentId) : scene.rootNode;
       if (!parentNode) {
         return {
           node: null,
@@ -4073,7 +4094,7 @@ ${err.stack}`
       eventBus.dispatchEvent('scene_changed');
       return {
         node: {
-          id: node.persistentId,
+          id: mcpNodeId(node),
           name: node.name,
           nodeClass: 'Mesh'
         },
@@ -4220,7 +4241,7 @@ ${err.stack}`
       const nodes = getSceneController(editor)
         .getView()
         .getSelectedSceneNodes()
-        .map((node) => node.persistentId);
+        .map((node) => mcpNodeId(node));
       return {
         nodes,
         err: null
@@ -4265,7 +4286,7 @@ ${err.stack}`
         };
       }
       return {
-        parentNode: node.node.parent?.persistentId ?? null,
+        parentNode: mcpNodeIdOrNull(node.node.parent),
         err: null
       };
     }
@@ -4353,7 +4374,7 @@ ${err.stack}`
         };
       }
       return {
-        subNodes: node.node.children.map((child) => ({ id: child.persistentId, name: child.name })),
+        subNodes: node.node.children.map((child) => ({ id: mcpNodeId(child), name: child.name })),
         err: null
       };
     }
@@ -4797,7 +4818,7 @@ async function measureShadowCache(editor: Editor, params: any) {
         }
       }
       return {
-        node_id: light.persistentId,
+        node_id: mcpNodeId(light),
         name: light.name,
         shadow_type: mode,
         cascades: stats

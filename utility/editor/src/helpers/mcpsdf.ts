@@ -14,6 +14,7 @@ import {
 } from '@zephyr3d/scene';
 import type { SceneController } from '../controllers/scenecontroller';
 import { MeshSDFBaker } from '../core/services/sdfbaker';
+import { findMcpNode, mcpNodeId } from './mcpnodeid';
 
 /**
  * Mesh asset paths used under a node (inclusive), each with the world units one
@@ -55,7 +56,7 @@ export async function bakeMeshSDFs(controller: SceneController | null, params: a
     if (!scene) {
       return { results: null, err: 'No scene is currently opened; pass `paths`' };
     }
-    const root = params.node_id ? scene.findNodeById<SceneNode>(String(params.node_id)) : scene.rootNode;
+    const root = params.node_id ? findMcpNode(scene, String(params.node_id)) : scene.rootNode;
     if (!root) {
       return { results: null, err: `Node not found in current scene: ${params.node_id}` };
     }
@@ -89,7 +90,7 @@ export function getSceneSDFStats(controller: SceneController | null, params: any
     scene.sdf.enabled = params.enabled;
   }
   const instances = [...scene.sdf.instances].map((inst) => ({
-    node_id: inst.mesh.persistentId,
+    node_id: mcpNodeId(inst.mesh),
     mode: inst.mode,
     mesh: inst.asset?.meshPath ?? null,
     state: inst.asset ? inst.asset.state : 'no_asset',
@@ -157,7 +158,7 @@ export function setSDFDebugSlice(controller: SceneController | null, params: any
   const [cx, cz] = Array.isArray(params.center) ? params.center.map(Number) : [cam.x, cam.z];
   mesh.position.setXYZ(cx, Number(params.height ?? 0), cz);
   mesh.scale.setXYZ(size, 1, size);
-  return { node_id: mesh.persistentId, err: null };
+  return { node_id: mcpNodeId(mesh), err: null };
 }
 
 /** Signed distance at world positions from the scene's global clipmap field, read back from the GPU. */
@@ -193,7 +194,7 @@ export async function queryMeshSDF(controller: SceneController | null, params: a
   if (!scene) {
     return { distances: null, err: 'No scene is currently opened' };
   }
-  const node = scene.findNodeById<SceneNode>(String(params.node_id ?? ''));
+  const node = findMcpNode(scene, String(params.node_id ?? ''));
   if (!node || !node.isMesh()) {
     return { distances: null, err: `Not a mesh node: ${params.node_id}` };
   }
@@ -280,7 +281,7 @@ export function getGIStats(controller: SceneController | null, params: any) {
     .map((inst) => {
       const voxel = voxels?.describeInstance(inst) ?? null;
       return {
-        node_id: inst.mesh.persistentId,
+        node_id: mcpNodeId(inst.mesh),
         node_name: inst.mesh.name,
         mesh: inst.asset?.meshPath ?? null,
         material: inst.mesh.material?.constructor.name ?? null,

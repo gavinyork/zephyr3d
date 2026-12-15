@@ -21,6 +21,7 @@ import type { FoliageState } from './mcpfoliage';
 import { findRoad } from './mcproad';
 import { TerrainBase, summarizeTerrainBase } from './roadbase';
 import type { MapSizes, TileStore } from './roadbase';
+import { findMcpNode, mcpNodeId } from './mcpnodeid';
 
 /** Settings of a terrain fitting, in meters unless noted */
 export interface RoadFitParams {
@@ -590,7 +591,7 @@ export async function fitTerrainToRoad(road: RoadSpline, params: any, run: RoadC
     splat: needSplat ? await readSplat(terrain) : null,
     grass: grassLayers.map((g) => g.densityMap.slice()),
     base: road.terrainBase,
-    foliage: new Map(foliage.map((f) => [f.persistentId, captureFoliageState(f)]))
+    foliage: new Map(foliage.map((f) => [mcpNodeId(f), captureFoliageState(f)]))
   };
   // The ground as it was before the road
   const ground: TerrainState = {
@@ -730,17 +731,17 @@ export async function fitTerrainToRoad(road: RoadSpline, params: any, run: RoadC
         heights.changed.size > 0 ? [round(minX, 1), round(minZ, 1), round(maxX, 1), round(maxZ, 1)] : null
     });
   }
-  const roadId = road.persistentId;
-  const terrainId = terrain.persistentId;
+  const roadId = mcpNodeId(road);
+  const terrainId = mcpNodeId(terrain);
   const getRoad = () => {
-    const node = scene.findNodeById(roadId);
+    const node = findMcpNode(scene, roadId);
     if (!(node instanceof RoadSpline)) {
       throw new Error('The road no longer exists');
     }
     return node;
   };
   const getTerrain = () => {
-    const node = scene.findNodeById(terrainId);
+    const node = findMcpNode(scene, terrainId);
     if (!node?.isClipmapTerrain()) {
       throw new Error('The terrain no longer exists');
     }
@@ -768,7 +769,7 @@ export async function fitTerrainToRoad(road: RoadSpline, params: any, run: RoadC
     getRoad().terrainBase = to.base;
     if (restoreFoliage) {
       for (const [id, state] of to.foliage) {
-        const node = scene.findNodeById(id);
+        const node = findMcpNode(scene, id);
         if (node instanceof FoliageSystem) {
           restoreFoliageState(node, state);
         }
@@ -796,7 +797,7 @@ export async function fitTerrainToRoad(road: RoadSpline, params: any, run: RoadC
         if (removeFoliage) {
           result.foliage_removed = removeFoliage();
         }
-        after.foliage = new Map(foliage.map((f) => [f.persistentId, captureFoliageState(f)]));
+        after.foliage = new Map(foliage.map((f) => [mcpNodeId(f), captureFoliageState(f)]));
       },
       () => write(after, before, true)
     ).setDesc(desc)
