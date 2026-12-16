@@ -1,3 +1,4 @@
+import type { Nullable } from '@zephyr3d/base';
 import { Quaternion, Vector3 } from '@zephyr3d/base';
 import type { SceneNode } from '../scene/scene_node';
 
@@ -12,12 +13,27 @@ export const STANDARD_GRAVITY = 9.81;
 const MAX_STEP = 1 / 120;
 /** Ceiling on steps per frame, so a very late frame cannot stall the loop. @internal */
 const MAX_STEPS_PER_FRAME = 8;
+/**
+ * How far, in metres, a hull resting on four corners sinks into the ground of
+ * {@link FloatingBody.ground}: the stiffness of the contact. Stiffer would need
+ * a shorter step. @internal
+ */
+const GROUND_SINK = 0.01;
+/** Metres between the heights the slope of the ground is taken from. @internal */
+const GROUND_SLOPE_STEP = 0.1;
 
 /**
  * Surface height above the still-water level at a world XZ, in metres.
  * @public
  */
 export type WaveHeightFn = (x: number, z: number) => number;
+
+/**
+ * World height of the ground at a world XZ, in metres, or null where there is
+ * none: the bed under the water and the land around it.
+ * @public
+ */
+export type GroundHeightFn = (x: number, z: number) => Nullable<number>;
 
 /**
  * Options for {@link BuoyancyVolume}.
@@ -75,7 +91,8 @@ export interface BuoyancyVolumeOptions {
  *
  * ## What is not modelled
  *
- * No hull-volume integral, no added mass, no drag. A probe's contribution grows
+ * No hull-volume integral, no added mass, no drag (see {@link FloatingBody} for
+ * a simple one). A probe's contribution grows
  * linearly with depth up to its own height, which is accurate while a vessel
  * rides on its waterline and approximate for a fully submerged one.
  *
@@ -206,6 +223,10 @@ export interface FloatingBodyOptions extends BuoyancyVolumeOptions {
   airLinearDamping?: number;
   /** The same, clear of the water. Defaults to 0.1. */
   airAngularDamping?: number;
+  /** See {@link FloatingBody.ground}. Defaults to none. */
+  ground?: Nullable<GroundHeightFn>;
+  /** See {@link FloatingBody.groundFriction}. Defaults to 0.5. */
+  groundFriction?: number;
 }
 
 /**
@@ -220,7 +241,14 @@ export interface FloatingBodyOptions extends BuoyancyVolumeOptions {
  * axes, quaternion orientation renormalised every step. Water resistance is a
  * per-second fraction of velocity, blended between the air and water values by
  * how much of the body is under, so a body launched clear of the water keeps
- * its speed until it lands. No collision.
+ * its speed until it lands. In water it acts on the velocity relative to
+ * {@link FloatingBody.waterVelocity}, so a body in a current drifts with it,
+ * at the current's speed once it has caught up.
+ *
+ * No collision, except with an optional {@link FloatingBody.ground}: the hull's
+ * corners rest on it and slide on it with friction, so a body in water too
+ * shallow to float it touches bottom, and one carried onto a bank runs aground
+ * there instead of floating on over the land.
  *
  * @public
  */
@@ -249,6 +277,21 @@ export class FloatingBody {
   readonly externalForce: Vector3;
   /** Extra torque applied on the next step, in newton-metres. Cleared after each frame. */
   readonly externalTorque: Vector3;
+  /**
+   * Velocity of the water the body floats in, in metres per second: a
+   * current, such as {@link WaterSurfaceSampler.sampleVelocity} answers at the
+   * body's position. The water's resistance drags the body towards it. Kept
+   * until changed; zero, still water, by default.
+   */
+  readonly waterVelocity: Vector3;
+  /**
+   * The ground the hull cannot sink into, under the water and around it, such
+   * as a terrain's height ({@link ClipmapTerrain.getHeightAt}); null for none,
+   * as in deep water.
+   */
+  ground: Nullable<GroundHeightFn>;
+  /** Coefficient of friction of the hull on the ground. */
+  groundFriction: number;
   private readonly _invInertiaBody: Vector3;
   private readonly _force: Vector3;
   private readonly _torque: Vector3;
@@ -256,6 +299,9 @@ export class FloatingBody {
   private readonly _torqueBody: Vector3;
   private readonly _conj: Quaternion;
   private readonly _wq: Quaternion;
+  private readonly _corner: Vector3;
+  private readonly _normal: Vector3;
+  private readonly _contact: Vector3;
   private _accumulator: number;
   /**
    * Creates a floating body.
@@ -275,6 +321,9 @@ export class FloatingBody {
     this.angularVelocity = new Vector3();
     this.externalForce = new Vector3();
     this.externalTorque = new Vector3();
+    this.waterVelocity = new Vector3();
+    this.ground = options.ground ?? null;
+    this.groundFriction = Math.max(0, options.groundFriction ?? 0.5);
     // Inertia of a solid box about its centre. A box has no products of
     // inertia, so the world tensor is never formed: torques are rotated into
     // the body frame, divided there, and rotated back.
@@ -291,6 +340,9 @@ export class FloatingBody {
     this._torqueBody = new Vector3();
     this._conj = new Quaternion();
     this._wq = new Quaternion();
+    this._corner = new Vector3();
+    this._normal = new Vector3();
+    this._contact = new Vector3();
     this._accumulator = 0;
   }
   /** Mass in kilograms. */
@@ -356,10 +408,27 @@ export class FloatingBody {
     force.y -= this.volume.mass * this.volume.gravity;
     force.addBy(this.externalForce);
     torque.addBy(this.externalTorque);
-    // Resistance, blended between air and water by how much is under.
-    const linear = this.airLinearDamping + (this.linearDamping - this.airLinearDamping) * submerged;
+    if (this.ground) {
+      this.addGroundContact(dt, this.ground, force, torque);
+    }
+    // Resistance, blended between air and water by how much is under: the
+    // air's towards rest, the water's towards the water's velocity, together
+    // towards the mean of the two by their shares of it.
+    const air = this.airLinearDamping * (1 - submerged);
+    const water = this.linearDamping * submerged;
+    const linear = air + water;
     const angular = this.airAngularDamping + (this.angularDamping - this.airAngularDamping) * submerged;
-    this.velocity.scaleBy(Math.exp(-linear * dt));
+    if (linear > 0) {
+      const decay = Math.exp(-linear * dt);
+      const share = water / linear;
+      const v = this.velocity;
+      const u = this.waterVelocity;
+      v.setXYZ(
+        u.x * share + (v.x - u.x * share) * decay,
+        u.y * share + (v.y - u.y * share) * decay,
+        u.z * share + (v.z - u.z * share) * decay
+      );
+    }
     this.angularVelocity.scaleBy(Math.exp(-angular * dt));
     // Semi-implicit Euler: velocity first, then position. The ordering is what
     // keeps a stiff spring stable at this step size.
@@ -389,6 +458,66 @@ export class FloatingBody {
       this.rotation.w + this._wq.w
     );
     Quaternion.normalize(this.rotation, this.rotation);
+  }
+  /**
+   * Force and torque of the ground on the hull's corners that are in it: a
+   * spring along the ground's normal, critically damped, that carries the
+   * hull's weight on four corners sunk {@link GROUND_SINK} in, and friction
+   * against their sliding, at most what stops them this step.
+   */
+  private addGroundContact(dt: number, ground: GroundHeightFn, force: Vector3, torque: Vector3) {
+    const { x: sx, y: sy, z: sz } = this.volume.size;
+    const gravity = this.volume.gravity;
+    const share = this.volume.mass / 4;
+    const stiffness = (share * gravity) / GROUND_SINK;
+    const damping = 2 * share * Math.sqrt(gravity / GROUND_SINK);
+    const r = this._corner;
+    const n = this._normal;
+    const f = this._contact;
+    const v = this.velocity;
+    const w = this.angularVelocity;
+    const e = GROUND_SLOPE_STEP;
+    for (let i = 0; i < 8; i++) {
+      r.setXYZ(i & 1 ? sx / 2 : -sx / 2, i & 2 ? sy / 2 : -sy / 2, i & 4 ? sz / 2 : -sz / 2);
+      this.rotation.transform(r, r);
+      const x = this.position.x + r.x;
+      const y = this.position.y + r.y;
+      const z = this.position.z + r.z;
+      const height = ground(x, z);
+      if (height === null || height <= y) {
+        continue;
+      }
+      // The normal from the slope around, level where the ground ends
+      const dx = (ground(x + e, z) ?? height) - (ground(x - e, z) ?? height);
+      const dz = (ground(x, z + e) ?? height) - (ground(x, z - e) ?? height);
+      n.setXYZ(-dx / (2 * e), 1, -dz / (2 * e));
+      n.scaleBy(1 / n.magnitude);
+      // The corner's velocity: v + w x r
+      const vx = v.x + w.y * r.z - w.z * r.y;
+      const vy = v.y + w.z * r.x - w.x * r.z;
+      const vz = v.z + w.x * r.y - w.y * r.x;
+      const vn = vx * n.x + vy * n.y + vz * n.z;
+      const push = stiffness * (height - y) * n.y - damping * vn;
+      if (push <= 0) {
+        continue;
+      }
+      f.setXYZ(n.x * push, n.y * push, n.z * push);
+      const tx = vx - vn * n.x;
+      const ty = vy - vn * n.y;
+      const tz = vz - vn * n.z;
+      const slide = Math.hypot(tx, ty, tz);
+      if (slide > 1e-6) {
+        const friction = Math.min(this.groundFriction * push, (share * slide) / dt) / slide;
+        f.setXYZ(f.x - tx * friction, f.y - ty * friction, f.z - tz * friction);
+      }
+      force.addBy(f);
+      // r x F
+      torque.setXYZ(
+        torque.x + r.y * f.z - r.z * f.y,
+        torque.y + r.z * f.x - r.x * f.z,
+        torque.z + r.x * f.y - r.y * f.x
+      );
+    }
   }
   /** Write the pose to the node, if there is one. */
   applyToNode() {

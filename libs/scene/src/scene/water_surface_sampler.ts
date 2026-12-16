@@ -17,6 +17,11 @@ export interface WaterSurfaceSource {
    * that is not level; the translation's height is the level without it.
    */
   getRestHeight?(x: number, z: number): number;
+  /**
+   * World velocity of the water's current over a world XZ position,
+   * horizontal; for water that flows. Without it the water is still.
+   */
+  getFlowVelocity?(x: number, z: number, out: Vector3): Vector3;
   /** Evaluate the displaced surface over world XZ positions. */
   getSurfacePoint(
     points: Vector3[],
@@ -334,6 +339,21 @@ export class WaterSurfaceSampler {
     const nz = -dz / (2 * h);
     const len = Math.hypot(nx, 1, nz);
     return (out ?? new Vector3()).setXYZ(nx / len, 1 / len, nz / len);
+  }
+  /**
+   * Velocity of the water's current at a world XZ, in metres per second,
+   * horizontal: that of a river's flow (see {@link Water.getFlowVelocity}),
+   * not of the waves. Asked of the water directly, with no query and no lag,
+   * and anywhere, not only over the lattice. Zero for still water.
+   *
+   * For drift: feed it to {@link FloatingBody.waterVelocity}, or as drag to a
+   * rigid body, at the body's position each frame.
+   * @param out - Destination, or a new vector.
+   * @returns The velocity.
+   */
+  sampleVelocity(x: number, z: number, out?: Vector3) {
+    out = out ?? new Vector3();
+    return this._water.getFlowVelocity ? this._water.getFlowVelocity(x, z, out) : out.setXYZ(0, 0, 0);
   }
   /** @internal */
   private _rebuildBatchArrays() {

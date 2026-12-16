@@ -3334,13 +3334,18 @@ const BASE_TOOLS = [
   {
     name: 'river_get_info',
     description:
-      "Describe a River and the water along its courses: settings, world bounds, the ground kept by river_apply_terrain, and per course its length, fall, flows, junction with its outlet, the control points (world position at the water level, distance s, values set at the point, and the flow's flow/width/depth/speed/Froude number/slope there, terrain height and water above it) and a profile sampled every profile_spacing meters. Warnings: falls steeper than max slope (where a waterfall belongs), the level rising downstream, supercritical flow (Froude > 1, rapids), water above the ground beside the river (fit the terrain), tributaries ending off their outlet, outlets that are missing or loop, points off the terrain, courses with too few points. node_id may be the River or one of its courses. Returns { info, err }.",
+      "Describe a River and the water along its courses: settings, world bounds, the ground kept by river_apply_terrain, and per course its length, fall, flows, junction with its outlet, the control points (world position at the water level, distance s, values set at the point, and the flow's flow/width/depth/speed/Froude number/slope there, terrain height and water above it) and a profile sampled every profile_spacing meters. Warnings: falls steeper than max slope (where a waterfall belongs), the level rising downstream, supercritical flow (Froude > 1, rapids), water above the ground beside the river (fit the terrain), tributaries ending off their outlet, outlets that are missing or loop, points off the terrain, courses with too few points. node_id may be the River or one of its courses. With flow_at, also the current at those world points as floating bodies get it (River.getFlowVelocity, same flow as the flow map: fastest midstream, blended where a tributary joins; 0 off the courses or before the surface is built) in flow: [{ position, velocity: [x, z], speed }]. Returns { info, flow?, err }.",
     inputSchema: {
       type: 'object',
       required: ['node_id'],
       properties: {
         node_id: { type: 'string', description: 'Persistent id of the River node or one of its RiverSpline courses.' },
         profile_spacing: { type: 'number', default: 10, description: 'Meters between the profile samples of each course.' },
+        flow_at: {
+          type: 'array',
+          items: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 2 },
+          description: 'World [x, z] points to sample the current at.'
+        },
         timeout_ms: { type: 'number', default: 30000 }
       }
     }

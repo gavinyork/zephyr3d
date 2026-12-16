@@ -564,7 +564,29 @@ export function getRiverInfo(controller: Nullable<SceneController>, params: any)
   if (!river) {
     return { info: null, err };
   }
-  return { info: describeRiver(river, params.profile_spacing), err: null };
+  const info = describeRiver(river, params.profile_spacing);
+  if (params.flow_at === undefined) {
+    return { info, err: null };
+  }
+  // The current at world points, as floating bodies get it
+  if (!Array.isArray(params.flow_at)) {
+    return { info: null, err: '`flow_at` must be an array of [x, z] world points' };
+  }
+  const velocity = new Vector3();
+  const flow: unknown[] = [];
+  for (let i = 0; i < params.flow_at.length; i++) {
+    const p = params.flow_at[i];
+    if (!Array.isArray(p) || p.length !== 2 || !p.every(finite)) {
+      return { info: null, err: `flow_at[${i}] must be [x, z] in world space` };
+    }
+    river.getFlowVelocity(p[0], p[1], velocity);
+    flow.push({
+      position: [p[0], p[1]],
+      velocity: [round(velocity.x), round(velocity.z)],
+      speed: round(Math.hypot(velocity.x, velocity.z))
+    });
+  }
+  return { info, flow, err: null };
 }
 
 /** MCP river_fit_profile */

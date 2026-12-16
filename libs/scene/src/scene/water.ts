@@ -346,6 +346,19 @@ export class Water extends applyMixins(GraphNode, mixinDrawable) implements Draw
     const len = out.magnitude;
     return len > 0 ? out.scaleBy(1 / len) : out.setXYZ(0, 1, 0);
   }
+  /**
+   * World velocity of the water's current over a world XZ position, in meters
+   * per second, horizontal: not that of the waves, which move the water to and
+   * fro without carrying it. Zero here; a {@link River} answers the flow along
+   * its courses.
+   * @param x - World X
+   * @param z - World Z
+   * @param out - Receives the velocity; a new vector if not given
+   * @returns The velocity
+   */
+  getFlowVelocity(x: number, z: number, out?: Vector3): Vector3 {
+    return (out ?? new Vector3()).setXYZ(0, 0, 0);
+  }
   /** The surface mesh's triangle over a world XZ position, on a sloped surface. @internal */
   private locateRest(x: number, z: number): Nullable<WaterFootprintHit> {
     const footprint = this._footprint;

@@ -16,6 +16,7 @@ import { RiverCourseState } from './river_hydraulics';
 import type { RiverCourse, RiverFlowCourse, RiverOutletSurface } from './river_mesh';
 import { buildRiverFlow, buildRiverSurface } from './river_mesh';
 import { WaterFlowMap } from '../../render/water_flow';
+import { RiverFlowField } from './river_flow_field';
 
 /** Flow model of a course that belongs to no river */
 const DEFAULT_FLOW: RiverFlowParams = { widthCoefficient: 3, roughness: 0.04 };
@@ -431,6 +432,8 @@ export class River extends Water {
   private _builtCourses: RiverSpline[];
   private _network: Nullable<RiverNetwork>;
   private readonly _flowMap: WaterFlowMap;
+  private _flowField: Nullable<RiverFlowField>;
+  private readonly _flowScratch: Vector2;
   private _flowEdgeSpeed: number;
   /**
    * Creates a river
@@ -452,6 +455,8 @@ export class River extends Water {
     // The water flows along the courses
     this._flowMap = new WaterFlowMap();
     this.material.flowMap = this._flowMap;
+    this._flowField = null;
+    this._flowScratch = new Vector2();
     // Ripples on a stream rather than swell: a light breeze, whose shortest waves are a few
     // decimeters long, small enough for the flow to show as it carries them. Not aligned with the
     // wind, so that they run every way alike and go nowhere of their own: waves running with the
@@ -635,6 +640,45 @@ export class River extends Water {
   getJunction(course: RiverSpline): Nullable<RiverJunction> {
     return this.network.junctions.get(course) ?? null;
   }
+  /**
+   * World velocity of the river's current over a world XZ position, in meters per second,
+   * horizontal: as the flow map has it, along each course at its speed there, fastest midstream
+   * (see {@link River.flowEdgeSpeed}), blended where a tributary meets its outlet. Zero away from
+   * the courses, and until the surface is built.
+   * @param x - World X
+   * @param z - World Z
+   * @param out - Receives the velocity; a new vector if not given
+   * @returns The velocity
+   */
+  getFlowVelocity(x: number, z: number, out?: Vector3): Vector3 {
+    out = (out ?? new Vector3()).setXYZ(0, 0, 0);
+    const field = this._flowField;
+    if (!field) {
+      return out;
+    }
+    // Back onto the courses' XZ along world Y, as the still water is found
+    const m = this.worldMatrix;
+    const det = m.m00 * m.m22 - m.m02 * m.m20;
+    if (Math.abs(det) < 1e-12) {
+      return out;
+    }
+    const dx = x - m.m03;
+    const dz = z - m.m23;
+    const v = field.velocityAt(
+      (m.m22 * dx - m.m02 * dz) / det,
+      (m.m00 * dz - m.m20 * dx) / det,
+      this._flowScratch
+    );
+    // Out as the flow map takes it: the direction through the transform, the speed by its scale
+    const wx = m.m00 * v.x + m.m02 * v.y;
+    const wz = m.m20 * v.x + m.m22 * v.y;
+    const l = Math.hypot(wx, wz);
+    if (!(l > 1e-9)) {
+      return out;
+    }
+    const k = (Math.hypot(v.x, v.y) * Math.hypot(m.m00, m.m10, m.m20)) / l;
+    return out.setXYZ(wx * k, 0, wz * k);
+  }
   /** {@inheritDoc SceneNode.update} */
   update(frameId: number, elapsedInSeconds: number) {
     // Built every frame it changed, seen or not: until it is built the bounds are not those of the
@@ -797,7 +841,9 @@ export class River extends Water {
         flowInput.push({ curve: c.curve, state, transform: c.localMatrix, outlet });
       }
     }
-    this._flowMap.setGeometry(buildRiverFlow(flowInput, this._flowEdgeSpeed));
+    const flow = buildRiverFlow(flowInput, this._flowEdgeSpeed);
+    this._flowMap.setGeometry(flow);
+    this._flowField = flow ? new RiverFlowField(flow) : null;
     const geometry = buildRiverSurface(input, {
       spacing: this._meshSpacing,
       bankOverlap: this._bankOverlap
