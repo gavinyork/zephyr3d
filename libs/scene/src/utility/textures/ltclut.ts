@@ -1,10 +1,13 @@
-import type { Texture2D } from '@zephyr3d/device';
+import type { Texture2DArray } from '@zephyr3d/device';
 import { getDevice } from '../../app/api';
 import { LTC_AMP_LUT_F16_BASE64, LTC_LUT_SIZE, LTC_MAT_LUT_F16_BASE64 } from './ltcdata';
 
 const LUT_SIZE = LTC_LUT_SIZE;
-let ltcMatLut: Texture2D | null = null;
-let ltcAmpLut: Texture2D | null = null;
+/** Layer of {@link getLTCLUT} holding the inverse matrix coefficients */
+export const LTC_LUT_LAYER_MATRIX = 0;
+/** Layer of {@link getLTCLUT} holding the norm and the Fresnel term */
+export const LTC_LUT_LAYER_AMPLITUDE = 1;
+let ltcLut: Texture2DArray | null = null;
 
 function decodeBase64(base64: string) {
   const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=';
@@ -34,10 +37,10 @@ function decodeBase64(base64: string) {
 // grazing angles need negative skew terms), and near-mirror roughness needs values around 1e-5, so
 // the tables must stay floating point: an 8-bit unorm copy clamps the negatives, saturates at 1 and
 // quantizes the low-roughness column to a singular matrix, which zeroes glossy reflections.
-function createTexture(base64: string, name: string) {
+function decodeTable(base64: string, name: string) {
   const bytes = decodeBase64(base64);
   if (bytes.byteLength !== LUT_SIZE * LUT_SIZE * 4 * 2) {
-    throw new Error(`createTexture(): invalid LTC LUT size for ${name}`);
+    throw new Error(`decodeTable(): invalid LTC LUT size for ${name}`);
   }
   // Rebuild the halves from explicit little-endian byte pairs rather than aliasing the buffer,
   // so the result does not depend on host endianness or the byte offset of the decoded array.
@@ -45,28 +48,23 @@ function createTexture(base64: string, name: string) {
   for (let i = 0; i < data.length; i++) {
     data[i] = bytes[i * 2] | (bytes[i * 2 + 1] << 8);
   }
-  const device = getDevice();
-  const tex = device.createTexture2D('rgba16f', LUT_SIZE, LUT_SIZE, { mipmapping: false })!;
-  tex.update(data, 0, 0, LUT_SIZE, LUT_SIZE);
-  tex.name = name;
-  return tex;
+  return data;
 }
 
-function createLTCTextures() {
-  ltcMatLut = createTexture(LTC_MAT_LUT_F16_BASE64, 'LTC_Mat');
-  ltcAmpLut = createTexture(LTC_AMP_LUT_F16_BASE64, 'LTC_Amp');
-}
-
-export function getLTCMatLUT() {
-  if (!ltcMatLut) {
-    createLTCTextures();
+/**
+ * The rect light LTC tables, the two of them layers of one array texture, see
+ * {@link LTC_LUT_LAYER_MATRIX} and {@link LTC_LUT_LAYER_AMPLITUDE}: one texture unit where WebGL 2
+ * gives a fragment shader 16.
+ */
+export function getLTCLUT() {
+  if (!ltcLut) {
+    const layerSize = LUT_SIZE * LUT_SIZE * 4;
+    const data = new Uint16Array(layerSize * 2);
+    data.set(decodeTable(LTC_MAT_LUT_F16_BASE64, 'LTC_Mat'), layerSize * LTC_LUT_LAYER_MATRIX);
+    data.set(decodeTable(LTC_AMP_LUT_F16_BASE64, 'LTC_Amp'), layerSize * LTC_LUT_LAYER_AMPLITUDE);
+    ltcLut = getDevice().createTexture2DArray('rgba16f', LUT_SIZE, LUT_SIZE, 2, { mipmapping: false })!;
+    ltcLut.update(data, 0, 0, 0, LUT_SIZE, LUT_SIZE, 2);
+    ltcLut.name = 'LTC_LUT';
   }
-  return ltcMatLut!;
-}
-
-export function getLTCAmpLUT() {
-  if (!ltcAmpLut) {
-    createLTCTextures();
-  }
-  return ltcAmpLut!;
+  return ltcLut;
 }

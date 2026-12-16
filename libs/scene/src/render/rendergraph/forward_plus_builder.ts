@@ -397,6 +397,34 @@ function grabsSceneColorInLightPass(ctx: DrawContext, options: ForwardPlusOption
 }
 
 /**
+ * Imports the last frame's TAA output for the geometry drawn over the scene color copy, see
+ * DrawContext.prevSceneColorTexture. Only a half float one: an 8-bit history has its highlights
+ * clipped. Not while the camera is under water, the history then holding the medium the
+ * Underwater module composited over the scene, which what reads it would apply again. WebGPU
+ * only: the water that reads it already takes nearly all of WebGL 2's 16 texture units.
+ */
+function importPrevSceneColor(fg: FrameGraphContext): Nullable<RGHandle> {
+  const { graph, ctx, options } = fg;
+  if (
+    !fg.history ||
+    ctx.device.type !== 'webgpu' ||
+    !options.needSceneColor ||
+    !ctx.camera.TAA ||
+    !ctx.motionVectors ||
+    ctx.underwater
+  ) {
+    return null;
+  }
+  const size = { width: ctx.outputWidth, height: ctx.outputHeight };
+  return fg.history.importPreviousIfCompatible(
+    graph,
+    RGHistoryResources.TAA_COLOR,
+    { format: 'rgba16f', sizeMode: 'absolute', ...size },
+    size
+  );
+}
+
+/**
  * Declares the refraction background texture, see FrameResources.SceneColorCopy.
  *
  * @remarks
@@ -671,6 +699,8 @@ export interface ForwardPlusBuildState {
   preLightTransmissionDepthToken?: RGHandle;
   /** History textures kept in a read scope while the light pass executes. */
   lightHistoryReadBindings: HistoryReadBinding[];
+  /** The last frame's TAA output, read by the geometry drawn over the scene color copy. */
+  prevSceneColorHandle?: RGHandle;
   /** Main light pass outputs. */
   lightPass?: LightPassResult;
   /** Graph output handle produced by the composite tail. */
@@ -1473,6 +1503,8 @@ const LightPassModule: RenderModule<FrameGraphContext> = {
     const historyManager = fg.history;
 
     const lightHistoryReadBindings = fg.state.lightHistoryReadBindings;
+    const prevSceneColorHandle = importPrevSceneColor(fg);
+    fg.state.prevSceneColorHandle = prevSceneColorHandle ?? undefined;
     if (historyManager && options.ssgi) {
       const ssgiHistorySize = { width: ctx.renderWidth, height: ctx.renderHeight };
       const irradianceHistoryHandle = historyManager.importPreviousIfCompatible(
@@ -1529,6 +1561,9 @@ const LightPassModule: RenderModule<FrameGraphContext> = {
       }
       for (const binding of lightHistoryReadBindings) {
         builder.read(binding.handle);
+      }
+      if (prevSceneColorHandle) {
+        builder.read(prevSceneColorHandle);
       }
 
       // Direct rendering writes the backbuffer; otherwise create a texture.
@@ -1643,6 +1678,9 @@ const LightPassModule: RenderModule<FrameGraphContext> = {
           : null;
         ctx.SSSMaskTexture = postSSSHandle ? rgCtx.getTexture<Texture2D>(postSSSHandle) : null;
         ctx.SSSProfileIdTexture = sssProfileIdHandle ? rgCtx.getTexture<Texture2D>(sssProfileIdHandle) : null;
+        const prevSceneColorTex = prevSceneColorHandle
+          ? rgCtx.getTexture<Texture2D>(prevSceneColorHandle)
+          : null;
         const renderLightPass = () =>
           renderOpaqueScenePass(
             frame,
@@ -1650,7 +1688,8 @@ const LightPassModule: RenderModule<FrameGraphContext> = {
             sceneColorCopyTex,
             rgCtx,
             sceneColorFramebufferHandle,
-            !!grabbedCopyHandle
+            !!grabbedCopyHandle,
+            prevSceneColorTex
           );
         if (historyManager && lightHistoryReadBindings.length > 0) {
           const ssgiIrradianceBinding = lightHistoryReadBindings.find(
@@ -1848,6 +1887,7 @@ const CompositeTailModule: RenderModule<FrameGraphContext> = {
     const renderDepthAttachment = fg.state.renderDepthAttachment;
     const useFinalFramebufferAsIntermediate = fg.state.useFinalFramebufferAsIntermediate;
     const lightHistoryReadBindings = fg.state.lightHistoryReadBindings;
+    const prevSceneColorHandle = fg.state.prevSceneColorHandle;
     const historyManager = fg.history;
 
     // Opaque effects finish before transparent geometry uses their output.
@@ -1930,6 +1970,9 @@ const CompositeTailModule: RenderModule<FrameGraphContext> = {
         // Same lifetime argument as the shadow mask above.
         builder.read(waterCausticsHandle);
       }
+      if (prevSceneColorHandle) {
+        builder.read(prevSceneColorHandle);
+      }
       builder.read(opaqueChainResult.color);
       const out = builder.write(opaqueChainResult.color);
       builder.setExecute((rgCtx) => {
@@ -1940,6 +1983,11 @@ const CompositeTailModule: RenderModule<FrameGraphContext> = {
         ctx.transmissionThicknessTexture = thicknessHandle
           ? rgCtx.getTexture<Texture2DArray>(thicknessHandle)
           : null;
+        // Alongside the scene color copy, which the light pass left bound
+        ctx.prevSceneColorTexture =
+          prevSceneColorHandle && ctx.sceneColorTexture
+            ? rgCtx.getTexture<Texture2D>(prevSceneColorHandle)
+            : null;
         renderTransparentScenePass(
           frame,
           rgCtx,
@@ -2188,6 +2236,7 @@ function buildForwardPlusGraphInternal(
   ctx.camera?.setSSRActive(!!options.ssr);
   ctx.SSGIIrradianceHistoryTexture = null;
   ctx.SSGISurfaceHistoryTexture = null;
+  ctx.prevSceneColorTexture = null;
   ctx.SSSMaskTexture = null;
   ctx.SSSProfileIdTexture = null;
   // ShadowMask sets this only when it produces a texture.
@@ -2723,7 +2772,8 @@ export function renderOpaqueScenePass(
   sceneColorCopyTex: Nullable<Texture2D>,
   rgCtx: RGExecuteContext,
   sceneColorFramebufferHandle?: RGHandle,
-  grabSceneColor = false
+  grabSceneColor = false,
+  prevSceneColorTex: Nullable<Texture2D> = null
 ): void {
   const { ctx, renderQueue } = frame;
 
@@ -2799,6 +2849,7 @@ export function renderOpaqueScenePass(
       _scenePass.renderSky = false;
       new CopyBlitter().blit(sceneColorTex, sceneColorCopyTex, fetchSampler('clamp_nearest_nomip'));
       ctx.sceneColorTexture = sceneColorCopyTex;
+      ctx.prevSceneColorTexture = prevSceneColorTex;
       ctx.device.setFramebuffer(ctx.intermediateFramebuffer);
       ctx.device.setViewport(null);
       ctx.device.setScissor(null);
@@ -2810,6 +2861,7 @@ export function renderOpaqueScenePass(
     } else if (renderQueue.needSceneColor() && sceneColorCopyTex) {
       // Seed the main target with the refraction background.
       ctx.sceneColorTexture = sceneColorCopyTex;
+      ctx.prevSceneColorTexture = prevSceneColorTex;
       blitToCurrentColorAttachment(ctx, ctx.sceneColorTexture);
       if (hasSurfaceMRT(ctx)) {
         // Re-render opaque lists to populate MRT data missing from the copy. The copy is the main

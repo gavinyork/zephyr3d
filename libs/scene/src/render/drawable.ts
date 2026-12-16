@@ -181,6 +181,15 @@ export interface DrawContext {
   depthPrepassAttachment?: Texture2D;
   /** Scene color texture bound for sampling (previous pass or resolved color). */
   sceneColorTexture?: Texture2D;
+  /**
+   * The last frame's temporally anti-aliased scene color, linear, at the last frame's
+   * pre-exposure (see Camera.historyPreExposureCorrection), and at the output size. Bound
+   * alongside {@link DrawContext.sceneColorTexture} while TAA keeps a history of it; screen-space
+   * reflections read it where their hits lie in the last frame, free of the aliasing the current
+   * frame shows on thin geometry.
+   * @internal
+   */
+  prevSceneColorTexture?: Nullable<Texture2D>;
   /** Default depth buffer format for targets created in this pass. */
   readonly depthFormat: TextureFormat;
   /** Default color buffer format for targets created in this pass. */

@@ -13,7 +13,7 @@ import { Vector4 } from '@zephyr3d/base';
 import type { DrawContext } from '../../../render';
 import { getGGXLUT } from '../../../utility/textures/ggxlut';
 import { getSheenLUT } from '../../../utility/textures/sheenlut';
-import { getLTCAmpLUT, getLTCMatLUT } from '../../../utility/textures/ltclut';
+import { getLTCLUT } from '../../../utility/textures/ltclut';
 import { evaluateLTCRectLightTerms } from '../../../shaders/ltc_rect';
 import type { TextureMixinInstanceTypes } from '../texture';
 import { mixinTextureProps } from '../texture';
@@ -628,8 +628,7 @@ export function mixinPBRCommon<T extends typeof MeshMaterial>(BaseCls: T) {
         if (this.drawContext.drawEnvLight) {
           scope.zGGXLut = pb.tex2D().uniform(2);
         }
-        scope.zLTCMatLut = pb.tex2D().uniform(2);
-        scope.zLTCAmpLut = pb.tex2D().uniform(2);
+        scope.zLTCLut = pb.tex2DArray().uniform(2);
       }
     }
     needSceneColor() {
@@ -671,8 +670,7 @@ export function mixinPBRCommon<T extends typeof MeshMaterial>(BaseCls: T) {
         if (ctx.drawEnvLight) {
           bindGroup.setTexture('zGGXLut', getGGXLUT(1024));
         }
-        bindGroup.setTexture('zLTCMatLut', getLTCMatLUT());
-        bindGroup.setTexture('zLTCAmpLut', getLTCAmpLUT());
+        bindGroup.setTexture('zLTCLut', getLTCLUT());
       }
     }
     getF0(scope: PBInsideFunctionScope) {

@@ -1,6 +1,6 @@
 import * as typeinfo from './types';
 import type { ASTExpression } from './ast';
-import { ASTUnaryFunc, ASTBinaryFunc, ASTFunction, ASTAddressOf, ASTScalar } from './ast';
+import { ASTUnaryFunc, ASTBinaryFunc, ASTFunction, ASTAddressOf, ASTScalar, ASTSelect } from './ast';
 import { PBShaderExp } from './base';
 import {
   PBDeviceNotSupport,
@@ -1033,22 +1033,32 @@ const builtinFunctionsAll = {
   },
   select: {
     overloads: [
-      ...genType('select', MASK_WEBGPU, 0, [0, 0, typeinfo.typeBool]),
-      ...genType('select', MASK_WEBGPU, 1, [1, 1, typeinfo.typeBool]),
-      ...genType('select', MASK_WEBGPU, 2, [2, 2, typeinfo.typeBool]),
-      ...genType('select', MASK_WEBGPU, 3, [3, 3, typeinfo.typeBool]),
+      // A scalar condition picks a whole value on both backends: GLSL, which has no
+      // select(), takes the conditional operator for it, see normalizeFunc
+      ...genType('select', MASK_ALL, 0, [0, 0, typeinfo.typeBool]),
+      ...genType('select', MASK_ALL, 1, [1, 1, typeinfo.typeBool]),
+      ...genType('select', MASK_ALL, 2, [2, 2, typeinfo.typeBool]),
+      ...genType('select', MASK_ALL, 3, [3, 3, typeinfo.typeBool]),
       ...genType('select', MASK_WEBGPU, 0, [0, 0, 3], true),
       ...genType('select', MASK_WEBGPU, 1, [1, 1, 3], true),
       ...genType('select', MASK_WEBGPU, 2, [2, 2, 3], true),
       ...genType('select', MASK_WEBGPU, 3, [3, 3, 3], true),
       ...genType('select', MASK_WEBGPU, 4, [4, 4, typeinfo.typeBool]),
       ...genType('select', MASK_WEBGPU, 4, [4, 4, 3], true),
-      ...genType('mix', MASK_WEBGL2, 0, [0, 0, 3]),
-      ...genType('mix', MASK_WEBGL2, 1, [1, 1, 3]),
-      ...genType('mix', MASK_WEBGL2, 2, [2, 2, 3])
+      // A vector condition picks per component, which GLSL does with mix()
+      ...genType('mix', MASK_WEBGL2, 0, [0, 0, 3], true),
+      ...genType('mix', MASK_WEBGL2, 1, [1, 1, 3], true),
+      ...genType('mix', MASK_WEBGL2, 2, [2, 2, 3], true)
     ],
     normalizeFunc(pb: ProgramBuilder, name: string, ...args: ExpValueType[]) {
-      return callBuiltin(pb, name, ...args);
+      const matchResult = matchFunctionOverloadings(pb, name, ...args);
+      if (pb.getDevice().type === 'webgl2' && matchResult[0].name === 'select') {
+        const [falseValue, trueValue, condition] = matchResult[1];
+        const exp = new PBShaderExp('', matchResult[0].returnType!);
+        exp.$ast = new ASTSelect(condition, trueValue, falseValue);
+        return exp;
+      }
+      return callBuiltinChecked(pb, matchResult);
     }
   },
   floatBitsToInt: {

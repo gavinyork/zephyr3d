@@ -33,7 +33,7 @@ import { mixinLight } from './mixins/lit';
 import { distributionGGX, fresnelSchlick, visGGX } from '../shaders/pbr';
 import { waterScatterPhase } from '../shaders/water_medium';
 import { evaluateLTCRectLightTerms } from '../shaders/ltc_rect';
-import { getLTCAmpLUT, getLTCMatLUT } from '../utility/textures/ltclut';
+import { getLTCLUT } from '../utility/textures/ltclut';
 import {
   declareFoamPattern,
   foamTexelSize,
@@ -43,6 +43,7 @@ import {
 } from '../utility/textures/foam';
 import type { FoamPattern } from '../utility/textures/foam';
 import { RenderGraphExecutor } from '../render/rendergraph/executor';
+import { getDevice } from '../app/api';
 
 /**
  * How the refracted view sample is located.
@@ -710,8 +711,10 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
         this._foamSource = this._flowFoamSource;
       }
     }
-    // The shore waves run up from one level: none on a sloped surface
-    if (effective && this._shoreWaves.height > 0 && !this.slopedRest) {
+    // The shore waves run up from one level: none on a sloped surface. Nor off
+    // WebGPU, where the waterline fields they read are never built: their
+    // textures would only push the shader past WebGL 2's 16 texture units
+    if (effective && this._shoreWaves.height > 0 && !this.slopedRest && getDevice().type === 'webgpu') {
       this._shoreWaveGenerator = new ShoreWaveGenerator(effective, this._shoreWaves, this._foamSource!);
       this._foamFieldGenerator!.flowSource = this._shoreWaveGenerator;
       this._foamSource = this._shoreWaveGenerator;
@@ -1422,6 +1425,15 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
   receivesWaterCaustics(): boolean {
     return false;
   }
+  /**
+   * {@inheritDoc IMixinLight.receivesCloudShadow}
+   *
+   * Only on WebGPU: under WebGL 2 the water's depth, scene colour, wave and foam
+   * maps already take nearly all of the 16 texture units a fragment shader has.
+   */
+  receivesCloudShadow(): boolean {
+    return getDevice().type === 'webgpu';
+  }
   vertexShader(scope: PBFunctionScope) {
     super.vertexShader(scope);
     const pb = scope.$builder;
@@ -1615,8 +1627,7 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
       scope.mediumAlbedo = pb.vec3().uniform(2);
       scope.mediumExtinction = pb.vec3().uniform(2);
       // Rect light specular (evaluateLTCRectLightTerms).
-      scope.zLTCMatLut = pb.tex2D().uniform(2);
-      scope.zLTCAmpLut = pb.tex2D().uniform(2);
+      scope.zLTCLut = pb.tex2DArray().uniform(2);
     }
     if (this.clippedToRegion) {
       scope.$l.discardable = pb.or(
@@ -2828,12 +2839,68 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
             pb.max(pb.mul(4, this.hitInfo.z), 1e-4)
           );
           this.$l.reflectLod = pb.clamp(pb.log2(pb.max(this.coneRadius, 1)), 0, REFRACT_BLUR_MAX_LOD);
-          this.reflectance = pb.mix(
-            this.reflMiss,
-            pb.textureSampleLevel(ShaderHelper.getSceneColorTexture(this), this.hitInfo.xy, this.reflectLod)
-              .rgb,
-            this.hitInfo.w
-          );
+          this.$l.hitColor = pb.textureSampleLevel(
+            ShaderHelper.getSceneColorTexture(this),
+            this.hitInfo.xy,
+            this.reflectLod
+          ).rgb;
+          const prevSceneColor = ShaderHelper.getPrevSceneColorTexture(this);
+          if (prevSceneColor) {
+            // Where the reflection is sharp, the last frame's anti-aliased scene where the hit
+            // lay in it, in place of this frame's: thin geometry, grass blades and twigs, aliases
+            // differently at every jitter of the projection, which the water's own low temporal
+            // weight leaves for the reflection to show. Reprojected by the camera's motion. The
+            // history has no mips, so the reflection reads this frame's scene where it blurs
+            // over more than a pixel
+            this.$l.historyWeight = pb.clamp(pb.sub(1, this.reflectLod), 0, 1);
+            this.$if(
+              pb.and(pb.greaterThan(this.hitInfo.w, 0), pb.greaterThan(this.historyWeight, 0)),
+              function () {
+                this.$l.hitPos = ShaderHelper.samplePositionFromDepth(
+                  this,
+                  ShaderHelper.getLinearDepthTexture(this),
+                  this.hitInfo.xy,
+                  ShaderHelper.getJitteredInvVPMatrix(this),
+                  ShaderHelper.getCameraParams(this).xy
+                ).xyz;
+                this.$l.prevClip = pb.mul(
+                  ShaderHelper.getPrevUnjitteredViewProjectionMatrix(this),
+                  pb.vec4(this.hitPos, 1)
+                );
+                this.$if(pb.greaterThan(this.prevClip.w, 0), function () {
+                  this.$l.prevUV = pb.add(
+                    pb.mul(pb.div(this.prevClip.xy, this.prevClip.w), 0.5),
+                    pb.vec2(0.5)
+                  );
+                  // Faded out towards the border of the last frame's screen as the hit is
+                  // towards this one's, beyond which the history holds nothing of it
+                  this.$l.prevBorderWidth = pb.mul(
+                    pb.vec2(
+                      pb.div(ShaderHelper.getRenderSize(this).y, ShaderHelper.getRenderSize(this).x),
+                      1
+                    ),
+                    0.05
+                  );
+                  this.$l.prevBorder = pb.mul(
+                    pb.smoothStep(pb.vec2(0), this.prevBorderWidth, this.prevUV),
+                    pb.sub(
+                      pb.vec2(1),
+                      pb.smoothStep(pb.sub(pb.vec2(1), this.prevBorderWidth), pb.vec2(1), this.prevUV)
+                    )
+                  );
+                  this.hitColor = pb.mix(
+                    this.hitColor,
+                    pb.mul(
+                      pb.textureSampleLevel(prevSceneColor, this.prevUV, 0).rgb,
+                      ShaderHelper.getPrevSceneColorScale(this)
+                    ),
+                    pb.mul(this.historyWeight, this.prevBorder.x, this.prevBorder.y)
+                  );
+                });
+              }
+            );
+          }
+          this.reflectance = pb.mix(this.reflMiss, this.hitColor, this.hitInfo.w);
         }
         this.$l.refractInfo = that.waterRefraction(
           this,
@@ -3500,8 +3567,7 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
       bindGroup.setValue('edgeFadeWidth', this._edgeFadeWidth);
       bindGroup.setValue('mediumAlbedo', this._scatterAlbedo);
       bindGroup.setValue('mediumExtinction', this._extinction);
-      bindGroup.setTexture('zLTCMatLut', getLTCMatLUT());
-      bindGroup.setTexture('zLTCAmpLut', getLTCAmpLUT());
+      bindGroup.setTexture('zLTCLut', getLTCLUT());
       this._sunScatterParams.setXYZW(this._sunScatteringIntensity, this._scatterAnisotropy, 0, 0);
       bindGroup.setValue('sunScatterParams', this._sunScatterParams);
       // Luminance-weighted scalar: one blur LOD serves all three channels.

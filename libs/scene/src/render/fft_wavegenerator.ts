@@ -141,7 +141,11 @@ type WaterInstanceData = {
   postIfft2Framebuffer: Nullable<FrameBuffer>;
   postIfft2Framebuffer2: Nullable<FrameBuffer>;
   postIfft2Framebuffer4: Nullable<FrameBuffer>;
-  dataTextures: Texture2D[] | Texture2DArray;
+  /**
+   * The transform's results, one layer each, on both paths: the water binds them as one texture
+   * whichever wrote them, which WebGL 2, with 16 texture units to a fragment shader, needs
+   */
+  dataTextures: Texture2DArray;
 };
 
 const RENDER_NONE = 0;
@@ -669,8 +673,9 @@ export class FFTWaveGenerator extends Disposable implements WaveGenerator {
         6,
         'Water-data',
         true,
+        true,
         true
-      );
+      ) as Texture2DArray;
       const spectrumTextures = this.createNTextures(
         device,
         this._textureFormat,
@@ -723,19 +728,41 @@ export class FFTWaveGenerator extends Disposable implements WaveGenerator {
             : null,
         postIfft2Framebuffer:
           !this._useComputeShader && this._renderMode === RENDER_NORMAL
-            ? device.createFrameBuffer(dataTextures as Texture2D[], null)
+            ? FFTWaveGenerator.createLayerFramebuffer(device, dataTextures, 0, 6)
             : null,
         postIfft2Framebuffer2:
           this._renderMode === RENDER_TWO_PASS
-            ? device.createFrameBuffer((dataTextures as Texture2D[]).slice(4, 6), null)
+            ? FFTWaveGenerator.createLayerFramebuffer(device, dataTextures, 4, 2)
             : null,
         postIfft2Framebuffer4:
           this._renderMode === RENDER_TWO_PASS
-            ? device.createFrameBuffer((dataTextures as Texture2D[]).slice(0, 4), null)
+            ? FFTWaveGenerator.createLayerFramebuffer(device, dataTextures, 0, 4)
             : null
       };
     }
     return this._instanceData;
+  }
+  /**
+   * A framebuffer drawing into `count` consecutive layers of `texture` from `firstLayer`, one
+   * colour attachment each. Their mips are left to {@link FFTWaveGenerator.update}, which builds
+   * them once for all the layers rather than once for every attachment.
+   * @internal
+   */
+  private static createLayerFramebuffer(
+    device: AbstractDevice,
+    texture: Texture2DArray,
+    firstLayer: number,
+    count: number
+  ) {
+    const framebuffer = device.createFrameBuffer(
+      Array.from({ length: count }, () => texture),
+      null
+    );
+    for (let i = 0; i < count; i++) {
+      framebuffer.setColorAttachmentLayer(i, firstLayer + i);
+      framebuffer.setColorAttachmentGenerateMipmaps(i, false);
+    }
+    return framebuffer;
   }
   /** @internal */
   private createNTextures(
@@ -745,7 +772,8 @@ export class FFTWaveGenerator extends Disposable implements WaveGenerator {
     num: number,
     name: string,
     linear: boolean,
-    mipmapping = false
+    mipmapping = false,
+    asArray = false
   ) {
     const options: TextureCreationOptions = {
       samplerOptions: {
@@ -758,7 +786,7 @@ export class FFTWaveGenerator extends Disposable implements WaveGenerator {
       writable: !!this._useComputeShader,
       mipmapping
     };
-    if (this._useComputeShader) {
+    if (this._useComputeShader || asArray) {
       const tex = device.createTexture2DArray(format, size, size, num, options)!;
       tex.name = name;
       return tex;
@@ -799,12 +827,7 @@ export class FFTWaveGenerator extends Disposable implements WaveGenerator {
       this.postIfft2TwoPass();
     }
     // The fragment normal reads the slopes filtered to the pixel
-    const dataTextures = this.getInstanceData().dataTextures;
-    if (Array.isArray(dataTextures)) {
-      dataTextures.forEach((tex) => tex.generateMipmaps());
-    } else {
-      dataTextures.generateMipmaps();
-    }
+    this.getInstanceData().dataTextures.generateMipmaps();
     device.popDeviceStates();
   }
   /** {@inheritDoc WaveGenerator.needUpdate} */
@@ -887,7 +910,7 @@ export class FFTWaveGenerator extends Disposable implements WaveGenerator {
       instanceData.spectrumTextures as Texture2DArray,
       fetchSampler('repeat_nearest_nomip')
     );
-    columnsBindGroup.setTexture('output', instanceData.dataTextures as Texture2DArray);
+    columnsBindGroup.setTexture('output', instanceData.dataTextures);
     device.compute(resolution, 3, 1);
   }
   /** @internal */
@@ -1129,16 +1152,8 @@ export class FFTWaveGenerator extends Disposable implements WaveGenerator {
     const pb = scope.$builder;
     scope.sizes = pb.vec4().uniform(uniformGroup);
     scope.croppinesses = pb.vec4().uniform(uniformGroup);
-    if (this._useComputeShader) {
-      scope.dataTexture = pb.tex2DArray().uniform(uniformGroup);
-    } else {
-      scope.dx_hy_dz_dxdz0 = pb.tex2D().uniform(uniformGroup);
-      scope.sx_sz_dxdx_dzdz0 = pb.tex2D().uniform(uniformGroup);
-      scope.dx_hy_dz_dxdz1 = pb.tex2D().uniform(uniformGroup);
-      scope.sx_sz_dxdx_dzdz1 = pb.tex2D().uniform(uniformGroup);
-      scope.dx_hy_dz_dxdz2 = pb.tex2D().uniform(uniformGroup);
-      scope.sx_sz_dxdx_dzdz2 = pb.tex2D().uniform(uniformGroup);
-    }
+    // Layers 0, 2, 4: (dx, hy, dz, dxdz) of the cascades; 1, 3, 5: (sx, sz, dxdx, dzdz)
+    scope.dataTexture = pb.tex2DArray().uniform(uniformGroup);
     scope.foamParams = pb.vec2().uniform(uniformGroup);
     scope.slopeVar0 = pb.vec4().uniform(uniformGroup);
     scope.slopeVar1 = pb.vec4().uniform(uniformGroup);
@@ -1230,7 +1245,6 @@ export class FFTWaveGenerator extends Disposable implements WaveGenerator {
     outNormal: PBShaderExp
   ) {
     const pb = scope.$builder;
-    const that = this;
     pb.func(
       'calcPositionAndNormal',
       [pb.vec3('inPos'), pb.vec3('outPos').out(), pb.vec3('outNormal').out()],
@@ -1239,33 +1253,18 @@ export class FFTWaveGenerator extends Disposable implements WaveGenerator {
         this.$l.uv0 = pb.div(this.xz, this.sizes.x);
         this.$l.uv1 = pb.div(this.xz, this.sizes.y);
         this.$l.uv2 = pb.div(this.xz, this.sizes.z);
-        if (that._useComputeShader) {
-          this.$l.a = pb.mul(
-            pb.textureArraySampleLevel(this.dataTexture, this.uv0, 0, 0).rgb,
-            pb.vec3(this.croppinesses.x, 1, this.croppinesses.x)
-          );
-          this.$l.b = pb.mul(
-            pb.textureArraySampleLevel(this.dataTexture, this.uv1, 2, 0).rgb,
-            pb.vec3(this.croppinesses.y, 1, this.croppinesses.y)
-          );
-          this.$l.c = pb.mul(
-            pb.textureArraySampleLevel(this.dataTexture, this.uv2, 4, 0).rgb,
-            pb.vec3(this.croppinesses.z, 1, this.croppinesses.z)
-          );
-        } else {
-          this.$l.a = pb.mul(
-            pb.textureSampleLevel(this.dx_hy_dz_dxdz0, this.uv0, 0).rgb,
-            pb.vec3(this.croppinesses.x, 1, this.croppinesses.x)
-          );
-          this.$l.b = pb.mul(
-            pb.textureSampleLevel(this.dx_hy_dz_dxdz1, this.uv1, 0).rgb,
-            pb.vec3(this.croppinesses.y, 1, this.croppinesses.y)
-          );
-          this.$l.c = pb.mul(
-            pb.textureSampleLevel(this.dx_hy_dz_dxdz2, this.uv2, 0).rgb,
-            pb.vec3(this.croppinesses.z, 1, this.croppinesses.z)
-          );
-        }
+        this.$l.a = pb.mul(
+          pb.textureArraySampleLevel(this.dataTexture, this.uv0, 0, 0).rgb,
+          pb.vec3(this.croppinesses.x, 1, this.croppinesses.x)
+        );
+        this.$l.b = pb.mul(
+          pb.textureArraySampleLevel(this.dataTexture, this.uv1, 2, 0).rgb,
+          pb.vec3(this.croppinesses.y, 1, this.croppinesses.y)
+        );
+        this.$l.c = pb.mul(
+          pb.textureArraySampleLevel(this.dataTexture, this.uv2, 4, 0).rgb,
+          pb.vec3(this.croppinesses.z, 1, this.croppinesses.z)
+        );
         this.$l.displacement = pb.add(this.a, this.b, this.c);
         this.outPos = pb.add(this.inPos, this.displacement);
         this.outNormal = pb.vec3(0, 1, 0);
@@ -1276,20 +1275,13 @@ export class FFTWaveGenerator extends Disposable implements WaveGenerator {
   /** {@inheritDoc WaveGenerator.calcFragmentNormal} */
   calcFragmentNormal(scope: PBInsideFunctionScope, xz: PBShaderExp, _vertexNormal: PBShaderExp) {
     const pb = scope.$builder;
-    const that = this;
     pb.func('calcFragmentNormal', [pb.vec2('xz')], function () {
       this.$l.uv0 = pb.div(this.xz, this.sizes.x);
       this.$l.uv1 = pb.div(this.xz, this.sizes.y);
       this.$l.uv2 = pb.div(this.xz, this.sizes.z);
-      if (that._useComputeShader) {
-        this.$l._sx_sz_dxdx_dzdz0 = pb.textureArraySampleLevel(this.dataTexture, this.uv0, 1, 0);
-        this.$l._sx_sz_dxdx_dzdz1 = pb.textureArraySampleLevel(this.dataTexture, this.uv1, 3, 0);
-        this.$l._sx_sz_dxdx_dzdz2 = pb.textureArraySampleLevel(this.dataTexture, this.uv2, 5, 0);
-      } else {
-        this.$l._sx_sz_dxdx_dzdz0 = pb.textureSampleLevel(this.sx_sz_dxdx_dzdz0, this.uv0, 0);
-        this.$l._sx_sz_dxdx_dzdz1 = pb.textureSampleLevel(this.sx_sz_dxdx_dzdz1, this.uv1, 0);
-        this.$l._sx_sz_dxdx_dzdz2 = pb.textureSampleLevel(this.sx_sz_dxdx_dzdz2, this.uv2, 0);
-      }
+      this.$l._sx_sz_dxdx_dzdz0 = pb.textureArraySampleLevel(this.dataTexture, this.uv0, 1, 0);
+      this.$l._sx_sz_dxdx_dzdz1 = pb.textureArraySampleLevel(this.dataTexture, this.uv1, 3, 0);
+      this.$l._sx_sz_dxdx_dzdz2 = pb.textureArraySampleLevel(this.dataTexture, this.uv2, 5, 0);
       this.$l.sx = pb.add(this._sx_sz_dxdx_dzdz0.x, this._sx_sz_dxdx_dzdz1.x, this._sx_sz_dxdx_dzdz2.x);
       this.$l.sz = pb.add(this._sx_sz_dxdx_dzdz0.y, this._sx_sz_dxdx_dzdz1.y, this._sx_sz_dxdx_dzdz2.y);
       this.$l.dxdx_dzdz = pb.add(
@@ -1306,20 +1298,11 @@ export class FFTWaveGenerator extends Disposable implements WaveGenerator {
       // J must stay off the horizontal components, or the normal flips with
       // sign(J). The y component takes |J|: where the sheet folds (J < 0, the
       // foam band) the true normal points down, which the shading cannot light.
-      let dxdzSamples: PBShaderExp;
-      if (that._useComputeShader) {
-        dxdzSamples = pb.vec3(
-          pb.textureArraySampleLevel(this.dataTexture, this.uv0, 0, 0).w,
-          pb.textureArraySampleLevel(this.dataTexture, this.uv1, 2, 0).w,
-          pb.textureArraySampleLevel(this.dataTexture, this.uv2, 4, 0).w
-        );
-      } else {
-        dxdzSamples = pb.vec3(
-          pb.textureSampleLevel(this.dx_hy_dz_dxdz0, this.uv0, 0).w,
-          pb.textureSampleLevel(this.dx_hy_dz_dxdz1, this.uv1, 0).w,
-          pb.textureSampleLevel(this.dx_hy_dz_dxdz2, this.uv2, 0).w
-        );
-      }
+      const dxdzSamples = pb.vec3(
+        pb.textureArraySampleLevel(this.dataTexture, this.uv0, 0, 0).w,
+        pb.textureArraySampleLevel(this.dataTexture, this.uv1, 2, 0).w,
+        pb.textureArraySampleLevel(this.dataTexture, this.uv2, 4, 0).w
+      );
       this.$l.dxdz = pb.add(
         pb.mul(dxdzSamples.x, this.croppinesses.x),
         pb.mul(dxdzSamples.y, this.croppinesses.y),
@@ -1344,7 +1327,6 @@ export class FFTWaveGenerator extends Disposable implements WaveGenerator {
     xzGrad?: PBShaderExp
   ) {
     const pb = scope.$builder;
-    const that = this;
     pb.func('jacobian', [pb.float('dxdx'), pb.float('dxdz'), pb.float('dzdz')], function () {
       this.$l.Jxx = pb.add(this.dxdx, 1);
       this.$l.Jxz = this.dxdz;
@@ -1366,21 +1348,17 @@ export class FFTWaveGenerator extends Disposable implements WaveGenerator {
       // the screen derivatives of its texture coordinates, trilinear and
       // anisotropic, so the waves too short for the pixel average out rather
       // than alias into speckle
-      const sample = (tex: string, layer: number, uv: string, size: string) => {
+      const sample = (layer: number, uv: string, size: string) => {
         if (!xzGrad) {
-          return that._useComputeShader
-            ? pb.textureArraySampleLevel(this.dataTexture, this[uv], layer, 0)
-            : pb.textureSampleLevel(this[tex], this[uv], 0);
+          return pb.textureArraySampleLevel(this.dataTexture, this[uv], layer, 0);
         }
         const ddx = pb.mul(this.xzGrad.xy, pb.div(SLOPE_FILTER_SCALE, this.sizes[size]));
         const ddy = pb.mul(this.xzGrad.zw, pb.div(SLOPE_FILTER_SCALE, this.sizes[size]));
-        return that._useComputeShader
-          ? pb.textureArraySampleGrad(this.dataTexture, this[uv], layer, ddx, ddy)
-          : pb.textureSampleGrad(this[tex], this[uv], ddx, ddy);
+        return pb.textureArraySampleGrad(this.dataTexture, this[uv], layer, ddx, ddy);
       };
-      this.$l._sx_sz_dxdx_dzdz0 = sample('sx_sz_dxdx_dzdz0', 1, 'uv0', 'x');
-      this.$l._sx_sz_dxdx_dzdz1 = sample('sx_sz_dxdx_dzdz1', 3, 'uv1', 'y');
-      this.$l._sx_sz_dxdx_dzdz2 = sample('sx_sz_dxdx_dzdz2', 5, 'uv2', 'z');
+      this.$l._sx_sz_dxdx_dzdz0 = sample(1, 'uv0', 'x');
+      this.$l._sx_sz_dxdx_dzdz1 = sample(3, 'uv1', 'y');
+      this.$l._sx_sz_dxdx_dzdz2 = sample(5, 'uv2', 'z');
       this.$l.sx = pb.add(this._sx_sz_dxdx_dzdz0.x, this._sx_sz_dxdx_dzdz1.x, this._sx_sz_dxdx_dzdz2.x);
       this.$l.sz = pb.add(this._sx_sz_dxdx_dzdz0.y, this._sx_sz_dxdx_dzdz1.y, this._sx_sz_dxdx_dzdz2.y);
       this.$l.dxdx_dzdz = pb.add(
@@ -1388,9 +1366,9 @@ export class FFTWaveGenerator extends Disposable implements WaveGenerator {
         pb.mul(this._sx_sz_dxdx_dzdz1.zw, this.croppinesses.y),
         pb.mul(this._sx_sz_dxdx_dzdz2.zw, this.croppinesses.z)
       );
-      this.$l.dxdz0 = sample('dx_hy_dz_dxdz0', 0, 'uv0', 'x').w;
-      this.$l.dxdz1 = sample('dx_hy_dz_dxdz1', 2, 'uv1', 'y').w;
-      this.$l.dxdz2 = sample('dx_hy_dz_dxdz2', 4, 'uv2', 'z').w;
+      this.$l.dxdz0 = sample(0, 'uv0', 'x').w;
+      this.$l.dxdz1 = sample(2, 'uv1', 'y').w;
+      this.$l.dxdz2 = sample(4, 'uv2', 'z').w;
       this.$l.dxdz = pb.add(
         pb.mul(this.dxdz0, this.croppinesses.x),
         pb.mul(this.dxdz1, this.croppinesses.y),
@@ -1422,17 +1400,7 @@ export class FFTWaveGenerator extends Disposable implements WaveGenerator {
   applyWaterBindGroup(bindGroup: BindGroup) {
     const instanceData = this.getInstanceData();
     const linearRepeatSampler = FFTWaveGenerator.getSlopeSampler();
-    if (this._useComputeShader) {
-      bindGroup.setTexture('dataTexture', instanceData.dataTextures as Texture2DArray, linearRepeatSampler);
-    } else {
-      const dataTextures = instanceData.dataTextures as Texture2D[];
-      bindGroup.setTexture('dx_hy_dz_dxdz0', dataTextures[0], linearRepeatSampler);
-      bindGroup.setTexture('sx_sz_dxdx_dzdz0', dataTextures[1], linearRepeatSampler);
-      bindGroup.setTexture('dx_hy_dz_dxdz1', dataTextures[2], linearRepeatSampler);
-      bindGroup.setTexture('sx_sz_dxdx_dzdz1', dataTextures[3], linearRepeatSampler);
-      bindGroup.setTexture('dx_hy_dz_dxdz2', dataTextures[4], linearRepeatSampler);
-      bindGroup.setTexture('sx_sz_dxdx_dzdz2', dataTextures[5], linearRepeatSampler);
-    }
+    bindGroup.setTexture('dataTexture', instanceData.dataTextures, linearRepeatSampler);
     bindGroup.setValue('foamParams', this._params.foamParams);
     bindGroup.setValue('sizes', this._sizes);
     bindGroup.setValue('croppinesses', this._croppinesses);

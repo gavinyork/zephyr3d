@@ -1,4 +1,5 @@
 import type { PBGlobalScope, PBInsideFunctionScope, PBShaderExp } from '@zephyr3d/device';
+import { LTC_LUT_LAYER_AMPLITUDE, LTC_LUT_LAYER_MATRIX } from '../utility/textures/ltclut';
 
 /**
  * Rect light integration with linearly transformed cosines, shared by every
@@ -233,8 +234,8 @@ export function evaluateLTCRectLightTerms(
         pb.vec2(0),
         pb.vec2(1)
       );
-      this.$l.t1 = pb.textureSampleLevel(this.zLTCMatLut, this.uv, 0);
-      this.$l.t2 = pb.textureSampleLevel(this.zLTCAmpLut, this.uv, 0);
+      this.$l.t1 = pb.textureArraySampleLevel(this.zLTCLut, this.uv, LTC_LUT_LAYER_MATRIX, 0);
+      this.$l.t2 = pb.textureArraySampleLevel(this.zLTCLut, this.uv, LTC_LUT_LAYER_AMPLITUDE, 0);
       this.$l.Minv = pb.mat3(
         pb.vec3(this.t1.x, 0, this.t1.y),
         pb.vec3(0, 1, 0),

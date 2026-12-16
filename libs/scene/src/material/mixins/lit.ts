@@ -33,6 +33,7 @@ export type IMixinLight = {
   normalMapMode: 'tangent-space' | 'object-space';
   doubleSidedLighting: boolean;
   receivesWaterCaustics(): boolean;
+  receivesCloudShadow(): boolean;
   needCalculateEnvLight(): boolean;
   getUniformNormalScale(scope: PBInsideFunctionScope): PBShaderExp;
   getEnvLightIrradiance(scope: PBInsideFunctionScope, normal: PBShaderExp): PBShaderExp;
@@ -611,6 +612,21 @@ export function mixinLight<T extends typeof MeshMaterial>(BaseCls: T) {
     receivesWaterCaustics(): boolean {
       return true;
     }
+    /**
+     * Whether the volumetric cloud shadow darkens the sun's light on this
+     * material.
+     *
+     * True for ordinary surfaces. A material that already binds nearly every
+     * texture unit a device offers can override this to drop the cloud shadow
+     * map on such a device. As with {@link IMixinLight.receivesWaterCaustics},
+     * only the sampling is gated: the uniforms stay declared in the pass-wide
+     * global bind group, and a sampler the shader never reads takes no unit.
+     *
+     * @returns True when the cloud shadow modulates this material's sunlight.
+     */
+    receivesCloudShadow(): boolean {
+      return true;
+    }
     private getClusterIndex(scope: PBInsideFunctionScope, fragCoord: PBShaderExp) {
       const pb = scope.$builder;
       const funcName = 'lm_getClusterIndex';
@@ -847,13 +863,9 @@ export function mixinLight<T extends typeof MeshMaterial>(BaseCls: T) {
         ? ShaderHelper.calculateWaterCaustic(scope, worldPos.xyz, type, dirCutoff.xyz, this.drawContext)
         : null;
       // Volumetric cloud shadow of the sun, the same way
-      const cloudShadow = ShaderHelper.calculateCloudShadow(
-        scope,
-        worldPos.xyz,
-        type,
-        dirCutoff.xyz,
-        this.drawContext
-      );
+      const cloudShadow = this.receivesCloudShadow()
+        ? ShaderHelper.calculateCloudShadow(scope, worldPos.xyz, type, dirCutoff.xyz, this.drawContext)
+        : null;
       const shaded = cloudShadow ? pb.mul(attenuation, cloudShadow) : attenuation;
       return caustic ? pb.mul(caustic, shaded) : shaded;
     }

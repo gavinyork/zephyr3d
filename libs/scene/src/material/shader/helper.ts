@@ -111,6 +111,8 @@ const UNIFORM_NAME_LINEAR_DEPTH_MAP = 'Z_UniformLinearDepth';
 const UNIFORM_NAME_LINEAR_DEPTH_MAP_SIZE = 'Z_UniformLinearDepthSize';
 const UNIFORM_NAME_SCENE_COLOR_MAP = 'Z_UniformSceneColor';
 const UNIFORM_NAME_SCENE_COLOR_MAP_SIZE = 'Z_UniformSceneColorSize';
+const UNIFORM_NAME_PREV_SCENE_COLOR_MAP = 'Z_UniformPrevSceneColor';
+const UNIFORM_NAME_PREV_SCENE_COLOR_SCALE = 'Z_UniformPrevSceneColorScale';
 const UNIFORM_NAME_HIZ_DEPTH_MAP = 'Z_UniformHiZDepth';
 const UNIFORM_NAME_HIZ_DEPTH_MAP_INFO = 'Z_UniformHiZDepthInfo';
 const UNIFORM_NAME_OBJECT_COLOR = 'Z_ObjectColor';
@@ -269,6 +271,18 @@ export class ShaderHelper {
     this.setupGlobalUniforms(pb, ctx);
     this.prepareVertexShaderCommon(pb, ctx);
   }
+  /**
+   * Whether the camera uniforms carry the last frame's unjittered view projection: for the motion
+   * vectors of the depth pass, and for reading the last frame's scene color in the light pass
+   * @internal
+   */
+  private static hasPrevVPMatrix(ctx: DrawContext) {
+    return (
+      ctx.motionVectors &&
+      (ctx.renderPass!.type === RENDER_PASS_TYPE_DEPTH ||
+        (ctx.renderPass!.type === RENDER_PASS_TYPE_LIGHT && !!ctx.prevSceneColorTexture))
+    );
+  }
   /** @internal */
   private static setupGlobalUniforms(pb: ProgramBuilder, ctx: DrawContext) {
     const scope = pb.getGlobalScope();
@@ -283,9 +297,7 @@ export class ShaderHelper {
       pb.mat4('projectionMatrix'),
       pb.mat4('invProjectionMatrix'),
       pb.vec4('params'),
-      ...(ctx.motionVectors && ctx.renderPass!.type === RENDER_PASS_TYPE_DEPTH
-        ? [pb.mat4('prevUnjitteredVPMatrix')]
-        : []),
+      ...(this.hasPrevVPMatrix(ctx) ? [pb.mat4('prevUnjitteredVPMatrix')] : []),
       pb.vec2('renderSize'),
       pb.vec2('jitterValue'),
       pb.float('shadowDebugCascades'),
@@ -501,6 +513,14 @@ export class ShaderHelper {
           .uniform(0)
           .withSampler(getSamplerOptions('clamp_linear'));
         scope[UNIFORM_NAME_SCENE_COLOR_MAP_SIZE] = pb.vec2().uniform(0);
+      }
+      if (ctx.prevSceneColorTexture) {
+        // Read at mip 0 only, between texels as the reprojection lands
+        scope[UNIFORM_NAME_PREV_SCENE_COLOR_MAP] = pb
+          .tex2D()
+          .uniform(0)
+          .withSampler(getSamplerOptions('clamp_linear_nomip'));
+        scope[UNIFORM_NAME_PREV_SCENE_COLOR_SCALE] = pb.float().uniform(0);
       }
       if (ctx.HiZTexture) {
         // Matches the fetchSampler('clamp_nearest') previously passed at runtime
@@ -1242,7 +1262,7 @@ export class ShaderHelper {
       // The depth prepass and the light pass alike, so alpha tested coverage matches between them
       mipBias: useJitter ? this.getTextureMipBias(ctx) : 0
     } as any;
-    if (ctx.motionVectors && ctx.renderPass!.type === RENDER_PASS_TYPE_DEPTH) {
+    if (this.hasPrevVPMatrix(ctx)) {
       cameraStruct.prevUnjitteredVPMatrix = camera.prevVPMatrix;
     }
     if (ctx.renderPass!.type === RENDER_PASS_TYPE_LIGHT) {
@@ -1259,6 +1279,10 @@ export class ShaderHelper {
           UNIFORM_NAME_SCENE_COLOR_MAP_SIZE,
           new Vector2(ctx.sceneColorTexture.width, ctx.sceneColorTexture.height)
         );
+      }
+      if (ctx.prevSceneColorTexture) {
+        bindGroup.setTexture(UNIFORM_NAME_PREV_SCENE_COLOR_MAP, ctx.prevSceneColorTexture);
+        bindGroup.setValue(UNIFORM_NAME_PREV_SCENE_COLOR_SCALE, camera.historyPreExposureCorrection);
       }
       if (ctx.HiZTexture) {
         bindGroup.setTexture(UNIFORM_NAME_HIZ_DEPTH_MAP, ctx.HiZTexture, fetchSampler('clamp_nearest'));
@@ -2092,6 +2116,25 @@ export class ShaderHelper {
    */
   static getSceneColorTextureSize(scope: PBInsideFunctionScope): PBShaderExp {
     return scope[UNIFORM_NAME_SCENE_COLOR_MAP_SIZE];
+  }
+  /**
+   * Gets the last frame's temporally anti-aliased scene color, see DrawContext.prevSceneColorTexture.
+   * Undefined unless the pass binds one; at a point of this frame, it is read where
+   * {@link ShaderHelper.getPrevUnjitteredViewProjectionMatrix} projects the point and scaled by
+   * {@link ShaderHelper.getPrevSceneColorScale}.
+   * @param scope - Current shader scope
+   * @returns The last frame's scene color texture
+   */
+  static getPrevSceneColorTexture(scope: PBInsideFunctionScope): PBShaderExp {
+    return scope[UNIFORM_NAME_PREV_SCENE_COLOR_MAP];
+  }
+  /**
+   * Gets the factor bringing the last frame's scene color to this frame's pre-exposure
+   * @param scope - Current shader scope
+   * @returns The factor
+   */
+  static getPrevSceneColorScale(scope: PBInsideFunctionScope): PBShaderExp {
+    return scope[UNIFORM_NAME_PREV_SCENE_COLOR_SCALE];
   }
   /**
    * Gets current linear depth texture

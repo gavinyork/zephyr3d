@@ -91,11 +91,11 @@ function getDrawProgram(device: AbstractDevice) {
         this.flFlip = pb.float().uniform(0);
         pb.main(function () {
           this.$l.dir = this.$inputs.frame.xy;
-          this.$l.half = pb.max(this.$inputs.frame.z, 1e-4);
+          this.$l.halfWidth = pb.max(this.$inputs.frame.z, 1e-4);
           // The reach past the banks and ends, a share of the level's cells, in the strip's space
           this.$l.scale = pb.max(pb.length(this.flWorld[0].xyz), 1e-6);
           this.$l.expand = pb.div(pb.mul(this.flRegion.z, FLOW_EXPAND_CELLS), this.scale);
-          this.$l.lateral = pb.mul(this.$inputs.frame.w, pb.add(this.half, this.expand));
+          this.$l.lateral = pb.mul(this.$inputs.frame.w, pb.add(this.halfWidth, this.expand));
           this.$l.local = pb.add(
             this.$inputs.center.xz,
             pb.mul(pb.vec2(pb.neg(this.dir.y), this.dir.x), this.lateral),
@@ -111,7 +111,7 @@ function getDrawProgram(device: AbstractDevice) {
             pb.vec2(1)
           );
           this.$builtins.position = pb.vec4(this.ndc.x, pb.mul(this.ndc.y, this.flFlip), 0, 1);
-          this.$outputs.flLateral = pb.div(this.lateral, this.half);
+          this.$outputs.flLateral = pb.div(this.lateral, this.halfWidth);
           this.$outputs.flVelocity = pb.mul(
             pb.normalize(this.worldDir),
             pb.mul(this.$inputs.flow.x, this.scale)

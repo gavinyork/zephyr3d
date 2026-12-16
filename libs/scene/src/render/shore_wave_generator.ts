@@ -1359,12 +1359,12 @@ export class ShoreWaveGenerator extends Disposable implements WaveGenerator, Foa
           this.tPhase,
           this.cell
         );
-        this.$l.out = pb.mix(this.basePos, this.inPos, this.dir.z);
-        this.out.y = pb.max(
-          pb.add(this.out.y, this.sw.x),
+        this.$l.displaced = pb.mix(this.basePos, this.inPos, this.dir.z);
+        this.displaced.y = pb.max(
+          pb.add(this.displaced.y, this.sw.x),
           pb.add(this.swGrid.w, this.dir.w, SWASH_CLEARANCE)
         );
-        this.$return(this.out);
+        this.$return(this.displaced);
       }
     );
     return scope.swDisplace(inPos, basePos, tPhase, cell) as PBShaderExp;

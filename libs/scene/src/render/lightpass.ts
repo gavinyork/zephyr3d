@@ -139,7 +139,7 @@ export class LightPass extends RenderPass {
       ShaderHelper.usesWaterCaustics(ctx) ? 1 : 0
     }:${ctx.transmissionThickness ? 1 : 0}:${ShaderHelper.getSceneSDF(ctx)?.levels ?? 0}:${
       ShaderHelper.usesCloudShadow(ctx) ? 1 : 0
-    }`;
+    }:${ctx.prevSceneColorTexture ? 1 : 0}`;
   }
   /** @internal */
   protected _getShaderVariantHash(ctx: DrawContext, camera: Camera) {
@@ -155,7 +155,7 @@ export class LightPass extends RenderPass {
       ShaderHelper.usesWaterCaustics(ctx) ? 1 : 0
     }:${ctx.transmissionThickness ? 1 : 0}:${textureVariant(ctx.transmissionThicknessTexture)}:${
       ShaderHelper.getSceneSDF(ctx)?.levels ?? 0
-    }:${ShaderHelper.usesCloudShadow(ctx) ? 1 : 0}`;
+    }:${ShaderHelper.usesCloudShadow(ctx) ? 1 : 0}:${textureVariant(ctx.prevSceneColorTexture)}`;
   }
   /** @internal */
   protected renderLightPass(
