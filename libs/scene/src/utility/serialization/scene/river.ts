@@ -300,6 +300,34 @@ export function getRiverClass(manager: ResourceManager): SerializableClass {
           }
         },
         {
+          name: 'FlowPeriod',
+          description:
+            'Seconds each of the two phases of the flowing waves slides downstream before it is set back: longer stretches the waves further where the water speeds up or turns, shorter shows the fade between the phases more often',
+          type: 'float',
+          default: 2,
+          options: { minValue: 0.1, maxValue: 20 },
+          get(this: River, value) {
+            value.num[0] = this.flowPeriod;
+          },
+          set(this: River, value) {
+            this.flowPeriod = value.num[0];
+          }
+        },
+        {
+          name: 'FlowEdgeSpeed',
+          description:
+            'Speed of the water at the banks as a fraction of that at the center line, the mean across kept: lower flows faster midstream and slower along the banks, and shears the flowing waves more there, bending them into chevrons in fast, narrow streams; 1 flows alike across',
+          type: 'float',
+          default: 0.6,
+          options: { minValue: 0, maxValue: 1 },
+          get(this: River, value) {
+            value.num[0] = this.flowEdgeSpeed;
+          },
+          set(this: River, value) {
+            this.flowEdgeSpeed = value.num[0];
+          }
+        },
+        {
           name: 'TerrainBase',
           description: 'The terrain before the river was fitted into it, kept by the editor',
           type: 'embedded',

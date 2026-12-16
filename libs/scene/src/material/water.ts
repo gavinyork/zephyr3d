@@ -14,6 +14,8 @@ import { ShoreWaveGenerator } from '../render/shore_wave_generator';
 import type { ShoreWaveSettings } from '../render/shore_wave_generator';
 import { FoamFieldWaveGenerator, WaterFoamField, WaveFoamSource } from '../render/water_foam';
 import type { FoamFieldSource } from '../render/water_foam';
+import type { WaterFlowMap } from '../render/water_flow';
+import { FlowWaveGenerator } from '../render/flow_wave_generator';
 import { LIGHT_TYPE_DIRECTIONAL, LIGHT_TYPE_RECT, MaterialVaryingFlags } from '../values';
 import { ShaderHelper } from './shader/helper';
 import type { Nullable } from '@zephyr3d/base';
@@ -163,6 +165,7 @@ export type WaterDebugOutput =
   | 'depth'
   | 'interaction'
   | 'foamField'
+  | 'flow'
   | 'shoreRegions'
   | 'shoreLevels'
   | 'swashHandover'
@@ -190,6 +193,7 @@ export const WATER_DEBUG_OUTPUTS = [
   { label: 'Depth', value: 'depth' },
   { label: 'Interaction', value: 'interaction' },
   { label: 'Foam field', value: 'foamField' },
+  { label: 'Flow (hue direction, brightness speed)', value: 'flow' },
   { label: 'Shore regions (geometry)', value: 'shoreRegions' },
   { label: 'Shore field levels', value: 'shoreLevels' },
   { label: 'Swash handover (RGB)', value: 'swashHandover' },
@@ -357,6 +361,12 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
   private readonly _foamField = new WaterFoamField();
   /** The foam field layered over the base generator, innermost in the effective generator. */
   private _foamFieldGenerator: Nullable<FoamFieldWaveGenerator> = null;
+  /** The water's flow, see {@link WaterMaterial.flowMap}. */
+  private _flowMap: Nullable<WaterFlowMap> = null;
+  /** Seconds each phase of the flowing waves lasts, see {@link FlowWaveGenerator.period}. */
+  private _flowPeriod = 2;
+  /** Carries the base generator's normals along the flow, under the foam field, while there is a flow map. */
+  private _flowGenerator: Nullable<FlowWaveGenerator> = null;
   /**
    * The interaction layer of the effective generator while a field is attached,
    * wherever it sits in the chain (the shore waves wrap it when they are on).
@@ -529,6 +539,10 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
     this._shoreWaveGenerator = null;
     this._foamFieldGenerator?.dispose();
     this._foamFieldGenerator = null;
+    this._flowGenerator?.dispose();
+    this._flowGenerator = null;
+    // Owned by the water that set it
+    this._flowMap = null;
     this._foamSource = null;
     this._interactiveWaveGenerator = null;
     this._foamField.dispose();
@@ -583,6 +597,36 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
       this._rebuildEffectiveWaveGenerator();
     }
   }
+  /**
+   * The velocity of the water, which carries the waves' normals, the foam and its texture along;
+   * null for still water. Set by a water whose surface flows, such as a river, which draws its
+   * channels into it.
+   * @internal
+   */
+  get flowMap() {
+    return this._flowMap;
+  }
+  /** @internal */
+  set flowMap(val: Nullable<WaterFlowMap>) {
+    if (val !== this._flowMap) {
+      this._flowMap = val;
+      this._rebuildEffectiveWaveGenerator();
+    }
+  }
+  /**
+   * Seconds each of the two phases of the flowing waves slides along the flow before it is set
+   * back, see {@link flowMap}: longer stretches the waves further where the flow speeds up or
+   * turns, shorter shows the fade between the phases more often.
+   */
+  get flowPeriod() {
+    return this._flowPeriod;
+  }
+  set flowPeriod(val: number) {
+    this._flowPeriod = Math.max(0.1, val);
+    if (this._flowGenerator) {
+      this._flowGenerator.period = this._flowPeriod;
+    }
+  }
   /** @internal */
   private _rebuildEffectiveWaveGenerator() {
     const base = this._waveGenerator.get();
@@ -591,17 +635,32 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
     this._shoreWaveGenerator = null;
     this._foamFieldGenerator?.dispose();
     this._foamFieldGenerator = null;
+    this._flowGenerator?.dispose();
+    this._flowGenerator = null;
     this._foamSource = null;
     // A field left behind must not hold on to the generators disposed here
     this._interactiveWaveGenerator?.interaction.setAmbientSurface(null);
     this._interactiveWaveGenerator = null;
     let effective: Nullable<WaveGenerator> = null;
     if (base) {
-      // Innermost the foam field, whose foam the shore waves and the
+      // Innermost the flow, which carries the waves' normals: the layers over it are evaluated
+      // where they are
+      let inner: WaveGenerator = base;
+      if (this._flowMap) {
+        this._flowGenerator = new FlowWaveGenerator(base, this._flowMap);
+        this._flowGenerator.period = this._flowPeriod;
+        inner = this._flowGenerator;
+      }
+      // Then the foam field, whose foam the shore waves and the
       // interaction field compose theirs over
-      this._foamFieldGenerator = new FoamFieldWaveGenerator(base, this._foamField);
+      this._foamFieldGenerator = new FoamFieldWaveGenerator(inner, this._foamField);
+      this._foamFieldGenerator.flowMap = this._flowGenerator ? this._flowMap : null;
       effective = this._foamFieldGenerator;
-      this._foamSource = new WaveFoamSource(base, this._foamField);
+      this._foamSource = new WaveFoamSource(
+        inner,
+        this._foamField,
+        this._flowGenerator ? this._flowMap : null
+      );
     }
     // The shore waves run up from one level: none on a sloped surface
     if (effective && this._shoreWaves.height > 0 && !this.slopedRest) {
@@ -715,6 +774,25 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
    */
   private restUp(scope: PBInsideFunctionScope): PBShaderExp {
     return this.slopedRest ? scope[REST_NORMAL_GLOBAL] : scope.$builder.vec3(0, 1, 0);
+  }
+  /**
+   * How deep a scene point lies under the surface in a fragment shader: straight down from the
+   * surface at its own XZ. On level water the difference of the two heights; on a sloped rest
+   * surface the depth under the plane of the still water through the surface point, since the
+   * scene point a view ray reaches behind the surface may lie far along the slope from where the
+   * ray entered: looking up a stream at a grazing angle, the bed it reaches upstream stands above
+   * the point it entered at, though under the water there.
+   * @param surfacePos - World position of the surface point
+   * @param scenePos - World position of the scene point behind it
+   * @internal
+   */
+  private depthUnderSurface(scope: PBInsideFunctionScope, surfacePos: PBShaderExp, scenePos: PBShaderExp) {
+    const pb = scope.$builder;
+    if (!this.slopedRest) {
+      return pb.sub(surfacePos.y, scenePos.y);
+    }
+    const up = this.restUp(scope);
+    return pb.div(pb.dot(up, pb.sub(surfacePos, scenePos)), pb.max(up.y, 1e-3));
   }
   /** Whether fragments outside {@link region} are discarded: a bounded clipmap surface. */
   private get clippedToRegion() {
@@ -1853,6 +1931,32 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
           pb.vec3(pb.mul(pb.add(0.5, pb.mul(scope.wiDebugHeight, 0.5)), scope.wiDebugMask)),
           1
         );
+      } else if (this.debugOutput === 'flow') {
+        // The water's velocity: its direction as the hue, its speed as the brightness, half
+        // bright at 0.5 m/s; mid grey away from the flow
+        scope.$l.flDebug = this._flowGenerator
+          ? this._flowMap!.sample(scope, scope.$inputs.restPos.xz)
+          : pb.vec4(0);
+        scope.$l.flDebugSpeed = pb.length(scope.flDebug.xy);
+        scope.$l.flDebugHue = pb.add(pb.div(pb.atan2(scope.flDebug.y, scope.flDebug.x), 2 * Math.PI), 0.5);
+        scope.$l.flDebugRGB = pb.clamp(
+          pb.sub(
+            pb.abs(
+              pb.sub(pb.mul(pb.fract(pb.add(pb.vec3(scope.flDebugHue), pb.vec3(0, 2 / 3, 1 / 3))), 6), 3)
+            ),
+            1
+          ),
+          pb.vec3(0),
+          pb.vec3(1)
+        );
+        scope.$l.outColor = pb.vec4(
+          pb.mix(
+            pb.vec3(0.5),
+            pb.mul(scope.flDebugRGB, pb.div(scope.flDebugSpeed, pb.add(scope.flDebugSpeed, 0.5))),
+            pb.clamp(scope.flDebug.w, 0, 1)
+          ),
+          1
+        );
       } else if (this.debugOutput === 'foamField') {
         // The field's density; mid grey off the field, where coverage is 0
         if (this._foamFieldGenerator) {
@@ -2809,7 +2913,7 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
           this.$choice(
             pb.greaterThanEqual(this.wPos.w, SCENE_SKY_DEPTH01),
             pb.max(this.edgeFadeWidth, 1e-4),
-            pb.sub(this.worldPos.y, this.wPos.y)
+            that.depthUnderSurface(this, this.worldPos, this.wPos.xyz)
           )
         );
         this.$l.foamFade = pb.mul(
@@ -3173,7 +3277,9 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
             this.$return(pb.vec3(this.foam, this.groundFoamOpacity, this.groundFoamWeight));
             break;
           case 'waterDepth':
-            this.$return(pb.vec3(pb.mul(pb.max(pb.sub(this.worldPos.y, this.wPos.y), 0), 0.1)));
+            this.$return(
+              pb.vec3(pb.mul(pb.max(that.depthUnderSurface(this, this.worldPos, this.wPos.xyz), 0), 0.1))
+            );
             break;
           case 'fresnel':
             this.$return(pb.vec3(this.fresnelTerm));
@@ -3340,7 +3446,10 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
   }
   needUpdate() {
     return (
-      !!this._waveGenerator.get()?.needUpdate() || !!this._interaction.get() || !!this._shoreWaveGenerator
+      !!this._waveGenerator.get()?.needUpdate() ||
+      !!this._interaction.get() ||
+      !!this._shoreWaveGenerator ||
+      !!this._flowGenerator
     );
   }
   /**
@@ -3554,10 +3663,19 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
    * @internal
    */
   updateFoamField(focusX: number, focusZ: number) {
-    if (!this._foamSource || this._foamFrameId === this._frameId) {
+    if (this._foamFrameId === this._frameId) {
       return;
     }
     this._foamFrameId = this._frameId;
+    // The flow on the foam field's grid, which its step reads
+    if (this._flowGenerator) {
+      RenderGraphExecutor.profileScope('WaterFlowMap', () =>
+        this._flowMap!.update(focusX, focusZ, this._foamField.size)
+      );
+    }
+    if (!this._foamSource) {
+      return;
+    }
     this._foamField.stepAround(
       focusX,
       focusZ,
@@ -3569,6 +3687,7 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
   update(frameId: number, elapsed: number) {
     this._frameId = frameId;
     this._waveClock = elapsed;
+    this._flowGenerator?.setClock(elapsed);
     // The base generator and the field are stepped separately, each guarded by
     // its own per-frame mark, so a generator shared between two bodies of water
     // is still stepped once even when each body wraps it with its own field.

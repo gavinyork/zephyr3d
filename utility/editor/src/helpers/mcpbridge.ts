@@ -153,6 +153,8 @@ interface ConsoleEntry {
 const MAX_LOGS = 400;
 const MAX_SERIALIZE_DEPTH = 10;
 const MAX_SERIALIZE_ARRAY = 1000;
+/** Longest array in a tool result: the largest batch a tool takes (points to sample or query) */
+const MAX_RESULT_ARRAY = 10000;
 const DEFAULT_MCP_PORT = '47231';
 const DEFAULT_GENERATED_MODEL_TIMEOUT_MS = 60000;
 
@@ -437,7 +439,12 @@ function matchesGlobPattern(path: string, pattern: string): boolean {
   return matcher.test(name) || matcher.test(relativePath);
 }
 
-function toJson(value: any, depth = MAX_SERIALIZE_DEPTH, seen = new WeakSet<object>()): JsonValue {
+function toJson(
+  value: any,
+  depth = MAX_SERIALIZE_DEPTH,
+  seen = new WeakSet<object>(),
+  maxArray = MAX_SERIALIZE_ARRAY
+): JsonValue {
   if (value === null || value === undefined) {
     return null;
   }
@@ -464,10 +471,10 @@ function toJson(value: any, depth = MAX_SERIALIZE_DEPTH, seen = new WeakSet<obje
     seen.add(value);
     if (Array.isArray(value)) {
       const items: JsonValue[] = value
-        .slice(0, MAX_SERIALIZE_ARRAY)
-        .map((item) => toJson(item, depth - 1, seen));
-      if (value.length > MAX_SERIALIZE_ARRAY) {
-        items.push(`[${value.length - MAX_SERIALIZE_ARRAY} more items truncated]`);
+        .slice(0, maxArray)
+        .map((item) => toJson(item, depth - 1, seen, maxArray));
+      if (value.length > maxArray) {
+        items.push(`[${value.length - maxArray} more items truncated]`);
       }
       return items;
     }
@@ -500,7 +507,7 @@ function toJson(value: any, depth = MAX_SERIALIZE_DEPTH, seen = new WeakSet<obje
         continue;
       }
       try {
-        out[key] = toJson(value[key], depth - 1, seen);
+        out[key] = toJson(value[key], depth - 1, seen, maxArray);
       } catch (err) {
         out[key] = `[Unserializable: ${err instanceof Error ? err.message : String(err)}]`;
       }
@@ -1596,7 +1603,17 @@ async function handleMessage(editor: Editor, ws: WebSocket, data: any): Promise<
   }
   try {
     const result = await dispatch(editor, req.method, req.params ?? {});
-    ws.send(JSON.stringify({ id: req.id, result: toJson(normalizeResultKeysToSnakeCase(result)) }));
+    ws.send(
+      JSON.stringify({
+        id: req.id,
+        result: toJson(
+          normalizeResultKeysToSnakeCase(result),
+          MAX_SERIALIZE_DEPTH,
+          new WeakSet(),
+          MAX_RESULT_ARRAY
+        )
+      })
+    );
   } catch (err) {
     ws.send(
       JSON.stringify({

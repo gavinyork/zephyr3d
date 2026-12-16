@@ -17,6 +17,7 @@ import { fetchSampler } from '../utility/misc';
 import type { WaveGenerator } from './wavegenerator';
 import { ShaderHelper } from '../material/shader/helper';
 import { RenderGraphExecutor } from './rendergraph/executor';
+import type { WaterFlowMap } from './water_flow';
 
 /**
  * The foam field is stepped at a fixed rate: FOAM_FIELD_FREQUENCY steps per
@@ -39,13 +40,13 @@ const FOAM_FIELD_MAX_STEPS = 8;
  * coarser levels take turns, level i at the steps n with n mod 2^i = 2^(i-1),
  * so no step works out more than two levels.
  */
-const FOAM_FIELD_LEVELS = 4;
+export const FOAM_FIELD_LEVELS = 4;
 /** All the levels, as a mask of them. */
 const FOAM_FIELD_ALL_LEVELS = (1 << FOAM_FIELD_LEVELS) - 1;
 /** Steps of the finest level after which the turns of the coarser levels repeat. */
 const FOAM_FIELD_CYCLE = 1 << (FOAM_FIELD_LEVELS - 1);
 /** Cells along each side of a level. */
-const FOAM_FIELD_CELLS = 256;
+export const FOAM_FIELD_CELLS = 256;
 /** Threads along each side of a workgroup of the compute step. */
 const FOAM_FIELD_GROUP_SIZE = 8;
 /**
@@ -58,6 +59,35 @@ const FOAM_FIELD_EDGE_BLEND = 0.15;
  * strength times how squeezed the water is, per second.
  */
 export const FOAM_WAVE_GAIN = 5;
+
+/**
+ * Where a level of the foam field lies around a point: centred on it, on whole
+ * cells of its own, as (origin x, origin z, cell size, cells). Fields that
+ * share the foam field's grid, as the water's flow does, place theirs by it.
+ * @param size - Side in metres of the finest level.
+ * @param level - The level, 0 for the finest.
+ * @param focusX - World x the levels are centred on.
+ * @param focusZ - World z the levels are centred on.
+ * @param out - Receives the region.
+ * @internal
+ */
+export function foamFieldLevelRegion(
+  size: number,
+  level: number,
+  focusX: number,
+  focusZ: number,
+  out: Vector4
+) {
+  const side = size * (1 << level);
+  const cell = side / FOAM_FIELD_CELLS;
+  const half = side * 0.5;
+  return out.setXYZW(
+    Math.floor((focusX - half) / cell) * cell,
+    Math.floor((focusZ - half) / cell) * cell,
+    cell,
+    FOAM_FIELD_CELLS
+  );
+}
 
 /**
  * What feeds the foam field and carries it about: the water's velocity and the
@@ -270,15 +300,7 @@ export class WaterFoamField extends Disposable {
     source: FoamFieldSource
   ) {
     for (let i = 0; i < FOAM_FIELD_LEVELS; i++) {
-      const size = this._size * (1 << i);
-      const cell = size / FOAM_FIELD_CELLS;
-      const half = size * 0.5;
-      this._targets[i].setXYZW(
-        Math.floor((focusX - half) / cell) * cell,
-        Math.floor((focusZ - half) / cell) * cell,
-        cell,
-        FOAM_FIELD_CELLS
-      );
+      foamFieldLevelRegion(this._size, i, focusX, focusZ, this._targets[i]);
     }
     this._driftVelocity.setXY((wind?.x ?? 0) * this._drift, (wind?.y ?? 0) * this._drift);
     const device = getDevice();
@@ -740,18 +762,26 @@ export class WaterFoamField extends Disposable {
  * density stands in for the wave Jacobian's squeeze, so the field is fed by
  * the same crests the generator shows foam on, as the generator shows them
  * over a pixel the size of the cell: the waves too short for the cell are
- * filtered out rather than sampled sparsely.
+ * filtered out rather than sampled sparsely. Where the water flows, the foam
+ * is carried by its flow as well as the drift.
  * @internal
  */
 export class WaveFoamSource implements FoamFieldSource {
   private readonly _generator: Nullable<WaveGenerator>;
   private readonly _field: WaterFoamField;
+  private readonly _flowMap: Nullable<WaterFlowMap>;
   /** (strength, 0, 0, 0) */
   private readonly _sourceParams: Vector4;
   readonly foamSourceKey: string;
-  constructor(generator: Nullable<WaveGenerator>, field: WaterFoamField) {
+  /**
+   * @param generator - The waves, whose crests make the foam
+   * @param field - The foam field
+   * @param flowMap - The water's flow, whose uniforms the generator declares; null for none
+   */
+  constructor(generator: Nullable<WaveGenerator>, field: WaterFoamField, flowMap?: Nullable<WaterFlowMap>) {
     this._generator = generator;
     this._field = field;
+    this._flowMap = generator ? (flowMap ?? null) : null;
     this._sourceParams = new Vector4();
     this.foamSourceKey = `WG:${generator?.getHash() ?? ''}`;
   }
@@ -812,7 +842,11 @@ export class WaveFoamSource implements FoamFieldSource {
           this.dt
         );
         this.$return(
-          pb.vec4(this.ffDrift, pb.mul(FOAM_WAVE_GAIN, this.waveDt, this.strength, this.density), 0)
+          pb.vec4(
+            that._flowMap ? pb.add(this.ffDrift, that._flowMap.velocity(this, this.xz)) : this.ffDrift,
+            pb.mul(FOAM_WAVE_GAIN, this.waveDt, this.strength, this.density),
+            0
+          )
         );
       }
     );
@@ -843,6 +877,11 @@ export class FoamFieldWaveGenerator extends Disposable implements WaveGenerator 
   private readonly _field: WaterFoamField;
   /** Velocity of the water from the drift, from the shore waves while they are on. */
   flowSource: Nullable<FoamFlowSource>;
+  /**
+   * The water's flow, which carries the foam as well as the drift; null for none. Its uniforms
+   * are declared by the generator wrapped, which carries the waves along it.
+   */
+  flowMap: Nullable<WaterFlowMap>;
   calcPrevVertexPosition?: WaveGenerator['calcPrevVertexPosition'];
   calcSurfaceCoverage?: WaveGenerator['calcSurfaceCoverage'];
   calcSheetThickness?: WaveGenerator['calcSheetThickness'];
@@ -852,6 +891,7 @@ export class FoamFieldWaveGenerator extends Disposable implements WaveGenerator 
     this._base = base;
     this._field = field;
     this.flowSource = null;
+    this.flowMap = null;
     // Optional parts of the surface pass straight through, present only where
     // the base has them
     if (base.calcPrevVertexPosition) {
@@ -879,7 +919,9 @@ export class FoamFieldWaveGenerator extends Disposable implements WaveGenerator 
     return this._base.wind;
   }
   clone() {
-    return new FoamFieldWaveGenerator(this._base.clone(), this._field) as this;
+    const other = new FoamFieldWaveGenerator(this._base.clone(), this._field);
+    other.flowMap = this.flowMap;
+    return other as this;
   }
   get version() {
     return this._base.version + this._field.version;
@@ -936,9 +978,12 @@ export class FoamFieldWaveGenerator extends Disposable implements WaveGenerator 
         // before the cut. Over the whole field, not only where it holds foam:
         // the flow source may show foam the field lacks (the near shore).
         this.$if(pb.greaterThan(this.ff.y, 0), function () {
-          this.$l.flow = that.flowSource
-            ? that.flowSource.calcFoamFlow(this, this.xz, this.ffDrift)
+          this.$l.drift = that.flowMap
+            ? pb.add(this.ffDrift, that.flowMap.velocity(this, this.xz))
             : this.ffDrift;
+          this.$l.flow = that.flowSource
+            ? that.flowSource.calcFoamFlow(this, this.xz, this.drift)
+            : this.drift;
           this.fflow = pb.mix(this.fflow, this.flow, this.ff.y);
         });
       }

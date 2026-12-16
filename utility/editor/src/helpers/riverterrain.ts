@@ -1,7 +1,8 @@
 /**
  * Fitting a terrain to a River, as a river runs through it: a channel under each course, its bed
- * a parabola across the width as deep as the flow, banks rising from the waterline at a set slope
- * up to the natural ground and, where the ground lies lower, levees holding the water in. All the
+ * as deep as the flow, banks rising from the waterline to a set slope up to the natural ground and,
+ * where the ground lies lower, levees holding the water in. The ground keeps one slope through the
+ * waterline across a band of texels either side, so the terrain shows it straight. All the
  * courses of the river are fitted at once, so they meet at the junctions. Grass and foliage are
  * cleared along the water, and the bed and the banks can be painted.
  *
@@ -23,7 +24,6 @@ import {
   rasterizeCenterLine,
   round,
   runTerrainFit,
-  slopeReach,
   slopeRise,
   smoothMax,
   smoothMin,
@@ -35,13 +35,13 @@ import type { HeightFit, LinePath, MapGrid, TerrainCommandRunner } from './terra
 export interface RiverFitParams {
   /** How far the banks stand above the water: the crest of the levees */
   bankHeight: number;
-  /** Depth of the deepest point of the bed over the mean depth of the flow; 1.5 for a parabola */
+  /** Depth of the deepest point of the bed over the mean depth of the flow */
   bedScale: number;
   /** Least depth of the deepest point of the bed */
   minDepth: number;
-  /** Slope of the banks from the waterline, horizontal per vertical */
+  /** Slope of the banks beyond the waterline, horizontal per vertical */
   bankSlope: number;
-  /** Horizontal length over which a bank eases in from the waterline */
+  /** Horizontal length over which a bank steepens from the slope at the waterline to its own */
   toeRounding: number;
   /** Raise levees where the ground beside the water is lower than the bank height */
   levees: boolean;
@@ -95,6 +95,86 @@ const DEFAULT_PARAMS: RiverFitParams = {
 /** Distance over which a painted layer fades out at its edge */
 const PAINT_FADE = 0.5;
 
+/**
+ * Width, in texels of the height map, of the band on either side of the waterline across which the
+ * ground keeps one slope. The terrain draws its height map as triangles between the texels, and the
+ * waterline shown is where they cross the water: straight only where the ground under each triangle
+ * it crosses is a plane. A bend in the profile within reach (a bank easing in from the waterline,
+ * the curve of the bed, a levee's crest) makes it zigzag a texel apart, by a tenth of a texel and
+ * more where the bend is sharp.
+ */
+const WATERLINE_BAND_TEXELS = 1.5;
+
+/** The integral of a slope rising linearly from 0 to 1 over a length: 0 before, a parabola, a line */
+function ease(x: number, length: number) {
+  if (x <= 0) {
+    return 0;
+  }
+  return x >= length ? x - length * 0.5 : (x * x) / (2 * length);
+}
+
+/** The profile across a course at a point of it, one slope through the waterline */
+interface CrossSection {
+  /** Slope of the ground through the waterline, vertical per horizontal */
+  grade: number;
+  /** Horizontal length over which the slope eases into the flat bed */
+  rounding: number;
+}
+
+/**
+ * The profile across a course: down from the waterline at one slope across the band, then rounding
+ * into the flat bed, deep as asked, over another band; a course too narrow for that a V down to its
+ * center line. The slope no steeper than the banks, and low enough to put a levee's crest beyond the
+ * band.
+ */
+function crossSection(
+  half: number,
+  bed: number,
+  band: number,
+  bankGrade: number,
+  crestRise: number
+): CrossSection {
+  let grade = bed / (1.5 * band);
+  if (grade * half < bed) {
+    grade = bed / half;
+  }
+  return {
+    grade: Math.max(Math.min(grade, bankGrade, crestRise / band), 1e-3),
+    rounding: Math.min(Math.max(2 * (half - band), 0), band)
+  };
+}
+
+/** Depth of the bed u in from the waterline */
+function bedDepth(u: number, section: CrossSection, bed: number) {
+  return Math.max(smoothMin(section.grade * u, bed, section.grade * section.rounding * 0.5), 0);
+}
+
+/** Rise of a bank e out from the waterline: the slope through the waterline across the band, then easing up to the bank slope */
+function bankRise(e: number, section: CrossSection, band: number, bankGrade: number, toe: number) {
+  return section.grade * e + Math.max(bankGrade - section.grade, 0) * ease(e - band, toe);
+}
+
+/** The distance out from the waterline at which {@link bankRise} reaches a rise */
+function bankReach(rise: number, section: CrossSection, band: number, bankGrade: number, toe: number) {
+  const g = section.grade;
+  if (rise <= 0) {
+    return 0;
+  }
+  if (rise <= g * band || bankGrade <= g) {
+    return rise / g;
+  }
+  const r = rise - g * band;
+  if (toe > 0) {
+    // Along the easing, g x + (G - g) x^2 / 2 toe = r
+    const a = (bankGrade - g) / (2 * toe);
+    const x = (2 * r) / (g + Math.sqrt(g * g + 4 * a * r));
+    if (x <= toe) {
+      return band + x;
+    }
+  }
+  return band + (r + (bankGrade - g) * toe * 0.5) / bankGrade;
+}
+
 // ---------------------------------------------------------------------------------------------
 // The fitting
 
@@ -144,8 +224,8 @@ export function courseLine(course: RiverSpline, params: Pick<RiverFitParams, 'be
 }
 
 /**
- * Heights of the channels and the banks. Within the width of a course, the bed: a parabola across
- * it below the water, the deepest of the courses there winning. Beyond, the natural height clamped
+ * Heights of the channels and the banks. Within the width of a course, the bed below the water (see
+ * crossSection), the deepest of the courses there winning. Beyond, the natural height clamped
  * between the bank rising from the waterline and, with levees, the levee falling from its crest;
  * the constraints of all the courses near a texel combine, or the nearest settles it when they
  * cannot all hold.
@@ -167,6 +247,8 @@ function fitHeights(
   const nearHi = new Float32Array(n);
   const seen = new Uint8Array(n);
   const touched: number[] = [];
+  const band = WATERLINE_BAND_TEXELS * Math.max(grid.dx, grid.dz);
+  const bankGrade = 1 / params.bankSlope;
   for (const line of lines) {
     rasterizeCenterLine(
       line,
@@ -182,22 +264,23 @@ function fitHeights(
           seen[index] = 1;
           touched.push(index);
         }
+        const toe = level - floor;
+        const crest = level + params.bankHeight;
+        const section = crossSection(half, bed, band, bankGrade, params.levees ? crest - toe : Infinity);
         if (distance <= half) {
-          const r = half > 0 ? distance / half : 1;
-          const y = level - Math.max(bed * (1 - r * r), floor);
+          const y = toe - bedDepth(half - distance, section, bed);
           if (!(channel[index] <= y)) {
             channel[index] = y;
           }
           return;
         }
         const e = distance - half;
-        const toe = level - floor;
-        const hi = toe + slopeRise(e, params.bankSlope, params.toeRounding);
+        const hi = toe + bankRise(e, section, band, bankGrade, params.toeRounding);
         let lo = -Infinity;
         if (params.levees) {
           // Up the bank to the crest, along it, then down the outer side
-          const crest = level + params.bankHeight;
-          const reach = slopeReach(crest - toe, params.bankSlope, params.toeRounding) + params.leveeCrest;
+          const reach =
+            bankReach(crest - toe, section, band, bankGrade, params.toeRounding) + params.leveeCrest;
           lo = Math.min(
             hi,
             crest - slopeRise(Math.max(0, e - reach), params.leveeSlope, params.crestRounding)

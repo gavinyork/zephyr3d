@@ -1,10 +1,10 @@
 import type { Nullable } from '@zephyr3d/base';
-import { Matrix4x4, Vector3 } from '@zephyr3d/base';
+import { Matrix4x4, Vector2, Vector3 } from '@zephyr3d/base';
 import type { Scene } from '../scene';
 import { GraphNode } from '../graph_node';
 import { Water } from '../water';
 import { Primitive } from '../../render/primitive';
-import { FBMWaveGenerator } from '../../render';
+import { FFTWaveGenerator } from '../../render';
 import type { Camera } from '../../camera';
 import { BoundingBox } from '../../utility/bounding_volume';
 import type { WaterRestSurface } from '../../material/water';
@@ -13,8 +13,9 @@ import { RoadCurve } from '../road/road_curve';
 import { RiverProfile } from './river_profile';
 import type { RiverFlowParams, RiverInflow } from './river_hydraulics';
 import { RiverCourseState } from './river_hydraulics';
-import type { RiverCourse, RiverOutletSurface } from './river_mesh';
-import { buildRiverSurface } from './river_mesh';
+import type { RiverCourse, RiverFlowCourse, RiverOutletSurface } from './river_mesh';
+import { buildRiverFlow, buildRiverSurface } from './river_mesh';
+import { WaterFlowMap } from '../../render/water_flow';
 
 /** Flow model of a course that belongs to no river */
 const DEFAULT_FLOW: RiverFlowParams = { widthCoefficient: 3, roughness: 0.04 };
@@ -429,6 +430,8 @@ export class River extends Water {
   private _dirty: boolean;
   private _builtCourses: RiverSpline[];
   private _network: Nullable<RiverNetwork>;
+  private readonly _flowMap: WaterFlowMap;
+  private _flowEdgeSpeed: number;
   /**
    * Creates a river
    * @param scene - The scene to which the node belongs
@@ -444,10 +447,18 @@ export class River extends Water {
     this._dirty = true;
     this._builtCourses = [];
     this._network = null;
+    this._flowEdgeSpeed = 0.6;
     this.material.restSurface = 'mesh';
-    // Ripples on a stream rather than swell
-    const waves = new FBMWaveGenerator();
-    waves.amplitude = 0.05;
+    // The water flows along the courses
+    this._flowMap = new WaterFlowMap();
+    this.material.flowMap = this._flowMap;
+    // Ripples on a stream rather than swell: a light breeze, whose shortest waves are a few
+    // decimeters long, small enough for the flow to show as it carries them. Not aligned with the
+    // wind, so that they run every way alike and go nowhere of their own: waves running with the
+    // wind would cross a stream that turns across it, faster than it flows
+    const waves = new FFTWaveGenerator();
+    waves.wind = new Vector2(1.2, 0.6);
+    waves.alignment = 0;
     this.waveGenerator = waves;
   }
   /** Always `mesh`: the still water follows the courses */
@@ -458,6 +469,32 @@ export class River extends Water {
   /** {@inheritDoc Water.generatesSurface} */
   get generatesSurface() {
     return true;
+  }
+  /**
+   * Seconds each of the two phases of the flowing waves slides downstream before it is set back:
+   * longer stretches the waves further where the water speeds up or turns, shorter shows the fade
+   * between the phases more often
+   */
+  get flowPeriod() {
+    return this.material.flowPeriod;
+  }
+  set flowPeriod(val: number) {
+    this.material.flowPeriod = val;
+  }
+  /**
+   * Speed of the water at the banks as a fraction of that at the center line, the mean across kept:
+   * lower flows faster midstream and slower along the banks, and shears the flowing waves more
+   * there, bending them into chevrons in fast, narrow streams; 1 flows alike across
+   */
+  get flowEdgeSpeed() {
+    return this._flowEdgeSpeed;
+  }
+  set flowEdgeSpeed(val: number) {
+    val = Math.min(Math.max(val, 0), 1);
+    if (val !== this._flowEdgeSpeed) {
+      this._flowEdgeSpeed = val;
+      this.invalidate();
+    }
   }
   /** Distance in meters between the vertices of the surface, along the river and across it */
   get meshSpacing() {
@@ -586,7 +623,13 @@ export class River extends Water {
     if (!this.hidden) {
       this.refreshSurface();
     }
+    this._flowMap.setTransform(this.worldMatrix);
     super.updatePerCamera(camera, elapsedInSeconds, deltaInSeconds);
+  }
+  /** {@inheritDoc Water.onDispose} */
+  protected onDispose() {
+    super.onDispose();
+    this._flowMap.dispose();
   }
   /** The network, worked out again if a course changed, or one was added or taken away */
   private get network(): RiverNetwork {
@@ -711,19 +754,23 @@ export class River extends Water {
     this._dirty = false;
     this._builtCourses = courses;
     const input: RiverCourse[] = [];
+    const flowInput: RiverFlowCourse[] = [];
     for (const c of courses) {
       const state = this.getCourseState(c);
       if (state) {
         const junction = this.getJunction(c);
+        const outlet = junction ? this.outletSurface(junction.outlet) : null;
         input.push({
           curve: c.curve,
           levelAt: (s) => state.sample(state.level, s),
           widthAt: (s) => state.sample(state.width, s),
           transform: c.localMatrix,
-          outlet: junction ? this.outletSurface(junction.outlet) : null
+          outlet
         });
+        flowInput.push({ curve: c.curve, state, transform: c.localMatrix, outlet });
       }
     }
+    this._flowMap.setGeometry(buildRiverFlow(flowInput, this._flowEdgeSpeed));
     const geometry = buildRiverSurface(input, {
       spacing: this._meshSpacing,
       bankOverlap: this._bankOverlap
@@ -758,7 +805,8 @@ export class River extends Water {
       if (!curve.project(p.x, p.z, projection)) {
         return false;
       }
-      out.distance = projection.distance - (state.sample(state.width, projection.s) * 0.5 + overlap);
+      out.halfWidth = state.sample(state.width, projection.s) * 0.5 + overlap;
+      out.distance = projection.distance - out.halfWidth;
       // Level across the outlet
       p.y = state.sample(state.level, projection.s);
       out.height = toWorld.transformPointAffine(p, p).y;

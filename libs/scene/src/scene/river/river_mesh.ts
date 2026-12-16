@@ -2,6 +2,9 @@ import type { Immutable, Matrix4x4, Nullable } from '@zephyr3d/base';
 import { Vector3 } from '@zephyr3d/base';
 import type { RoadCurve } from '../road/road_curve';
 import { createRoadFrame } from '../road/road_curve';
+import type { WaterFlowGeometry } from '../../render/water_flow';
+import { flowProfileCurvature } from '../../render/water_flow';
+import type { RiverCourseState } from './river_hydraulics';
 
 /** Fraction of the turning radius the inner half of a cross section may reach before it folds */
 const FOLD_LIMIT = 0.9;
@@ -15,6 +18,8 @@ const MIN_OUTLET_BLEND = 2;
 export interface RiverOutletPoint {
   /** Horizontal distance to the edge of the outlet's surface, negative within it */
   distance: number;
+  /** Distance from the outlet's center line to the edge of its surface there */
+  halfWidth: number;
   /** Height of the outlet's surface there */
   height: number;
 }
@@ -178,7 +183,7 @@ function triangleClipper(
   indices: number[]
 ) {
   const distance = g.outletDistance!;
-  const at: RiverOutletPoint = { distance: 0, height: 0 };
+  const at: RiverOutletPoint = { distance: 0, halfWidth: 0, height: 0 };
   const made = new Map<number, number>();
   const n = (g.rows + 1) * (g.cols + 1);
   const cut = (v0: number, v1: number) => {
@@ -278,7 +283,7 @@ function sampleCourse(course: RiverCourse, spacing: number, overlap: number): Nu
   const positions = new Float32Array(count * stride * 3);
   const outlet = course.outlet ?? null;
   const outletDistance = outlet ? new Float32Array(count * stride).fill(Infinity) : null;
-  const at: RiverOutletPoint = { distance: 0, height: 0 };
+  const at: RiverOutletPoint = { distance: 0, halfWidth: 0, height: 0 };
   // Over about the tributary's width before its outlet's edge, its level eases into the outlet's
   const blend = Math.max(MIN_OUTLET_BLEND, course.widthAt(length));
   const m = course.transform;
@@ -322,6 +327,100 @@ function sampleCourse(course: RiverCourse, spacing: number, overlap: number): Nu
     }
   }
   return { positions, rows, cols, outletDistance, outlet };
+}
+
+/**
+ * One course of a river to draw the flow of
+ * @internal
+ */
+export interface RiverFlowCourse {
+  /** The center line, in the space of the course */
+  curve: RoadCurve;
+  /** The water along it */
+  state: RiverCourseState;
+  /** From the space of the course to that of the surface, null for the same space */
+  transform: Nullable<Immutable<Matrix4x4>>;
+  /** For a tributary, the surface of the course it flows into */
+  outlet?: Nullable<RiverOutletSurface>;
+}
+
+/**
+ * Builds the strips the flow map draws the river's flow from (see {@link WaterFlowGeometry}): a
+ * cross section per sample of each course, flowing along the center line at the course's mean
+ * speed there, slower towards the banks (see flowProfileCurvature). A tributary's flow fades out across its outlet, from the edge of the
+ * outlet's surface to its center line, so the two flows blend through the junction.
+ * @param courses - The courses
+ * @param edgeSpeed - Speed at the banks over that at the center line
+ * @returns The strips, or null when no course has length
+ * @internal
+ */
+export function buildRiverFlow(
+  courses: readonly RiverFlowCourse[],
+  edgeSpeed: number
+): Nullable<WaterFlowGeometry> {
+  const centers: number[] = [];
+  const frames: number[] = [];
+  const flows: number[] = [];
+  const indices: number[] = [];
+  const frame = createRoadFrame();
+  const p = new Vector3();
+  const d = new Vector3();
+  const at: RiverOutletPoint = { distance: 0, halfWidth: 0, height: 0 };
+  const falloff = flowProfileCurvature(edgeSpeed);
+  for (const course of courses) {
+    const curve = course.curve;
+    const state = course.state;
+    if (curve.numSegments === 0 || !(state.length > 1e-3)) {
+      continue;
+    }
+    const m = course.transform;
+    const outlet = course.outlet ?? null;
+    const blend = Math.max(MIN_OUTLET_BLEND, state.width[state.count - 1]);
+    const base = centers.length / 3;
+    const count = state.count;
+    for (let k = 0; k < count; k++) {
+      const s = Math.min(k * state.step, state.length);
+      curve.sample(s, frame);
+      p.setXYZ(frame.position.x, state.level[k], frame.position.z);
+      d.setXYZ(frame.tangent.x, 0, frame.tangent.z);
+      if (m) {
+        m.transformPointAffine(p, p);
+        m.transformVectorAffine(d, d);
+      }
+      const l = Math.hypot(d.x, d.z);
+      const dx = l > 1e-6 ? d.x / l : 0;
+      const dz = l > 1e-6 ? d.z / l : -1;
+      let weight = 1;
+      if (outlet && outlet(p.x, p.z, at)) {
+        if (at.distance < blend) {
+          p.y += (at.height - p.y) * smoothstep(1 - at.distance / blend);
+        }
+        if (at.distance < 0) {
+          weight = smoothstep(1 + at.distance / Math.max(at.halfWidth, 1e-3));
+        }
+      }
+      const end = k === 0 ? -1 : k === count - 1 ? 1 : 0;
+      const half = state.width[k] * 0.5;
+      for (const side of [-1, 1]) {
+        centers.push(p.x, p.y, p.z);
+        frames.push(dx, dz, half, side);
+        flows.push(state.speed[k], weight, end, falloff);
+      }
+      if (k > 0) {
+        const a = base + 2 * (k - 1);
+        indices.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
+      }
+    }
+  }
+  if (indices.length === 0) {
+    return null;
+  }
+  return {
+    centers: new Float32Array(centers),
+    frames: new Float32Array(frames),
+    flows: new Float32Array(flows),
+    indices: centers.length / 3 > 65535 ? new Uint32Array(indices) : new Uint16Array(indices)
+  };
 }
 
 function smoothstep(t: number) {
