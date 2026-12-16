@@ -496,6 +496,33 @@ export class River extends Water {
       this.invalidate();
     }
   }
+  /**
+   * Scale of the foam where the water runs rapid: none up to a Froude number of 1, all of it from 2;
+   * 0 for none
+   */
+  get whitewaterFoam() {
+    return this.material.whitewaterFoam;
+  }
+  set whitewaterFoam(val: number) {
+    this.material.whitewaterFoam = val;
+  }
+  /** Scale of the foam along the line where a tributary's water mixes with its outlet's; 0 for none */
+  get confluenceFoam() {
+    return this.material.confluenceFoam;
+  }
+  set confluenceFoam(val: number) {
+    this.material.confluenceFoam = val;
+  }
+  /**
+   * Scale of the foam where the water drives against rocks and other static geometry standing in
+   * it, found in the scene's signed distance field (WebGPU, with the scene field on); 0 for none
+   */
+  get obstacleFoam() {
+    return this.material.obstacleFoam;
+  }
+  set obstacleFoam(val: number) {
+    this.material.obstacleFoam = val;
+  }
   /** Distance in meters between the vertices of the surface, along the river and across it */
   get meshSpacing() {
     return this._meshSpacing;

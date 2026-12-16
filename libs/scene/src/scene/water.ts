@@ -1191,7 +1191,11 @@ export class Water extends applyMixins(GraphNode, mixinDrawable) implements Draw
       }
       // After the shore waves' frame, which the foam field's sources read
       const foamFocus = this.viewFocus(camera, mat.foamFieldSize * 0.5);
-      RenderGraphExecutor.profileScope('WaterFoamField', () => mat.updateFoamField(foamFocus.x, foamFocus.y));
+      // A flowing water finds the obstacles standing in it in the scene field's static geometry
+      const obstacles = this.scene?.sdf.enabled ? (this.scene.sdf.global ?? null) : null;
+      RenderGraphExecutor.profileScope('WaterFoamField', () =>
+        mat.updateFoamField(foamFocus.x, foamFocus.y, obstacles)
+      );
       this.scene?.queuePerCameraUpdateNode(this);
     }
   }

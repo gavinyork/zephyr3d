@@ -16,6 +16,8 @@ import { FoamFieldWaveGenerator, WaterFoamField, WaveFoamSource } from '../rende
 import type { FoamFieldSource } from '../render/water_foam';
 import type { WaterFlowMap } from '../render/water_flow';
 import { FlowWaveGenerator } from '../render/flow_wave_generator';
+import { FlowFoamSource } from '../render/flow_foam';
+import type { GlobalSDF } from '../render/sdf/global_sdf';
 import { LIGHT_TYPE_DIRECTIONAL, LIGHT_TYPE_RECT, MaterialVaryingFlags } from '../values';
 import { ShaderHelper } from './shader/helper';
 import type { Nullable } from '@zephyr3d/base';
@@ -367,6 +369,10 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
   private _flowPeriod = 2;
   /** Carries the base generator's normals along the flow, under the foam field, while there is a flow map. */
   private _flowGenerator: Nullable<FlowWaveGenerator> = null;
+  /** Scales of the foam the flow makes: (whitewater, confluence, obstacles, 0), see {@link FlowFoamSource}. */
+  private readonly _flowFoam = new Vector4(1, 1, 1, 0);
+  /** The foam the flow makes, over the waves' foam, while there is a flow map. */
+  private _flowFoamSource: Nullable<FlowFoamSource> = null;
   /**
    * The interaction layer of the effective generator while a field is attached,
    * wherever it sits in the chain (the shore waves wrap it when they are on).
@@ -627,6 +633,33 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
       this._flowGenerator.period = this._flowPeriod;
     }
   }
+  /**
+   * Scale of the foam where the flow runs rapid, from a Froude number of 1 (none) to 2 (all of it);
+   * 0 for none. See {@link flowMap}.
+   */
+  get whitewaterFoam() {
+    return this._flowFoam.x;
+  }
+  set whitewaterFoam(val: number) {
+    this._flowFoam.x = Math.max(0, val);
+  }
+  /** Scale of the foam along the line where a tributary's flow mixes with its outlet's; 0 for none. */
+  get confluenceFoam() {
+    return this._flowFoam.y;
+  }
+  set confluenceFoam(val: number) {
+    this._flowFoam.y = Math.max(0, val);
+  }
+  /**
+   * Scale of the foam where the flow drives against obstacles standing in it, found in the scene's
+   * signed distance field (WebGPU, with the scene field on); 0 for none.
+   */
+  get obstacleFoam() {
+    return this._flowFoam.z;
+  }
+  set obstacleFoam(val: number) {
+    this._flowFoam.z = Math.max(0, val);
+  }
   /** @internal */
   private _rebuildEffectiveWaveGenerator() {
     const base = this._waveGenerator.get();
@@ -637,6 +670,7 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
     this._foamFieldGenerator = null;
     this._flowGenerator?.dispose();
     this._flowGenerator = null;
+    this._flowFoamSource = null;
     this._foamSource = null;
     // A field left behind must not hold on to the generators disposed here
     this._interactiveWaveGenerator?.interaction.setAmbientSurface(null);
@@ -661,6 +695,10 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
         this._foamField,
         this._flowGenerator ? this._flowMap : null
       );
+      if (this._flowGenerator) {
+        this._flowFoamSource = new FlowFoamSource(this._foamSource, this._flowMap!, this._flowFoam);
+        this._foamSource = this._flowFoamSource;
+      }
     }
     // The shore waves run up from one level: none on a sloped surface
     if (effective && this._shoreWaves.height > 0 && !this.slopedRest) {
@@ -3660,9 +3698,10 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
    * {@link setShoreWaveFrame}, which its sources read.
    * @param focusX - World x the field is centred on.
    * @param focusZ - World z the field is centred on.
+   * @param obstacles - The scene's signed distance field the flow finds obstacles in, null for none.
    * @internal
    */
-  updateFoamField(focusX: number, focusZ: number) {
+  updateFoamField(focusX: number, focusZ: number, obstacles: Nullable<GlobalSDF> = null) {
     if (this._foamFrameId === this._frameId) {
       return;
     }
@@ -3676,6 +3715,9 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
     if (!this._foamSource) {
       return;
     }
+    if (this._flowFoamSource) {
+      this._flowFoamSource.obstacleField = obstacles;
+    }
     this._foamField.stepAround(
       focusX,
       focusZ,
@@ -3688,6 +3730,7 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
     this._frameId = frameId;
     this._waveClock = elapsed;
     this._flowGenerator?.setClock(elapsed);
+    this._flowFoamSource?.setClock(elapsed);
     // The base generator and the field are stepped separately, each guarded by
     // its own per-frame mark, so a generator shared between two bodies of water
     // is still stepped once even when each body wraps it with its own field.

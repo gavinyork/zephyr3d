@@ -61,6 +61,8 @@ export interface WaterFlowGeometry {
    * and how much the speed falls off towards the banks, see {@link flowProfileCurvature}
    */
   flows: Float32Array<ArrayBuffer>;
+  /** Per vertex: (Froude number, mean depth) of the channel at its cross section */
+  hydros: Float32Array<ArrayBuffer>;
   indices: Uint16Array<ArrayBuffer> | Uint32Array<ArrayBuffer>;
 }
 
@@ -75,11 +77,13 @@ function getDrawProgram(device: AbstractDevice) {
         this.$inputs.center = pb.vec3().attrib('position');
         this.$inputs.frame = pb.vec4().attrib('texCoord0');
         this.$inputs.flow = pb.vec4().attrib('texCoord1');
+        this.$inputs.hydro = pb.vec2().attrib('texCoord2');
         this.$outputs.flLateral = pb.float();
         this.$outputs.flVelocity = pb.vec2();
         this.$outputs.flLevel = pb.float();
         this.$outputs.flWeight = pb.float();
         this.$outputs.flFalloff = pb.float();
+        this.$outputs.flHydro = pb.vec2();
         this.flWorld = pb.mat4().uniform(0);
         /** The level drawn: (origin x, origin z, cell size, cells) */
         this.flRegion = pb.vec4().uniform(0);
@@ -115,19 +119,35 @@ function getDrawProgram(device: AbstractDevice) {
           this.$outputs.flLevel = this.world.y;
           this.$outputs.flWeight = this.$inputs.flow.y;
           this.$outputs.flFalloff = this.$inputs.flow.w;
+          this.$outputs.flHydro = pb.vec2(
+            this.$inputs.hydro.x,
+            pb.mul(this.$inputs.hydro.y, pb.length(this.flWorld[1].xyz))
+          );
         });
       },
       fragment(pb) {
         this.$outputs.outColor = pb.vec4();
+        this.$outputs.outHydro = pb.vec4();
         pb.main(function () {
           // See flowProfileCurvature
           this.$l.t = pb.min(pb.abs(this.$inputs.flLateral), 1);
           this.$l.c = this.$inputs.flFalloff;
           this.$l.profile = pb.div(pb.sub(1, pb.mul(this.c, this.t, this.t)), pb.sub(1, pb.div(this.c, 3)));
           this.$l.w = this.$inputs.flWeight;
+          this.$l.velocity = pb.mul(this.$inputs.flVelocity, this.profile);
           this.$outputs.outColor = pb.vec4(
-            pb.mul(this.$inputs.flVelocity, this.profile, this.w),
+            pb.mul(this.velocity, this.w),
             pb.mul(this.$inputs.flLevel, this.w),
+            this.w
+          );
+          // The Froude number goes with the speed across the channel, the depth taken as the mean
+          this.$outputs.outHydro = pb.mul(
+            pb.vec4(
+              pb.mul(this.$inputs.flHydro.x, this.profile),
+              pb.dot(this.velocity, this.velocity),
+              this.$inputs.flHydro.y,
+              0
+            ),
             this.w
           );
         });
@@ -151,7 +171,9 @@ function getDrawProgram(device: AbstractDevice) {
  * of the one before, into which the channels the water flows along are drawn from above. Each
  * texel holds (velocity x · w, velocity z · w, still height · w, w), added up where channels
  * overlap, so that a read divided by w blends them where they meet, and the water's flow reaches
- * past the edge of the water as it is at its edge.
+ * past the edge of the water as it is at its edge. A second array beside it holds (Froude number · w,
+ * squared speed · w, mean depth · w, 0), whose blend shows how the flows that meet differ: the
+ * mean squared speed over the squared mean velocity (see {@link sampleHydro}).
  *
  * Read by the wave generator that carries the waves' normals along the flow, by the foam field,
  * whose foam it carries, and by the material, whose foam texture travels with it.
@@ -159,6 +181,7 @@ function getDrawProgram(device: AbstractDevice) {
  */
 export class WaterFlowMap extends Disposable {
   private _array: Nullable<Texture2DArray>;
+  private _hydroArray: Nullable<Texture2DArray>;
   private _framebuffer: Nullable<FrameBuffer>;
   private _primitive: Nullable<Primitive>;
   private _bindGroup: Nullable<BindGroup>;
@@ -172,6 +195,7 @@ export class WaterFlowMap extends Disposable {
   constructor() {
     super();
     this._array = null;
+    this._hydroArray = null;
     this._framebuffer = null;
     this._primitive = null;
     this._bindGroup = null;
@@ -202,6 +226,7 @@ export class WaterFlowMap extends Disposable {
       primitive.createAndSetVertexBuffer('position_f32x3', geometry.centers);
       primitive.createAndSetVertexBuffer('tex0_f32x4', geometry.frames);
       primitive.createAndSetVertexBuffer('tex1_f32x4', geometry.flows);
+      primitive.createAndSetVertexBuffer('tex2_f32x2', geometry.hydros);
       primitive.createAndSetIndexBuffer(geometry.indices);
       primitive.primitiveType = 'triangle-list';
       primitive.indexCount = geometry.indices.length;
@@ -252,6 +277,7 @@ export class WaterFlowMap extends Disposable {
       // The engine's convention for drawing into a texture (RenderPass.isAutoFlip)
       this._bindGroup.setValue('flFlip', device.type === 'webgpu' ? -1 : 1);
       this._framebuffer!.setColorAttachmentLayer(0, i);
+      this._framebuffer!.setColorAttachmentLayer(1, i);
       device.setFramebuffer(this._framebuffer);
       device.setViewport(null);
       device.setScissor(null);
@@ -321,6 +347,65 @@ export class WaterFlowMap extends Disposable {
     });
     return scope.flSample(xz) as PBShaderExp;
   }
+  /** Declares the uniforms {@link sampleHydro} reads besides those of {@link setupUniforms} */
+  setupHydroUniforms(scope: PBGlobalScope, uniformGroup: number) {
+    const pb = scope.$builder;
+    scope.flHydroTex = pb.tex2DArray().uniform(uniformGroup);
+  }
+  /** Sets the uniforms {@link setupHydroUniforms} declared */
+  applyHydroBindGroup(bindGroup: BindGroup) {
+    bindGroup.setTexture(
+      'flHydroTex',
+      this._hydroArray ?? this.getDummy(),
+      fetchSampler('clamp_linear_nomip')
+    );
+  }
+  /**
+   * The flow's Froude number at a world XZ, how its flows differ there, the mean depth and the
+   * coverage, as vec4: levels as {@link sample}. The difference is the variance of the velocities
+   * of the channels that overlap there, in m²/s²: 0 within one channel, growing where a tributary
+   * meets its outlet with another speed or heading.
+   */
+  sampleHydro(scope: PBInsideFunctionScope, xz: PBShaderExp): PBShaderExp {
+    const pb = scope.$builder;
+    pb.func('flSampleHydro', [pb.vec2('xz')], function () {
+      this.$l.result = pb.vec4(0);
+      this.$l.remaining = pb.float(1);
+      for (let i = 0; i < FOAM_FIELD_LEVELS; i++) {
+        const r = this[`flRegion${i}`];
+        this.$l[`uv${i}`] = pb.div(pb.sub(this.xz, r.xy), pb.max(pb.mul(r.z, r.w), 1e-4));
+        const uv = this[`uv${i}`];
+        this.$l[`edge${i}`] = pb.min(pb.min(uv.x, uv.y), pb.min(pb.sub(1, uv.x), pb.sub(1, uv.y)));
+        const edge = this[`edge${i}`];
+        this.$if(
+          pb.and(pb.greaterThan(this.remaining, 0), pb.and(pb.greaterThan(r.w, 0), pb.greaterThan(edge, 0))),
+          function () {
+            this.$l.texel = pb.textureArraySampleLevel(this.flTex, uv, i, 0);
+            this.$if(pb.greaterThan(this.texel.w, FLOW_MIN_WEIGHT), function () {
+              this.$l.hydro = pb.div(pb.textureArraySampleLevel(this.flHydroTex, uv, i, 0), this.texel.w);
+              this.$l.mean = pb.div(this.texel.xy, this.texel.w);
+              this.$l.w = pb.mul(this.remaining, pb.smoothStep(0, FLOW_EDGE_BLEND, edge));
+              this.result = pb.add(
+                this.result,
+                pb.mul(
+                  pb.vec4(
+                    this.hydro.x,
+                    pb.max(pb.sub(this.hydro.y, pb.dot(this.mean, this.mean)), 0),
+                    this.hydro.z,
+                    1
+                  ),
+                  this.w
+                )
+              );
+              this.remaining = pb.sub(this.remaining, this.w);
+            });
+          }
+        );
+      }
+      this.$return(this.result);
+    });
+    return scope.flSampleHydro(xz) as PBShaderExp;
+  }
   /** The water's velocity at a world XZ, vec2 in metres per second; 0 away from the water */
   velocity(scope: PBInsideFunctionScope, xz: PBShaderExp): PBShaderExp {
     return this.sample(scope, xz).xy;
@@ -333,6 +418,8 @@ export class WaterFlowMap extends Disposable {
     this._framebuffer = null;
     this._array?.dispose();
     this._array = null;
+    this._hydroArray?.dispose();
+    this._hydroArray = null;
     this._bindGroup?.dispose();
     this._bindGroup = null;
     this._dummy?.dispose();
@@ -352,7 +439,17 @@ export class WaterFlowMap extends Disposable {
       }
     )!;
     this._array.name = '@WaterFlowMap';
-    this._framebuffer = device.createFrameBuffer([this._array], null);
+    this._hydroArray = device.createTexture2DArray(
+      'rgba16f',
+      FOAM_FIELD_CELLS,
+      FOAM_FIELD_CELLS,
+      FOAM_FIELD_LEVELS,
+      {
+        mipmapping: false
+      }
+    )!;
+    this._hydroArray.name = '@WaterFlowMapHydro';
+    this._framebuffer = device.createFrameBuffer([this._array, this._hydroArray], null);
     this._regions.forEach((r) => r.setXYZW(0, 0, 0, 0));
     this._dirty = true;
   }

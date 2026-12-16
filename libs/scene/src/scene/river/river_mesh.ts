@@ -347,8 +347,9 @@ export interface RiverFlowCourse {
 /**
  * Builds the strips the flow map draws the river's flow from (see {@link WaterFlowGeometry}): a
  * cross section per sample of each course, flowing along the center line at the course's mean
- * speed there, slower towards the banks (see flowProfileCurvature). A tributary's flow fades out across its outlet, from the edge of the
- * outlet's surface to its center line, so the two flows blend through the junction.
+ * speed there, slower towards the banks (see flowProfileCurvature), with the course's Froude number
+ * and mean depth there. A tributary's flow fades out across its outlet, from the edge of the outlet's
+ * surface to its center line, so the two flows blend through the junction.
  * @param courses - The courses
  * @param edgeSpeed - Speed at the banks over that at the center line
  * @returns The strips, or null when no course has length
@@ -361,6 +362,7 @@ export function buildRiverFlow(
   const centers: number[] = [];
   const frames: number[] = [];
   const flows: number[] = [];
+  const hydros: number[] = [];
   const indices: number[] = [];
   const frame = createRoadFrame();
   const p = new Vector3();
@@ -405,6 +407,7 @@ export function buildRiverFlow(
         centers.push(p.x, p.y, p.z);
         frames.push(dx, dz, half, side);
         flows.push(state.speed[k], weight, end, falloff);
+        hydros.push(state.froudeAt(s), state.depth[k]);
       }
       if (k > 0) {
         const a = base + 2 * (k - 1);
@@ -419,6 +422,7 @@ export function buildRiverFlow(
     centers: new Float32Array(centers),
     frames: new Float32Array(frames),
     flows: new Float32Array(flows),
+    hydros: new Float32Array(hydros),
     indices: centers.length / 3 > 65535 ? new Uint32Array(indices) : new Uint16Array(indices)
   };
 }

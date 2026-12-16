@@ -328,6 +328,48 @@ export function getRiverClass(manager: ResourceManager): SerializableClass {
           }
         },
         {
+          name: 'WhitewaterFoam',
+          description:
+            'Scale of the foam where the water runs rapid: none up to a Froude number of 1, all of it from 2; 0 for none',
+          type: 'float',
+          default: 1,
+          options: { minValue: 0, maxValue: 4 },
+          get(this: River, value) {
+            value.num[0] = this.whitewaterFoam;
+          },
+          set(this: River, value) {
+            this.whitewaterFoam = value.num[0];
+          }
+        },
+        {
+          name: 'ConfluenceFoam',
+          description:
+            "Scale of the foam along the line where a tributary's water mixes with its outlet's; 0 for none",
+          type: 'float',
+          default: 1,
+          options: { minValue: 0, maxValue: 4 },
+          get(this: River, value) {
+            value.num[0] = this.confluenceFoam;
+          },
+          set(this: River, value) {
+            this.confluenceFoam = value.num[0];
+          }
+        },
+        {
+          name: 'ObstacleFoam',
+          description:
+            "Scale of the foam where the water drives against rocks and other static geometry standing in it, found in the scene's signed distance field (WebGPU, with the scene field on); 0 for none",
+          type: 'float',
+          default: 1,
+          options: { minValue: 0, maxValue: 4 },
+          get(this: River, value) {
+            value.num[0] = this.obstacleFoam;
+          },
+          set(this: River, value) {
+            this.obstacleFoam = value.num[0];
+          }
+        },
+        {
           name: 'TerrainBase',
           description: 'The terrain before the river was fitted into it, kept by the editor',
           type: 'embedded',
