@@ -1707,6 +1707,12 @@ export function getCameraClass(): SerializableClass {
             minValue: 0,
             maxValue: 8
           },
+          description:
+            'How far behind an object a reflected ray passing it still shows it, with the Hierarchical trace method. Raise it if reflected objects break up with gaps or stripes; lower it if reflections trail smears or show colors from the backs of objects',
+          // Read by the hierarchical trace only
+          isHidden(this: Camera) {
+            return this.ssrTraceMethod !== 'hierarchical';
+          },
           get(this: Camera, value) {
             value.num[0] = this.ssrThickness;
           },

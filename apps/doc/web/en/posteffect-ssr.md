@@ -45,8 +45,8 @@ Water traces its reflections in its own material, independently of `camera.SSR` 
 | --- | --- | --- |
 | `ssrMaxRoughness` | `0.55` | Surfaces rougher than this are not traced and keep the environment's reflection; over the 0.1 of roughness below it, SSR hands over to the environment gradually, leaving no visible edge |
 | `ssrMaxDistance` | `64` | How far a ray is traced, in scene units. Objects farther away do not appear in reflections |
-| `ssrIterations` | `96` | Steps per ray. Too few and small objects are stepped over; reflections hit near the last step fade out |
-| `ssrThickness` | `0.9` | How far behind a surface a ray still counts as hitting it, in scene units |
+| `ssrIterations` | `96` | Steps per ray. Too few and small objects are stepped over |
+| `ssrThickness` | `0.9` | How far behind a surface a ray still counts as hitting it, in scene units. Used only when `ssrTraceMethod` is `'hierarchical'`; the default `'march'` counts a hit wherever a step lands behind the depth by no more than a step of the ray, and ignores it |
 | `ssrHalfResolution` | `true` | One ray per 2×2 pixels, about a quarter of the full resolution tracing cost |
 | `ssrTemporal` | `true` | Temporal accumulation |
 | `ssrTemporalWeight` | `0.95` | Upper bound of the history's share, 0 to 1 |
@@ -56,8 +56,8 @@ In the editor these are in the **PostProcessing > SSR** group of the camera prop
 
 By symptom:
 
-- **Reflections break up, with gaps or stripes across a reflected object**: rays passing behind the object were not counted as hits; raise `ssrThickness`. For thin objects such as poles and railings, raise `ssrIterations` as well.
-- **A reflection trails a smear, or shows colors from the back of an object**: `ssrThickness` is too large and rays passing behind objects count as hits; lower it.
+- **Reflections break up, with gaps or stripes across a reflected object**: rays passing behind the object were not counted as hits. With `ssrTraceMethod` set to `'hierarchical'`, raise `ssrThickness`. For thin objects such as poles and railings, raise `ssrIterations` as well.
+- **A reflection trails a smear, or shows colors from the back of an object**: rays passing behind objects count as hits. With `ssrTraceMethod` set to `'hierarchical'`, `ssrThickness` is too large; lower it.
 - **Distant objects have no reflection**: raise `ssrMaxDistance`. Scenes modelled in centimeters need `ssrMaxDistance` and `ssrThickness` scaled up to match.
 - **Rough surfaces are noisy**: keep `ssrTemporal` on and turn on TAA. Raising `ssrBRDFBias` reduces the noise further, at the cost of rough reflections looking slightly sharper than they should.
 - **Reflections lag behind moving objects or lighting changes, leaving ghosts**: lower `ssrTemporalWeight`. Mirrors already keep fewer frames of history than rough surfaces, so ghosting mostly shows on rough ones.

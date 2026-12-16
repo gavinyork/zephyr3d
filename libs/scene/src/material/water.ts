@@ -22,7 +22,11 @@ import { LIGHT_TYPE_DIRECTIONAL, LIGHT_TYPE_RECT, MaterialVaryingFlags } from '.
 import { ShaderHelper } from './shader/helper';
 import type { Nullable } from '@zephyr3d/base';
 import { DRef, Vector2, Vector3, Vector4 } from '@zephyr3d/base';
-import { screenSpaceRayTracing_HiZ, screenSpaceRayTracing_Linear2D } from '../shaders/ssr';
+import {
+  screenSpaceRayTracing_HiZ,
+  screenSpaceRayTracing_Linear2D,
+  SSR_interleavedGradientNoise
+} from '../shaders/ssr';
 import { fetchSampler } from '../utility/misc';
 import { PHYSICAL_BAKE_EXPOSURE } from '../utility/physical';
 import { mixinLight } from './mixins/lit';
@@ -250,6 +254,11 @@ const REFRACT_MAX_PATH_RATIO = 4;
 const REFRACT_MARCH_STEPS = 24;
 /** Depth tolerance, in meters, for a march step to count as a hit. */
 const REFRACT_MARCH_THICKNESS = 0.05;
+/**
+ * Frames the reflection march's step offset cycles over before it repeats, as the SSR post
+ * effect's does.
+ */
+const SSR_STEP_OFFSET_FRAMES = 1024;
 /**
  * Fraction of the far plane an infinite surface is pulled in to. Must stay
  * below 1: the cleared depth value is tested for by equality.
@@ -2698,28 +2707,51 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
             ),
             function () {
               this.reflectVec = pb.mul(ShaderHelper.getViewMatrix(this), pb.vec4(this.reflectVecW, 0)).xyz;
+              // Projected as the scene was drawn, jittered under TAA, as the depth the ray is
+              // traced through and the colour it reads were: unjittered, the ray landed off them
+              // by up to half a pixel, by a different amount every frame, and grass blades and
+              // other thin objects it hit one frame it missed the next
+              this.$l.ssrProj = ShaderHelper.getProjectionMatrix(this);
+              this.ssrProj = pb.mat4(
+                this.ssrProj[0],
+                this.ssrProj[1],
+                pb.add(this.ssrProj[2], pb.vec4(ShaderHelper.getProjectionMatrixJitterValue(this), 0, 0)),
+                this.ssrProj[3]
+              );
               this.hitInfo = ShaderHelper.getHiZDepthTexture(this)
                 ? screenSpaceRayTracing_HiZ(
                     this,
                     this.viewPos,
                     this.reflectVec,
                     ShaderHelper.getViewMatrix(this),
-                    ShaderHelper.getProjectionMatrix(this),
+                    this.ssrProj,
                     ShaderHelper.getInvProjectionMatrix(this),
                     ShaderHelper.getCameraParams(this).xy,
                     pb.int(ShaderHelper.getHiZDepthTextureMipLevelCount(this)),
                     this.ssrParams.y,
                     this.ssrParams.x,
-                    this.ssrParams.z,
                     pb.vec4(ShaderHelper.getRenderSize(this), ShaderHelper.getHiZDepthTextureSize(this)),
-                    ShaderHelper.getHiZDepthTexture(this)
+                    ShaderHelper.getHiZDepthTexture(this),
+                    undefined,
+                    undefined,
+                    undefined,
+                    // Where along its first step the march starts, per pixel and frame: the
+                    // banding of steps shared by every pixel turns into noise TAA averages out
+                    pb.sub(
+                      SSR_interleavedGradientNoise(
+                        this,
+                        pb.floor(this.$builtins.fragCoord.xy),
+                        pb.mod(pb.float(ShaderHelper.getFramestamp(this)), SSR_STEP_OFFSET_FRAMES)
+                      ),
+                      0.5
+                    )
                   )
                 : screenSpaceRayTracing_Linear2D(
                     this,
                     this.viewPos,
                     this.reflectVec,
                     ShaderHelper.getViewMatrix(this),
-                    ShaderHelper.getProjectionMatrix(this),
+                    this.ssrProj,
                     ShaderHelper.getInvProjectionMatrix(this),
                     ShaderHelper.getCameraParams(this).xy,
                     this.ssrParams.x,

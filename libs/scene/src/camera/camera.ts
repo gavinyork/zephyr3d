@@ -1741,7 +1741,11 @@ export class Camera extends SceneNode {
   }
   /**
    * Gets the thickness value for SSR calculations.
-   * Determines the thickness threshold for surfaces when calculating reflections.
+   * How far behind a surface, in scene units, a ray passing it still counts as hitting it.
+   *
+   * @remarks
+   * Read only by the `'hierarchical'` trace (see {@link Camera.ssrTraceMethod}). The `'march'`
+   * trace takes a hit wherever a step lands behind the depth within a step of the ray, as it is.
    */
   get ssrThickness() {
     return this._ssrParams.z;

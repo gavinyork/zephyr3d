@@ -45,8 +45,8 @@ SSR 代替的是环境光的反射，所以场景必须有环境光。示例用�
 | --- | --- | --- |
 | `ssrMaxRoughness` | `0.55` | 粗糙度超过这个值的表面不追踪，保留环境反射；低于它 0.1 的区间内逐渐交给环境反射，不会出现分界线 |
 | `ssrMaxDistance` | `64` | 光线最远追踪多远（场景单位）。更远的物体不会出现在反射里 |
-| `ssrIterations` | `96` | 每条光线的步数。步数不够时，细小物体会被跳过；接近步数上限才命中的反射会逐渐淡出 |
-| `ssrThickness` | `0.9` | 光线穿到表面后方多深仍算命中（场景单位） |
+| `ssrIterations` | `96` | 每条光线的步数。步数不够时，细小物体会被跳过 |
+| `ssrThickness` | `0.9` | 光线穿到表面后方多深仍算命中（场景单位）。只在 `ssrTraceMethod` 为 `'hierarchical'` 时使用；默认的 `'march'` 每步落到深度后方、且不超过一步的深度就算命中，不看这个值 |
 | `ssrHalfResolution` | `true` | 每 2×2 像素追一条光线，追踪开销约为全分辨率的四分之一 |
 | `ssrTemporal` | `true` | 时域累积 |
 | `ssrTemporalWeight` | `0.95` | 历史所占比例的上限，0～1 |
@@ -56,8 +56,8 @@ SSR 代替的是环境光的反射，所以场景必须有环境光。示例用�
 
 按症状调整：
 
-- **反射断裂、物体倒影上有缝或条纹**：光线从物体后方穿过时没有算作命中，增大 `ssrThickness`；细杆、栏杆这类细小物体还要增大 `ssrIterations`。
-- **倒影拖出一条尾巴，或出现物体背面不该有的颜色**：`ssrThickness` 太大，光线从物体背后经过也算作命中了，减小它。
+- **反射断裂、物体倒影上有缝或条纹**：光线从物体后方穿过时没有算作命中。`ssrTraceMethod` 为 `'hierarchical'` 时增大 `ssrThickness`；细杆、栏杆这类细小物体还要增大 `ssrIterations`。
+- **倒影拖出一条尾巴，或出现物体背面不该有的颜色**：光线从物体背后经过也算作命中了。`ssrTraceMethod` 为 `'hierarchical'` 时是 `ssrThickness` 太大，减小它。
 - **远处的物体没有倒影**：增大 `ssrMaxDistance`。以厘米为单位建模的场景需要按比例放大 `ssrMaxDistance` 和 `ssrThickness`。
 - **粗糙表面噪点多**：保持 `ssrTemporal` 开启并打开 TAA；提高 `ssrBRDFBias` 能继续降噪，代价是粗糙反射看起来比实际略清晰。
 - **物体移动或光照变化时反射跟得慢、有残影**：降低 `ssrTemporalWeight`。镜面在历史中保留的帧数本来就比粗糙表面少，残影主要出现在粗糙表面上。

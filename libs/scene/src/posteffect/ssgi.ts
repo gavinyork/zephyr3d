@@ -887,11 +887,10 @@ export class SSGI extends AbstractPostEffect {
                   this.depthMipLevels,
                   this.traceParams.z,
                   this.traceParams.x,
-                  this.traceParams.y,
                   this.targetSize,
                   this.hizTex,
                   this.normalTex,
-                  this.giTrace,
+                  { out: this.giTrace, thickness: this.traceParams.y },
                   1,
                   this.stepOffset
                 );

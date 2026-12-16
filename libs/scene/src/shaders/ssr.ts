@@ -564,7 +564,20 @@ export function SSR_interleavedGradientNoise(
 }
 
 /**
- * Screen space ray intersection against the HZB
+ * Screen space ray intersection against the HZB: a fixed number of steps spread evenly over the
+ * ray on screen, the first step landing behind the depth within the march's compare tolerance (a
+ * step of the ray in depth) taken as the hit.
+ *
+ * Returns `vec4(hit uv, distance to the hit in pixels, confidence)`. The confidence fades a hit
+ * towards the screen border and turns down one next to the ray's start or, given the normals, on
+ * a back face; a hit is not tested against a thickness behind the surface, nor faded by the step
+ * it is found at.
+ *
+ * @param giTrace - For diffuse GI: `out` receives `vec3(occluded, escaped, certainty)` (see
+ *   {@link screenSpaceRayTracing_Linear2D}), the certainty falling off over `thickness` scene units
+ *   behind the surface.
+ * @param stepOffset - Where along the first step the march starts, as a fraction of a step; varied
+ *   per pixel and frame, it turns the steps' banding into noise that temporal accumulation removes.
  */
 export function screenSpaceRayTracing_HiZ(
   scope: PBInsideFunctionScope,
@@ -577,11 +590,10 @@ export function screenSpaceRayTracing_HiZ(
   maxMipLevel: PBShaderExp | number,
   maxIterations: PBShaderExp | number,
   maxDistance: PBShaderExp | number,
-  thickness: PBShaderExp | number,
   textureSize: PBShaderExp,
   HiZTexture: PBShaderExp,
   normalTexture?: PBShaderExp,
-  giTraceOut?: PBShaderExp,
+  giTrace?: { out: PBShaderExp; thickness: PBShaderExp | number },
   roughness?: PBShaderExp | number,
   stepOffset?: PBShaderExp | number
 ) {
@@ -679,8 +691,7 @@ export function screenSpaceRayTracing_HiZ(
       pb.float('maxMipLevel'),
       pb.vec3('hitUVz').out(),
       pb.bool('foundHit').out(),
-      pb.bool('uncertain').out(),
-      pb.float('numIterations').out()
+      pb.bool('uncertain').out()
     ],
     function () {
       this.$l.step = pb.div(1, this.numSteps);
@@ -768,15 +779,13 @@ export function screenSpaceRayTracing_HiZ(
         );
         this.$l.intersectTime = pb.add(this.time0, this.timeLerp);
         this.hitUVz = pb.add(this.rayUVz, pb.mul(this.rayStepUVz, this.intersectTime));
-        this.numIterations = this.intersectTime;
       }).$else(function () {
         this.hitUVz = pb.add(this.rayUVz, pb.mul(this.rayStepUVz, this.numSteps));
-        this.numIterations = this.numSteps;
       });
     }
   );
   pb.func(
-    giTraceOut ? 'SSR_HiZ_GI' : 'SSR_HiZ',
+    giTrace ? 'SSR_HiZ_GI' : 'SSR_HiZ',
     [
       pb.vec3('viewPos'),
       pb.vec3('traceRay'),
@@ -785,16 +794,15 @@ export function screenSpaceRayTracing_HiZ(
       pb.mat4('invProjMatrix'),
       pb.vec2('cameraNearFar'),
       pb.float('maxDistance'),
-      pb.float('thickness'),
       pb.vec4('textureSize'),
       pb.int('maxMipLevel'),
       pb.float('maxIterations'),
       pb.float('roughness'),
       pb.float('stepOffset'),
-      ...(giTraceOut ? [pb.vec3('giTrace').out()] : [])
+      ...(giTrace ? [pb.float('thickness'), pb.vec3('giTrace').out()] : [])
     ],
     function () {
-      if (giTraceOut) {
+      if (giTrace) {
         this.giTrace = pb.vec3(0);
       }
       this.$l.rayDirection = pb.normalize(this.traceRay);
@@ -805,7 +813,7 @@ export function screenSpaceRayTracing_HiZ(
         this.viewPos,
         this.rayDirection,
         this.maxDistance,
-        pb.float(giTraceOut ? 2 : 4),
+        pb.float(giTrace ? 2 : 4),
         this.projMatrix,
         this.rayStartTS,
         this.rayStepTS,
@@ -814,7 +822,6 @@ export function screenSpaceRayTracing_HiZ(
       this.$l.hitUVz = pb.vec3();
       this.$l.foundHit = pb.bool();
       this.$l.uncertain = pb.bool();
-      this.$l.numIterations = pb.float();
       this.SSR_castScreenSpaceRay(
         this.rayStartTS,
         this.rayStepTS,
@@ -825,25 +832,26 @@ export function screenSpaceRayTracing_HiZ(
         pb.float(this.maxMipLevel),
         this.hitUVz,
         this.foundHit,
-        this.uncertain,
-        this.numIterations
+        this.uncertain
       );
       this.$l.confidence = pb.float(0);
       const hitBranch = this.$if(this.foundHit, function () {
         this.$l.surfaceZ = this.SSR_loadDepth(this.hitUVz.xy, 0);
         this.$if(ShaderHelper.isFarthestDepth(this, this.surfaceZ), function () {
-          if (giTraceOut) {
+          if (giTrace) {
             this.giTrace = pb.vec3(0, 1, 0);
           }
           this.$return(pb.vec4(0));
         });
-        this.$l.hit3D = invProjectPosition(this, this.hitUVz, this.invProjMatrix);
+        // The hit as the march found it, not tested against a thickness behind the surface: on
+        // distant geometry a step of the ray spans meters, and the error of the hit's
+        // interpolation between steps alone turned most hits there down
         this.confidence = validateHit(
           this,
           this.hitUVz.xy,
-          this.hit3D,
+          null,
           this.surfaceZ,
-          this.thickness,
+          null,
           this.rayStartTS.xy,
           this.rayDirection,
           this.viewMatrix,
@@ -851,7 +859,8 @@ export function screenSpaceRayTracing_HiZ(
           this.textureSize,
           normalTexture
         );
-        if (giTraceOut) {
+        if (giTrace) {
+          this.$l.hit3D = invProjectPosition(this, this.hitUVz, this.invProjMatrix);
           this.$l.giSurfaceVS = invProjectPosition(
             this,
             pb.vec3(this.hitUVz.xy, this.surfaceZ),
@@ -864,13 +873,14 @@ export function screenSpaceRayTracing_HiZ(
           this.giTrace = pb.vec3(1, 0, pb.mul(this.giThicknessFade, this.giThicknessFade));
         }
       });
-      if (giTraceOut) {
+      if (giTrace) {
         hitBranch.$else(function () {
           this.giTrace = pb.vec3(0, pb.float(pb.not(this.uncertain)), 0);
         });
       }
-      this.$l.iterationAttenuation = pb.sub(1, pb.smoothStep(0, this.maxIterations, this.numIterations));
-      this.confidence = pb.mul(this.confidence, this.iterationAttenuation);
+      // Not faded by the step the hit is found at either: the steps are spread evenly over the
+      // ray on screen, so that measures how far across the screen the hit lies, not how sure it
+      // is, and the distant scene a grazing ray reaches always lies within its last few steps
       this.$l.hitPixel = pb.mul(this.hitUVz.xy, this.textureSize.zw);
       this.$l.startPixel = pb.mul(this.rayStartTS.xy, this.textureSize.zw);
       this.$l.hitDistance = pb.length(pb.sub(this.hitPixel, this.startPixel));
@@ -880,7 +890,7 @@ export function screenSpaceRayTracing_HiZ(
   const roughnessArg = roughness ?? 0;
   const stepOffsetArg = stepOffset ?? 0.5;
   return (
-    giTraceOut
+    giTrace
       ? scope.SSR_HiZ_GI(
           viewPos,
           traceRay,
@@ -889,13 +899,13 @@ export function screenSpaceRayTracing_HiZ(
           invProjMatrix,
           cameraNearFar,
           maxDistance,
-          thickness,
           textureSize,
           pb.sub(maxMipLevel, 1),
           maxIterations,
           roughnessArg,
           stepOffsetArg,
-          giTraceOut
+          giTrace.thickness,
+          giTrace.out
         )
       : scope.SSR_HiZ(
           viewPos,
@@ -905,7 +915,6 @@ export function screenSpaceRayTracing_HiZ(
           invProjMatrix,
           cameraNearFar,
           maxDistance,
-          thickness,
           textureSize,
           pb.sub(maxMipLevel, 1),
           maxIterations,

@@ -1553,7 +1553,6 @@ export class SSR extends AbstractPostEffect {
                       pb.add(this.hizMaxMip, 1),
                       this.ssrParams.y,
                       this.ssrParams.x,
-                      this.ssrParams.z,
                       this.targetSize,
                       this.hizTex,
                       this.normalTex,
