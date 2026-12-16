@@ -1161,12 +1161,14 @@ export class Water extends applyMixins(GraphNode, mixinDrawable) implements Draw
       this._openWaterFirst = null;
       this.updateSubmergence(camera, mat);
       const interaction = mat.interaction;
-      // Still water that slopes has no one level for the waterline, the shore
-      // waves or the field's water depth to be taken at
+      // Still water that slopes has no one level for the waterline or the
+      // shore waves; the field's water depth it has where it flows, under the
+      // still water of its flow map
       const level = !this.slopedSurface;
-      const wantsDepth = level && !!interaction && interaction.shallowDepth > 0;
+      const flowing = !level && !!mat.flowMap?.hasFlow;
+      const wantsDepth = (level || flowing) && !!interaction && interaction.shallowDepth > 0;
       const wantsShore = level && mat.shoreWaveHeight > 0;
-      if ((wantsShore || wantsDepth) && this.scene?.sdf.enabled) {
+      if ((wantsShore || (wantsDepth && level)) && this.scene?.sdf.enabled) {
         // The interaction field and the shore waves read the waterline at the rest level
         this.scene.sdf.global?.waterline.request(this.worldMatrix.m13);
       }
@@ -1196,7 +1198,7 @@ export class Water extends applyMixins(GraphNode, mixinDrawable) implements Draw
         }
       }
       if (interaction) {
-        interaction.setBathymetry(wantsDepth ? this.findBathymetry(camera) : null);
+        interaction.setBathymetry(wantsDepth ? this.findBathymetry(camera, !level) : null);
       }
       if (interaction && interaction.followMode === 'camera') {
         const focus = this.viewFocus(camera, interaction.windowSize * 0.5);
@@ -1216,11 +1218,14 @@ export class Water extends applyMixins(GraphNode, mixinDrawable) implements Draw
    * Where the interaction field reads the depth of the water: the scene
    * field's waterline grid when there is one, else the height map of the
    * terrain under the camera (see {@link Scene.getTerrain}), else nothing.
+   * Water that slopes reads the height map under the still water of its flow
+   * map, there being no one level for the waterline grid.
+   * @param sloped - Whether the still water slopes and flows
    * @internal
    */
-  private findBathymetry(camera: Camera): Nullable<WaterBathymetry> {
+  private findBathymetry(camera: Camera, sloped: boolean): Nullable<WaterBathymetry> {
     const level = this.worldMatrix.m13;
-    const waterline = this.scene?.sdf.enabled ? this.scene.sdf.global?.waterline : null;
+    const waterline = !sloped && this.scene?.sdf.enabled ? this.scene.sdf.global?.waterline : null;
     if (waterline?.ready && waterline.texture) {
       const r = waterline.region;
       return {
@@ -1242,7 +1247,8 @@ export class Water extends applyMixins(GraphNode, mixinDrawable) implements Draw
       region: [region.x, region.y, region.z - region.x, region.w - region.y],
       level,
       heightScale: Math.abs(terrain.scale.y),
-      heightOffset: terrain.worldMatrix.m13
+      heightOffset: terrain.worldMatrix.m13,
+      levelFromFlow: sloped
     };
   }
   /**

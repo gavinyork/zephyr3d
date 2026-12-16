@@ -392,7 +392,7 @@ interaction.addImpulse(x, z, 1 /* 半径，米 */, -0.25 /* 峰值，米 */);
 // 水中的物体跟随节点，足迹为球、胶囊或盒。
 const hull = new WaterDisturber(boatNode, 'box');
 hull.size = new Vector3(1.6, 1, 3.6);
-hull.strength = 0.15;
+hull.strength = 0.5;
 interaction.addDisturber(hull);
 
 const piling = new WaterDisturber(pilingNode, 'capsule');
@@ -402,7 +402,7 @@ piling.blocking = true; // 波在此止步并反射
 interaction.addDisturber(piling);
 ```
 
-扰动源注入的是其形状排开的水柱相对上一帧的变化量。静止的物体不扰动水面；移动的物体在前方压水、在后方回水，这就是尾迹；入水的物体则在整片足迹上压水。`blocking` 的扰动源同时是障碍：波在其足迹处止步并反射。
+扰动源按其形状排开的水柱的变化量直接压低（或放回）水面，`strength` 就是形状完全没入时把水面压下的米数。静止的物体不扰动水面；移动的物体在前方压水、在后方回水，这就是尾迹，走得越快尾迹越强；入水的物体则在整片足迹上压水。在河流里，水流过静止的物体也算移动：河中的石头会拖出 V 形尾迹，随水漂流的物体则不起波。`blocking` 的扰动源同时是障碍：波在其足迹处止步并反射。
 
 窗口默认对准相机所看的那片水（`followMode: 'camera'`），也可以跟随某个节点（`'node'` 配合 `followNode`，适合第一人称）或固定不动（`'fixed'` 配合 `center`，适合泳池和小池塘）。窗口边缘内侧有一圈吸收带，向外传播的波在那里衰减，边缘不会露出来；调试输出 `interaction` 单独显示该场，并把窗口外压暗。
 

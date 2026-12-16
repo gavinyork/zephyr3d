@@ -14,6 +14,7 @@ import type {
   TextureFormat
 } from '@zephyr3d/device';
 import type { WaveGenerator } from './wavegenerator';
+import type { WaterFlowMap } from './water_flow';
 import type { SceneNode } from '../scene/scene_node';
 import type { Scene } from '../scene/scene';
 import { getDevice } from '../app/api';
@@ -75,6 +76,12 @@ const SHAPE_SPHERE = 1;
 const SHAPE_CAPSULE = 2;
 const SHAPE_BOX = 3;
 const BLOCKING_FLAG = 10;
+/**
+ * Share of its size a blocking footprint is grown by for the flow's forcing,
+ * so that the water is forced where it flows around the obstacle rather than
+ * inside it, where the field is held still. @internal
+ */
+const BLOCKING_FLOW_GROWTH = 0.5;
 
 /**
  * Footprint shape of a {@link WaterDisturber}.
@@ -93,10 +100,12 @@ export type WaterDisturberShape = 'sphere' | 'capsule' | 'box';
  * Something that disturbs a water surface by moving through it.
  *
  * Follows a scene node and describes the volume the node occupies with one of
- * three shapes. Each frame the field works out how much water column the shape
+ * three shapes. Each step the field works out how much water column the shape
  * displaces at every texel - its footprint on the surface, weighted by how deep
- * it sits - and injects the change since the previous frame: something at rest
- * leaves the water alone, something moving leaves a wake.
+ * it sits - and displaces the surface by the change since the step before:
+ * something at rest leaves the water alone, something moving leaves a wake,
+ * and in a current (a river) something holding still in the moving
+ * water does, as a stone does.
  *
  * A `blocking` disturber is also an obstacle: waves stop at its footprint and
  * reflect off it, the way ripples do off a piling.
@@ -122,7 +131,8 @@ export class WaterDisturber {
   size: Vector3;
   /**
    * Water column displaced by the fully submerged shape, in metres of surface
-   * height. Scales how hard the disturber pushes; not a physical volume.
+   * height: how far the shape presses the surface down where it moves in, the
+   * wake growing with its speed against the waves'. Not a physical volume.
    */
   strength: number;
   /** Whether waves stop at and reflect off the footprint. */
@@ -158,7 +168,7 @@ export class WaterDisturber {
     this.radius = 0.5;
     this.halfLength = 0.5;
     this.size = new Vector3(1, 1, 1);
-    this.strength = 0.15;
+    this.strength = 0.5;
     this.blocking = false;
     this.floating = false;
     this.enabled = true;
@@ -311,15 +321,26 @@ interface PendingImpulse {
  * sits. A sphere's footprint is the circle the surface cuts from it. Measured against
  * the surface the shape floats on rather than the still water, so a hull riding
  * the swell does not pump rings into the field with every wave.
- * `wiFootprintHard` is the footprint as a 0/1 mask, for the obstacle map. Both
- * decode the packed layout {@link WaterDisturber._evaluate} writes.
+ * `wiFootprintHard` is the footprint as a 0/1 mask, for the obstacle map.
+ * `wiFootprintGrown` is the footprint over the shape grown by a share of its
+ * size, reaching past the obstacle a blocking shape is, for the water flowing
+ * past it. All decode the packed layout {@link WaterDisturber._evaluate} writes.
  * @internal
  */
 function declareFootprintFunctions(pb: ProgramBuilder) {
   pb.func(
     'wiShapeMask',
-    [pb.vec4('a'), pb.vec4('b'), pb.vec4('c'), pb.float('s'), pb.vec2('wp'), pb.bool('hard')],
+    [
+      pb.vec4('a'),
+      pb.vec4('b'),
+      pb.vec4('c'),
+      pb.float('s'),
+      pb.vec2('wp'),
+      pb.bool('hard'),
+      pb.float('grow')
+    ],
     function () {
+      this.$l.scale = pb.add(1, this.grow);
       this.$l.t = pb.sub(
         this.a.x,
         pb.select(pb.float(0), pb.float(BLOCKING_FLAG), pb.greaterThanEqual(this.a.x, BLOCKING_FLAG))
@@ -336,7 +357,7 @@ function declareFootprintFunctions(pb: ProgramBuilder) {
           this.r,
           pb.lessThanEqual(this.dy, pb.neg(this.r))
         );
-        this.$l.r2 = pb.mul(this.rEff, this.rEff);
+        this.$l.r2 = pb.mul(this.rEff, this.rEff, this.scale, this.scale);
         this.$if(pb.greaterThan(this.r2, 0), function () {
           this.m = pb.select(
             pb.max(0, pb.sub(1, pb.div(this.d2, this.r2))),
@@ -355,7 +376,7 @@ function declareFootprintFunctions(pb: ProgramBuilder) {
           );
           this.$l.dv = pb.sub(this.ap, pb.mul(this.ab, this.s));
           this.$l.d2 = pb.dot(this.dv, this.dv);
-          this.$l.r2 = pb.mul(this.b.z, this.b.z);
+          this.$l.r2 = pb.mul(this.b.z, this.b.z, this.scale, this.scale);
           this.m = pb.select(
             pb.max(0, pb.sub(1, pb.div(this.d2, this.r2))),
             pb.select(pb.float(0), pb.float(1), pb.lessThan(this.d2, this.r2)),
@@ -366,8 +387,8 @@ function declareFootprintFunctions(pb: ProgramBuilder) {
           this.$l.dv = pb.sub(this.wp, this.a.yz);
           this.$l.u = this.b.xy;
           this.$l.v = pb.vec2(pb.neg(this.u.y), this.u.x);
-          this.$l.du = pb.div(pb.abs(pb.dot(this.dv, this.u)), this.b.z);
-          this.$l.dw = pb.div(pb.abs(pb.dot(this.dv, this.v)), this.b.w);
+          this.$l.du = pb.div(pb.abs(pb.dot(this.dv, this.u)), pb.mul(this.b.z, this.scale));
+          this.$l.dw = pb.div(pb.abs(pb.dot(this.dv, this.v)), pb.mul(this.b.w, this.scale));
           this.$l.mx = pb.max(this.du, this.dw);
           this.m = pb.select(
             pb.sub(1, pb.smoothStep(0.75, 1, this.mx)),
@@ -379,8 +400,8 @@ function declareFootprintFunctions(pb: ProgramBuilder) {
     }
   );
   pb.func(
-    'wiFootprint',
-    [pb.vec4('a'), pb.vec4('b'), pb.vec4('c'), pb.float('s'), pb.vec2('wp')],
+    'wiFootprintGrown',
+    [pb.vec4('a'), pb.vec4('b'), pb.vec4('c'), pb.float('s'), pb.vec2('wp'), pb.float('grow')],
     function () {
       this.$l.height = pb.max(pb.sub(this.c.y, this.c.x), 1e-4);
       this.$l.depth = pb.clamp(pb.div(pb.sub(this.s, this.c.x), this.height), 0, 1);
@@ -391,26 +412,51 @@ function declareFootprintFunctions(pb: ProgramBuilder) {
         pb.greaterThan(this.c.x, this.c.y)
       );
       this.$return(
-        pb.mul(this.c.w, this.immersion, this.wiShapeMask(this.a, this.b, this.c, this.s, this.wp, false))
+        pb.mul(
+          this.c.w,
+          this.immersion,
+          this.wiShapeMask(this.a, this.b, this.c, this.s, this.wp, false, this.grow)
+        )
       );
+    }
+  );
+  pb.func(
+    'wiFootprint',
+    [pb.vec4('a'), pb.vec4('b'), pb.vec4('c'), pb.float('s'), pb.vec2('wp')],
+    function () {
+      this.$return(this.wiFootprintGrown(this.a, this.b, this.c, this.s, this.wp, 0));
     }
   );
   pb.func(
     'wiFootprintHard',
     [pb.vec4('a'), pb.vec4('b'), pb.vec4('c'), pb.float('s'), pb.vec2('wp')],
     function () {
-      this.$return(this.wiShapeMask(this.a, this.b, this.c, this.s, this.wp, true));
+      this.$return(this.wiShapeMask(this.a, this.b, this.c, this.s, this.wp, true, 0));
     }
   );
 }
 
 /**
  * Shader that advances the interaction field by one step: scrolls the window,
- * integrates the wave equation with the sponge band and obstacles, and injects
- * the queued impulses and the disturbers' displacement change.
+ * integrates the wave equation with the sponge band and obstacles, pushes the
+ * queued impulses into it and displaces it by the disturbers' change.
+ *
+ * With a flow map the water moves under the field (see
+ * createWaterInteractionAdvectShader, which has carried the field along before
+ * this step reads it), and a disturber displaces the water by its footprint's
+ * change as the water sees it, its material derivative: what it displaces now
+ * against before, plus the flow carrying the water into its footprint,
+ * dt * U . grad(footprint). One that drifts with the water leaves it alone; one
+ * that stands in it, as a stone or a wading leg, makes the wake of something
+ * moving through still water at the flow's speed, a V along the lines the
+ * waves cannot outrun where the flow is faster than they are. A blocking one
+ * displaces the water around it, over its footprint grown past the obstacle
+ * by BLOCKING_FLOW_GROWTH. The still water's height for the depth comes from
+ * the flow map where the bathymetry says so, for water that slopes.
+ * @param flowMap - The flow map, null for still water
  * @internal
  */
-export function createWaterInteractionStepShader(): PBRenderOptions {
+export function createWaterInteractionStepShader(flowMap: Nullable<WaterFlowMap> = null): PBRenderOptions {
   return {
     vertex(pb) {
       this.$inputs.pos = pb.vec2().attrib('position');
@@ -445,15 +491,22 @@ export function createWaterInteractionStepShader(): PBRenderOptions {
       this.surfPrev = pb.tex2D().uniform(0);
       // Water depth for the wave speed, see WaterInteraction.setBathymetry:
       // (origin x, origin z, 1 / size x, 1 / size z),
-      // (source: 0 none / 1 distance field / 2 height map, water level, height scale, height offset),
+      // (source: 0 none / 1 distance field / 2 height map / 3 height map under
+      // the flow map's still water, water level, height scale, height offset),
       // (shallow depth, absorb depth, 0, 0)
       this.bathyTex = pb.tex2D().uniform(0);
       this.bathyParams = pb.vec4().uniform(0);
       this.bathyParams2 = pb.vec4().uniform(0);
       this.shoreParams = pb.vec4().uniform(0);
+      if (flowMap) {
+        flowMap.setupUniforms(this, 0);
+        // (seconds per step, growth of a blocking footprint for the flow, 0, 0)
+        this.flowParams = pb.vec4().uniform(0);
+      }
       declareFootprintFunctions(pb);
-      // Depth of water at a world XZ, a large value where nothing is known
-      pb.func('wiDepth', [pb.vec2('xz')], function () {
+      // Depth of water at a world XZ under still water at a height, a large
+      // value where nothing is known
+      pb.func('wiDepth', [pb.vec2('xz'), pb.float('level')], function () {
         this.$l.uv = pb.mul(pb.sub(this.xz, this.bathyParams.xy), this.bathyParams.zw);
         this.$if(
           pb.or(
@@ -470,9 +523,7 @@ export function createWaterInteractionStepShader(): PBRenderOptions {
         this.$if(pb.lessThan(this.bathyParams2.x, 1.5), function () {
           this.$return(this.t.w);
         });
-        this.$return(
-          pb.sub(this.bathyParams2.y, pb.add(pb.mul(this.t.x, this.bathyParams2.z), this.bathyParams2.w))
-        );
+        this.$return(pb.sub(this.level, pb.add(pb.mul(this.t.x, this.bathyParams2.z), this.bathyParams2.w)));
       });
       // Squared wave speed relative to the configured one: 1 in water deeper
       // than the shallow depth, falling with the depth below it, as c = sqrt(g h)
@@ -572,12 +623,27 @@ export function createWaterInteractionStepShader(): PBRenderOptions {
         // no depth every speed is 1 and this is the plain Laplacian.
         this.$l.texelW = this.worldParams.z;
         this.$l.wpc = pb.add(this.worldParams.xy, pb.mul(pb.add(pb.vec2(this.p), pb.vec2(0.5)), this.texelW));
-        this.$l.depthC = this.wiDepth(this.wpc);
+        // The still water's height, and the water's velocity
+        this.$l.level = this.bathyParams2.y;
+        this.$l.flowU = pb.vec2(0);
+        if (flowMap) {
+          this.$l.flow = flowMap.sample(this, this.wpc);
+          this.flowU = this.flow.xy;
+          // Sloped water: its height where it flows, none where it does not
+          this.$if(pb.greaterThan(this.bathyParams2.x, 2.5), function () {
+            this.level = pb.select(
+              pb.float(-1e4),
+              pb.div(this.flow.z, pb.max(this.flow.w, 1e-4)),
+              pb.greaterThan(this.flow.w, 1e-3)
+            );
+          });
+        }
+        this.$l.depthC = this.wiDepth(this.wpc, this.level);
         this.$l.sC = this.wiSpeed2(this.depthC);
-        this.$l.sL = this.wiSpeed2(this.wiDepth(pb.sub(this.wpc, pb.vec2(this.texelW, 0))));
-        this.$l.sR = this.wiSpeed2(this.wiDepth(pb.add(this.wpc, pb.vec2(this.texelW, 0))));
-        this.$l.sD = this.wiSpeed2(this.wiDepth(pb.sub(this.wpc, pb.vec2(0, this.texelW))));
-        this.$l.sU = this.wiSpeed2(this.wiDepth(pb.add(this.wpc, pb.vec2(0, this.texelW))));
+        this.$l.sL = this.wiSpeed2(this.wiDepth(pb.sub(this.wpc, pb.vec2(this.texelW, 0)), this.level));
+        this.$l.sR = this.wiSpeed2(this.wiDepth(pb.add(this.wpc, pb.vec2(this.texelW, 0)), this.level));
+        this.$l.sD = this.wiSpeed2(this.wiDepth(pb.sub(this.wpc, pb.vec2(0, this.texelW)), this.level));
+        this.$l.sU = this.wiSpeed2(this.wiDepth(pb.add(this.wpc, pb.vec2(0, this.texelW)), this.level));
         this.$l.lap = pb.mul(
           0.5,
           pb.add(
@@ -614,9 +680,12 @@ export function createWaterInteractionStepShader(): PBRenderOptions {
         // The surface's own rise this step, before anything is forced into it
         this.$l.waveRise = pb.sub(this.next, this.cur);
         this.$l.centre = pb.add(this.fp, pb.vec2(0.5));
-        // Height forced into the surface this step by impulses, and by disturbers
+        // Height forced into the surface this step by impulses, and the
+        // surface displaced by disturbers as they move and as the water
+        // carries it through their footprints
         this.$l.forced = pb.float(0);
         this.$l.disturbed = pb.float(0);
+        this.$l.carried = pb.float(0);
         this.$for(pb.int('i'), 0, MAX_IMPULSES, function () {
           this.$if(pb.greaterThanEqual(this.i, this.numImpulses), function () {
             this.$break();
@@ -635,7 +704,13 @@ export function createWaterInteractionStepShader(): PBRenderOptions {
         });
         this.next = pb.clamp(this.next, pb.neg(this.stepParams.w), this.stepParams.w);
         // Disturbers: what each displaces now against what it displaced at
-        // the last step. More column pushes the surface down.
+        // the last step, taken off the surface: more column presses it down.
+        // The surface is displaced, not pushed - the previous height moves
+        // with it below, the source term of the shallow water's continuity
+        // equation - so a shape that comes to rest leaves the water to
+        // settle instead of sinking on, and one moving faster than the waves
+        // leaves a wake behind it instead of a trench or a ridge that grows
+        // without bound.
         this.$l.wp = pb.add(this.worldParams.xy, pb.mul(this.centre, this.worldParams.z));
         this.$for(pb.int('j'), 0, MAX_DISTURBERS, function () {
           this.$if(pb.greaterThanEqual(this.j, this.numDisturbers), function () {
@@ -658,13 +733,11 @@ export function createWaterInteractionStepShader(): PBRenderOptions {
           // DISTURBER_SPAN), the surface under the shape with them
           this.$l.spanStart = this.disturberSpan.x;
           this.$l.spanEnd = this.disturberSpan.y;
-          this.$l.now = this.wiFootprint(
-            pb.mix(this.a0, this.a1, this.spanEnd),
-            pb.mix(this.b0, this.b1, this.spanEnd),
-            pb.mix(this.c0, this.c1, this.spanEnd),
-            pb.mix(this.s0, this.s1, this.spanEnd),
-            this.wp
-          );
+          this.$l.aNow = pb.mix(this.a0, this.a1, this.spanEnd);
+          this.$l.bNow = pb.mix(this.b0, this.b1, this.spanEnd);
+          this.$l.cNow = pb.mix(this.c0, this.c1, this.spanEnd);
+          this.$l.sNow = pb.mix(this.s0, this.s1, this.spanEnd);
+          this.$l.now = this.wiFootprint(this.aNow, this.bNow, this.cNow, this.sNow, this.wp);
           this.$l.before = this.wiFootprint(
             pb.mix(this.a0, this.a1, this.spanStart),
             pb.mix(this.b0, this.b1, this.spanStart),
@@ -672,9 +745,46 @@ export function createWaterInteractionStepShader(): PBRenderOptions {
             pb.mix(this.s0, this.s1, this.spanStart),
             this.wp
           );
-          this.$l.change = pb.mul(pb.sub(this.now, this.before), this.absorb);
+          this.$l.change = pb.sub(this.now, this.before);
+          this.change = pb.mul(this.change, this.absorb);
           this.next = pb.sub(this.next, this.change);
           this.disturbed = pb.sub(this.disturbed, this.change);
+          if (flowMap) {
+            // The water flowing into the footprint: dt * U . grad, along U
+            this.$l.flowSpeed = pb.length(this.flowU);
+            this.$if(pb.greaterThan(this.flowSpeed, 1e-3), function () {
+              this.$l.along = pb.mul(this.flowU, pb.div(this.texelW, this.flowSpeed));
+              this.$l.grow = pb.select(
+                pb.float(0),
+                this.flowParams.y,
+                pb.greaterThanEqual(this.aNow.x, BLOCKING_FLAG)
+              );
+              this.$l.ahead = this.wiFootprintGrown(
+                this.aNow,
+                this.bNow,
+                this.cNow,
+                this.sNow,
+                pb.add(this.wp, this.along),
+                this.grow
+              );
+              this.$l.behind = this.wiFootprintGrown(
+                this.aNow,
+                this.bNow,
+                this.cNow,
+                this.sNow,
+                pb.sub(this.wp, this.along),
+                this.grow
+              );
+              this.$l.inflow = pb.mul(
+                this.flowParams.x,
+                this.flowSpeed,
+                pb.div(pb.sub(this.ahead, this.behind), pb.mul(this.texelW, 2)),
+                this.absorb
+              );
+              this.next = pb.sub(this.next, this.inflow);
+              this.carried = pb.sub(this.carried, this.inflow);
+            });
+          }
         });
         // Foam, as air trapped in the water (Ihmsen et al.): made in
         // proportion to the kinetic-energy potential of the surface's speed
@@ -682,9 +792,10 @@ export function createWaterInteractionStepShader(): PBRenderOptions {
         // impulse, and crests breaking by Longuet-Higgins' limit, their
         // downward acceleration past a share of gravity.
         // Speeds per second of real time: a disturber's motion over the time it
-        // took (see DISTURBER_SPAN), not over the step it is put in at
+        // took (see DISTURBER_SPAN), not over the step it is put in at; the
+        // water carried through a footprint over the step
         this.$l.forcedRate = pb.add(
-          pb.mul(this.forced, this.foamParams2.w),
+          pb.mul(pb.add(this.forced, this.carried), this.foamParams2.w),
           pb.mul(this.disturbed, this.disturberSpan.z)
         );
         this.$l.speed = pb.abs(pb.add(pb.mul(this.waveRise, this.foamParams2.w), this.forcedRate));
@@ -739,13 +850,143 @@ export function createWaterInteractionStepShader(): PBRenderOptions {
           1
         );
         this.next = pb.clamp(this.next, pb.neg(this.stepParams.w), this.stepParams.w);
+        // The previous height displaced with the height (see the disturbers)
+        this.$l.prevOut = pb.clamp(
+          pb.add(this.cur, this.disturbed, this.carried),
+          pb.neg(this.stepParams.w),
+          this.stepParams.w
+        );
         // Inside an obstacle, or on dry land, there is no water to move.
         this.$if(pb.or(this.wiObstacle(this.p), pb.lessThanEqual(this.depthC, 0)), function () {
           this.next = pb.float(0);
-          this.cur = pb.float(0);
+          this.prevOut = pb.float(0);
           this.foamNext = pb.float(0);
         });
-        this.$outputs.outColor = pb.vec4(this.next, this.cur, this.foamNext, 1);
+        this.$outputs.outColor = pb.vec4(this.next, this.prevOut, this.foamNext, 1);
+      });
+    }
+  };
+}
+
+/**
+ * Declares `name(c)`: the field in `texture` at continuous texel coordinates
+ * `c` (texel centres at i + 0.5), interpolated by Catmull-Rom over the 4x4
+ * texels around, outside the window still water.
+ */
+function declareCatmullRom(pb: ProgramBuilder, name: string, texture: string) {
+  pb.func(`${name}Load`, [pb.ivec2('c')], function () {
+    this.$if(
+      pb.and(
+        pb.all(pb.greaterThanEqual(this.c, pb.ivec2(0))),
+        pb.all(pb.lessThan(this.c, pb.ivec2(this.resolution)))
+      ),
+      function () {
+        this.$return(pb.textureLoad(this[texture], this.c, 0));
+      }
+    );
+    this.$return(pb.vec4(0));
+  });
+  pb.func(name, [pb.vec2('c')], function () {
+    this.$l.st = pb.sub(this.c, pb.vec2(0.5));
+    this.$l.base = pb.floor(this.st);
+    this.$l.f = pb.sub(this.st, this.base);
+    this.$l.i0 = pb.ivec2(this.base);
+    // Weights of the texels at -1, 0, 1 and 2 from the base, per axis
+    this.$l.w0 = pb.mul(
+      this.f,
+      pb.add(pb.vec2(-0.5), pb.mul(this.f, pb.sub(pb.vec2(1), pb.mul(this.f, 0.5))))
+    );
+    this.$l.w1 = pb.add(pb.vec2(1), pb.mul(this.f, this.f, pb.sub(pb.mul(this.f, 1.5), pb.vec2(2.5))));
+    this.$l.w2 = pb.mul(
+      this.f,
+      pb.add(pb.vec2(0.5), pb.mul(this.f, pb.sub(pb.vec2(2), pb.mul(this.f, 1.5))))
+    );
+    this.$l.w3 = pb.mul(this.f, this.f, pb.sub(pb.mul(this.f, 0.5), pb.vec2(0.5)));
+    this.$l.sum = pb.vec4(0);
+    const weights = ['w0', 'w1', 'w2', 'w3'];
+    for (let j = 0; j < 4; j++) {
+      for (let i = 0; i < 4; i++) {
+        this.sum = pb.add(
+          this.sum,
+          pb.mul(
+            this[`${name}Load`](pb.add(this.i0, pb.ivec2(i - 1, j - 1))),
+            pb.mul(this[weights[i]].x, this[weights[j]].y)
+          )
+        );
+      }
+    }
+    this.$return(this.sum);
+  });
+}
+
+/**
+ * Shader that carries the interaction field along with the water, before a
+ * step: semi-Lagrangian, by MacCormack's scheme over Catmull-Rom reads, so
+ * that the ripples drift with the flow for seconds rather than blurring away
+ * (the water moves a fraction of a texel a step, and a linear read loses most
+ * of a short wave to that in a second). The first pass traces each texel back
+ * along the flow into the field before the window moved; the second traces
+ * that forward again, corrects the first by half the error the round trip
+ * shows, and keeps the height and the foam within the texels the first read
+ * from. Height, previous height and foam move together, which is the wave
+ * equation in the water's frame.
+ * @internal
+ */
+export function createWaterInteractionAdvectShader(flowMap: WaterFlowMap): PBRenderOptions {
+  return {
+    vertex(pb) {
+      this.$inputs.pos = pb.vec2().attrib('position');
+      pb.main(function () {
+        this.$builtins.position = pb.vec4(this.$inputs.pos, 0, 1);
+      });
+    },
+    fragment(pb) {
+      this.$outputs.outColor = pb.vec4();
+      // The field before the window moved, and for the second pass the first's result
+      this.srcTex = pb.tex2D().uniform(0);
+      this.auxTex = pb.tex2D().uniform(0);
+      this.resolution = pb.int().uniform(0);
+      this.shift = pb.vec2().uniform(0);
+      this.worldParams = pb.vec4().uniform(0);
+      // (texels a step per metre a second, pass: 0 back along the flow, 1 the correction, 0, 0)
+      this.advParams = pb.vec4().uniform(0);
+      flowMap.setupUniforms(this, 0);
+      declareCatmullRom(pb, 'wiSrc', 'srcTex');
+      declareCatmullRom(pb, 'wiAux', 'auxTex');
+      pb.main(function () {
+        this.$l.p = pb.ivec2(this.$builtins.fragCoord.xy);
+        this.$l.centre = pb.add(pb.vec2(this.p), pb.vec2(0.5));
+        this.$l.wpc = pb.add(this.worldParams.xy, pb.mul(this.centre, this.worldParams.z));
+        // How far the water moves in a step, in texels
+        this.$l.d = pb.mul(flowMap.velocity(this, this.wpc), this.advParams.x);
+        // Where the water here was, in the field before the window moved
+        this.$l.departure = pb.sub(pb.add(this.centre, this.shift), this.d);
+        this.$if(pb.lessThan(this.advParams.y, 0.5), function () {
+          this.$outputs.outColor = this.wiSrc(this.departure);
+        }).$else(function () {
+          this.$l.ahead = pb.textureLoad(this.auxTex, this.p, 0);
+          this.$l.back = this.wiAux(pb.add(this.centre, this.d));
+          this.$l.own = this.wiSrcLoad(pb.add(this.p, pb.ivec2(this.shift)));
+          this.$l.corrected = pb.add(this.ahead, pb.mul(pb.sub(this.own, this.back), 0.5));
+          this.$l.b0 = pb.ivec2(pb.floor(pb.sub(this.departure, pb.vec2(0.5))));
+          this.$l.s00 = this.wiSrcLoad(this.b0);
+          this.$l.s10 = this.wiSrcLoad(pb.add(this.b0, pb.ivec2(1, 0)));
+          this.$l.s01 = this.wiSrcLoad(pb.add(this.b0, pb.ivec2(0, 1)));
+          this.$l.s11 = this.wiSrcLoad(pb.add(this.b0, pb.ivec2(1, 1)));
+          this.$l.lo = pb.min(pb.min(this.s00, this.s10), pb.min(this.s01, this.s11));
+          this.$l.hi = pb.max(pb.max(this.s00, this.s10), pb.max(this.s01, this.s11));
+          this.$l.limited = pb.clamp(this.corrected, this.lo, this.hi);
+          // The previous height moves by what limiting the height moved it,
+          // so the water's velocity is left alone: limited apart, the two
+          // force the water wherever a sharp feature clips, which under a
+          // steady flow adds up into a sheet of raised or sunken water.
+          this.$outputs.outColor = pb.vec4(
+            this.limited.x,
+            pb.add(this.corrected.y, pb.sub(this.limited.x, this.corrected.x)),
+            this.limited.z,
+            1
+          );
+        });
       });
     }
   };
@@ -859,6 +1100,13 @@ export interface WaterBathymetry {
   level: number;
   heightScale?: number;
   heightOffset?: number;
+  /**
+   * For a height map under water that slopes: the still water's height is
+   * that of the flow map (see {@link WaterInteraction.setFlow}) where the
+   * water flows, and there is no water where it does not, rather than
+   * {@link level}.
+   */
+  levelFromFlow?: boolean;
 }
 
 /**
@@ -958,6 +1206,19 @@ export class WaterInteraction extends Disposable {
   private readonly _surfCentres: Float32Array<ArrayBuffer>;
   /** (still water level, slots in use, 0, 0) */
   private readonly _surfParams: Vector4;
+  /** The water's flow, which carries the field; null for still water */
+  private _flowMap: Nullable<WaterFlowMap>;
+  /** The step and its bind group for flowing water */
+  private _flowProgram: Nullable<GPUProgram>;
+  private _flowBindGroup: Nullable<BindGroup>;
+  /** The passes carrying the field along, see createWaterInteractionAdvectShader */
+  private _advectProgram: Nullable<GPUProgram>;
+  private _advectBindGroup: Nullable<BindGroup>;
+  /** The two passes' results */
+  private _advectTextures: Nullable<[Texture2D, Texture2D]>;
+  private _advectFramebuffers: Nullable<[FrameBuffer, FrameBuffer]>;
+  private readonly _flowParams: Vector4;
+  private readonly _advectParams: Vector4;
   /**
    * Creates a water interaction field.
    */
@@ -1028,6 +1289,15 @@ export class WaterInteraction extends Disposable {
     this._surfHash = '';
     this._surfCentres = new Float32Array(MAX_DISTURBERS * 4);
     this._surfParams = new Vector4();
+    this._flowMap = null;
+    this._flowProgram = null;
+    this._flowBindGroup = null;
+    this._advectProgram = null;
+    this._advectBindGroup = null;
+    this._advectTextures = null;
+    this._advectFramebuffers = null;
+    this._flowParams = new Vector4();
+    this._advectParams = new Vector4();
   }
   protected onDispose() {
     super.onDispose();
@@ -1044,6 +1314,15 @@ export class WaterInteraction extends Disposable {
     this._surfBindGroup = null;
     this._surfProgram?.dispose();
     this._surfProgram = null;
+    this._flowBindGroup?.dispose();
+    this._flowBindGroup = null;
+    this._flowProgram?.dispose();
+    this._flowProgram = null;
+    this._advectBindGroup?.dispose();
+    this._advectBindGroup = null;
+    this._advectProgram?.dispose();
+    this._advectProgram = null;
+    this._flowMap = null;
     this._ambient = null;
     this._dummyBathyTexture?.dispose();
     this._dummyBathyTexture = null;
@@ -1371,6 +1650,16 @@ export class WaterInteraction extends Disposable {
     this._ambient = generator;
   }
   /**
+   * Tell the field how the water under it flows: the field is carried along
+   * with it, and what stands in it makes a wake (see
+   * createWaterInteractionStepShader). Called by the water material whenever
+   * it rebuilds its waves; null for still water.
+   * @internal
+   */
+  setFlow(flowMap: Nullable<WaterFlowMap>) {
+    this._flowMap = flowMap;
+  }
+  /**
    * Whether the device can host the field: it needs a filterable float or
    * half-float render target.
    */
@@ -1445,11 +1734,13 @@ export class WaterInteraction extends Disposable {
     // slap the water on its first frame.
     const numDisturbers = this._gatherDisturbers();
     this._worldParams.setXYZW(this._originX, this._originZ, texel, 0);
+    // Flowing water carries the field along before each step
+    const flow = this._flowMap?.hasFlow ? this._flowMap : null;
     device.pushDeviceStates();
     this._renderSurface(device, numDisturbers);
     this._renderObstacles(device, numDisturbers);
-    const program = this._getProgram(device);
-    const bindGroup = this._bindGroup!;
+    const program = this._getProgram(device, flow);
+    const bindGroup = (flow ? this._flowBindGroup : this._bindGroup)!;
     const nearest = fetchSampler('clamp_nearest_nomip');
     bindGroup.setValue('stepParams', this._stepParams);
     bindGroup.setValue('foamParams', this._foamParams);
@@ -1464,7 +1755,7 @@ export class WaterInteraction extends Disposable {
       const [x, z, w, d] = bathy.region;
       this._bathyParams.setXYZW(x, z, 1 / w, 1 / d);
       this._bathyParams2.setXYZW(
-        bathy.kind === 'field' ? 1 : 2,
+        bathy.kind === 'field' ? 1 : bathy.levelFromFlow ? 3 : 2,
         bathy.level,
         bathy.heightScale ?? 1,
         bathy.heightOffset ?? 0
@@ -1482,33 +1773,44 @@ export class WaterInteraction extends Disposable {
     bindGroup.setValue('bathyParams', this._bathyParams);
     bindGroup.setValue('bathyParams2', this._bathyParams2);
     bindGroup.setValue('shoreParams', this._shoreParams);
+    if (flow) {
+      flow.applyBindGroup(bindGroup);
+      this._flowParams.setXYZW(FIXED_STEP, BLOCKING_FLOW_GROWTH, 0, 0);
+      bindGroup.setValue('flowParams', this._flowParams);
+      this._prepareAdvect(device, flow);
+    }
     for (let i = 0; i < steps; i++) {
-      const src = this._textures![this._current];
-      const dst = this._framebuffers![1 - this._current];
-      bindGroup.setTexture('srcTex', src, nearest);
+      const shift = i === 0 ? this._shift : ZERO_SHIFT;
       if (i === 0) {
-        bindGroup.setValue('shift', this._shift);
         bindGroup.setValue('numImpulses', numImpulses);
         bindGroup.setValue('impulses', this._impulseData);
         bindGroup.setValue('disturbers', this._disturberData);
       } else {
-        bindGroup.setValue('shift', ZERO_SHIFT);
         bindGroup.setValue('numImpulses', 0);
       }
       // This step's share of the disturbers' motion since they were last posed
       this._disturberSpan.setXYZW(i / steps, (i + 1) / steps, steps / Math.max(this._poseAge, 1e-3), 0);
-      bindGroup.setValue('numDisturbers', numDisturbers);
       bindGroup.setValue('disturberSpan', this._disturberSpan);
-      device.setFramebuffer(dst);
-      device.setProgram(program);
-      device.setBindGroup(0, bindGroup);
-      drawFullscreenQuad();
-      // Same clock, window, impulses and obstacles, but no disturber sources.
-      bindGroup.setTexture('srcTex', this._externalTextures![this._current], nearest);
-      bindGroup.setValue('numDisturbers', 0);
-      device.setFramebuffer(this._externalFramebuffers![1 - this._current]);
-      device.setBindGroup(0, bindGroup);
-      drawFullscreenQuad();
+      // The field with the disturbers, then the same clock, window, impulses
+      // and obstacles without them
+      for (const external of [false, true]) {
+        const textures = (external ? this._externalTextures : this._textures)!;
+        const framebuffers = (external ? this._externalFramebuffers : this._framebuffers)!;
+        let src = textures[this._current];
+        let stepShift = shift;
+        if (flow) {
+          // Carried along, the window's move with it
+          src = this._advect(device, src, shift);
+          stepShift = ZERO_SHIFT;
+        }
+        bindGroup.setTexture('srcTex', src, nearest);
+        bindGroup.setValue('shift', stepShift);
+        bindGroup.setValue('numDisturbers', external ? 0 : numDisturbers);
+        device.setFramebuffer(framebuffers[1 - this._current]);
+        device.setProgram(program);
+        device.setBindGroup(0, bindGroup);
+        drawFullscreenQuad();
+      }
       this._current = 1 - this._current;
     }
     device.popDeviceStates();
@@ -1830,6 +2132,10 @@ export class WaterInteraction extends Disposable {
     this._surfFramebuffers = null;
     this._surfTextures?.forEach((tex) => tex.dispose());
     this._surfTextures = null;
+    this._advectFramebuffers?.forEach((fb) => fb.dispose());
+    this._advectFramebuffers = null;
+    this._advectTextures?.forEach((tex) => tex.dispose());
+    this._advectTextures = null;
     this._hasOrigin = false;
     this._current = 0;
     this._accumulator = 0;
@@ -1932,13 +2238,79 @@ export class WaterInteraction extends Disposable {
     this._originZ = oz;
   }
   /** @internal */
-  private _getProgram(device: AbstractDevice) {
+  private _getProgram(device: AbstractDevice, flow: Nullable<WaterFlowMap>) {
+    if (flow) {
+      if (!this._flowProgram) {
+        this._flowProgram = device.buildRenderProgram(createWaterInteractionStepShader(flow))!;
+        this._flowProgram.name = '@WaterInteraction_FlowStep';
+        this._flowBindGroup = device.createBindGroup(this._flowProgram.bindGroupLayouts[0]);
+      }
+      return this._flowProgram;
+    }
     if (!this._program) {
       this._program = device.buildRenderProgram(createWaterInteractionStepShader())!;
       this._program.name = '@WaterInteraction_Step';
       this._bindGroup = device.createBindGroup(this._program.bindGroupLayouts[0]);
     }
     return this._program;
+  }
+  /**
+   * Make the passes carrying the field along ready for this frame's steps:
+   * their program, the textures they write and the uniforms common to them.
+   * @internal
+   */
+  private _prepareAdvect(device: AbstractDevice, flow: WaterFlowMap) {
+    if (!this._advectProgram) {
+      this._advectProgram = device.buildRenderProgram(createWaterInteractionAdvectShader(flow))!;
+      this._advectProgram.name = '@WaterInteraction_Advect';
+      this._advectBindGroup = device.createBindGroup(this._advectProgram.bindGroupLayouts[0]);
+    }
+    if (!this._advectTextures) {
+      const res = this._resolution;
+      const textures = [0, 1].map((i) => {
+        const tex = device.createTexture2D(this._format!, res, res, { mipmapping: false })!;
+        tex.name = `WaterInteractionAdvect${i}`;
+        return tex;
+      }) as [Texture2D, Texture2D];
+      this._advectTextures = textures;
+      this._advectFramebuffers = [
+        device.createFrameBuffer([textures[0]], null),
+        device.createFrameBuffer([textures[1]], null)
+      ];
+    }
+    const bindGroup = this._advectBindGroup!;
+    bindGroup.setValue('resolution', this._resolution);
+    bindGroup.setValue('worldParams', this._worldParams);
+    flow.applyBindGroup(bindGroup);
+  }
+  /**
+   * Carry a field along with the water for one step, the window's move with
+   * it, and return the texture holding the result, which lasts until the next
+   * call. Runs inside the caller's pushed device state.
+   * @internal
+   */
+  private _advect(device: AbstractDevice, src: Texture2D, shift: Vector2) {
+    const bindGroup = this._advectBindGroup!;
+    const nearest = fetchSampler('clamp_nearest_nomip');
+    const [first, second] = this._advectTextures!;
+    bindGroup.setTexture('srcTex', src, nearest);
+    bindGroup.setValue('shift', shift);
+    device.setProgram(this._advectProgram);
+    // Back along the flow
+    this._advectParams.setXYZW(FIXED_STEP / this.texelSize, 0, 0, 0);
+    bindGroup.setValue('advParams', this._advectParams);
+    bindGroup.setTexture('auxTex', second, nearest);
+    device.setFramebuffer(this._advectFramebuffers![0]);
+    device.setBindGroup(0, bindGroup);
+    drawFullscreenQuad();
+    // The correction
+    this._advectParams.y = 1;
+    bindGroup.setValue('advParams', this._advectParams);
+    bindGroup.setTexture('auxTex', first, nearest);
+    device.setFramebuffer(this._advectFramebuffers![1]);
+    device.setBindGroup(0, bindGroup);
+    drawFullscreenQuad();
+    return second;
   }
   /** @internal */
   private _getObstacleProgram(device: AbstractDevice) {

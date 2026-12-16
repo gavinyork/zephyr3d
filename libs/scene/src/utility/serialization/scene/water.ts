@@ -2304,7 +2304,7 @@ export function getWaterDisturberClass(): SerializableClass {
           name: 'Strength',
           description: 'Water column the fully submerged shape displaces, in metres of surface height',
           type: 'float',
-          default: 0.15,
+          default: 0.5,
           options: { animatable: true, minValue: 0, maxValue: 2 },
           get(this: WaterDisturber, value) {
             value.num[0] = this.strength;

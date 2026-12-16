@@ -392,7 +392,7 @@ interaction.addImpulse(x, z, 1 /* radius, m */, -0.25 /* peak, m */);
 // Things in the water follow a node with a sphere, capsule or box footprint.
 const hull = new WaterDisturber(boatNode, 'box');
 hull.size = new Vector3(1.6, 1, 3.6);
-hull.strength = 0.15;
+hull.strength = 0.5;
 interaction.addDisturber(hull);
 
 const piling = new WaterDisturber(pilingNode, 'capsule');
@@ -402,7 +402,7 @@ piling.blocking = true; // waves stop at it and reflect
 interaction.addDisturber(piling);
 ```
 
-A disturber injects the change in the water column its shape displaces since the previous frame. Something at rest leaves the water alone; something moving pushes water down ahead of itself and lets it up behind, which is what a wake is; something dropping in pushes down all over its footprint. A `blocking` disturber is also an obstacle: waves stop at its footprint and reflect off it.
+A disturber displaces the surface by the change in the water column its shape displaces: `strength` is how far, in metres, the fully submerged shape presses the surface down. Something at rest leaves the water alone; something moving presses water down ahead of itself and lets it up behind, which is what a wake is, the stronger the faster it goes; something dropping in presses down all over its footprint. In a river, water flowing past something holding still counts as motion too: a stone in the current trails a V-shaped wake, while something drifting with the water makes none. A `blocking` disturber is also an obstacle: waves stop at its footprint and reflect off it.
 
 The window follows the water the camera is looking at by default (`followMode: 'camera'`), can follow a node (`'node'` with `followNode`) for a first-person view, or stay put (`'fixed'` with `center`) for a pool or a pond. A band inside the window edge absorbs outgoing waves so the edge never shows; the `interaction` debug output shows the field on its own and dims everything outside the window.
 

@@ -33,11 +33,12 @@ const BOAT_SIZE = { sizeX: 1.6, sizeY: 1, sizeZ: 3.6 };
 /** A loaded boat. How deep it floats is set by its submerged fraction, below, not by the mass. */
 const BOAT_MASS = 2500;
 /**
- * How far the hull pushes the water's surface down where it sits, in metres:
- * about half its draft. The deeper and faster a hull goes, the harder it
- * forces the water aside at its bow and stern, and the thicker its wake foams.
+ * How far the hull presses the water's surface down where it moves in, in
+ * metres. The deeper and faster a hull goes against the waves' speed, the
+ * harder it forces the water aside at its bow and stern, and the thicker its
+ * wake foams.
  */
-const BOAT_DISPLACEMENT = 0.3;
+const BOAT_DISPLACEMENT = 1;
 /** Thrust at full throttle, as an acceleration in m/s^2. Turned into a force by the mass. */
 const BOAT_ACCEL = 6;
 /** Rudder authority at full helm and full way on, as an angular acceleration in rad/s^2. */
@@ -91,7 +92,7 @@ myApp.ready().then(function () {
   interaction.addDisturber(boatDisturber);
   const buoyDisturber = new WaterDisturber(buoy, 'sphere');
   buoyDisturber.radius = BUOY_RADIUS;
-  buoyDisturber.strength = 0.15;
+  buoyDisturber.strength = 0.5;
   interaction.addDisturber(buoyDisturber);
 
   // Float on ambient waves and external impulses only. Disturber wakes remain

@@ -674,6 +674,7 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
     this._foamSource = null;
     // A field left behind must not hold on to the generators disposed here
     this._interactiveWaveGenerator?.interaction.setAmbientSurface(null);
+    this._interactiveWaveGenerator?.interaction.setFlow(null);
     this._interactiveWaveGenerator = null;
     let effective: Nullable<WaveGenerator> = null;
     if (base) {
@@ -714,6 +715,8 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
       // The field reads the surface beneath it under each disturber, so a hull
       // riding the waves is measured against the water it floats on
       interaction.setAmbientSurface(effective);
+      // And is carried along by the flow the waves are
+      interaction.setFlow(this._flowGenerator ? this._flowMap : null);
       effective = new InteractiveWaveGenerator(effective, interaction);
       this._interactiveWaveGenerator = effective as InteractiveWaveGenerator;
       interaction.ensureResources();
