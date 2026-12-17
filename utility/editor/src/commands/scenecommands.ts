@@ -484,11 +484,13 @@ export class NodeDeleteCommand extends Command {
   private _scene: Scene;
   private readonly _nodeId: string;
   private readonly _parentId: string;
+  private readonly _siblingIndex: number;
   constructor(node: SceneNode) {
     super('Delete node');
     this._scene = node.scene!;
     this._nodeId = getNodePath(node);
     this._parentId = getNodePath(node.parent!);
+    this._siblingIndex = node.siblingIndex;
     this._archive = null;
   }
   async execute(): Promise<void> {
@@ -505,6 +507,7 @@ export class NodeDeleteCommand extends Command {
       this._archive = await getEngine().resourceManager.serializeObject(node, null, null);
     } catch (err) {
       node.parent = parent;
+      node.siblingIndex = this._siblingIndex;
       throw err;
     } finally {
       ref.dispose();
@@ -517,6 +520,8 @@ export class NodeDeleteCommand extends Command {
       if (node) {
         node.persistentId = this._nodeId.split('/').at(-1)!;
         node.parent = parent;
+        // Attaching appends; put it back among its siblings where it was
+        node.siblingIndex = this._siblingIndex;
       }
     }
   }
@@ -527,6 +532,7 @@ export class BatchNodeDeleteCommand extends Command {
   private readonly _entries: {
     nodeId: string;
     parentId: string;
+    siblingIndex: number;
     archive: any;
   }[];
 
@@ -536,6 +542,7 @@ export class BatchNodeDeleteCommand extends Command {
     this._entries = nodes.map((node) => ({
       nodeId: getNodePath(node),
       parentId: getNodePath(node.parent!),
+      siblingIndex: node.siblingIndex,
       archive: null
     }));
   }
@@ -567,6 +574,9 @@ export class BatchNodeDeleteCommand extends Command {
           nodes[i].parent = parents[i];
         }
       }
+      for (const i of this.restoreOrder()) {
+        nodes[i].siblingIndex = this._entries[i].siblingIndex;
+      }
       throw err;
     } finally {
       refs.forEach((ref) => ref.dispose());
@@ -574,7 +584,8 @@ export class BatchNodeDeleteCommand extends Command {
   }
 
   async undo() {
-    for (const entry of this._entries) {
+    for (const i of this.restoreOrder()) {
+      const entry = this._entries[i];
       if (!entry.archive) {
         continue;
       }
@@ -583,8 +594,19 @@ export class BatchNodeDeleteCommand extends Command {
       if (node) {
         node.persistentId = entry.nodeId.split('/').at(-1)!;
         node.parent = parent;
+        node.siblingIndex = entry.siblingIndex;
       }
     }
+  }
+
+  /**
+   * Entry indices by ascending original sibling position, so when every node goes back
+   * in this order the siblings that preceded each one are already in place again
+   */
+  private restoreOrder(): number[] {
+    return this._entries
+      .map((_, i) => i)
+      .sort((a, b) => this._entries[a].siblingIndex - this._entries[b].siblingIndex);
   }
 }
 export class NodeReparentCommand extends Command {
@@ -592,6 +614,7 @@ export class NodeReparentCommand extends Command {
   private readonly _newParentId: string;
   private readonly _scene: Scene;
   private _oldParentId: string;
+  private _oldSiblingIndex: number;
   private _oldLocalMatrix: Nullable<Matrix4x4>;
   constructor(node: SceneNode, newParent: SceneNode) {
     super('Reparent object');
@@ -599,6 +622,7 @@ export class NodeReparentCommand extends Command {
     this._nodeId = getNodePath(node);
     this._newParentId = getNodePath(newParent);
     this._oldParentId = '';
+    this._oldSiblingIndex = -1;
     this._oldLocalMatrix = null;
   }
   async execute(): Promise<void> {
@@ -606,6 +630,7 @@ export class NodeReparentCommand extends Command {
     const newParent = findNodeByPath(this._scene.rootNode, this._newParentId);
     if (node && newParent) {
       this._oldParentId = getNodePath(node.parent!);
+      this._oldSiblingIndex = node.siblingIndex;
       this._oldLocalMatrix = new Matrix4x4(node.localMatrix);
       const newLocalMatrix = Matrix4x4.invertAffine(newParent.worldMatrix).multiplyRight(node.worldMatrix);
       newLocalMatrix.decompose(node.scale, node.rotation, node.position);
@@ -617,6 +642,7 @@ export class NodeReparentCommand extends Command {
     const oldParent = findNodeByPath(this._scene.rootNode, this._oldParentId);
     this._oldLocalMatrix!.decompose(node.scale, node.rotation, node.position);
     node.parent = oldParent;
+    node.siblingIndex = this._oldSiblingIndex;
   }
 }
 

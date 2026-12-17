@@ -38,7 +38,7 @@ export class ColorAdjust extends AbstractPostEffect {
   set saturation(val: number) {
     this._saturation = val;
   }
-  /** Contrast multiplier, 1 means unchanged. */
+  /** Contrast multiplier about sRGB-encoded 0.5 (close to mid-grey), 1 means unchanged. */
   get contrast() {
     return this._contrast;
   }
@@ -153,7 +153,30 @@ export class ColorAdjust extends AbstractPostEffect {
 
             this.$l.luma = pb.dot(this.color3, pb.vec3(0.299, 0.587, 0.114));
             this.color3 = pb.mix(pb.vec3(this.luma), this.color3, this.saturation);
-            this.color3 = pb.add(pb.mul(pb.sub(this.color3, pb.vec3(0.5)), this.contrast), pb.vec3(0.5));
+            // Contrast pivots on sRGB-encoded 0.5 (linear ~0.21, near mid-grey). Pivoting on linear
+            // 0.5 -- a bright value, sRGB ~0.74 -- pulled nearly the whole frame darker and clipped
+            // linear values below 0.5 - 0.5 / contrast to black (0.041 at contrast 1.09, which
+            // took out shadows and the sky). In sRGB the clip point at 1.09 is linear 0.0032.
+            // Exact transfer functions: the cheap pow-only encode is far off near black, which
+            // is the range this is meant to protect.
+            this.$if(pb.notEqual(this.contrast, 1), function () {
+              this.$l.enc = pb.max(this.color3, pb.vec3(0));
+              this.enc = pb.mix(
+                pb.mul(this.enc, 12.92),
+                pb.sub(pb.mul(pb.pow(this.enc, pb.vec3(1 / 2.4)), 1.055), pb.vec3(0.055)),
+                pb.step(pb.vec3(0.0031308), this.enc)
+              );
+              this.enc = pb.max(
+                pb.add(pb.mul(pb.sub(this.enc, pb.vec3(0.5)), this.contrast), pb.vec3(0.5)),
+                pb.vec3(0)
+              );
+              // mix by step rather than select: WebGL2 has no per-component ternary
+              this.color3 = pb.mix(
+                pb.div(this.enc, 12.92),
+                pb.pow(pb.div(pb.add(this.enc, pb.vec3(0.055)), 1.055), pb.vec3(2.4)),
+                pb.step(pb.vec3(0.04045), this.enc)
+              );
+            });
 
             this.$l.cosHue = pb.cos(this.hue);
             this.$l.sinHue = pb.sin(this.hue);

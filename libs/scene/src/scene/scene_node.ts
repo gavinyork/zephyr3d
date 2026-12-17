@@ -1381,6 +1381,33 @@ export class SceneNode
     return this._children.map((child) => child.get()!);
   }
   /**
+   * Position of this node among its parent's children, or -1 if it has no parent.
+   *
+   * Setting it moves the node to that position within the same parent, so a node detached
+   * and attached again can be put back where it was. It never throws: an index past the
+   * end puts the node last, and one that is no position at all (negative, NaN, not a
+   * number) leaves the node where it is, as does having no parent. Only the order
+   * changes: no attach or remove events are dispatched.
+   */
+  get siblingIndex(): number {
+    return this._parent ? this._parent._children.findIndex((child) => child.get() === this) : -1;
+  }
+  set siblingIndex(index: number) {
+    const siblings = this._parent?._children;
+    if (!siblings || typeof index !== 'number' || !(index >= 0)) {
+      return;
+    }
+    const from = siblings.findIndex((child) => child.get() === this);
+    if (from < 0) {
+      return;
+    }
+    const to = Math.min(siblings.length - 1, Math.floor(index));
+    if (from !== to) {
+      const [ref] = siblings.splice(from, 1);
+      siblings.splice(to, 0, ref);
+    }
+  }
+  /**
    * Position of the xform relative to it's parent
    */
   get position(): Vector3 {

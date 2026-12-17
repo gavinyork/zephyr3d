@@ -121,7 +121,7 @@ import type { SceneController } from '../controllers/scenecontroller';
 import { EditorCameraController } from '../helpers/editorcontroller';
 import { ensureDependencies } from '../core/build/dep';
 import { SceneHierarchy } from '../components/scenehierarchy';
-import type { SceneHierarchyNodePickerPayload } from '../components/scenehierarchy';
+import type { SceneHierarchyEditState, SceneHierarchyNodePickerPayload } from '../components/scenehierarchy';
 import { DockPannel, ResizeDirection } from '../components/dockpanel';
 import { ScriptPanel } from '../components/scriptpanel';
 import { DlgSaveFile } from './dlg/savefiledlg';
@@ -252,6 +252,9 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
   private _suspendMultiPropertySync: boolean;
   private _syncedPropertySessions: Map<string, Map<SceneNode, SyncedPropertyRecord>>;
   private readonly _editToolContext: EditToolContext;
+  /** Scene context shared by the scene hierarchy's per-row edit checks within one ImGui frame */
+  private _hierarchyEditContext: Nullable<RuntimeEditorSceneContext>;
+  private _hierarchyEditContextFrame: number;
   private _activePluginContributionShortcuts: boolean;
   private _springBoneGizmo: LineGizmo;
   private _springBoneColliderGizmo: ShapeGizmo;
@@ -305,6 +308,8 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
     this._busyTaskCount = 0;
     this._busyStatusText = '';
     this._currentEditTool = new DRef();
+    this._hierarchyEditContext = null;
+    this._hierarchyEditContextFrame = -1;
     this._cameraAnimationEyeFrom = new Vector3();
     this._cameraAnimationTargetFrom = new Vector3();
     this._cameraAnimationEyeTo = new Vector3();
@@ -2058,12 +2063,14 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
           scene: this.createSceneContext(),
           target: node
         }),
-        (items, ctx) => this.renderContextMenuItems(items, ctx)
+        (items, ctx) => this.renderContextMenuItems(items, ctx),
+        (node) => this.getHierarchyNodeEditState(node)
       );
       this._sceneHierarchy.on('selection_changed', this.handleHierarchySelectionChanged, this);
       this._sceneHierarchy.on('node_selected', this.handleNodeSelected, this);
       this._sceneHierarchy.on('node_deselected', this.handleNodeDeselected, this);
       this._sceneHierarchy.on('node_request_delete', this.handleDeleteNode, this);
+      this._sceneHierarchy.on('node_request_edit', this.handleHierarchyEditNode, this);
       this._sceneHierarchy.on('node_drag_drop', this.handleNodeDragDrop, this);
       this._sceneHierarchy.on('node_picker_drop', this.handleNodePickerDrop, this);
       this._sceneHierarchy.on('node_double_clicked', this.handleNodeDoubleClicked, this);
@@ -2102,6 +2109,7 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
       this._sceneHierarchy.off('node_selected', this.handleNodeSelected, this);
       this._sceneHierarchy.off('node_deselected', this.handleNodeDeselected, this);
       this._sceneHierarchy.off('node_request_delete', this.handleDeleteNode, this);
+      this._sceneHierarchy.off('node_request_edit', this.handleHierarchyEditNode, this);
       this._sceneHierarchy.off('node_drag_drop', this.handleNodeDragDrop, this);
       this._sceneHierarchy.off('node_picker_drop', this.handleNodePickerDrop, this);
       this._sceneHierarchy.off('node_double_clicked', this.handleNodeDoubleClicked, this);
@@ -2113,6 +2121,7 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
       this._sceneHierarchy.off('request_remove_physics', this.handleRemovePhysics, this);
       this._sceneHierarchy.off('request_save_prefab', this.handleSavePrefab, this);
       this._sceneHierarchy = null;
+      this._hierarchyEditContext = null;
     }
     if (this.controller.model.scene) {
       this.controller.model.scene.rootNode.off('nodeattached', this.handleNodeAttached, this);
@@ -2849,6 +2858,34 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
     this.editor.plugins.dispatchEvent('editToolDeactivated', currentTool, currentTarget);
     this._currentEditTool.dispose();
     return true;
+  }
+  private getHierarchyNodeEditState(node: SceneNode): SceneHierarchyEditState {
+    if (this._currentEditTool.get()?.getTarget() === node) {
+      return 'editing';
+    }
+    // Asked once per visible row; the scene context is costly to build, so share one per frame
+    const frame = ImGui.GetFrameCount();
+    if (!this._hierarchyEditContext || this._hierarchyEditContextFrame !== frame) {
+      this._hierarchyEditContext = this.createSceneContext();
+      this._hierarchyEditContextFrame = frame;
+    }
+    return isObjectEditable(this.editor, node, this._editToolContext, this._hierarchyEditContext)
+      ? 'editable'
+      : 'unsupported';
+  }
+  /** The edit button of a scene hierarchy row: edits that node, or stops if it is being edited */
+  private handleHierarchyEditNode(node: SceneNode) {
+    if (this._currentEditTool.get()?.getTarget() === node) {
+      this.deactivateEditTool();
+      return;
+    }
+    // Select it first so the inspector and gizmo follow; that also ends an edit of an unrelated node
+    if (this._sceneHierarchy && this._sceneHierarchy.selectedNode !== node) {
+      this._sceneHierarchy.selectNode(node);
+    }
+    // An edit of its ancestor (a river while a course of it is clicked) is switched over too
+    this.deactivateEditTool();
+    this.handleEditNode(node);
   }
   public getSelectedSceneNodes() {
     return this._sceneHierarchy ? [...this._sceneHierarchy.selectedNodes] : [];

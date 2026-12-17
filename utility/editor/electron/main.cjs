@@ -1,4 +1,15 @@
-const { app, BrowserWindow, Menu, clipboard, dialog, ipcMain, net, protocol, safeStorage, shell } = require('electron');
+const {
+  app,
+  BrowserWindow,
+  Menu,
+  clipboard,
+  dialog,
+  ipcMain,
+  net,
+  protocol,
+  safeStorage,
+  shell
+} = require('electron');
 const { execFile } = require('child_process');
 const crypto = require('crypto');
 const http = require('http');
@@ -48,10 +59,7 @@ const DEFAULT_ANTHROPIC_MODEL = 'claude-opus-5';
 const ANTHROPIC_API_VERSION = '2023-06-01';
 const DEFAULT_MAX_ASSISTANT_TOOL_STEPS = Math.max(
   1,
-  Number.parseInt(
-    process.env.ZEPHYR_EDITOR_MAX_ASSISTANT_TOOL_STEPS || '32',
-    10
-  ) || 32
+  Number.parseInt(process.env.ZEPHYR_EDITOR_MAX_ASSISTANT_TOOL_STEPS || '32', 10) || 32
 );
 const MAX_ASSISTANT_IMAGE_BYTES = 10 * 1024 * 1024;
 // Pending tool approvals auto-reject after this long so an unattended
@@ -178,9 +186,10 @@ function hasWindowsUninstaller(execDir) {
 }
 
 function resolvePortableUserDataRoot() {
-  const explicitPortableDir = typeof process.env.ZEPHYR_EDITOR_PORTABLE_DIR === 'string'
-    ? process.env.ZEPHYR_EDITOR_PORTABLE_DIR.trim()
-    : '';
+  const explicitPortableDir =
+    typeof process.env.ZEPHYR_EDITOR_PORTABLE_DIR === 'string'
+      ? process.env.ZEPHYR_EDITOR_PORTABLE_DIR.trim()
+      : '';
   if (explicitPortableDir) {
     return path.resolve(explicitPortableDir);
   }
@@ -362,6 +371,13 @@ if (!headlessConfig) {
     : 'use_dxc';
   app.commandLine.appendSwitch('enable-dawn-features', dawnFeatures);
 }
+// Remove VSync and frame-rate cap so the renderer can run uncapped.
+// disable-frame-rate-limit lifts Chromium's compositor throttle,
+// disable-gpu-vsync turns off the GPU present sync, and
+// max-gpu-fps raises the internal frame budget to 9999.
+//app.commandLine.appendSwitch('disable-frame-rate-limit');
+//app.commandLine.appendSwitch('disable-gpu-vsync');
+//app.commandLine.appendSwitch('max-gpu-fps', '9999');
 writeStderrLine(
   `[app:boot] pid=${process.pid} ppid=${process.ppid} lock=${hasSingleInstanceLock} packaged=${app.isPackaged} execPath=${process.execPath} argv=${JSON.stringify(process.argv)}`
 );
@@ -466,7 +482,9 @@ async function getWindowsListeningPortOwner(port) {
     if (parts.length < 5) {
       return false;
     }
-    return parts[0].toUpperCase() === 'TCP' && parts[1].endsWith(suffix) && parts[3].toUpperCase() === 'LISTENING';
+    return (
+      parts[0].toUpperCase() === 'TCP' && parts[1].endsWith(suffix) && parts[3].toUpperCase() === 'LISTENING'
+    );
   });
   if (!matchedLine) {
     return null;
@@ -484,15 +502,15 @@ async function getWindowsListeningPortOwner(port) {
   }
   const psScript = [
     `$p = Get-CimInstance Win32_Process -Filter "ProcessId = ${pid}"`,
-    "if ($p) {",
-    "  [Console]::OutputEncoding = [System.Text.Encoding]::UTF8",
-    "  [pscustomobject]@{",
-    "    ProcessId = $p.ProcessId",
-    "    Name = $p.Name",
-    "    ExecutablePath = $p.ExecutablePath",
-    "    CommandLine = $p.CommandLine",
-    "  } | ConvertTo-Json -Compress",
-    "}"
+    'if ($p) {',
+    '  [Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+    '  [pscustomobject]@{',
+    '    ProcessId = $p.ProcessId',
+    '    Name = $p.Name',
+    '    ExecutablePath = $p.ExecutablePath',
+    '    CommandLine = $p.CommandLine',
+    '  } | ConvertTo-Json -Compress',
+    '}'
   ].join('; ');
   const processOutput = await execFileText('powershell.exe', [
     '-NoProfile',
@@ -648,11 +666,7 @@ function sanitizeLlmProvider(value) {
 
 function sanitizeLlmBaseUrl(value, provider = 'openai') {
   const fallback =
-    provider === 'openai'
-      ? DEFAULT_LLM_BASE_URL
-      : provider === 'anthropic'
-        ? DEFAULT_ANTHROPIC_BASE_URL
-        : '';
+    provider === 'openai' ? DEFAULT_LLM_BASE_URL : provider === 'anthropic' ? DEFAULT_ANTHROPIC_BASE_URL : '';
   const normalized = typeof value === 'string' ? value.trim() : '';
   if (!normalized) {
     return fallback;
@@ -883,8 +897,12 @@ async function loadPluginSecrets() {
 async function savePluginSecrets() {
   const filePath = pluginSecretsPath();
   await fs.mkdir(path.dirname(filePath), { recursive: true });
-  await fs.writeFile(filePath, `${JSON.stringify(pluginSecrets, null, 2)}
-`, 'utf8');
+  await fs.writeFile(
+    filePath,
+    `${JSON.stringify(pluginSecrets, null, 2)}
+`,
+    'utf8'
+  );
 }
 
 async function setPluginSecret(pluginId, key, value) {
@@ -895,7 +913,9 @@ async function setPluginSecret(pluginId, key, value) {
     throw new Error('A secret must not be empty');
   }
   const store = await loadPluginSecrets();
-  const secrets = Object.hasOwn(store.plugins, pluginId) ? store.plugins[pluginId] : (store.plugins[pluginId] = {});
+  const secrets = Object.hasOwn(store.plugins, pluginId)
+    ? store.plugins[pluginId]
+    : (store.plugins[pluginId] = {});
   secrets[key] = { value: encryptSecret(normalized), updatedAt: new Date().toISOString() };
   await savePluginSecrets();
   return true;
@@ -950,10 +970,7 @@ async function ensureAssistantStorageDir() {
 function sanitizeAssistantSessionSummary(value) {
   return {
     id: typeof value?.id === 'string' ? value.id : `as_${Date.now().toString(36)}`,
-    title:
-      typeof value?.title === 'string' && value.title.trim()
-        ? value.title.trim()
-        : 'New Session',
+    title: typeof value?.title === 'string' && value.title.trim() ? value.title.trim() : 'New Session',
     createdAt: typeof value?.createdAt === 'string' ? value.createdAt : new Date().toISOString(),
     updatedAt: typeof value?.updatedAt === 'string' ? value.updatedAt : new Date().toISOString(),
     messageCount: Number.isInteger(value?.messageCount) ? value.messageCount : 0,
@@ -1031,7 +1048,10 @@ function sanitizeAssistantMessage(value) {
   const toolCallId = role === 'tool' && typeof value?.toolCallId === 'string' ? value.toolCallId.trim() : '';
   const toolName = role === 'tool' && typeof value?.toolName === 'string' ? value.toolName.trim() : '';
   const message = {
-    id: typeof value?.id === 'string' ? value.id : `msg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
+    id:
+      typeof value?.id === 'string'
+        ? value.id
+        : `msg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
     role,
     content: typeof value?.content === 'string' ? value.content : String(value?.content ?? ''),
     attachments,
@@ -1358,7 +1378,9 @@ async function callAssistantTool(sessionId, run, name, rawArguments, settings) {
     try {
       parsedArguments = JSON.parse(rawArguments);
     } catch (err) {
-      throw new Error(`Tool arguments for ${name} are not valid JSON: ${err instanceof Error ? err.message : String(err)}`);
+      throw new Error(
+        `Tool arguments for ${name} are not valid JSON: ${err instanceof Error ? err.message : String(err)}`
+      );
     }
   } else if (rawArguments && typeof rawArguments === 'object') {
     parsedArguments = rawArguments;
@@ -1528,9 +1550,10 @@ function extractToolResultImageAttachments(toolName, toolResult) {
     if (block?.type !== 'image' || typeof block.data !== 'string' || !block.data) {
       continue;
     }
-    const mimeType = typeof block.mimeType === 'string' && block.mimeType.startsWith('image/')
-      ? block.mimeType
-      : 'image/png';
+    const mimeType =
+      typeof block.mimeType === 'string' && block.mimeType.startsWith('image/')
+        ? block.mimeType
+        : 'image/png';
     attachments.push({
       name: `${toolName}_${attachments.length + 1}.${mimeType.split('/')[1] || 'png'}`,
       mimeType,
@@ -1782,9 +1805,7 @@ async function invokeOpenAiCompatibleChat(settings, messages, tools, signal, cal
   if (!response.ok) {
     const payload = await response.json().catch(() => null);
     const message =
-      payload?.error?.message ||
-      payload?.message ||
-      `LLM request failed with status ${response.status}`;
+      payload?.error?.message || payload?.message || `LLM request failed with status ${response.status}`;
     throw new Error(message);
   }
   const contentType = response.headers.get('content-type') || '';
@@ -2086,9 +2107,7 @@ async function invokeAnthropicChat(settings, conversation, mcpTools, signal, cal
   if (!response.ok) {
     const payload = await response.json().catch(() => null);
     const message =
-      payload?.error?.message ||
-      payload?.message ||
-      `LLM request failed with status ${response.status}`;
+      payload?.error?.message || payload?.message || `LLM request failed with status ${response.status}`;
     throw new Error(message);
   }
   const contentType = response.headers.get('content-type') || '';
@@ -2291,22 +2310,16 @@ async function runAssistantLoop(sessionId, run) {
     let streamedContent = '';
     let message;
     try {
-      message = await invokeAssistantChat(
-        settings,
-        conversation,
-        tools,
-        run.abortController.signal,
-        {
-          onTextDelta(delta, content) {
-            if (!hasStreamedText) {
-              hasStreamedText = true;
-              emitAssistantMessageStarted(sessionId, streamedMessage);
-            }
-            streamedContent = content;
-            emitAssistantMessageDelta(sessionId, streamedMessage.id, delta, content);
+      message = await invokeAssistantChat(settings, conversation, tools, run.abortController.signal, {
+        onTextDelta(delta, content) {
+          if (!hasStreamedText) {
+            hasStreamedText = true;
+            emitAssistantMessageStarted(sessionId, streamedMessage);
           }
+          streamedContent = content;
+          emitAssistantMessageDelta(sessionId, streamedMessage.id, delta, content);
         }
-      );
+      });
     } catch (err) {
       if (hasStreamedText && streamedContent.trim()) {
         emitAssistantMessageCompleted(sessionId, streamedMessage.id, streamedContent, 'error');
@@ -2375,10 +2388,16 @@ async function runAssistantLoop(sessionId, run) {
         settings
       );
       const toolContent = JSON.stringify(toolResult?.structuredContent ?? toolResult ?? null, null, 2);
-      await appendAssistantMessage(sessionId, 'tool', toolContent, toolResult?.isError ? 'error' : 'complete', {
-        toolCallId: toolCall.id,
-        toolName
-      });
+      await appendAssistantMessage(
+        sessionId,
+        'tool',
+        toolContent,
+        toolResult?.isError ? 'error' : 'complete',
+        {
+          toolCallId: toolCall.id,
+          toolName
+        }
+      );
       conversation.push({
         role: 'tool',
         tool_call_id: toolCall.id,
@@ -2627,7 +2646,10 @@ function isAllowedMcpOrigin(origin) {
     if (url.protocol === `${EDITOR_PROTOCOL}:` && url.host === 'app') {
       return true;
     }
-    if ((url.protocol === 'http:' || url.protocol === 'https:') && ['127.0.0.1', 'localhost', '::1'].includes(url.hostname)) {
+    if (
+      (url.protocol === 'http:' || url.protocol === 'https:') &&
+      ['127.0.0.1', 'localhost', '::1'].includes(url.hostname)
+    ) {
       return true;
     }
   } catch {
@@ -2679,7 +2701,12 @@ function createJsonRpcError(id, code, message) {
 }
 
 function validateMcpHeaderMirrors(headers, message) {
-  if (!message || typeof message !== 'object' || Array.isArray(message) || typeof message.method !== 'string') {
+  if (
+    !message ||
+    typeof message !== 'object' ||
+    Array.isArray(message) ||
+    typeof message.method !== 'string'
+  ) {
     return;
   }
   const methodHeader = headers['mcp-method'];
@@ -2741,7 +2768,11 @@ function inferMcpProtocolVersion(req, body) {
   if (typeof headerVersion === 'string' && headerVersion.trim()) {
     return headerVersion.trim();
   }
-  if (!Array.isArray(body) && body?.method === 'initialize' && typeof body?.params?.protocolVersion === 'string') {
+  if (
+    !Array.isArray(body) &&
+    body?.method === 'initialize' &&
+    typeof body?.params?.protocolVersion === 'string'
+  ) {
     return body.params.protocolVersion;
   }
   return '2024-11-05';
@@ -2835,7 +2866,13 @@ async function handleMcpHttpRequest(req, res) {
     const protocolVersion = inferMcpProtocolVersion(req, body);
     const messages = Array.isArray(body) ? body : [body];
     if (messages.length === 0) {
-      writeMcpJsonResponse(res, 400, createJsonRpcError(null, -32600, 'JSON-RPC batch must not be empty'), protocolVersion, origin);
+      writeMcpJsonResponse(
+        res,
+        400,
+        createJsonRpcError(null, -32600, 'JSON-RPC batch must not be empty'),
+        protocolVersion,
+        origin
+      );
       return;
     }
     const responses = [];
@@ -3077,7 +3114,8 @@ async function startLocalMcpService({ persistEnabled = false, interactive = fals
       await saveMcpServiceConfig();
     }
     const message = err instanceof Error ? err.message : String(err);
-    const owner = err?.code === 'EADDRINUSE' ? await getWindowsListeningPortOwner(port).catch(() => null) : null;
+    const owner =
+      err?.code === 'EADDRINUSE' ? await getWindowsListeningPortOwner(port).catch(() => null) : null;
     const ownerDetail = formatWindowsPortOwner(owner);
     const detail = `[mcp:http-start-failed] pid=${process.pid} port=${port} code=${err?.code || ''} ${message}${ownerDetail ? ` owner=${ownerDetail}` : ''}`;
     writeStderrLine(detail);
@@ -3294,14 +3332,17 @@ function createWindow(options = {}) {
     writeStderrLine(lineText);
     writeDiagnosticLog(lineText);
   });
-  mainWindow.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
-    const lineText = `[renderer:load-failed] ${errorCode} ${errorDescription}: ${validatedURL}`;
-    writeStderrLine(lineText);
-    writeDiagnosticLog(lineText);
-    if (headlessConfig?.oneShot && isMainFrame && errorCode !== -3 /* ERR_ABORTED */) {
-      headlessExit(5);
+  mainWindow.webContents.on(
+    'did-fail-load',
+    (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+      const lineText = `[renderer:load-failed] ${errorCode} ${errorDescription}: ${validatedURL}`;
+      writeStderrLine(lineText);
+      writeDiagnosticLog(lineText);
+      if (headlessConfig?.oneShot && isMainFrame && errorCode !== -3 /* ERR_ABORTED */) {
+        headlessExit(5);
+      }
     }
-  });
+  );
   mainWindow.webContents.on('render-process-gone', (_event, details) => {
     const lineText = `[renderer:gone] ${details.reason} exitCode=${details.exitCode}`;
     writeStderrLine(lineText);
@@ -3433,7 +3474,10 @@ function createPreviewWindow(url) {
   // The preview runs without the MCP bridge: pass its console on to the editor
   // window, whose bridge keeps it with its own for editor_console_logs
   previewWindow.webContents.on('console-message', (event, legacyLevel, legacyMessage) => {
-    const level = typeof event?.level === 'string' ? event.level : ['debug', 'info', 'warning', 'error'][legacyLevel] ?? 'info';
+    const level =
+      typeof event?.level === 'string'
+        ? event.level
+        : (['debug', 'info', 'warning', 'error'][legacyLevel] ?? 'info');
     const message = typeof event?.message === 'string' ? event.message : String(legacyMessage ?? '');
     if (mainWindowRef && !mainWindowRef.isDestroyed()) {
       mainWindowRef.webContents.send(PREVIEW_LOG_CHANNEL, { level, message });
@@ -3579,8 +3623,7 @@ function toPhysicalPath(root, vfsPath) {
   const resolvedRoot = path.resolve(root);
   const relativeToRoot = path.relative(resolvedRoot, target);
   const isInsideRoot =
-    relativeToRoot === '' ||
-    (!relativeToRoot.startsWith('..') && !path.isAbsolute(relativeToRoot));
+    relativeToRoot === '' || (!relativeToRoot.startsWith('..') && !path.isAbsolute(relativeToRoot));
   if (!isInsideRoot) {
     throw new Error(`VFS path escapes storage root: ${vfsPath}`);
   }
@@ -3828,6 +3871,11 @@ async function dispatchFS(operation, args) {
     }
     return path.resolve(result.filePaths[0]);
   }
+  if (operation === 'getDefaultProjectDirectory') {
+    const defaultDir = path.join(app.getPath('documents'), 'Zephyr3dProjects');
+    await fs.mkdir(defaultDir, { recursive: true });
+    return defaultDir;
+  }
   if (operation === 'pickFile') {
     const filters = Array.isArray(args.options?.filters)
       ? args.options.filters
@@ -3835,7 +3883,12 @@ async function dispatchFS(operation, args) {
           .map((filter) => ({
             name: filter.name,
             extensions: filter.extensions
-              .map((ext) => String(ext || '').replace(/^\./, '').trim().toLowerCase())
+              .map((ext) =>
+                String(ext || '')
+                  .replace(/^\./, '')
+                  .trim()
+                  .toLowerCase()
+              )
               .filter(Boolean)
           }))
           .filter((filter) => filter.extensions.length > 0)
@@ -3853,7 +3906,9 @@ async function dispatchFS(operation, args) {
     const pickedPath = path.resolve(result.filePaths[0]);
     const buffer = await fs.readFile(pickedPath);
     if (buffer.byteLength > MAX_ASSISTANT_IMAGE_BYTES) {
-      throw new Error(`Selected file is too large (${buffer.byteLength} bytes). Limit is ${MAX_ASSISTANT_IMAGE_BYTES} bytes.`);
+      throw new Error(
+        `Selected file is too large (${buffer.byteLength} bytes). Limit is ${MAX_ASSISTANT_IMAGE_BYTES} bytes.`
+      );
     }
     return {
       name: path.basename(pickedPath),
@@ -4049,17 +4104,9 @@ ipcMain.handle(SETTINGS_CHANNEL, async (_event, payload) => {
         payload.args.scopeId
       );
     case 'rejectAssistantToolCall':
-      return await rejectAssistantToolCall(
-        payload.args.sessionId,
-        payload.args.callId,
-        payload.args.scopeId
-      );
+      return await rejectAssistantToolCall(payload.args.sessionId, payload.args.callId, payload.args.scopeId);
     case 'renameAssistantSession':
-      return await renameAssistantSession(
-        payload.args.sessionId,
-        payload.args.title,
-        payload.args.scopeId
-      );
+      return await renameAssistantSession(payload.args.sessionId, payload.args.title, payload.args.scopeId);
     case 'deleteAssistantSession':
       return await deleteAssistantSession(payload.args.sessionId, payload.args.scopeId);
     case 'listLlmModels':
@@ -4147,7 +4194,11 @@ ipcMain.handle(PUBLISH_CHANNEL, async (event, payload) => {
     return { ok: true, result: { ...result, bucket, prefix } };
   } catch (err) {
     const cancelled = controller.signal.aborted;
-    return { ok: false, cancelled, error: cancelled ? 'Cancelled' : err instanceof Error ? err.message : String(err) };
+    return {
+      ok: false,
+      cancelled,
+      error: cancelled ? 'Cancelled' : err instanceof Error ? err.message : String(err)
+    };
   } finally {
     publishJobs.delete(jobId);
   }
@@ -4192,7 +4243,8 @@ ipcMain.handle(HEADLESS_CHANNEL, async (event, payload) => {
 });
 
 if (headlessConfig?.oneShot && headlessConfig.valid) {
-  app.whenReady()
+  app
+    .whenReady()
     .then(async () => {
       await loadEditorGlobalConfig();
       registerEditorProtocol();
@@ -4227,7 +4279,8 @@ if (headlessConfig?.oneShot && headlessConfig.valid) {
   });
 } else if (hasSingleInstanceLock && (!headlessConfig || headlessConfig.valid)) {
   const persistentHeadless = !!headlessConfig;
-  app.whenReady()
+  app
+    .whenReady()
     .then(async () => {
       await loadMcpServiceConfig();
       if (persistentHeadless && headlessConfig.mcpPort !== null) {

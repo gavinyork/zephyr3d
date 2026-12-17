@@ -23,10 +23,21 @@ export class DlgCreateProject extends DialogRenderer<CreateProjectResult | null>
     confirmLabel?: string,
     width?: number
   ): Promise<CreateProjectResult | null> {
+    let resolvedDirectory = defaultDirectory ?? '';
+    if (!resolvedDirectory) {
+      const desktop = getDesktopAPI();
+      if (desktop?.fs?.getDefaultProjectDirectory) {
+        try {
+          resolvedDirectory = await desktop.fs.getDefaultProjectDirectory();
+        } catch {
+          resolvedDirectory = '';
+        }
+      }
+    }
     return new DlgCreateProject(
       title,
       defaultName,
-      defaultDirectory,
+      resolvedDirectory,
       directoryPlaceholder,
       directoryPickerTitle,
       confirmLabel,

@@ -44,6 +44,9 @@ export class TreeView<P extends EventMap, T = unknown> extends Observable<P> {
   private _pendingClickCtrl: boolean;
   private _pendingClickShift: boolean;
   private _rowHoveredThisFrame: boolean;
+  private _tableActive: boolean;
+  private _tableHasLeading: boolean;
+  private _tableHasTrailing: boolean;
 
   constructor(id: string, data: TreeViewData<T>, multiSelect = false) {
     super();
@@ -63,6 +66,9 @@ export class TreeView<P extends EventMap, T = unknown> extends Observable<P> {
     this._pendingClickCtrl = false;
     this._pendingClickShift = false;
     this._rowHoveredThisFrame = false;
+    this._tableActive = false;
+    this._tableHasLeading = false;
+    this._tableHasTrailing = false;
     this._clipper = new ImGui.ListClipper();
   }
 
@@ -104,7 +110,30 @@ export class TreeView<P extends EventMap, T = unknown> extends Observable<P> {
     if (!ImGui.GetIO().MouseDown[0]) {
       this._draggingItem = false;
     }
-    const rowH = ImGui.GetTextLineHeightWithSpacing();
+
+    const leadingW = this.getLeadingColumnWidth();
+    const trailingW = this.getTrailingColumnWidth();
+    this._tableHasLeading = leadingW > 0;
+    this._tableHasTrailing = trailingW > 0;
+    const colCount = 1 + (this._tableHasLeading ? 1 : 0) + (this._tableHasTrailing ? 1 : 0);
+
+    const tableFlags = ImGui.TableFlags.BordersInnerV | ImGui.TableFlags.NoPadOuterX;
+
+    this._tableActive = colCount > 1 && ImGui.BeginTable(`${this._id}_tbl`, colCount, tableFlags);
+    if (this._tableActive) {
+      if (this._tableHasLeading) {
+        ImGui.TableSetupColumn('##lead', ImGui.TableColumnFlags.WidthFixed, leadingW);
+      }
+      ImGui.TableSetupColumn('##tree', ImGui.TableColumnFlags.WidthStretch);
+      if (this._tableHasTrailing) {
+        ImGui.TableSetupColumn('##trail', ImGui.TableColumnFlags.WidthFixed, trailingW);
+      }
+    }
+
+    // The clipper seeks the cursor by rowH, so it must equal the real row stride. In table
+    // mode every row is forced to this height (as the property grid does); a smaller guess
+    // makes the clipper rewind the cursor and the table, with its column borders, end early.
+    const rowH = this.getRowHeight();
     const total = this._visibleRows.length;
     this._clipper.Begin(total, rowH);
     while (this._clipper.Step()) {
@@ -114,6 +143,11 @@ export class TreeView<P extends EventMap, T = unknown> extends Observable<P> {
       }
     }
     this._clipper.End();
+
+    if (this._tableActive) {
+      ImGui.EndTable();
+    }
+
     this.flushPendingClick();
     this.handleAutoScrollWhileDragging();
     this.ensureSelectionVisible();
@@ -166,13 +200,26 @@ export class TreeView<P extends EventMap, T = unknown> extends Observable<P> {
     }
   }
 
-  private renderRow(row: VisibleRow<T>, rowIndex: number, forceUpdate: boolean, _rowH: number) {
+  private renderRow(row: VisibleRow<T>, rowIndex: number, forceUpdate: boolean, rowH: number) {
     const node = row.node;
     const label = `${this._data.getNodeName(node, forceUpdate)}##${this._data.getId(node)}`;
-
     const perDepth = ImGui.GetFontSize();
+
+    if (this._tableActive) {
+      ImGui.TableNextRow(0, rowH);
+      if (this._tableHasLeading) {
+        ImGui.TableSetColumnIndex(0);
+        this.onDrawLeadingCell(node);
+      }
+      ImGui.TableSetColumnIndex(this._tableHasLeading ? 1 : 0);
+    }
+
     if (row.depth > 0) {
       ImGui.Indent(row.depth * perDepth);
+    }
+    if (this._tableActive) {
+      // Rows are frame-height tall to fit the cell buttons; center the label on them
+      ImGui.AlignTextToFramePadding();
     }
 
     let flags = TreeView.baseFlags;
@@ -261,6 +308,14 @@ export class TreeView<P extends EventMap, T = unknown> extends Observable<P> {
     if (row.depth > 0) {
       ImGui.Unindent(row.depth * perDepth);
     }
+
+    // Trailing column drawn last so ImGui always visits columns in forward order:
+    // col0 (leading) → col1 (tree) → col2 (trailing). Going backwards breaks BordersInnerV.
+    if (this._tableActive && this._tableHasTrailing) {
+      const trailCol = (this._tableHasLeading ? 1 : 0) + 1;
+      ImGui.TableSetColumnIndex(trailCol);
+      this.onDrawTrailingCell(node);
+    }
   }
   protected shouldAutoScrollWhileDragging(): boolean {
     return true;
@@ -329,6 +384,24 @@ export class TreeView<P extends EventMap, T = unknown> extends Observable<P> {
   protected onGetNodeTextColor(_node: T): Nullable<ImGui.ImVec4> {
     return null;
   }
+  /** Fixed pixel width of the leading (left) column; 0 = no column. */
+  protected getLeadingColumnWidth(): number {
+    return 0;
+  }
+  /** Height of one row: a frame-height table row when side columns are shown, a text line otherwise */
+  private getRowHeight(): number {
+    return this._tableActive
+      ? ImGui.GetFrameHeight() + ImGui.GetStyle().CellPadding.y * 2
+      : ImGui.GetTextLineHeightWithSpacing();
+  }
+  /** Fixed pixel width of the trailing (right) column; 0 = no column. */
+  protected getTrailingColumnWidth(): number {
+    return 0;
+  }
+  /** Draw content into the leading cell for this row. */
+  protected onDrawLeadingCell(_node: T): void {}
+  /** Draw content into the trailing cell for this row. */
+  protected onDrawTrailingCell(_node: T): void {}
   protected onGetContentContextMenuId(): string {
     return '';
   }
@@ -384,7 +457,7 @@ export class TreeView<P extends EventMap, T = unknown> extends Observable<P> {
     if (rowIndex < 0) {
       return;
     }
-    const rowH = ImGui.GetTextLineHeightWithSpacing();
+    const rowH = this.getRowHeight();
     const itemTop = rowIndex * rowH;
     const itemBottom = itemTop + rowH;
 

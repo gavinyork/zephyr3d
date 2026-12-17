@@ -22,6 +22,7 @@ import { TreeViewData, TreeView } from './treeview';
 import { ImGui } from '@zephyr3d/imgui';
 import { convertEmojiString } from '../helpers/emoji';
 import type { RuntimeEditorMenuContext, RuntimeEditorMenuItem } from '../core/plugin';
+import { FontGlyph } from '../core/fontglyph';
 
 class SceneData extends TreeViewData<SceneNode> {
   private _scene: Scene;
@@ -94,12 +95,16 @@ export type SceneHierarchyNodePickerPayload = {
   prop: PropertyAccessor<any>;
 };
 
+/** Whether a node has an edit tool, and whether that tool is the active one */
+export type SceneHierarchyEditState = 'unsupported' | 'editable' | 'editing';
+
 export class SceneHierarchy extends TreeView<
   {
     node_deselected: [node: SceneNode];
     node_selected: [node: SceneNode];
     selection_changed: [selectedNodes: SceneNode[], activeNode: Nullable<SceneNode>];
     node_request_delete: [node: SceneNode];
+    node_request_edit: [node: SceneNode];
     node_double_clicked: [node: SceneNode];
     node_drag_drop: [from: SceneNode, target: SceneNode];
     node_picker_drop: [payload: SceneHierarchyNodePickerPayload, target: SceneNode];
@@ -120,16 +125,19 @@ export class SceneHierarchy extends TreeView<
     items: readonly RuntimeEditorMenuItem[],
     ctx: RuntimeEditorMenuContext
   ) => void;
+  private _getNodeEditState: (node: SceneNode) => SceneHierarchyEditState;
   constructor(
     scene: Scene,
     getOpenedSceneName?: () => string,
     getPluginContext?: (node: SceneNode) => RuntimeEditorMenuContext,
-    renderPluginMenuItems?: (items: readonly RuntimeEditorMenuItem[], ctx: RuntimeEditorMenuContext) => void
+    renderPluginMenuItems?: (items: readonly RuntimeEditorMenuItem[], ctx: RuntimeEditorMenuContext) => void,
+    getNodeEditState?: (node: SceneNode) => SceneHierarchyEditState
   ) {
     super('###SceneHierarchyInner', new SceneData(scene, getOpenedSceneName), true);
     this._scene = scene;
     this._getPluginContext = getPluginContext ?? (() => ({ location: 'scene-hierarchy' }));
     this._renderPluginMenuItems = renderPluginMenuItems ?? (() => {});
+    this._getNodeEditState = getNodeEditState ?? (() => 'unsupported');
   }
   get scene() {
     return this._scene;
@@ -155,6 +163,93 @@ export class SceneHierarchy extends TreeView<
   }
   protected onGetNodeTextColor(node: SceneNode): Nullable<ImGui.ImVec4> {
     return node.hidden ? ImGui.GetStyle().Colors[ImGui.Col.TextDisabled] : null;
+  }
+
+  protected getLeadingColumnWidth(): number {
+    return ImGui.GetFrameHeight();
+  }
+
+  protected getTrailingColumnWidth(): number {
+    return ImGui.GetFrameHeight() * 2 + ImGui.GetStyle().ItemSpacing.x;
+  }
+
+  protected onDrawLeadingCell(node: SceneNode): void {
+    const state = node.showState;
+    const icon =
+      state === 'visible'
+        ? (FontGlyph.glyphs['eye'] ?? '')
+        : state === 'hidden'
+          ? (FontGlyph.glyphs['eye-off'] ?? '')
+          : (FontGlyph.glyphs['eye-1'] ?? '');
+    const col = ImGui.GetStyle().Colors;
+    const btnSize = ImGui.GetFrameHeight();
+
+    if (state === 'visible') {
+      ImGui.PushStyleColor(ImGui.Col.Text, col[ImGui.Col.Text]);
+    } else if (state === 'hidden') {
+      ImGui.PushStyleColor(ImGui.Col.Text, col[ImGui.Col.TextDisabled]);
+    } else {
+      const d = col[ImGui.Col.TextDisabled];
+      ImGui.PushStyleColor(ImGui.Col.Text, new ImGui.ImVec4(d.x, d.y, d.z, d.w * 0.5));
+    }
+    ImGui.PushStyleColor(ImGui.Col.Button, new ImGui.ImVec4(0, 0, 0, 0));
+    ImGui.PushStyleColor(ImGui.Col.ButtonHovered, col[ImGui.Col.ButtonHovered]);
+    ImGui.PushStyleColor(ImGui.Col.ButtonActive, col[ImGui.Col.ButtonActive]);
+
+    if (ImGui.Button(`${icon}##vis_${node.runtimeId}`, new ImGui.ImVec2(btnSize, btnSize))) {
+      node.showState = state === 'inherit' ? 'visible' : state === 'visible' ? 'hidden' : 'inherit';
+    }
+    ImGui.PopStyleColor(4);
+    if (ImGui.IsItemHovered()) {
+      ImGui.SetTooltip(
+        state === 'visible'
+          ? 'Visible — click to hide'
+          : state === 'hidden'
+            ? 'Hidden — click to inherit'
+            : 'Inherit — click to show'
+      );
+    }
+  }
+
+  protected onDrawTrailingCell(node: SceneNode): void {
+    if (node === this._scene.rootNode) {
+      return;
+    }
+    const btnSize = ImGui.GetFrameHeight();
+    const col = ImGui.GetStyle().Colors;
+    ImGui.PushStyleColor(ImGui.Col.Button, new ImGui.ImVec4(0, 0, 0, 0));
+    ImGui.PushStyleColor(ImGui.Col.ButtonHovered, col[ImGui.Col.ButtonHovered]);
+    ImGui.PushStyleColor(ImGui.Col.ButtonActive, col[ImGui.Col.ButtonActive]);
+
+    const iconDel = FontGlyph.glyphs['trash'] ?? FontGlyph.glyphs['delete'] ?? 'X';
+    if (ImGui.Button(`${iconDel}##del_${node.runtimeId}`, new ImGui.ImVec2(btnSize, btnSize))) {
+      this.dispatchEvent('node_request_delete', node);
+    }
+    if (ImGui.IsItemHovered()) {
+      ImGui.SetTooltip('Delete');
+    }
+
+    // Only nodes with an edit tool get the edit button; it is lit while that tool is active
+    const editState = this._getNodeEditState(node);
+    if (editState !== 'unsupported') {
+      ImGui.SameLine();
+      const editing = editState === 'editing';
+      if (editing) {
+        ImGui.PushStyleColor(ImGui.Col.Button, col[ImGui.Col.ButtonActive]);
+      }
+      const iconEdit = FontGlyph.glyphs['pencil'] ?? 'E';
+      if (ImGui.Button(`${iconEdit}##edit_${node.runtimeId}`, new ImGui.ImVec2(btnSize, btnSize))) {
+        this.dispatchEvent('node_request_edit', node);
+      }
+      if (editing) {
+        ImGui.PopStyleColor();
+      }
+      if (ImGui.IsItemHovered()) {
+        ImGui.SetTooltip(editing ? 'Stop editing' : 'Edit');
+      }
+    }
+
+    ImGui.PopStyleColor(3);
   }
   protected onGetContextMenuId(node: SceneNode): string {
     return `context_${node.runtimeId}`;
