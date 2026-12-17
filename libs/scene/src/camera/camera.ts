@@ -1867,12 +1867,9 @@ export class Camera extends SceneNode {
    *
    * @remarks
    * `'march'` steps the ray a fixed number of times through the depth pyramid, the level
-   * rising with roughness (UE's screen-space ray cast). `'hierarchical'` traverses the
-   * nearest-depth pyramid (min-Z, as AMD FidelityFX SSSR): finer on sharp reflections,
-   * at about three times the trace cost in fragment shaders, where each of its steps
-   * waits on the last one's depth fetch.
-   *
-   * @internal
+   * rising with roughness. `'hierarchical'` traverses the nearest-depth pyramid (min-Z,
+   * as AMD FidelityFX SSSR): finer on sharp reflections, at about three times the trace cost
+   * in fragment shaders, where each of its steps waits on the last one's depth fetch.
    */
   get ssrTraceMethod(): SSRTraceMethod {
     return this._ssrTraceMethod;

@@ -157,7 +157,7 @@ export function temporalResolve(
     this.$l.closestUV = this.uv;
     this.$l.tmpDepth = pb.float();
     this.$l.tmpUV = pb.vec2();
-    // The centre and the diagonal corners of the 3x3 block, as UE's TemporalAA.usf does (AA_CROSS):
+    // The centre and the diagonal corners of the 3x3 block:
     // a silhouette crossing the block crosses one of them too, and the resolve is bound by its
     // texture reads. The centre goes first, so it wins ties.
     for (const [i, j] of [

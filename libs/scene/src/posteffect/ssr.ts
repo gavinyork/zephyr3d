@@ -1540,8 +1540,7 @@ export class SSR extends AbstractPostEffect {
               );
               this.$l.hit =
                 traceMethod === 'march'
-                  ? // The fixed-step HZB march (UE's screen-space ray cast), with the
-                    // mip rising with roughness and a per-pixel, per-frame step offset
+                  ? // The fixed-step HZB march, with the mip rising with roughness and a per-pixel, per-frame step offset
                     screenSpaceRayTracing_HiZ(
                       this,
                       this.origin,
