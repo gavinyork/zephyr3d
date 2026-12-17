@@ -516,6 +516,16 @@ export class ClipmapTerrainMaterial extends applyMaterialMixins(
   ): PBShaderExp {
     const pb = scope.$builder;
     if (ddx && ddy) {
+      // WebGL 2 reads the level of detail the gradients give (OpenGL ES 3.0, section 3.8.10)
+      // with an explicit level: textureGrad there left 2x2 pixel blocks across the hex tiled
+      // layers flickering between levels, which this keeps from happening at the cost of
+      // anisotropic filtering
+      if (pb.getDevice().type === 'webgl2') {
+        const dx = pb.mul(ddx, this._detailMapSize);
+        const dy = pb.mul(ddy, this._detailMapSize);
+        const lod = pb.mul(pb.log2(pb.max(pb.max(pb.dot(dx, dx), pb.dot(dy, dy)), 1e-8)), 0.5);
+        return pb.textureArraySampleLevel(tex, texCoord, index, lod);
+      }
       return pb.textureArraySampleGrad(tex, texCoord, index, ddx, ddy);
     }
     const bias = ShaderHelper.getMipBias(scope);
