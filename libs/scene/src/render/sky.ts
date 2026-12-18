@@ -488,6 +488,45 @@ export class SkyRenderer extends Disposable {
     }
   }
   /**
+   * Virtual distance of the aerial perspective: surfaces are hazed as if this many times farther
+   * away. The sky and clouds are unaffected.
+   *
+   * @remarks
+   * Lets the hills of a small scene fade into the sky like distant mountains. Unlike
+   * {@link SkyRenderer.aerialPerspectiveViewDistanceScale}, which thickens the air along the true
+   * line of sight and so turns far surfaces a flat grey, the line of sight itself is lengthened
+   * and runs on through the air the sky is seen through, so far surfaces take on the sky's colour.
+   * Unlike {@link SkyRenderer.cameraHeightScale} the camera stays at its altitude, which no
+   * lengthening can square with every surface keeping its place on screen; see
+   * {@link SkyRenderer.aerialPerspectiveStretchHeight} for how it is lengthened.
+   * {@link SkyRenderer.aerialPerspectiveDistance} still counts true distances.
+   */
+  get aerialPerspectiveHorizontalScale() {
+    return this._atmosphereParams.apHorizontalScale;
+  }
+  set aerialPerspectiveHorizontalScale(val: number) {
+    this._atmosphereParams.apHorizontalScale = Math.max(0.01, val);
+  }
+  /**
+   * Altitude in atmosphere meters (world height times {@link SkyRenderer.cameraHeightScale}) that
+   * a line of sight lengthened by {@link SkyRenderer.aerialPerspectiveHorizontalScale} levels off
+   * towards. Default 2000.
+   *
+   * @remarks
+   * A line of sight rising from the camera is lengthened along itself, as the pixel sees it, so
+   * its rise grows by the same factor and the tops of hills thin out like those of high mountains;
+   * nearing this altitude it levels off, so they do not climb out of the atmosphere. One falling
+   * from the camera is lengthened along the ground, ending at the altitude of the surface, since
+   * lengthened along itself it would sink under the ground. 0, or a camera above this altitude,
+   * lengthens every line of sight along the ground.
+   */
+  get aerialPerspectiveStretchHeight() {
+    return this._atmosphereParams.apStretchHeight;
+  }
+  set aerialPerspectiveStretchHeight(val: number) {
+    this._atmosphereParams.apStretchHeight = Math.max(0, val);
+  }
+  /**
    * Distance from the camera where aerial perspective starts, in the same units as
    * {@link SkyRenderer.aerialPerspectiveDistance} (atmosphere meters). Nearer surfaces get no
    * atmospheric haze.

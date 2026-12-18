@@ -48,6 +48,19 @@ export type AtmosphereParams = {
    */
   apViewDistanceScale: number;
   /**
+   * Virtual distance of the aerial perspective: surfaces are hazed as if this many times farther
+   * away. Does not affect the sky. See {@link AtmosphereParams.apStretchHeight}.
+   */
+  apHorizontalScale: number;
+  /**
+   * Altitude in atmosphere meters a line of sight lengthened by
+   * {@link AtmosphereParams.apHorizontalScale} levels off towards. One rising from the observer
+   * is lengthened along itself, its rise growing by the same factor, until it nears this altitude;
+   * one falling is lengthened along the ground, its end at the altitude of the surface. 0 (or an
+   * observer above it) lengthens every line of sight along the ground.
+   */
+  apStretchHeight: number;
+  /**
    * Distance from the camera, in atmosphere meters, where aerial perspective starts; nearer
    * surfaces get none. The LUT depth slices cover [apStartDepth, apStartDepth + apDistance]
    */
@@ -84,6 +97,8 @@ export function getDefaultAtmosphereParams() {
     groundAlbedo: new Vector3(0.401978, 0.401978, 0.401978),
     apDistance: 96000,
     apViewDistanceScale: 1,
+    apHorizontalScale: 1,
+    apStretchHeight: 2000,
     apStartDepth: 100,
     cameraWorldMatrix: Matrix4x4.identity(),
     lightDir: new Vector3(1, 0, 0),
@@ -155,6 +170,8 @@ function checkParams(other?: Partial<AtmosphereParams>) {
       result.skyView ||
       currentAtmosphereParams.apDistance !== other.apDistance ||
       currentAtmosphereParams.apViewDistanceScale !== other.apViewDistanceScale ||
+      currentAtmosphereParams.apHorizontalScale !== other.apHorizontalScale ||
+      currentAtmosphereParams.apStretchHeight !== other.apStretchHeight ||
       currentAtmosphereParams.apStartDepth !== other.apStartDepth ||
       currentAtmosphereParams.cameraAspect !== other.cameraAspect ||
       currentAtmosphereParams.cameraTanHalfFovy !== other.cameraTanHalfFovy ||
@@ -181,6 +198,8 @@ function checkParams(other?: Partial<AtmosphereParams>) {
   if (result.aerialPerspective) {
     currentAtmosphereParams.apDistance = other.apDistance!;
     currentAtmosphereParams.apViewDistanceScale = other.apViewDistanceScale!;
+    currentAtmosphereParams.apHorizontalScale = other.apHorizontalScale!;
+    currentAtmosphereParams.apStretchHeight = other.apStretchHeight!;
     currentAtmosphereParams.apStartDepth = other.apStartDepth!;
     currentAtmosphereParams.cameraAspect = other.cameraAspect!;
     currentAtmosphereParams.cameraTanHalfFovy = other.cameraTanHalfFovy!;
@@ -1224,7 +1243,40 @@ export function aerialPerspectiveLut(
     );
     this.$l.eyePos = pb.vec3(0, pb.add(this.params.observerAltitude, this.params.plantRadius), 0);
     // Slices start at the start depth (RayStartWorldPos = CamPos + StartDepth * WorldDir).
-    this.$l.maxDis = pb.add(this.params.apStartDepth, pb.mul(this.w, this.w, this.params.apDistance));
+    this.$l.trueDis = pb.add(this.params.apStartDepth, pb.mul(this.w, this.w, this.params.apDistance));
+    // The virtual distance: the froxel moves apHorizontalScale (k) times farther out along the
+    // ground (in this frame the observer's up is +y). A rising line of sight keeps its direction,
+    // its rise growing k times too, and levels off as it nears apStretchHeight: the lift is
+    // h (1 - exp(-k rise / h)) for the headroom h below that height, k times the rise at first and
+    // never more than h, nor less than the rise itself. A falling one keeps its drop, ending at the
+    // altitude of the surface: k times it would sink under the ground. The two agree on the level,
+    // so they meet without a seam.
+    this.$l.rise = pb.mul(this.viewDir.y, this.trueDis);
+    this.$l.headroom = pb.max(pb.sub(this.params.apStretchHeight, this.params.observerAltitude), 1e-3);
+    this.$l.climb = pb.max(this.rise, 0);
+    this.$l.lift = pb.add(
+      pb.min(this.rise, 0),
+      pb.max(
+        this.climb,
+        pb.mul(
+          this.headroom,
+          pb.sub(1, pb.exp(pb.div(pb.mul(this.climb, this.params.apHorizontalScale), pb.neg(this.headroom))))
+        )
+      )
+    );
+    // Never below the ground plane under the observer: the line of sight is integrated as a
+    // straight line, which towards a point on the curved ground would cut under it on the way
+    this.lift = pb.max(this.lift, pb.neg(this.params.observerAltitude));
+    this.$l.reach = pb.mul(this.trueDis, this.params.apHorizontalScale);
+    this.$l.stretchOffset = pb.vec3(
+      pb.mul(this.viewDir.x, this.reach),
+      this.lift,
+      pb.mul(this.viewDir.z, this.reach)
+    );
+    this.$l.maxDis = pb.length(this.stretchOffset);
+    this.viewDir = pb.div(this.stretchOffset, this.maxDis);
+    // Where the haze begins, as far along as the start depth is along the true line of sight
+    this.$l.startDepth = pb.mul(this.maxDis, pb.div(this.params.apStartDepth, this.trueDis));
     this.$l.voxelPos = pb.add(this.eyePos, pb.mul(this.viewDir, this.maxDis));
     this.$l.underGround = pb.lessThan(pb.length(this.voxelPos), this.params.plantRadius);
     this.$l.planetNearT = rayIntersectSphere(
@@ -1265,8 +1317,8 @@ export function aerialPerspectiveLut(
       this.viewDir = pb.div(this.V, this.maxDis);
     });
     // Integrate from the start depth along the (possibly redirected) ray up to the froxel.
-    this.$l.rayStart = pb.add(this.eyePos, pb.mul(this.viewDir, this.params.apStartDepth));
-    this.$l.segment = pb.sub(this.maxDis, this.params.apStartDepth);
+    this.$l.rayStart = pb.add(this.eyePos, pb.mul(this.viewDir, this.startDepth));
+    this.$l.segment = pb.sub(this.maxDis, this.startDepth);
     this.$if(pb.lessThanEqual(this.segment, 0), function () {
       this.$return(pb.vec4(0, 0, 0, 1));
     });
@@ -1476,6 +1528,8 @@ export function getAtmosphereParamsStruct(pb: ProgramBuilder) {
     pb.float('ozoneWidth'),
     pb.float('apDistance'),
     pb.float('apViewDistanceScale'),
+    pb.float('apHorizontalScale'),
+    pb.float('apStretchHeight'),
     pb.float('apStartDepth'),
     pb.float('cameraHeightScale'),
     pb.float('observerAltitude'),

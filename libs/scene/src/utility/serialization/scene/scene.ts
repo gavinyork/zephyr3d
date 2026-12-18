@@ -919,6 +919,42 @@ export function getSceneClass(manager: ResourceManager): SerializableClass {
           }
         },
         {
+          name: 'AerialPerspectiveHorizontalScale',
+          description:
+            'Virtual distance for the atmospheric haze: surfaces are hazed as if this many times farther away, so the hills of a small scene fade into the sky like distant mountains. The sky and clouds do not change',
+          type: 'float',
+          phase: 1,
+          options: { animatable: true, minValue: 0.01, maxValue: 200 },
+          default: 1,
+          get(this: Scene, value) {
+            value.num[0] = this.env.sky.aerialPerspectiveHorizontalScale;
+          },
+          set(this: Scene, value) {
+            this.env.sky.aerialPerspectiveHorizontalScale = value.num[0];
+          },
+          isValid() {
+            return this.env.sky.skyType === 'scatter';
+          }
+        },
+        {
+          name: 'AerialPerspectiveStretchHeight',
+          description:
+            'Altitude in meters the lines of sight lengthened by the virtual distance level off towards. Rising ones are lengthened along themselves, so hilltops thin out like those of high mountains without climbing out of the atmosphere; falling ones are lengthened along the ground. 0 lengthens all of them along the ground',
+          type: 'float',
+          phase: 1,
+          options: { animatable: true, minValue: 0, maxValue: 20000 },
+          default: 2000,
+          get(this: Scene, value) {
+            value.num[0] = this.env.sky.aerialPerspectiveStretchHeight;
+          },
+          set(this: Scene, value) {
+            this.env.sky.aerialPerspectiveStretchHeight = value.num[0];
+          },
+          isValid() {
+            return this.env.sky.skyType === 'scatter';
+          }
+        },
+        {
           name: 'AerialPerspectiveStartDepth',
           description:
             'Distance from the camera, in meters, where the atmospheric haze starts. Anything nearer stays completely clear',
