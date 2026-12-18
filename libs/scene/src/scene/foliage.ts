@@ -595,7 +595,25 @@ type FoliageChunk = {
   maxX: number;
   maxZ: number;
   visible: boolean;
+  /** The chunk's instances standing on the terrain, see FoliageGrounded; null for none */
+  grounded: Nullable<FoliageGrounded>;
 };
+
+/**
+ * Instances of a chunk standing on the terrain, kept to move them when the heights under them are
+ * edited: rebuilding a chunk would make every mesh and collider in it again, thousands of them
+ */
+type FoliageGrounded = {
+  /** The instances, {@link FOLIAGE_INSTANCE_STRIDE} floats each as the layer stores them */
+  data: Float32Array;
+  /** The nodes of the instances, offsets.length of them per instance in that order */
+  nodes: SceneNode[];
+  /** Transform of each node of an instance relative to it; null for none */
+  offsets: Nullable<Matrix4x4>[];
+};
+
+/** CPU heights of a terrain, see {@link ClipmapTerrain.heightData} */
+type TerrainHeights = NonNullable<ClipmapTerrain['heightData']>;
 
 const tmpQuat = new Quaternion();
 const tmpAlign = new Quaternion();
@@ -634,7 +652,7 @@ export class FoliageSystem extends GraphNode {
   private _dirty: boolean;
   private _dirtyChunks: Map<FoliageLayer, Set<string>>;
   private _buildSerial: number;
-  private _builtHeightData: unknown;
+  private _builtHeightData: Nullable<TerrainHeights>;
   private _builtTerrain: Nullable<ClipmapTerrain>;
   /**
    * Creates a foliage system
@@ -1074,7 +1092,18 @@ export class FoliageSystem extends GraphNode {
     // Rebuilt once the terrain heights the instances stand on are known again after a change
     if (terrain !== this._builtTerrain || (terrain && terrain.heightData !== this._builtHeightData)) {
       if (!terrain || terrain.heightData) {
-        this._dirty = true;
+        // Heights edited under the built chunks, by a brush stroke say: only what stands where
+        // they changed moves
+        if (
+          !this._dirty &&
+          terrain &&
+          terrain === this._builtTerrain &&
+          this.followHeightEdit(terrain, this._builtHeightData, terrain.heightData!)
+        ) {
+          this._builtHeightData = terrain.heightData;
+        } else {
+          this._dirty = true;
+        }
       } else {
         terrain.whenHeightDataReady();
       }
@@ -1167,6 +1196,137 @@ export class FoliageSystem extends GraphNode {
       }
     }
     this._dirtyChunks.clear();
+  }
+  /**
+   * Moves the instances standing where the terrain heights changed onto the new heights, in place.
+   *
+   * @param terrain - The terrain the chunks were built on
+   * @param before - Heights the chunks stand on
+   * @param after - Heights now
+   * @returns false when the edit cannot be followed, a resized height map or heights not known
+   *   before, for a full rebuild instead
+   */
+  private followHeightEdit(terrain: ClipmapTerrain, before: Nullable<TerrainHeights>, after: TerrainHeights) {
+    if (!before || before.width !== after.width || before.height !== after.height) {
+      return false;
+    }
+    // Bounds of the texels that changed
+    const w = after.width;
+    const h = after.height;
+    const a = before.data;
+    const b = after.data;
+    let x0 = w;
+    let x1 = -1;
+    let z0 = h;
+    let z1 = -1;
+    for (let j = 0; j < h; j++) {
+      const row = j * w;
+      let first = 0;
+      while (first < w && a[row + first] === b[row + first]) {
+        first++;
+      }
+      if (first === w) {
+        continue;
+      }
+      let last = w - 1;
+      while (a[row + last] === b[row + last]) {
+        last--;
+      }
+      x0 = Math.min(x0, first);
+      x1 = Math.max(x1, last);
+      z0 = Math.min(z0, j);
+      z1 = j;
+    }
+    if (x1 < 0) {
+      return true;
+    }
+    // Texel i is the height at the centre of cell i. A position reads the texels less than a cell
+    // from it for its height (see ClipmapTerrain.getHeightAt), less than two for its normal
+    const region = terrain.worldRegion;
+    const cellX = (region.z - region.x) / w;
+    const cellZ = (region.w - region.y) / h;
+    const ox = this.worldMatrix.m03;
+    const oz = this.worldMatrix.m23;
+    const minX = region.x + (x0 - 2) * cellX - ox;
+    const maxX = region.x + (x1 + 3) * cellX - ox;
+    const minZ = region.y + (z0 - 2) * cellZ - oz;
+    const maxZ = region.y + (z1 + 3) * cellZ - oz;
+    for (const [layer, chunks] of this._chunks) {
+      const dirty = this._dirtyChunks.get(layer);
+      for (const chunk of chunks.values()) {
+        const grounded = chunk.grounded;
+        if (
+          !grounded ||
+          chunk.maxX < minX ||
+          chunk.minX > maxX ||
+          chunk.maxZ < minZ ||
+          chunk.minZ > maxZ ||
+          dirty?.has(chunk.key)
+        ) {
+          continue;
+        }
+        const { data, nodes, offsets } = grounded;
+        for (let n = 0, o = 0; o < data.length; n += offsets.length, o += FOLIAGE_INSTANCE_STRIDE) {
+          const x = data[o];
+          const z = data[o + 1];
+          if (x < minX || x > maxX || z < minZ || z > maxZ) {
+            continue;
+          }
+          this.instanceMatrix(layer, terrain, data, o, tmpMatrix);
+          for (let i = 0; i < offsets.length; i++) {
+            const node = nodes[n + i];
+            const offset = offsets[i];
+            node.setLocalTransform(offset ? Matrix4x4.multiply(tmpMatrix, offset, tmpMatrix2) : tmpMatrix);
+            if (node.isMesh()) {
+              // Moved after the frame update, like a chunk built here (see buildChunk)
+              node.syncDrawableTransform();
+            }
+          }
+        }
+      }
+    }
+    return true;
+  }
+  /**
+   * Local matrix of an instance
+   *
+   * @param layer - Layer of the instance
+   * @param terrain - The terrain the instance stands on, its stored height then an offset from the
+   *   surface; null for one that keeps its stored height
+   * @param d - Instances, {@link FOLIAGE_INSTANCE_STRIDE} floats each
+   * @param o - Offset of the instance in d
+   * @param out - Receives the matrix
+   */
+  private instanceMatrix(
+    layer: FoliageLayer,
+    terrain: Nullable<ClipmapTerrain>,
+    d: ArrayLike<number>,
+    o: number,
+    out: Matrix4x4
+  ) {
+    const x = d[o];
+    const z = d[o + 1];
+    let y = d[o + 2];
+    let upright = true;
+    if (terrain) {
+      const ox = this.worldMatrix.m03;
+      const oz = this.worldMatrix.m23;
+      const h = terrain.getHeightAt(x + ox, z + oz);
+      if (h !== null) {
+        y += h - this.worldMatrix.m13;
+        if (layer._alignToNormal > 0 && terrain.getNormalAt(x + ox, z + oz, tmpNormal)) {
+          Quaternion.unitVectorToUnitVector(UP, tmpNormal, tmpAlign);
+          Quaternion.slerp(Quaternion.identity(tmpQuat), tmpAlign, layer._alignToNormal, tmpAlign);
+          upright = false;
+        }
+      }
+    }
+    Quaternion.fromAxisAngle(UP, d[o + 3], tmpQuat);
+    if (!upright) {
+      Quaternion.multiply(tmpAlign, tmpQuat, tmpQuat);
+    }
+    const s = d[o + 4];
+    return Matrix4x4.compose(tmpScale.setXYZ(s, s, s), tmpQuat, tmpPos.setXYZ(x, y, z), out);
   }
   private clearChunks() {
     for (const chunks of this._chunks.values()) {
@@ -1369,9 +1529,6 @@ export class FoliageSystem extends GraphNode {
     }
     const size = this._chunkSize;
     const [cx, cz] = key.split(',').map(Number);
-    const ox = this.worldMatrix.m03;
-    const oy = this.worldMatrix.m13;
-    const oz = this.worldMatrix.m23;
     const templates = layer._colliderTemplates();
     // Near instances draw their meshes, far ones the impostor; the ranges meet at the impostor
     // distance, and GPU instance culling takes each instance to one of them
@@ -1418,31 +1575,25 @@ export class FoliageSystem extends GraphNode {
       body.motionType = 'static';
       colliders.physics = new NodePhysics({ body });
     }
+    // The nodes of each instance standing on the terrain, so that a height edit moves them in
+    // place (see followHeightEdit), each with its offset from the instance
+    const groundedOffsets: Nullable<Matrix4x4>[] = [
+      ...(impostor ? [null] : []),
+      ...meshParts.map((part) => part.matrix),
+      ...templates.map((t) => t.matrix)
+    ];
+    const groundedData: number[] = [];
+    const groundedNodes: SceneNode[] = [];
     const manual = layer._manual.get(key);
     for (const d of sources) {
-      const followTerrain = onTerrain(d !== manual);
+      const followTerrain = !!terrain && onTerrain(d !== manual);
       for (let o = 0; o < d.length; o += FOLIAGE_INSTANCE_STRIDE) {
-        const x = d[o];
-        const z = d[o + 1];
-        let y = d[o + 2];
-        let upright = true;
-        if (terrain && followTerrain) {
-          const h = terrain.getHeightAt(x + ox, z + oz);
-          if (h !== null) {
-            y += h - oy;
-            if (layer._alignToNormal > 0 && terrain.getNormalAt(x + ox, z + oz, tmpNormal)) {
-              Quaternion.unitVectorToUnitVector(UP, tmpNormal, tmpAlign);
-              Quaternion.slerp(Quaternion.identity(tmpQuat), tmpAlign, layer._alignToNormal, tmpAlign);
-              upright = false;
-            }
+        this.instanceMatrix(layer, followTerrain ? terrain : null, d, o, tmpMatrix);
+        if (followTerrain) {
+          for (let i = 0; i < FOLIAGE_INSTANCE_STRIDE; i++) {
+            groundedData.push(d[o + i]);
           }
         }
-        Quaternion.fromAxisAngle(UP, d[o + 3], tmpQuat);
-        if (!upright) {
-          Quaternion.multiply(tmpAlign, tmpQuat, tmpQuat);
-        }
-        const s = d[o + 4];
-        Matrix4x4.compose(tmpScale.setXYZ(s, s, s), tmpQuat, tmpPos.setXYZ(x, y, z), tmpMatrix);
         if (impostor) {
           const mesh = new Mesh(this.scene!, impostor.primitive.get()!, impostor.material.get()!);
           mesh.sealed = true;
@@ -1453,6 +1604,9 @@ export class FoliageSystem extends GraphNode {
           mesh.parent = impostorGroup ?? group;
           mesh.setLocalTransform(tmpMatrix);
           mesh.syncDrawableTransform();
+          if (followTerrain) {
+            groundedNodes.push(mesh);
+          }
         }
         for (const part of meshParts) {
           const mesh = new Mesh(this.scene!, part.primitive.get()!, part.material.get()!);
@@ -1468,6 +1622,9 @@ export class FoliageSystem extends GraphNode {
           // Chunks are built in updatePerCamera, after the frame update that refreshes the
           // matrices meshes draw with; without this the group draws them where they were created
           mesh.syncDrawableTransform();
+          if (followTerrain) {
+            groundedNodes.push(mesh);
+          }
         }
         for (const t of templates) {
           const node = new SceneNode(this.scene!);
@@ -1484,6 +1641,9 @@ export class FoliageSystem extends GraphNode {
           collider.restitution = t.restitution;
           collider.layer = t.layer;
           node.physics = new NodePhysics({ colliders: [collider] });
+          if (followTerrain) {
+            groundedNodes.push(node);
+          }
         }
       }
     }
@@ -1504,7 +1664,11 @@ export class FoliageSystem extends GraphNode {
       minZ: cz * size,
       maxX: (cx + 1) * size,
       maxZ: (cz + 1) * size,
-      visible: true
+      visible: true,
+      grounded:
+        groundedData.length > 0
+          ? { data: new Float32Array(groundedData), nodes: groundedNodes, offsets: groundedOffsets }
+          : null
     });
   }
   /**
