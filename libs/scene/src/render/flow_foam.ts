@@ -5,7 +5,7 @@ import {
   declareDynamicSDFUniforms,
   declareGlobalSDFUniforms,
   GLOBAL_SDF_LEVELS,
-  sampleGlobalSDF
+  sampleGlobalSDFKnown
 } from '../shaders/sdf';
 import { smoothNoise3D } from '../shaders/noise';
 import type { GlobalSDF } from './sdf/global_sdf';
@@ -186,29 +186,32 @@ export class FlowFoamSource implements FoamFieldSource {
             this.$l.p = pb.vec3(this.xz.x, this.flow.z, this.xz.y);
             this.$l.voxel = this[GLOBAL_SDF_LEVELS].at(0).w;
             this.$l.reach = pb.max(this.cell, pb.mul(this.voxel, OBSTACLE_REACH_VOXELS));
-            this.$l.sd = sampleGlobalSDF(this, this.p, levels);
-            this.$if(pb.lessThan(this.sd, this.reach), function () {
+            this.$l.c = sampleGlobalSDFKnown(this, this.p, levels);
+            this.$if(pb.lessThan(this.c.x, this.reach), function () {
               this.$l.e = pb.mul(pb.max(this.cell, this.voxel), 0.5);
+              this.$l.xp = sampleGlobalSDFKnown(this, pb.add(this.p, pb.vec3(this.e, 0, 0)), levels);
+              this.$l.xm = sampleGlobalSDFKnown(this, pb.sub(this.p, pb.vec3(this.e, 0, 0)), levels);
+              this.$l.zp = sampleGlobalSDFKnown(this, pb.add(this.p, pb.vec3(0, 0, this.e)), levels);
+              this.$l.zm = sampleGlobalSDFKnown(this, pb.sub(this.p, pb.vec3(0, 0, this.e)), levels);
               this.$l.grad = pb.div(
-                pb.vec2(
-                  pb.sub(
-                    sampleGlobalSDF(this, pb.add(this.p, pb.vec3(this.e, 0, 0)), levels),
-                    sampleGlobalSDF(this, pb.sub(this.p, pb.vec3(this.e, 0, 0)), levels)
-                  ),
-                  pb.sub(
-                    sampleGlobalSDF(this, pb.add(this.p, pb.vec3(0, 0, this.e)), levels),
-                    sampleGlobalSDF(this, pb.sub(this.p, pb.vec3(0, 0, this.e)), levels)
-                  )
-                ),
+                pb.vec2(pb.sub(this.xp.x, this.xm.x), pb.sub(this.zp.x, this.zm.x)),
                 pb.mul(this.e, 2)
               );
               // How fast the water drives into it, near it
               this.$l.impact = pb.max(pb.neg(pb.dot(this.flow.xy, this.grad)), 0);
-              this.$l.near = pb.sub(1, pb.smoothStep(0, this.reach, pb.max(this.sd, 0)));
-              this.rate = pb.add(
-                this.rate,
-                pb.mul(this.flfStrengths.z, OBSTACLE_GAIN, this.impact, this.near)
+              this.$l.near = pb.sub(1, pb.smoothStep(0, this.reach, pb.max(this.c.x, 0)));
+              // Only where the field holds every sample: past its window, or over bricks not yet
+              // rebuilt, it gives a bound, and the difference would find a wall along that edge
+              this.$l.known = pb.min(
+                pb.min(this.c.y, pb.min(this.xp.y, this.xm.y)),
+                pb.min(this.zp.y, this.zm.y)
               );
+              this.$if(pb.greaterThan(this.known, 0.999), function () {
+                this.rate = pb.add(
+                  this.rate,
+                  pb.mul(this.flfStrengths.z, OBSTACLE_GAIN, this.impact, this.near)
+                );
+              });
             });
           }
           this.rate = pb.mul(this.rate, this.hydro.w);

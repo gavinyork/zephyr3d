@@ -511,9 +511,31 @@ export function sampleGlobalSDFWithVoxel(
   levels: number,
   minLevel?: PBShaderExp
 ) {
+  const funcName = defineGlobalSDFSample(scope, levels, false);
+  return scope[funcName](worldPos, minLevel ?? scope.$builder.int(0)) as PBShaderExp;
+}
+
+/**
+ * {@link sampleGlobalSDF} returning (distance, known): known is the share of the distance the
+ * levels answered, 1 where the field holds the point. Past the coarsest window, or over bricks
+ * not yet rebuilt after a window move, the rest is the bound sampleGlobalSDF falls back to, which
+ * keeps sphere tracing safe but is no distance: differences taken across such a point find a wall
+ * that is not there.
+ * @internal
+ */
+export function sampleGlobalSDFKnown(scope: PBInsideFunctionScope, worldPos: PBShaderExp, levels: number) {
+  const funcName = defineGlobalSDFSample(scope, levels, true);
+  return scope[funcName](worldPos, scope.$builder.int(0)) as PBShaderExp;
+}
+
+/**
+ * Declares the function reading the global field, see sampleGlobalSDFWithVoxel: returning
+ * (distance, voxel size), or (distance, known) for sampleGlobalSDFKnown
+ */
+function defineGlobalSDFSample(scope: PBInsideFunctionScope, levels: number, known: boolean) {
   const pb = scope.$builder;
   const filterable = isGlobalSDFFilterable();
-  const funcName = 'Z_sampleGlobalSDFWithVoxel';
+  const funcName = known ? 'Z_sampleGlobalSDFKnown' : 'Z_sampleGlobalSDFWithVoxel';
   pb.func(funcName, [pb.vec3('p'), pb.int('minLevel')], function () {
     this.$l.res = pb.int(this[GLOBAL_SDF_PARAMS].x);
     this.$l.resF = this[GLOBAL_SDF_PARAMS].x;
@@ -616,10 +638,14 @@ export function sampleGlobalSDFWithVoxel(
     });
     // What no level answered for: past the coarsest window, or every level saturated
     this.$l.result = pb.add(this.sum, pb.mul(this.remaining, this.last));
-    this.$l.resultVoxel = pb.add(this.sumVoxel, pb.mul(this.remaining, this.lastVoxel));
-    this.$return(pb.vec2(this.result, this.resultVoxel));
+    if (known) {
+      this.$return(pb.vec2(this.result, pb.sub(1, this.remaining)));
+    } else {
+      this.$l.resultVoxel = pb.add(this.sumVoxel, pb.mul(this.remaining, this.lastVoxel));
+      this.$return(pb.vec2(this.result, this.resultVoxel));
+    }
   });
-  return scope[funcName](worldPos, minLevel ?? pb.int(0)) as PBShaderExp;
+  return funcName;
 }
 
 /**
