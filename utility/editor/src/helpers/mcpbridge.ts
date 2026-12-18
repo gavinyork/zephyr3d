@@ -3122,6 +3122,11 @@ ${err.stack}`
             create: true
           });
         });
+        if (!err) {
+          // The scene may draw other copies of this asset (loaded through another VFS scope, or
+          // before a reload); the material editors push their edits to them the same way
+          getEngine().resourceManager.syncMaterialReferences(material);
+        }
         return { err };
       } catch (err) {
         return {

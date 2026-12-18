@@ -97,6 +97,9 @@ export class ImpostorBakeService {
           encoding: 'binary',
           create: true
         });
+      } else if (await vfs.exists(files.subsurface)) {
+        // Left by a bake of the asset when it still let light through; nothing reads it now
+        await vfs.deleteFile(files.subsurface);
       }
       const info: ImpostorInfo = {
         version: IMPOSTOR_VERSION,
