@@ -2813,6 +2813,81 @@ const BASE_TOOLS = [
     }
   },
   {
+    name: 'node_animation_list',
+    description:
+      'List the keyframe animation clips a scene node holds: name, duration, weight, auto_play, whether it is playing, and its tracks (type, target node or property, interpolation, keyframe count; the keyframes themselves with include_keyframes, Euler rotations in degrees). Clips imported with a model (skeletal, morph) are listed too. Returns { node_id, clips, err }.',
+    inputSchema: {
+      type: 'object',
+      required: ['node_id'],
+      properties: {
+        node_id: { type: 'string', description: 'Id of the scene node holding the clips.' },
+        include_keyframes: { type: 'boolean', default: false, description: 'Also return the keyframes of every track.' },
+        timeout_ms: { type: 'number', default: 10000 }
+      }
+    }
+  },
+  {
+    name: 'node_animation_set',
+    description:
+      'Create a keyframe animation clip on a scene node, replacing a clip of the same name (undoable). Track types: translation, scale, euler_rotation (degrees, ZYX like the editor Rotation; use it for spinning, e.g. 0 -> 360 about one axis loops seamlessly), rotation (quaternions) animate the local transform of target_id, which defaults to the clip node and must be below it (inside a prefab instance, any node of the instance); property animates an animatable property (see node_get_property_list) of the clip node, or of the object reached from it along object_path. A rotation track sets the whole local rotation, so to spin a part about an axis that is not its origin, put it under a pivot node at the axis and animate the pivot. auto_play clips start looping whenever the scene is loaded, in the editor too; a clip made here starts with the next load, or watch it now with node_animation_preview. Save the scene to keep it. Returns { clip, replaced, err }.',
+    inputSchema: {
+      type: 'object',
+      required: ['node_id', 'clip', 'tracks'],
+      properties: {
+        node_id: { type: 'string', description: 'Id of the scene node that holds the clip.' },
+        clip: { type: 'string', description: 'Clip name, unique on the node.' },
+        auto_play: { type: 'boolean', default: false, description: 'Start the clip, looping, whenever the scene is loaded.' },
+        duration: { type: 'number', description: 'Clip length in seconds (the loop period). Defaults to the last keyframe time.' },
+        weight: { type: 'number', description: 'Blend weight of the clip. Defaults to 1.' },
+        tracks: {
+          type: 'array',
+          items: {
+            type: 'object',
+            required: ['type', 'keyframes'],
+            properties: {
+              type: { type: 'string', enum: ['translation', 'rotation', 'euler_rotation', 'scale', 'property'] },
+              target_id: { type: 'string', description: 'Node tracks: the node to animate. Defaults to the clip node.' },
+              property: { type: 'string', description: 'Property tracks: property name, e.g. Position or a material property.' },
+              object_path: { type: 'string', description: 'Property tracks: path of object properties from the clip node to the object owning the property, empty for the node itself.' },
+              interpolation: { type: 'string', enum: ['linear', 'step', 'cubicspline-natural'], default: 'linear' },
+              name: { type: 'string', description: 'Track name. Defaults to the type.' },
+              keyframes: { type: 'array', description: 'Keyframes in increasing time order.', items: { type: 'object', required: ['time', 'value'], properties: { time: { type: 'number', description: 'Seconds from the start of the clip.' }, value: { type: 'array', items: { type: 'number' }, description: 'translation/scale/euler_rotation: [x, y, z]; rotation: quaternion [x, y, z, w]; property: as many numbers as the property has (1 for float, 3 for vec3/rgb, 4 for rgba).' } } } }
+            }
+          }
+        },
+        timeout_ms: { type: 'number', default: 30000 }
+      }
+    }
+  },
+  {
+    name: 'node_animation_delete',
+    description: 'Delete an animation clip from a scene node (undoable). Returns { err }.',
+    inputSchema: {
+      type: 'object',
+      required: ['node_id', 'clip'],
+      properties: {
+        node_id: { type: 'string', description: 'Id of the scene node holding the clip.' },
+        clip: { type: 'string', description: 'Clip name.' },
+        timeout_ms: { type: 'number', default: 30000 }
+      }
+    }
+  },
+  {
+    name: 'node_animation_preview',
+    description:
+      'Play a clip in the editor to look at it (looping), or stop it; stopping puts what it animated back as it was before the preview, so nothing of the preview is saved. Returns { playing, err }.',
+    inputSchema: {
+      type: 'object',
+      required: ['node_id', 'clip'],
+      properties: {
+        node_id: { type: 'string', description: 'Id of the scene node holding the clip.' },
+        clip: { type: 'string', description: 'Clip name.' },
+        action: { type: 'string', enum: ['play', 'stop'], default: 'play' },
+        timeout_ms: { type: 'number', default: 10000 }
+      }
+    }
+  },
+  {
     name: 'foliage_get_info',
     description:
       'Describe a FoliageSystem node: the terrain it stands on, its world offset, chunk size, mask cell size, and per layer the asset, instance counts (count; generated_count painted from the density mask; placed_count scattered or placed directly), settings, generation settings, the density mask extent (mask_tiles, mask_bounds) and the bounds of its instances (in foliage space, which is world space minus world_offset). Returns { info, err }.',
@@ -3839,6 +3914,7 @@ const READONLY_TOOL_NAMES = new Set([
   'terrain_get_info',
   'physics_list_presets',
   'node_get_physics',
+  'node_animation_list',
   'foliage_get_info',
   'terrain_find_depressions',
   'river_get_info',
@@ -4966,6 +5042,41 @@ const handlers = {
   },
   async node_remove_physics(args) {
     return bridge.send('node_remove_physics', { node_id: args.node_id }, Number(args.timeout_ms ?? 30000));
+  },
+  async node_animation_list(args) {
+    return bridge.send(
+      'node_animation_list',
+      { node_id: args.node_id, include_keyframes: !!args.include_keyframes },
+      Number(args.timeout_ms ?? 10000)
+    );
+  },
+  async node_animation_set(args) {
+    return bridge.send(
+      'node_animation_set',
+      {
+        node_id: args.node_id,
+        clip: args.clip,
+        auto_play: args.auto_play,
+        duration: args.duration,
+        weight: args.weight,
+        tracks: args.tracks
+      },
+      Number(args.timeout_ms ?? 30000)
+    );
+  },
+  async node_animation_delete(args) {
+    return bridge.send(
+      'node_animation_delete',
+      { node_id: args.node_id, clip: args.clip },
+      Number(args.timeout_ms ?? 30000)
+    );
+  },
+  async node_animation_preview(args) {
+    return bridge.send(
+      'node_animation_preview',
+      { node_id: args.node_id, clip: args.clip, action: args.action ?? 'play' },
+      Number(args.timeout_ms ?? 10000)
+    );
   },
   async foliage_get_info(args) {
     return bridge.send('foliage_get_info', { node_id: args.node_id }, Number(args.timeout_ms ?? 10000));

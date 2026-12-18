@@ -83,6 +83,12 @@ import {
 } from './mcpsdf';
 import { getNodePhysics, listPhysicsPresets, removeNodePhysics, setNodePhysics } from './mcpphysics';
 import {
+  deleteNodeAnimation,
+  listNodeAnimations,
+  previewNodeAnimation,
+  setNodeAnimation
+} from './mcpanimation';
+import {
   eraseFoliage,
   getFoliageInfo,
   paintFoliage,
@@ -2045,6 +2051,22 @@ async function dispatch(editor: Editor, method: string, params: any): Promise<an
       } catch (err) {
         return { err: `${err instanceof Error ? err.message : err}` };
       }
+    case 'node_animation_list':
+      return listNodeAnimations(getSceneController(editor), params);
+    case 'node_animation_set':
+      try {
+        return await setNodeAnimation(getSceneController(editor), params);
+      } catch (err) {
+        return { clip: null, err: `${err instanceof Error ? err.message : err}` };
+      }
+    case 'node_animation_delete':
+      try {
+        return await deleteNodeAnimation(getSceneController(editor), params);
+      } catch (err) {
+        return { err: `${err instanceof Error ? err.message : err}` };
+      }
+    case 'node_animation_preview':
+      return previewNodeAnimation(getSceneController(editor), params);
     case 'road_create':
       try {
         return await createRoad(getSceneController(editor), params);
