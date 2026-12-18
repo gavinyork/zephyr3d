@@ -2322,15 +2322,18 @@ export class ShaderHelper {
    * picks from the rendered pixel's footprint is log2(1 / scale) levels too coarse, and the
    * reconstruction would recover geometry edges at full sharpness over textures blurred to the
    * render resolution. The texture aliasing the finer mip brings is what the jitter and the
-   * history average out, as they do at 1:1. Zero without TAA, where nothing would average it.
+   * history average out, as they do at 1:1. Camera.TAAMipBias is added on top, for the
+   * filtering the accumulation does itself. Zero without TAA, where nothing would average it.
    *
    * @param ctx - The drawing context
-   * @returns The bias, in mip levels: log2(render width / output width), or 0
+   * @returns The bias, in mip levels: log2(render width / output width) + Camera.TAAMipBias, or 0
    */
   static getTextureMipBias(ctx: DrawContext): number {
-    return ctx.camera?.TAA && ctx.motionVectors && ctx.outputWidth > ctx.renderWidth
-      ? Math.log2(ctx.renderWidth / ctx.outputWidth)
-      : 0;
+    if (!ctx.camera?.TAA || !ctx.motionVectors) {
+      return 0;
+    }
+    const scale = ctx.outputWidth > ctx.renderWidth ? Math.log2(ctx.renderWidth / ctx.outputWidth) : 0;
+    return scale + ctx.camera.TAAMipBias;
   }
   /**
    * Gets the mip bias of material textures, see {@link ShaderHelper.getTextureMipBias}

@@ -422,6 +422,8 @@ export class Camera extends SceneNode {
   protected _postEffectTAA: DRef<TAA>;
   /** @internal TAA debug mode (implementation-defined). */
   protected _TAADebug: number;
+  /** @internal Mip bias added to material textures while TAA accumulates jittered frames. */
+  protected _TAAMipBias: number;
   /** @internal Fraction of the output resolution the scene renders at. */
   protected _resolutionScale: number;
   /** @internal Cascaded shadow debug visualization flag. */
@@ -667,6 +669,7 @@ export class Camera extends SceneNode {
     this._TAA = false;
     this._postEffectTAA = new DRef();
     this._TAADebug = 0;
+    this._TAAMipBias = 0;
     this._resolutionScale = 1;
     this._shadowDebugCascades = false;
     this._SSR = false;
@@ -1426,6 +1429,23 @@ export class Camera extends SceneNode {
   }
   set TAADebug(val) {
     this._TAADebug = val;
+  }
+  /**
+   * Mip bias added to material textures while TAA is on, -2 to 0. Default 0.
+   *
+   * @remarks
+   * The jittered frames TAA accumulates sample each pixel at many points, so the reconstruction
+   * filters the image as supersampling would; textures sampled at the mip a single sample's
+   * footprint picks are filtered once more, which softens them. A negative bias picks finer mips
+   * and leaves the filtering to the accumulation, at the cost of more shimmer in the jittered
+   * frames, which the history then has to average out. Added to the bias of a reduced
+   * {@link Camera.resolutionScale}; unused without TAA.
+   */
+  get TAAMipBias() {
+    return this._TAAMipBias;
+  }
+  set TAAMipBias(val: number) {
+    this._TAAMipBias = Math.min(Math.max(Number(val) || 0, -2), 0);
   }
   /**
    * Fraction of the output resolution the scene renders at, 0.25 to 1. Default 1.

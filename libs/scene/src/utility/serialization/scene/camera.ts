@@ -1166,6 +1166,29 @@ export function getCameraClass(): SerializableClass {
           }
         },
         {
+          name: 'TAAMipBias',
+          description:
+            'Mip bias added to material textures while TAA is on: negative values keep more texture detail, which the accumulation filters, at the cost of more shimmer',
+          type: 'float',
+          phase: 1,
+          options: {
+            label: 'Mip Bias',
+            group: 'PostProcessing/TAA',
+            minValue: -2,
+            maxValue: 0
+          },
+          default: 0,
+          get(this: Camera, value) {
+            value.num[0] = this.TAAMipBias;
+          },
+          set(this: Camera, value) {
+            this.TAAMipBias = value.num[0];
+          },
+          isValid() {
+            return !!this.TAA;
+          }
+        },
+        {
           name: 'MotionBlurEnabled',
           type: 'bool',
           phase: 0,
