@@ -1,11 +1,12 @@
 import type { Immutable, Nullable } from '@zephyr3d/base';
 import { DEBUG_VIEWS, DEPTH_CLEAR_VALUE, Disposable, Vector4 } from '@zephyr3d/base';
-import { CullVisitor } from './cull_visitor';
+import { CullCandidateCollector, CullVisitor } from './cull_visitor';
 import type { CullDrawnCallback, ShadowCasterFilter } from './cull_visitor';
 import type { RenderItemListInfo, RenderQueueItem } from './render_queue';
 import { RenderQueue } from './render_queue';
 import type { Camera } from '../camera/camera';
 import type { DrawContext } from './drawable';
+import type { SceneNode } from '../scene/scene_node';
 import { RenderBundleWrapper } from './renderbundle_wrapper';
 import { MaterialVaryingFlags, RENDER_PASS_TYPE_LIGHT } from '../values';
 import type { BindGroup, FrameBufferClearColors } from '@zephyr3d/device';
@@ -108,6 +109,14 @@ export abstract class RenderPass extends Disposable {
   protected getCasterFilter(_ctx: DrawContext): Nullable<ShadowCasterFilter> {
     return null;
   }
+  /**
+   * The nodes {@link RenderPass.cullScene} visits instead of walking the scene, as found by
+   * {@link RenderPass.collectCullNodes}; null, walking the scene, by default.
+   * @internal
+   */
+  protected getCullNodes(_ctx: DrawContext): Nullable<readonly SceneNode[]> {
+    return null;
+  }
   /** @internal */
   protected abstract renderItems(ctx: DrawContext, renderCamera: Camera, renderQueue: RenderQueue): void;
   /** @internal */
@@ -140,16 +149,45 @@ export abstract class RenderPass extends Disposable {
     const cullVisitor = new CullVisitor(this, cullCamera, renderQueue, ctx.camera);
     cullVisitor.onDrawn = this.getCullDrawnCallback(ctx);
     cullVisitor.casterFilter = this.getCasterFilter(ctx);
-    if (ctx.scene.octree) {
-      ctx.scene.octree.getRootNode().traverse(cullVisitor);
+    const nodes = this.getCullNodes(ctx);
+    if (nodes) {
+      for (const node of nodes) {
+        cullVisitor.visit(node);
+      }
     } else {
-      ctx.scene.rootNode.traverse(cullVisitor);
+      this.walkScene(ctx, cullVisitor);
     }
     renderQueue.end(cullCamera, false, ctx.camera);
     ctx.sunLight = renderQueue.sunLight;
     ctx.primaryDirectionalLight = renderQueue.primaryDirectionalLight;
     ctx.primaryTransmissionLight = renderQueue.primaryTransmissionLight;
     return renderQueue;
+  }
+  /**
+   * The nodes a {@link RenderPass.cullScene} by any camera inside the frustum of `cullCamera` would
+   * keep, found in one walk of the scene, for the culls of several such cameras to visit instead
+   * of walking the scene each. Only valid while what the culls keep stays as it is: the same
+   * caster filter, and nothing moved or changed.
+   * @internal
+   */
+  collectCullNodes(ctx: DrawContext, cullCamera: Camera): SceneNode[] {
+    const renderQueue = new RenderQueue(this);
+    try {
+      const collector = new CullCandidateCollector(this, cullCamera, renderQueue, ctx.camera);
+      collector.casterFilter = this.getCasterFilter(ctx);
+      this.walkScene(ctx, collector);
+      return collector.nodes;
+    } finally {
+      renderQueue.dispose();
+    }
+  }
+  /** @internal */
+  private walkScene(ctx: DrawContext, visitor: CullVisitor) {
+    if (ctx.scene.octree) {
+      ctx.scene.octree.getRootNode().traverse(visitor);
+    } else {
+      ctx.scene.rootNode.traverse(visitor);
+    }
   }
   /** @internal */
   private internalDrawItemList(

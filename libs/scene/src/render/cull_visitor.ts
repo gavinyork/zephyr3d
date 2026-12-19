@@ -48,7 +48,7 @@ export class CullVisitor implements Visitor<SceneNode | OctreeNode> {
   /** @internal */
   private readonly _isGPUPicking: boolean;
   /** @internal */
-  private readonly _isShadowMapping: boolean;
+  protected readonly _isShadowMapping: boolean;
   /** @internal */
   private _lodCamera: Camera;
   /** @internal */
@@ -89,7 +89,7 @@ export class CullVisitor implements Visitor<SceneNode | OctreeNode> {
     this._casterFilter = filter;
   }
   /** @internal */
-  private castsShadowHere(node: SceneNode) {
+  protected castsShadowHere(node: SceneNode) {
     return !this._casterFilter || this._casterFilter(node);
   }
   /** The camera that will be used for culling */
@@ -379,5 +379,68 @@ export class CullVisitor implements Visitor<SceneNode | OctreeNode> {
     return this.camera.clipMask
       ? aabb.getClipStateWithFrustumMask(this.frustum, this.camera.clipMask)
       : aabb.getClipStateWithFrustum(this.frustum);
+  }
+}
+
+/**
+ * Finds the nodes a cull would keep within a camera's frustum, in one walk of the scene, for culls
+ * by several views inside that frustum to visit instead of walking the scene each (see
+ * RenderPass.collectCullNodes). Takes a node as the cull would, but pushes nothing and leaves batch
+ * groups unculled, which keep a queue for each pass they are culled in.
+ * @internal
+ */
+export class CullCandidateCollector extends CullVisitor {
+  private readonly _nodes: SceneNode[];
+  private readonly _seen: Set<SceneNode>;
+  private _taken: boolean;
+  constructor(renderPass: RenderPass, camera: Camera, renderQueue: RenderQueue, lodCamera?: Camera) {
+    super(renderPass, camera, renderQueue, lodCamera);
+    this._nodes = [];
+    this._seen = new Set();
+    this._taken = false;
+  }
+  /** The nodes taken, in the order the walk met them */
+  get nodes(): SceneNode[] {
+    return this._nodes;
+  }
+  visit(target: SceneNode | OctreeNode) {
+    if (target instanceof OctreeNode) {
+      return this.visitOctreeNode(target);
+    }
+    this._taken = false;
+    const result = super.visit(target);
+    if (this._taken && !this._seen.has(target)) {
+      this._seen.add(target);
+      this._nodes.push(target);
+    }
+    return result;
+  }
+  /** @internal */
+  push(_camera: Camera, _drawable: Drawable, _lod = 0) {
+    this._taken = true;
+  }
+  /** @internal */
+  pushRenderQueue(_renderQueue: RenderQueue, _sortDistance = 0) {
+    this._taken = true;
+  }
+  /** @internal */
+  visitPunctualLight(node: PunctualLight) {
+    if (!node.hidden && this.getClipStateWithNode(node) !== ClipState.NOT_CLIPPED) {
+      this._taken = true;
+      return true;
+    }
+    return false;
+  }
+  /** @internal */
+  visitBatchGroup(node: BatchGroup) {
+    if (
+      !node.hidden &&
+      (!this._isShadowMapping || this.castsShadowHere(node)) &&
+      this.getClipStateWithNode(node) !== ClipState.NOT_CLIPPED
+    ) {
+      this._taken = true;
+      return true;
+    }
+    return false;
   }
 }

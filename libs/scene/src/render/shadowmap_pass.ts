@@ -7,6 +7,7 @@ import { ShaderHelper } from '../material/shader/helper';
 import type { Nullable } from '@zephyr3d/base';
 import type { Camera } from '../camera';
 import type { CullDrawnCallback, ShadowCasterFilter } from './cull_visitor';
+import type { SceneNode } from '../scene/scene_node';
 
 /**
  * Shadow map render pass
@@ -20,6 +21,8 @@ export class ShadowMapPass extends RenderPass {
   protected _casterFilter: Nullable<ShadowCasterFilter>;
   /** @internal */
   protected _casterDrawn: Nullable<CullDrawnCallback>;
+  /** @internal */
+  protected _cullNodes: Nullable<readonly SceneNode[]>;
   /**
    * Creates an instance of ShadowMapPass
    */
@@ -28,6 +31,7 @@ export class ShadowMapPass extends RenderPass {
     this._currentLight = null;
     this._casterFilter = null;
     this._casterDrawn = null;
+    this._cullNodes = null;
   }
   /**
    * Picks the casters drawn among those that cast shadows, while a light caching its shadow map
@@ -47,9 +51,24 @@ export class ShadowMapPass extends RenderPass {
   set casterDrawn(callback: Nullable<CullDrawnCallback>) {
     this._casterDrawn = callback;
   }
+  /**
+   * The nodes the pass's culls visit instead of walking the scene, found once for several views
+   * by {@link RenderPass.collectCullNodes}; null to walk the scene.
+   * @internal
+   */
+  get cullNodes() {
+    return this._cullNodes;
+  }
+  set cullNodes(nodes: Nullable<readonly SceneNode[]>) {
+    this._cullNodes = nodes;
+  }
   /** @internal */
   protected getCasterFilter(_ctx: DrawContext): Nullable<ShadowCasterFilter> {
     return this._casterFilter;
+  }
+  /** @internal */
+  protected getCullNodes(_ctx: DrawContext): Nullable<readonly SceneNode[]> {
+    return this._cullNodes;
   }
   /** @internal */
   protected getCullDrawnCallback(_ctx: DrawContext): Nullable<CullDrawnCallback> {
