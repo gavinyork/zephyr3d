@@ -267,6 +267,8 @@ export class RenderQueue extends Disposable {
   private _lodCamera: Nullable<Camera>;
   /** @internal Culls the instances of the batches on the GPU, see InstanceCuller */
   private _instanceCuller: Nullable<InstanceCuller>;
+  /** @internal See {@link RenderQueue.culledWhole} */
+  private _culledWhole: boolean;
   /** @internal Queues pushed into this one, which may cull their instances for its view */
   private readonly _childQueues: RenderQueue[];
   /** @internal Distance from the view of each opaque item list pushed from another queue */
@@ -313,6 +315,7 @@ export class RenderQueue extends Disposable {
     this._cullCamera = null;
     this._lodCamera = null;
     this._instanceCuller = culling ? new InstanceCuller() : null;
+    this._culledWhole = false;
     this._childQueues = [];
     this._childDistances = new Map();
   }
@@ -367,6 +370,15 @@ export class RenderQueue extends Disposable {
    */
   get culledOnGpu() {
     return !!this._instanceCuller;
+  }
+  /**
+   * Whether everything the queue draws is in batches whose instances are culled on the GPU, as
+   * {@link RenderQueue.end} found: a view none of their instances pass culling in, by their draw
+   * distances say, draws nothing of it
+   * @internal
+   */
+  get culledWhole() {
+    return this._culledWhole;
   }
   /** The sun light */
   get sunLight() {
@@ -804,6 +816,7 @@ export class RenderQueue extends Disposable {
     this._ref.valid = false;
     this._ref = { ref: this, valid: true };
     this._instanceInfo.clear();
+    this._culledWhole = false;
     this._childQueues.length = 0;
     this._childDistances.clear();
     this._objectColorMaps.length = 0;
@@ -832,6 +845,7 @@ export class RenderQueue extends Disposable {
   end(camera: Camera, createRenderBundles?: boolean, lodCamera?: Camera) {
     this._cullCamera = camera;
     this._lodCamera = lodCamera ?? camera;
+    this._culledWhole = false;
     const frameCounter = getDevice().frameInfo.frameCounter;
     const itemList = this._itemList!;
     if (!this.itemList) {
@@ -929,9 +943,16 @@ export class RenderQueue extends Disposable {
       // Batches of the opaque lists, the first four, whose instances are drawn near to far; those
       // of the transparent ones are drawn far to near
       const frontToBack = new Set<RenderQueueItem>();
+      // Drawables not batched are drawn whole, whatever the view
+      let whole = true;
       for (let i = 0; i < lists.length; i++) {
         for (const info of lists[i]) {
           if (info.renderQueue === this) {
+            whole &&=
+              info.itemList.length === 0 &&
+              info.skinItemList.length === 0 &&
+              info.morphItemList.length === 0 &&
+              info.skinAndMorphItemList.length === 0;
             for (const item of [...info.instanceItemList, ...info.skinInstanceItemList]) {
               items.push(item);
               if (i < 4) {
@@ -942,6 +963,8 @@ export class RenderQueue extends Disposable {
         }
       }
       this._instanceCuller.rebuild(items, this._instanceInfo, frontToBack);
+      // So are batches whose instance data the culling pool does not hold
+      this._culledWhole = whole && items.length > 0 && items.every((item) => !!item.instanceData?.culled);
     }
     return this;
   }

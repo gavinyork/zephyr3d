@@ -32,6 +32,22 @@ export type WebGPUIndirectDrawParams = {
 
 const typeU16 = PBPrimitiveTypeInfo.getCachedTypeInfo(PBPrimitiveType.U16);
 
+/**
+ * What a render pass or render bundle encoder was last given for drawing, so that draws do not set
+ * it again: every call is carried to the GPU process and replayed there, those recorded into a
+ * render bundle every time it is executed, and draws in a row mostly share what they draw with
+ */
+class EncoderDrawState {
+  pipeline: Nullable<GPURenderPipeline> = null;
+  readonly bindGroups: Nullable<GPUBindGroup>[] = [null, null, null, null];
+  readonly bindGroupOffsets: number[][] = [[], [], [], []];
+  readonly vertexBuffers: Nullable<GPUBuffer>[] = [];
+  readonly vertexOffsets: number[] = [];
+  indexBuffer: Nullable<GPUBuffer> = null;
+  indexFormat: Nullable<GPUIndexFormat> = null;
+  stencilReference = -1;
+}
+
 function getFrameBufferClearColor(
   clearColor: FrameBufferClearColors | undefined,
   targetIndex: number
@@ -80,6 +96,8 @@ export class WebGPURenderPass {
   private _currentScissor: Nullable<DeviceViewport>;
   private _frameBufferInfo: FrameBufferInfo;
   private _deferredMipmapTextures: WebGPUBaseTexture[];
+  /** What each encoder drawn with was last given, see EncoderDrawState */
+  private _encoderStates: WeakMap<GPURenderPassEncoder | GPURenderBundleEncoder, EncoderDrawState>;
   constructor(device: WebGPUDevice) {
     this._device = device;
     this._renderCommandEncoder = null;
@@ -89,6 +107,7 @@ export class WebGPURenderPass {
     this._currentScissor = null;
     this._frameBufferInfo = this.createFrameBufferInfo(null);
     this._deferredMipmapTextures = [];
+    this._encoderStates = new WeakMap();
   }
   get active() {
     return !!this._renderPassEncoder;
@@ -241,6 +260,8 @@ export class WebGPURenderPass {
       this._renderPassEncoder!.setStencilReference(stencilRef);
     }
     this._renderPassEncoder!.executeBundles([renderBundle]);
+    // Which leaves the pass with no pipeline, bind groups or buffers set
+    this._encoderStates.delete(this._renderPassEncoder!);
   }
   draw(
     program: WebGPUProgram,
@@ -619,7 +640,12 @@ export class WebGPURenderPass {
     numInstances: number,
     indirect?: WebGPUIndirectDrawParams
   ) {
-    if (this.setBindGroupsForRender(encoder, program, bindGroups, bindGroupOffsets)) {
+    let state = this._encoderStates.get(encoder);
+    if (!state) {
+      state = new EncoderDrawState();
+      this._encoderStates.set(encoder, state);
+    }
+    if (this.setBindGroupsForRender(encoder, state, program, bindGroups, bindGroupOffsets)) {
       const pipeline = this._device.pipelineCache.fetchRenderPipeline(
         program,
         vertexData,
@@ -628,23 +654,41 @@ export class WebGPURenderPass {
         this._frameBufferInfo
       );
       if (pipeline) {
-        encoder.setPipeline(pipeline);
+        if (state.pipeline !== pipeline) {
+          encoder.setPipeline(pipeline);
+          state.pipeline = pipeline;
+        }
         const stencilState = stateSet?.stencilState;
         // A bundle takes the reference of the pass it is executed in, see WebGPUDevice.captureStencilRef
-        if (stencilState && encoder === this._renderPassEncoder) {
+        if (
+          stencilState &&
+          encoder === this._renderPassEncoder &&
+          state.stencilReference !== stencilState.ref
+        ) {
           this._renderPassEncoder.setStencilReference(stencilState.ref);
+          state.stencilReference = stencilState.ref;
         }
         if (vertexData) {
           const vertexBuffers = vertexData.getLayouts(program.vertexAttributes)?.buffers;
-          vertexBuffers?.forEach((val, index) => {
-            encoder.setVertexBuffer(index, val.buffer.object as GPUBuffer, val.drawOffset);
-          });
+          if (vertexBuffers) {
+            for (let index = 0; index < vertexBuffers.length; index++) {
+              const buffer = vertexBuffers[index].buffer.object as GPUBuffer;
+              const offset = vertexBuffers[index].drawOffset;
+              if (state.vertexBuffers[index] !== buffer || state.vertexOffsets[index] !== offset) {
+                encoder.setVertexBuffer(index, buffer, offset);
+                state.vertexBuffers[index] = buffer;
+                state.vertexOffsets[index] = offset;
+              }
+            }
+          }
           const indexBuffer = vertexData.getIndexBuffer() as unknown as WebGPUIndexBuffer;
           if (indexBuffer) {
-            encoder.setIndexBuffer(
-              indexBuffer.object!,
-              indexBuffer.indexType === typeU16 ? 'uint16' : 'uint32'
-            );
+            const indexFormat: GPUIndexFormat = indexBuffer.indexType === typeU16 ? 'uint16' : 'uint32';
+            if (state.indexBuffer !== indexBuffer.object || state.indexFormat !== indexFormat) {
+              encoder.setIndexBuffer(indexBuffer.object!, indexFormat);
+              state.indexBuffer = indexBuffer.object!;
+              state.indexFormat = indexFormat;
+            }
             if (indirect) {
               this.drawIndirectInternal(encoder, indirect, true);
             } else {
@@ -822,6 +866,7 @@ export class WebGPURenderPass {
   }
   private setBindGroupsForRender(
     encoder: GPURenderPassEncoder | GPURenderBundleEncoder,
+    state: EncoderDrawState,
     program: WebGPUProgram,
     bindGroups: WebGPUBindGroup[],
     bindGroupOffsets: Nullable<Nullable<Iterable<number>>[]>
@@ -834,16 +879,51 @@ export class WebGPURenderPass {
             return false;
           }
           const bindGroupOffset = bindGroups[i].getDynamicOffsets() ?? bindGroupOffsets?.[i];
-          if (bindGroupOffset) {
-            encoder.setBindGroup(i, bindGroup, bindGroupOffset);
-          } else {
-            encoder.setBindGroup(i, bindGroup);
-          }
+          this.setBindGroup(encoder, state, i, bindGroup, bindGroupOffset ?? null);
         } else {
-          encoder.setBindGroup(i, this._device.emptyBindGroup);
+          this.setBindGroup(encoder, state, i, this._device.emptyBindGroup, null);
         }
       }
     }
     return true;
+  }
+  /** Sets a bind group of an encoder, unless it is set already with the same dynamic offsets */
+  private setBindGroup(
+    encoder: GPURenderPassEncoder | GPURenderBundleEncoder,
+    state: EncoderDrawState,
+    index: number,
+    bindGroup: GPUBindGroup,
+    offsets: Nullable<Iterable<number>>
+  ) {
+    const setOffsets = state.bindGroupOffsets[index];
+    if (state.bindGroups[index] === bindGroup) {
+      let same = true;
+      let count = 0;
+      if (offsets) {
+        for (const offset of offsets) {
+          if (count >= setOffsets.length || setOffsets[count] !== offset) {
+            same = false;
+            break;
+          }
+          count++;
+        }
+      }
+      if (same && count === setOffsets.length) {
+        return;
+      }
+    }
+    state.bindGroups[index] = bindGroup;
+    // Copied, as the offsets given may be changed in place for the next draw
+    setOffsets.length = 0;
+    if (offsets) {
+      for (const offset of offsets) {
+        setOffsets.push(offset);
+      }
+    }
+    if (setOffsets.length > 0) {
+      encoder.setBindGroup(index, bindGroup, setOffsets);
+    } else {
+      encoder.setBindGroup(index, bindGroup);
+    }
   }
 }

@@ -580,10 +580,14 @@ type FoliageChunk = {
   key: string;
   group: BatchGroup;
   /**
-   * The impostors of the chunk, drawn instead of its meshes when the whole chunk is far enough;
-   * only without GPU instance culling, which otherwise swaps instance by instance in one group
+   * The impostors of the chunk. Without GPU instance culling, drawn instead of its meshes when the
+   * whole chunk is far enough; with it, drawn with them, each instance swapping by itself. A group
+   * of their own then too, so that a chunk whose meshes all lie past their draw distance leaves
+   * them out of the views whole (see BatchGroup.cull)
    */
   impostorGroup: Nullable<BatchGroup>;
+  /** Whether the chunk swaps its meshes for the impostor group as a whole, see impostorGroup */
+  swapsImpostors: boolean;
   /** Distance from the camera at which the chunk turns into impostors, see impostorGroup */
   impostorSwap: number;
   /** Whether the impostor group is the one shown */
@@ -1152,12 +1156,13 @@ export class FoliageSystem extends GraphNode {
         const visible = distSq <= chunk.layer._cullDistance * chunk.layer._cullDistance;
         // Measured, like the cull distance, to the nearest point of the chunk: a chunk turns into
         // impostors only once all of it is past the swap distance
-        const impostors = !!chunk.impostorGroup && distSq >= chunk.impostorSwap * chunk.impostorSwap;
+        const impostors = chunk.swapsImpostors && distSq >= chunk.impostorSwap * chunk.impostorSwap;
         if (visible !== chunk.visible || impostors !== chunk.showsImpostors) {
           const swap = () => {
             chunk.group.showState = visible && !impostors ? 'inherit' : 'hidden';
             if (chunk.impostorGroup) {
-              chunk.impostorGroup.showState = visible && impostors ? 'inherit' : 'hidden';
+              chunk.impostorGroup.showState =
+                visible && (impostors || !chunk.swapsImpostors) ? 'inherit' : 'hidden';
             }
           };
           // Swapping meshes and impostors is a change of level of detail: cached shadow maps keep
@@ -1564,8 +1569,8 @@ export class FoliageSystem extends GraphNode {
     // Near instances draw their meshes, far ones the impostor; the ranges meet at the impostor
     // distance, and GPU instance culling takes each instance to one of them
     const impostor = layer._impostor && layer._impostorPart ? layer._impostorPart : null;
-    // Without GPU instance culling distances do not apply to the meshes of a batch group: the
-    // impostors go into a group of their own, and the whole chunk swaps (see updatePerCamera)
+    // Without GPU instance culling distances do not apply to the meshes of a batch group: the whole
+    // chunk swaps between its meshes and its impostors, in a group of their own (see updatePerCamera)
     const perInstance = !!impostor && InstanceCuller.isSupported();
     // and overlap by the fade distance, over which they cross-fade (Mesh.drawDistanceFade)
     const split = Math.min(layer._impostorDistance, layer._cullDistance);
@@ -1588,12 +1593,14 @@ export class FoliageSystem extends GraphNode {
     group.name = `Foliage chunk ${cx},${cz}`;
     group.parent = this;
     let impostorGroup: Nullable<BatchGroup> = null;
-    if (impostor && !perInstance) {
+    if (impostor) {
       impostorGroup = new BatchGroup(this.scene!);
       impostorGroup.sealed = true;
       impostorGroup.name = `Foliage impostors ${cx},${cz}`;
       impostorGroup.parent = this;
-      impostorGroup.showState = 'hidden';
+      if (!perInstance) {
+        impostorGroup.showState = 'hidden';
+      }
     }
     // One static body per chunk, with a collider node per instance and template
     let colliders: Nullable<SceneNode> = null;
@@ -1632,7 +1639,7 @@ export class FoliageSystem extends GraphNode {
           mesh.gpuPickable = false;
           mesh.drawDistance = impostorRange;
           mesh.drawDistanceFade = fade;
-          mesh.parent = impostorGroup ?? group;
+          mesh.parent = impostorGroup;
           mesh.setLocalTransform(tmpMatrix);
           mesh.syncDrawableTransform();
           if (followTerrain) {
@@ -1688,6 +1695,7 @@ export class FoliageSystem extends GraphNode {
       key,
       group,
       impostorGroup,
+      swapsImpostors: !!impostorGroup && !perInstance,
       impostorSwap: layer._forceImpostor ? 0 : split,
       showsImpostors: false,
       colliders,
