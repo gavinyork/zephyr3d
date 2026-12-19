@@ -38,7 +38,7 @@ import type {
   ShapeDesc
 } from './backend';
 import type { ColliderGeometry, GeometrySource } from './geometry';
-import { buildColliderShape, CONVEX_HULL_ERROR } from './shapes';
+import { buildColliderShape, colliderWorldPose, CONVEX_HULL_ERROR } from './shapes';
 import { fetchGeometry, geometryMatches, geometrySource, needsGeometry, sameSource } from './geometry';
 import { getColliderOutline, getColliderOutlineKey } from './outline';
 
@@ -115,6 +115,15 @@ interface ColliderEntry {
   collider: BackendCollider;
   key: number;
   lastMatrix: Float32Array;
+  /** Its node's world scale when its shape was built; a change rebuilds it. */
+  scale: Vector3;
+  /**
+   * Once the node of a collider with an implicit body moves: where the body
+   * was told to be at the end of the last frame. The body is kinematic from
+   * then on and follows the node every step, as a kinematic rigid body does,
+   * instead of being rebuilt every frame.
+   */
+  followFrom: Pose | null;
 }
 
 /** */
@@ -201,6 +210,12 @@ function lerp(a: number, b: number, t: number) {
 
 function storeMatrix(m: Float32Array, node: SceneNode) {
   m.set(node.worldMatrix);
+}
+
+/** Whether two world scales agree, to rounding. */
+function scaleEquals(a: Vector3, b: Vector3) {
+  const tol = 1e-5 * Math.max(1, Math.abs(b.x), Math.abs(b.y), Math.abs(b.z));
+  return Math.abs(a.x - b.x) <= tol && Math.abs(a.y - b.y) <= tol && Math.abs(a.z - b.z) <= tol;
 }
 
 /** Whether `node` is `root` or below it. */
@@ -294,6 +309,8 @@ export class PhysicsSimulation
   private readonly _bodies: Map<RigidBody, BodyEntry>;
   private readonly _colliders: Map<Collider, ColliderEntry>;
   private readonly _byKey: Map<number, ColliderEntry>;
+  /** Colliders with an implicit body that follow their moving node; see ColliderEntry.followFrom. */
+  private readonly _following: Set<ColliderEntry>;
   /** Components that joined, left or changed since the last resolve. */
   private readonly _dirtyBodies: Set<RigidBody>;
   private readonly _dirtyColliders: Set<Collider>;
@@ -369,6 +386,7 @@ export class PhysicsSimulation
     this._bodies = new Map();
     this._colliders = new Map();
     this._byKey = new Map();
+    this._following = new Set();
     this._dirtyBodies = new Set();
     this._dirtyColliders = new Set();
     this._registeredBodies = new Set();
@@ -504,7 +522,7 @@ export class PhysicsSimulation
     }
     this._checkGeometry();
     this._resolve();
-    this._syncFromNodes();
+    this._syncFromNodes(true);
     if (this._enablementDirty) {
       this._updateBodyEnablement();
     }
@@ -557,7 +575,7 @@ export class PhysicsSimulation
       this._dirtyJoints.add(joint);
     }
     this._resolve();
-    this._syncFromNodes();
+    this._syncFromNodes(false);
     if (this._enablementDirty) {
       this._updateBodyEnablement();
     }
@@ -1105,20 +1123,7 @@ export class PhysicsSimulation
     // Create in scene tree order, and in a fixed order on each node, which does
     // not depend on the order parts were added or loaded in: part of keeping
     // the simulation reproducible.
-    const order: unknown[] = [];
-    this._scene.rootNode.iterate((node) => {
-      if (node.physics) {
-        for (const part of partsOf(node.physics)) {
-          if (
-            (this._dirtyBodies.has(part as RigidBody) && this._registeredBodies.has(part as RigidBody)) ||
-            (this._dirtyColliders.has(part as Collider) && this._registeredColliders.has(part as Collider)) ||
-            (this._dirtyJoints.has(part as Joint) && this._registeredJoints.has(part as Joint))
-          ) {
-            order.push(part);
-          }
-        }
-      }
-    });
+    const order = this._creationOrder();
     this._dirtyBodies.clear();
     this._dirtyColliders.clear();
     this._dirtyJoints.clear();
@@ -1141,6 +1146,72 @@ export class PhysicsSimulation
       this._createVehicles();
     }
     this._updateBodyEnablement();
+  }
+
+  /**
+   * The dirty parts still registered and on a node in the scene: in scene
+   * tree order, and on each node in the order of its parts. Found from the
+   * dirty parts' nodes, without going through the whole scene.
+   */
+  private _creationOrder(): unknown[] {
+    const isDirty = (part: unknown) =>
+      (this._dirtyBodies.has(part as RigidBody) && this._registeredBodies.has(part as RigidBody)) ||
+      (this._dirtyColliders.has(part as Collider) && this._registeredColliders.has(part as Collider)) ||
+      (this._dirtyJoints.has(part as Joint) && this._registeredJoints.has(part as Joint));
+    const nodes = new Set<SceneNode>();
+    for (const dirty of [this._dirtyBodies, this._dirtyColliders, this._dirtyJoints] as Set<
+      RigidBody | Collider | Joint
+    >[]) {
+      for (const part of dirty) {
+        if (part.node && isDirty(part)) {
+          nodes.add(part.node);
+        }
+      }
+    }
+    // A node's place in the tree: the sibling index of it and of each node
+    // above it, from the root down; null if it is not in the scene.
+    const root = this._scene.rootNode;
+    const paths = new Map<SceneNode, number[] | null>();
+    const pathOf = (node: SceneNode): number[] | null => {
+      if (node === root) {
+        return [];
+      }
+      let path = paths.get(node);
+      if (path === undefined) {
+        const above = node.parent ? pathOf(node.parent) : null;
+        path = above ? [...above, node.siblingIndex] : null;
+        paths.set(node, path);
+      }
+      return path;
+    };
+    const placed: { node: SceneNode; path: number[] }[] = [];
+    for (const node of nodes) {
+      const path = pathOf(node);
+      if (path) {
+        placed.push({ node, path });
+      }
+    }
+    // Pre-order, as SceneNode.iterate: a node comes before everything below it.
+    placed.sort((a, b) => {
+      const n = Math.min(a.path.length, b.path.length);
+      for (let i = 0; i < n; i++) {
+        if (a.path[i] !== b.path[i]) {
+          return a.path[i] - b.path[i];
+        }
+      }
+      return a.path.length - b.path.length;
+    });
+    const order: unknown[] = [];
+    for (const { node } of placed) {
+      if (node.physics) {
+        for (const part of partsOf(node.physics)) {
+          if (isDirty(part)) {
+            order.push(part);
+          }
+        }
+      }
+    }
+    return order;
   }
 
   /** Builds every vehicle, in scene order, with the wheels below it. */
@@ -1614,13 +1685,17 @@ export class PhysicsSimulation
     }
     const lastMatrix = new Float32Array(16);
     storeMatrix(lastMatrix, host);
+    const scale = new Vector3();
+    host.worldMatrix.decompose(scale);
     const entry: ColliderEntry = {
       component,
       owner,
       implicitBody,
       collider,
       key: backend.colliderKey(collider),
-      lastMatrix
+      lastMatrix,
+      scale,
+      followFrom: null
     };
     this._colliders.set(component, entry);
     this._byKey.set(entry.key, entry);
@@ -1767,10 +1842,16 @@ export class PhysicsSimulation
     }
     this._colliders.delete(component);
     this._byKey.delete(entry.key);
+    this._following.delete(entry);
   }
 
-  /** Picks up nodes moved by anything other than the simulation. */
-  private _syncFromNodes() {
+  /**
+   * Picks up nodes moved by anything other than the simulation.
+   *
+   * @param snap - Whether colliders following their nodes jump there now, for
+   *   an update that takes no steps; otherwise they get there over the steps.
+   */
+  private _syncFromNodes(snap: boolean) {
     for (const entry of this._bodies.values()) {
       const host = entry.component.node!;
       if (entry.component.motionType === 'kinematic') {
@@ -1785,15 +1866,58 @@ export class PhysicsSimulation
         storeMatrix(entry.lastMatrix, host);
       }
     }
+    let snapped = false;
     for (const entry of this._colliders.values()) {
-      if (entry.implicitBody && !matrixEquals(entry.lastMatrix, entry.component.node!)) {
-        // A moved static collider: rebuild it, its scale may have changed too.
+      if (!entry.implicitBody || matrixEquals(entry.lastMatrix, entry.component.node!)) {
+        continue;
+      }
+      if (this._follow(entry)) {
+        if (snap) {
+          colliderWorldPose(entry.component, tmpPose.position, tmpPose.rotation, tmpScale);
+          entry.implicitBody.setPose(tmpPose.position, tmpPose.rotation);
+          copyPose(entry.followFrom!, tmpPose);
+          snapped = true;
+        }
+      } else {
+        // Its shape changed with it: rebuild it.
         this._dirtyColliders.add(entry.component);
       }
+    }
+    if (snapped) {
+      this._backend!.syncColliders();
     }
     if (this._dirtyColliders.size > 0) {
       this._resolve();
     }
+  }
+
+  /**
+   * Makes a collider with an implicit body follow its moved node, when only its
+   * pose changed; its body turns kinematic for good the first time.
+   *
+   * @returns false if its shape must be rebuilt instead.
+   */
+  private _follow(entry: ColliderEntry) {
+    const component = entry.component;
+    if (component.shape === 'terrain') {
+      // A height field is placed and sized from its terrain's position.
+      return false;
+    }
+    component.node!.worldMatrix.decompose(tmpScale);
+    if (!scaleEquals(tmpScale, entry.scale)) {
+      return false;
+    }
+    if (!entry.followFrom) {
+      const body = entry.implicitBody!;
+      const from = newPose();
+      body.getPosition(from.position);
+      body.getRotation(from.rotation);
+      body.setMotionType('kinematic');
+      entry.followFrom = from;
+      this._following.add(entry);
+    }
+    storeMatrix(entry.lastMatrix, component.node!);
+    return true;
   }
 
   /** Raises `fixedupdate` and calls the scripts' `onFixedUpdate` before a step. */
@@ -1828,6 +1952,17 @@ export class PhysicsSimulation
       const p = Vector3.combine(from.position, target.position, 1 - t, t, tmpVec);
       const q = Quaternion.slerp(from.rotation, target.rotation, t, tmpQuat);
       entry.body.setKinematicTarget(p, q);
+      if (t >= 1) {
+        copyPose(from, target);
+      }
+    }
+    for (const entry of this._following) {
+      const target = tmpPose;
+      colliderWorldPose(entry.component, target.position, target.rotation, tmpScale);
+      const from = entry.followFrom!;
+      const p = Vector3.combine(from.position, target.position, 1 - t, t, tmpVec);
+      const q = Quaternion.slerp(from.rotation, target.rotation, t, tmpQuat);
+      entry.implicitBody!.setKinematicTarget(p, q);
       if (t >= 1) {
         copyPose(from, target);
       }
@@ -2150,6 +2285,7 @@ export class PhysicsSimulation
     this._bodies.clear();
     this._colliders.clear();
     this._byKey.clear();
+    this._following.clear();
     this._touching.clear();
     this._touchingByKey.clear();
     this._startedThisFrame.clear();

@@ -18,6 +18,24 @@ export interface ColliderShapeBuild {
 const tmpScale = new Vector3();
 
 /**
+ * A collider's world pose - its node's, moved by its offset in node space -
+ * and the node's world scale, which its shape is built at. Not where a terrain
+ * collider sits: its height field places itself.
+ *
+ * @internal
+ */
+export function colliderWorldPose(
+  component: Collider,
+  position: Vector3,
+  rotation: Quaternion,
+  scale: Vector3
+) {
+  const m = component.node!.worldMatrix;
+  m.decompose(scale, rotation, position);
+  m.transformPointAffine(component.offset, position);
+}
+
+/**
  * Builds the shape of a collider from its settings, its node's world transform
  * and, for mesh, convex and terrain colliders, its geometry. The world and the
  * outline drawn by tools both use this, so they agree.
@@ -31,11 +49,9 @@ export function buildColliderShape(
   geometry: ColliderGeometry | null
 ): ColliderShapeBuild | { error: string } {
   const host = component.node!;
-  // The collider's world pose: its node, moved by its offset in node space.
   const position = new Vector3();
   const rotation = new Quaternion();
-  host.worldMatrix.decompose(tmpScale, rotation, position);
-  host.worldMatrix.transformPointAffine(component.offset, position);
+  colliderWorldPose(component, position, rotation, tmpScale);
   if (geometry?.kind === 'terrain') {
     const pose = { position, rotation };
     const shape = terrainShape(host as ClipmapTerrain, geometry, component.terrainResolution, pose);

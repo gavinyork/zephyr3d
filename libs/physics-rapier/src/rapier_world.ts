@@ -515,7 +515,7 @@ export class RapierWorld implements BackendWorld {
     const dt = this._world.timestep;
     this._world.timestep = 0;
     this._world.propagateModifiedBodyPositionsToColliders();
-    this._world.step();
+    this._step();
     this._world.timestep = dt;
   }
   colliderKey(collider: BackendCollider) {
@@ -535,10 +535,35 @@ export class RapierWorld implements BackendWorld {
   }
   step(dt: number, onCollision?: CollisionCallback) {
     this._world.timestep = dt;
-    this._world.step(this._events);
+    this._step(this._events);
     if (onCollision) {
       this._events.drainCollisionEvents(onCollision);
     }
+  }
+  /**
+   * World.step without what it does after the pipeline step: wrapping the soft
+   * bodies, proxies and colliders that tears split off, which visits every
+   * body and collider across the wasm boundary - milliseconds a step in a
+   * scene of a few hundred colliders. This world makes no soft bodies, so
+   * nothing is ever created or removed but through it, and removing keeps the
+   * wrappers in step on its own.
+   */
+  private _step(events?: InstanceType<RapierAPI['EventQueue']>) {
+    const w = this._world;
+    w.physicsPipeline.step(
+      w.gravity,
+      w.integrationParameters,
+      w.islands,
+      w.broadPhase,
+      w.narrowPhase,
+      w.bodies,
+      w.colliders,
+      w.softBodies,
+      w.impulseJoints,
+      w.multibodyJoints,
+      w.ccdSolver,
+      events
+    );
   }
   contactInfo(c1: BackendCollider, c2: BackendCollider): PhysicsContactInfo | null {
     const normal = new Vector3();
