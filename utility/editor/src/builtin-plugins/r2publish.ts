@@ -150,7 +150,11 @@ class PublishSession {
     ImGui.TextDisabled('The build lands under this folder; its page is <folder>/index.html.');
     ImGui.Checkbox('Delete files in the folder that are no longer in the build', this.deleteStale);
     ImGui.TextDisabled(
-      `Build: ${this.buildOptions.minify ? 'JavaScript minified' : 'JavaScript not minified'}`
+      `Build: ${this.buildOptions.minify ? 'JavaScript minified' : 'JavaScript not minified'}${
+        this.buildOptions.debugOverlayHotkey
+          ? `, debug overlay on ${this.buildOptions.debugOverlayHotkey}`
+          : ''
+      }`
     );
     ImGui.SameLine();
     if (ImGui.Button('Build Options...') && !this.editingBuildOptions) {

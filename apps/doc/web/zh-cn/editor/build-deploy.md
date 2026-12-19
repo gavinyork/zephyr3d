@@ -11,6 +11,7 @@
 1. 在 **Project > Project Settings...** 中设置启动场景或启动脚本，否则无法构建。
 2. 点击 **Project > Build Project**，先弹出 **Build Options** 对话框，选好后点 **Build**：
    - **Minify JavaScript**：压缩构建中的 JavaScript，默认关闭，见下文[压缩 JavaScript](#压缩-javascript)。
+   - **Debug overlay on key**：在构建出的页面中按所选的键（F2、F4、F8 或 F9）显示或隐藏[调试浮层](zh-cn/performance.md#调试浮层)，包括帧率、CPU 和 GPU 时间以及最慢的 render pass。默认关闭；不开时页面仍支持 URL 参数 `?debugOverlayHotkey=<键>`。
    - **Open the dist folder when done**：构建完成后在系统文件管理器中打开 `dist` 文件夹，默认开启。只在桌面版出现，只读项目除外。
 
    这些选项按项目保存，下次构建时沿用，**Build and Upload to R2** 也使用同一套选项。

@@ -1211,7 +1211,7 @@ export class Editor {
     }
     options ??= settings.build ?? {};
     const physics = await projectUsesPhysics(ProjectService.VFS);
-    const srcIndexTS = generateIndexTS(settings, physics);
+    const srcIndexTS = generateIndexTS(settings, physics, options.debugOverlayHotkey);
     const srcVFS = new MemoryFS();
     const distVFS = new MemoryFS();
     srcVFS.writeFile('/index.ts', srcIndexTS, { encoding: 'utf8', create: true });

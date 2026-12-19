@@ -21,7 +21,7 @@ const app = new Application({
 });
 ```
 
-编辑器发布的页面同样支持 URL 参数。本文档中的示例已设置为 `` ` `` 键（在 URL 中写作 `%60`）。
+编辑器发布的页面同样支持 URL 参数，也可以在[构建选项](zh-cn/editor/build-deploy.md)中用 **Debug overlay on key** 固定一个键，此时以它为准，不再看 URL 参数。本文档中的示例已设置为 `` ` `` 键（在 URL 中写作 `%60`）。
 
 GPU 时间来自 WebGPU 的时间戳查询；在 WebGL2 或不支持时间戳查询的设备上，只显示帧率和 CPU 时间。浮层显示期间会打开 render graph 的逐 pass 计时，本身有少量开销。
 

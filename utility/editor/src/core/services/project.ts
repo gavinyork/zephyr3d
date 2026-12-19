@@ -37,6 +37,11 @@ export type ProjectBuildOptions = {
    * where the build is written to disk, on the desktop: elsewhere it is downloaded as a zip
    */
   openDistFolder?: boolean;
+  /**
+   * Key that shows and hides the debug overlay in the build - frame rate, CPU and GPU frame
+   * times, the render passes taking longest - as KeyboardEvent.key; none by default
+   */
+  debugOverlayHotkey?: string;
 };
 
 /** Options of Record Pipelines, kept per project */

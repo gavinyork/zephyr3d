@@ -23,7 +23,7 @@ const app = new Application({
 });
 ```
 
-Pages published by the editor take the URL parameter too. The examples in this documentation are set up with the `` ` `` key (`%60` in a URL).
+Pages published by the editor take the URL parameter too, or get a fixed key from **Debug overlay on key** in the [build options](en/editor/build-deploy.md), which then takes the place of the parameter. The examples in this documentation are set up with the `` ` `` key (`%60` in a URL).
 
 GPU times come from WebGPU timestamp queries; on WebGL2, or a device without timestamp queries, only the frame rate and CPU time show. While the overlay is shown, the render graph times every pass, which costs a little in itself.
 

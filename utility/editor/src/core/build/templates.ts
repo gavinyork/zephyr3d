@@ -209,13 +209,18 @@ export default plugin;
  *
  * @param physics - Load the physics engine before the startup scene; set when
  *   the project uses it (see projectUsesPhysics), so other builds do not ship it.
+ * @param debugOverlayHotkey - Key that toggles the debug overlay, as KeyboardEvent.key; none
+ *   leaves it to the debugOverlayHotkey URL parameter.
  */
-export function generateIndexTS(settings: ProjectSettings, physics = false) {
+export function generateIndexTS(settings: ProjectSettings, physics = false, debugOverlayHotkey = '') {
   const rhiList =
     settings.preferredRHI?.map((val) => (val.toLowerCase() === 'webgl' ? 'webgl2' : val.toLowerCase())) ?? [];
   const splash = settings.defaultSplash !== false;
   const precompile = settings.precompilePipelines !== false;
   const startupScene = settings.startupScene ?? '';
+  const overlayOption = debugOverlayHotkey
+    ? `,\n    debugOverlayHotkey: ${JSON.stringify(debugOverlayHotkey)}`
+    : '';
   return `import { Application, getEngine, setActiveMorphTargetLimit, setMorphTargetLimit, setSkinInfluenceLimit${
     splash ? ', LoadingProgress' : ''
   }${precompile ? ', PIPELINE_CACHE_FILE' : ''} } from '@zephyr3d/scene';
@@ -261,7 +266,7 @@ const application = new Application({
   enableMSAA: ${settings.enableMSAA ? 'true' : 'false'},
   pixelRatio: ${(settings.renderScale ?? 0) <= 0 ? 'undefined' : settings.renderScale},
   runtimeOptions: {
-    scriptsRoot: '/assets'
+    scriptsRoot: '/assets'${overlayOption}
   }
 });
 application.ready().then(async () => {

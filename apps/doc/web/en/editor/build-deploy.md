@@ -11,6 +11,7 @@ The editor builds a project into a deployable static web page: an `index.html` p
 1. Set a startup scene or startup script in **Project > Project Settings...**; without one the project cannot be built.
 2. Click **Project > Build Project**. The **Build Options** dialog comes up first; choose and click **Build**:
    - **Minify JavaScript**: minifies the JavaScript of the build, off by default; see [Minifying JavaScript](#minifying-javascript) below.
+   - **Debug overlay on key**: pressing the chosen key (F2, F4, F8 or F9) in the build shows and hides the [debug overlay](en/performance.md#debug-overlay) with the frame rate, CPU and GPU times and the slowest render passes. Off by default; without it the page still takes the `?debugOverlayHotkey=<key>` URL parameter.
    - **Open the dist folder when done**: opens the `dist` folder in the system file manager when the build finishes, on by default. Shown in the desktop app only, except for read-only projects.
 
    These options are kept per project for the next build, and **Build and Upload to R2** uses the same options.
