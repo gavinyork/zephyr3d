@@ -225,6 +225,11 @@ export class SceneNode
   protected _boxDrawMode: number;
   /** @internal Visibility state ('visible'|'hidden'|'inherit'). */
   protected _visible: SceneNodeVisible;
+  /**
+   * @internal {@link SceneNode.hidden} as last computed, -1 when it has to be computed again: when
+   * the show state of the node or an ancestor changed, or the node moved to another parent
+   */
+  private _hiddenState: number;
   /** @internal CPU picking flag. */
   protected _pickable: boolean;
   /** @internal GPU picking flag. */
@@ -325,6 +330,7 @@ export class SceneNode
     this._clipMode = true;
     this._boxDrawMode = SceneNode.BBOXDRAW_DISABLED;
     this._visible = 'inherit';
+    this._hiddenState = -1;
     this._pickable = false;
     this._gpuPickable = true;
     this._shadowMobility = 'auto';
@@ -901,12 +907,26 @@ export class SceneNode
     this._clipMode = val;
   }
   /** Computed value of show state */
-  get hidden() {
-    let node: Nullable<SceneNode> = this;
-    while (node && node._visible === 'inherit') {
-      node = node.parent;
+  get hidden(): boolean {
+    // Kept, as culling asks it of every node every frame: a node that inherits it asks its parent,
+    // so the ancestors of a node that has it kept have it kept too (see invalidateHidden)
+    if (this._hiddenState < 0) {
+      this._hiddenState = (this._visible === 'inherit' ? !!this._parent?.hidden : this._visible === 'hidden')
+        ? 1
+        : 0;
     }
-    return node ? node._visible === 'hidden' : false;
+    return this._hiddenState === 1;
+  }
+  /** Has {@link SceneNode.hidden} computed again for the node and its descendants */
+  private invalidateHidden() {
+    if (this._hiddenState < 0) {
+      // Nor do its descendants that inherit it have it kept, and the others do not depend on it
+      return;
+    }
+    this._hiddenState = -1;
+    for (const child of this._children) {
+      child.get()?.invalidateHidden();
+    }
   }
   /** Show state */
   get showState() {
@@ -916,6 +936,7 @@ export class SceneNode
     if (val !== this._visible) {
       const prevHidden = this.hidden;
       this._visible = val;
+      this.invalidateHidden();
       if (prevHidden !== this.hidden) {
         if (this.isGraphNode()) {
           this._scene?.invalidateNodePlacement(this);
@@ -1275,6 +1296,7 @@ export class SceneNode
         this._parent._children.splice(index, 1);
       }
       this._parent = p;
+      this.invalidateHidden();
       this._onTransformChanged(false);
       if (willDetach) {
         this._detached();

@@ -154,17 +154,26 @@ export function mixinDrawable<
       }
     }
     renderQueueRefPrune(force = false) {
-      for (let i = this._mdRenderQueueRef.length - 1; i >= 0; i--) {
-        const queueRef = this._mdRenderQueueRef[i];
+      // Runs for every queue a drawable is pushed to, so the kept references are compacted in place
+      // rather than spliced out one by one
+      const refs = this._mdRenderQueueRef;
+      const bindGroups = this._mdDrawableBindGroupInstanced;
+      let numKept = 0;
+      for (let i = 0; i < refs.length; i++) {
+        const queueRef = refs[i];
         const ref = queueRef.ref;
         if (force || !queueRef.valid || ref.disposed) {
-          this._mdRenderQueueRef.splice(i, 1);
-          const bindGroup = this._mdDrawableBindGroupInstanced.get(ref);
+          const bindGroup = bindGroups.size > 0 ? bindGroups.get(ref) : undefined;
           if (bindGroup) {
             releaseBindGroup(bindGroup);
-            this._mdDrawableBindGroupInstanced.delete(ref);
+            bindGroups.delete(ref);
           }
+        } else {
+          refs[numKept++] = queueRef;
         }
+      }
+      if (numKept !== refs.length) {
+        refs.length = numKept;
       }
     }
     applyInstanceOffsetAndStride(renderQueue: RenderQueue, stride: number, offset: number) {

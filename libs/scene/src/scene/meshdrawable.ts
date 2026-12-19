@@ -189,7 +189,7 @@ export class MeshDrawable<M extends MeshMaterial>
     const dx = cameraWorldMatrix.m03 - objectWorldMatrix.m03;
     const dy = cameraWorldMatrix.m13 - objectWorldMatrix.m13;
     const dz = cameraWorldMatrix.m23 - objectWorldMatrix.m23;
-    return dx * dx + dy * dy * dz * dz;
+    return dx * dx + dy * dy + dz * dz;
   }
   getQueueType(): number {
     return this._material.get()?.getQueueType() ?? QUEUE_OPAQUE;

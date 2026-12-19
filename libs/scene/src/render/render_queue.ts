@@ -142,6 +142,11 @@ export interface InstanceData {
  */
 export interface RenderQueueItem {
   drawable: Drawable;
+  /**
+   * Always 0: lists are kept in material order, and transparent items are sorted with the camera
+   * position they are drawn from (see {@link RenderQueue.sortTransparentItems})
+   * @deprecated Not filled in, and to be removed
+   */
   sortDistance: number;
   instanceColor?: Vector4;
   instanceData: Nullable<InstanceData>;
@@ -693,7 +698,7 @@ export class RenderQueue extends Disposable {
         }
         this.binaryInsert(queue, {
           drawable,
-          sortDistance: drawable.getSortDistance(camera),
+          sortDistance: 0,
           instanceData: null,
           lod
         });
@@ -887,7 +892,7 @@ export class RenderQueue extends Disposable {
               bindGroup = this._bindGroupAllocator.allocateInstanceBindGroup(frameCounter, stride);
               item = {
                 drawable,
-                sortDistance: drawable.getSortDistance(camera),
+                sortDistance: 0,
                 instanceData: {
                   bindGroup,
                   offset: bindGroup.offset,
