@@ -69,6 +69,7 @@ const _pass1TempVec0 = new Vector3();
 const _pass1TempVec1 = new Vector3();
 const _pass1PlaneOffset = new Vector3();
 const _pass1AirStep = new Vector3();
+const _pass1PushResult: CollisionResult = { hit: false, point: new Vector3() };
 const _surfaceResult: SurfaceCheckResult = {
   hit: false,
   intersectionPoint: new Vector3(),
@@ -569,7 +570,7 @@ function pointUpdatePass1(
           if (colRWci.enabled === 0 || colRci.isInverseCollider) {
             continue;
           }
-          const hRes = pushoutFromCollider(colRci, colRWci, ptRW.positionCurrent, ptR);
+          const hRes = pushoutFromCollider(colRci, colRWci, ptRW.positionCurrent, ptR, _pass1PushResult);
           if (hRes.hit) {
             ptRW.positionCurrent.set(hRes.point);
           }

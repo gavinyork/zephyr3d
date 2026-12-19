@@ -42,6 +42,8 @@ export class MeshSDFAsset {
   voxels: Nullable<Uint16Array<ArrayBuffer>>;
   /** Instances using it. */
   refs: number;
+  /** The instances using it, so that per-frame passes visit only the instances of usable fields. @internal */
+  readonly instances: Set<SDFInstance>;
   /** Seconds of scene time it was last wanted, for eviction. */
   lastWanted: number;
   /** True once its file read has started. */
@@ -56,6 +58,7 @@ export class MeshSDFAsset {
     this.header = null;
     this.voxels = null;
     this.refs = 0;
+    this.instances = new Set();
     this.lastWanted = 0;
   }
   /** Bytes of voxel data. */
@@ -263,6 +266,15 @@ export class SceneSDF extends makeObservable(Disposable)<SceneSDFEvents>() {
     return this._instances.values();
   }
   /**
+   * Fields used by the instances taking part, each listing its instances in
+   * {@link MeshSDFAsset.instances}: a pass over the usable fields' instances skips the many
+   * instances whose field is missing.
+   * @internal
+   */
+  get assets(): IterableIterator<MeshSDFAsset> {
+    return this._assets.values();
+  }
+  /**
    * True when the clipmap of {@link SceneSDF.global} holds the node's geometry, so rays traced
    * through it see the node: a static instance whose field is ready, or the terrain.
    * @internal
@@ -280,7 +292,11 @@ export class SceneSDF extends makeObservable(Disposable)<SceneSDFEvents>() {
   }
   /** True when the instance's field is in the atlas and on the GPU. */
   isReady(instance: SDFInstance) {
-    return !!instance.asset && instance.asset.state === 'ready' && !!this._atlas?.isReady(instance.asset);
+    return !!instance.asset && this.isAssetReady(instance.asset);
+  }
+  /** True when the field is in the atlas and on the GPU. @internal */
+  isAssetReady(asset: MeshSDFAsset) {
+    return asset.state === 'ready' && !!this._atlas?.isReady(asset);
   }
   getStats(): SceneSDFStats {
     const stats: SceneSDFStats = {
@@ -384,17 +400,18 @@ export class SceneSDF extends makeObservable(Disposable)<SceneSDFEvents>() {
       }
     }
     this._boundsChanged.clear();
-    // Wanted assets, nearest instance first
+    // Wanted assets, nearest instance first; a missing or failed field skips its instances
     const wanted = new Map<MeshSDFAsset, number>();
-    for (const inst of this._instances.values()) {
-      const asset = inst.asset;
-      if (!asset || asset.state === 'missing' || asset.state === 'failed') {
+    for (const asset of this._assets.values()) {
+      if (asset.state === 'missing' || asset.state === 'failed') {
         continue;
       }
-      const d = distanceToBox(cameraPos, inst.bounds);
-      if (d <= this.streamRadius) {
-        const prev = wanted.get(asset);
-        wanted.set(asset, prev === undefined ? d : Math.min(prev, d));
+      let nearest = Infinity;
+      for (const inst of asset.instances) {
+        nearest = Math.min(nearest, distanceToBox(cameraPos, inst.bounds));
+      }
+      if (nearest <= this.streamRadius) {
+        wanted.set(asset, nearest);
       }
     }
     const order = [...wanted.entries()].sort((a, b) => a[1] - b[1]).map((e) => e[0]);
@@ -591,6 +608,7 @@ export class SceneSDF extends makeObservable(Disposable)<SceneSDFEvents>() {
       asset: meshPath ? this.acquire(meshPath) : null,
       bounds: emptyBox()
     };
+    inst.asset?.instances.add(inst);
     this.refreshBounds(inst);
     this._instances.set(mesh, inst);
     if (this.isReady(inst)) {
@@ -618,6 +636,7 @@ export class SceneSDF extends makeObservable(Disposable)<SceneSDFEvents>() {
       this.emitBounds(inst.bounds);
     }
     const asset = inst.asset;
+    asset?.instances.delete(inst);
     if (asset && --asset.refs <= 0) {
       this._atlas?.remove(asset);
       this._assets.delete(asset.meshPath);
@@ -673,10 +692,8 @@ export class SceneSDF extends makeObservable(Disposable)<SceneSDFEvents>() {
   }
   /** @internal */
   private dirtyAsset(asset: MeshSDFAsset) {
-    for (const inst of this._instances.values()) {
-      if (inst.asset === asset) {
-        this.emitBounds(inst.bounds);
-      }
+    for (const inst of asset.instances) {
+      this.emitBounds(inst.bounds);
     }
   }
   /** @internal */

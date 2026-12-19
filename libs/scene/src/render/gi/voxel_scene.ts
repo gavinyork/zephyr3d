@@ -282,60 +282,67 @@ export class VoxelScene implements GlobalSDFMaterials {
       global.materials = this;
     }
     const wanted = new Map<VoxelMaterialEntry, number>();
-    for (const inst of sdf.instances) {
-      if (inst.mode !== 'static') {
-        continue;
-      }
-      const header = inst.asset?.state === 'ready' ? inst.asset.header : null;
+    // Static instances whose field is loaded, by field: those of a missing field are skipped whole
+    for (const asset of sdf.assets) {
+      const header = asset.state === 'ready' ? asset.header : null;
       if (!header) {
         continue;
       }
-      const mesh = inst.mesh;
-      const primitive = mesh.primitive;
-      const material = mesh.material;
-      const key = keyOf(mesh);
-      if (
-        !key ||
-        !primitive ||
-        !material ||
-        primitive.primitiveType !== 'triangle-list' ||
-        !material.supportsVoxelization()
-      ) {
-        continue;
+      for (const inst of asset.instances) {
+        if (inst.mode !== 'static') {
+          continue;
+        }
+        const mesh = inst.mesh;
+        const primitive = mesh.primitive;
+        const material = mesh.material;
+        const key = keyOf(mesh);
+        if (
+          !key ||
+          !primitive ||
+          !material ||
+          primitive.primitiveType !== 'triangle-list' ||
+          !material.supportsVoxelization()
+        ) {
+          continue;
+        }
+        let entry = this._entries.get(key);
+        if (!entry) {
+          const resolved = resolveMaterial(material);
+          entry = {
+            key,
+            primitive,
+            material: resolved.material,
+            ownsMaterial: resolved.owned,
+            source: material,
+            resolution: header.resolution.map((v) => Math.max(1, Math.ceil(v / 2))) as [
+              number,
+              number,
+              number
+            ],
+            boxMin: [...header.boxMin],
+            voxelSize: header.voxelSize * 2,
+            state: 'pending',
+            voxelized: false,
+            materialTag: '',
+            lastWanted: 0,
+            readyTime: -Infinity,
+            failedVersion: -1
+          };
+          this._entries.set(key, entry);
+        }
+        entry.lastWanted = this._time;
+        // A material edit shows up in its change tag; wait for the edits to settle
+        if (
+          entry.state === 'ready' &&
+          entry.materialTag !== materialTagOf(material) &&
+          this._time - entry.readyTime > REVOXELIZE_COOLDOWN
+        ) {
+          entry.state = 'pending';
+        }
+        const d = distanceToBox(cameraPos, inst.bounds);
+        const prev = wanted.get(entry);
+        wanted.set(entry, prev === undefined ? d : Math.min(prev, d));
       }
-      let entry = this._entries.get(key);
-      if (!entry) {
-        const resolved = resolveMaterial(material);
-        entry = {
-          key,
-          primitive,
-          material: resolved.material,
-          ownsMaterial: resolved.owned,
-          source: material,
-          resolution: header.resolution.map((v) => Math.max(1, Math.ceil(v / 2))) as [number, number, number],
-          boxMin: [...header.boxMin],
-          voxelSize: header.voxelSize * 2,
-          state: 'pending',
-          voxelized: false,
-          materialTag: '',
-          lastWanted: 0,
-          readyTime: -Infinity,
-          failedVersion: -1
-        };
-        this._entries.set(key, entry);
-      }
-      entry.lastWanted = this._time;
-      // A material edit shows up in its change tag; wait for the edits to settle
-      if (
-        entry.state === 'ready' &&
-        entry.materialTag !== materialTagOf(material) &&
-        this._time - entry.readyTime > REVOXELIZE_COOLDOWN
-      ) {
-        entry.state = 'pending';
-      }
-      const d = distanceToBox(cameraPos, inst.bounds);
-      const prev = wanted.get(entry);
-      wanted.set(entry, prev === undefined ? d : Math.min(prev, d));
     }
     const candidates = [...wanted.entries()]
       .filter((e) => e[0].state === 'pending' && e[0].failedVersion !== this.atlas.version)

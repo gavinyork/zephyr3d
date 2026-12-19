@@ -478,8 +478,15 @@ export class GlobalSDF {
   private gatherDynamic(cameraPos: Vector3) {
     const reach = this.resolution * 0.5 * this.voxelSize(this.levels - 1);
     const near: { inst: SDFInstance; d: number }[] = [];
-    for (const inst of this._sdf.instances) {
-      if (inst.mode === 'dynamic' && this._sdf.isReady(inst)) {
+    // By field, so that the instances of fields not on the GPU are skipped whole
+    for (const asset of this._sdf.assets) {
+      if (!this._sdf.isAssetReady(asset)) {
+        continue;
+      }
+      for (const inst of asset.instances) {
+        if (inst.mode !== 'dynamic') {
+          continue;
+        }
         const lo = inst.bounds.minPoint;
         const hi = inst.bounds.maxPoint;
         const d = Math.hypot(
@@ -658,9 +665,14 @@ export class GlobalSDF {
     this._totalBricks += batch.length;
     // Static instances whose field is on the GPU
     const instances: SDFInstance[] = [];
-    for (const inst of this._sdf.instances) {
-      if (inst.mode === 'static' && this._sdf.isReady(inst)) {
-        instances.push(inst);
+    for (const asset of this._sdf.assets) {
+      if (!this._sdf.isAssetReady(asset)) {
+        continue;
+      }
+      for (const inst of asset.instances) {
+        if (inst.mode === 'static') {
+          instances.push(inst);
+        }
       }
     }
     const atlas = this._sdf.atlas;
