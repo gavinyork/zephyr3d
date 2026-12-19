@@ -89,7 +89,10 @@ export interface VirtualTextureOptions {
   planes: VirtualTexturePlane[];
   /** Maximum page loads considered per update, default 16384 */
   loadCapacity?: number;
-  /** Maximum pages filled per update (new allocations plus refills), default 16 */
+  /**
+   * Maximum pages filled per update (new allocations plus refills), default 16. The first update
+   * also fills every page of the pinned levels.
+   */
   allocBudget?: number;
   /** Frames an unrequested page keeps its mapping, default 1000 */
   maxPageAge?: number;
@@ -232,6 +235,13 @@ export class VirtualTexture extends Disposable {
   private readonly _maxPageAge: number;
   private readonly _freeThreshold: number;
   private readonly _pinnedFromLevel: number;
+  /**
+   * Budget of the first update: every pinned page on top of the usual budget. Until the pinned
+   * levels are resident, pages have no ancestor to fall back on and read an empty slot, so
+   * they are all filled at once rather than over several frames.
+   */
+  private readonly _firstBudget: number;
+  private _updated: boolean;
   private readonly _mipChain: boolean;
   private readonly _planes: VirtualTexturePlane[];
   private readonly _planeTextures: Texture2D[];
@@ -308,6 +318,8 @@ export class VirtualTexture extends Disposable {
       throw new Error('VirtualTexture: physical pool too small for the coarsest level');
     }
     this._pinnedFromLevel = pinnedFrom;
+    this._firstBudget = Math.min(this._allocBudget + pinnedPages, this._physicalPages);
+    this._updated = false;
     this._planes = options.planes.slice();
     this._planeTextures = this._planes.map((plane) => {
       const tex = device.createTexture2D(plane.format, this._atlasSize, this._atlasSize, {
@@ -330,7 +342,7 @@ export class VirtualTexture extends Disposable {
     this._lists = [storage(this._physicalPages * 16), storage(this._physicalPages * 16)];
     this._listCounts = storage(16);
     this._loadList = storage(this._loadCapacity * 12);
-    this._fillList = storage(this._allocBudget * 8);
+    this._fillList = storage(this._firstBudget * 8);
     this._counters = storage(NUM_COUNTERS * 4);
     this._dispatchArgs = device.createBuffer(6 * 4, { usage: 'indirect', storage: true })!;
     this._state = storage(16);
@@ -357,7 +369,7 @@ export class VirtualTexture extends Disposable {
     this._statsPending = false;
     this._updateCount = 0;
     this._debugTexture = null;
-    this.writeParams(0);
+    this.writeParams(0, this._allocBudget);
   }
   /** Levels of the virtual space */
   get levels(): readonly VirtualTextureLevel[] {
@@ -413,7 +425,8 @@ export class VirtualTexture extends Disposable {
   update(stamp: number) {
     const device = this._device;
     this._parity ^= 1;
-    this.writeParams(stamp);
+    this.writeParams(stamp, this._updated ? this._allocBudget : this._firstBudget);
+    this._updated = true;
     const N = this._physicalPages;
     const groups = (n: number) => Math.max(1, Math.ceil(n / GROUP));
     this.dispatch('clear', groups(Math.max(this._totalPages, NUM_COUNTERS)));
@@ -767,10 +780,10 @@ export class VirtualTexture extends Disposable {
   private levelPages(level: number) {
     return this._levels[level].pagesX * this._levels[level].pagesY;
   }
-  private writeParams(stamp: number) {
+  private writeParams(stamp: number, budget: number) {
     const d = this._paramData;
     d.set([this._totalPages, this._physicalPages, stamp, this._maxPageAge], 0);
-    d.set([this._levels.length, this._allocBudget, this._loadCapacity, this._pinnedFromLevel], 4);
+    d.set([this._levels.length, budget, this._loadCapacity, this._pinnedFromLevel], 4);
     d.set([this._slotsPerRow, this._slotSize, this._border, this._pageSize], 8);
     d.set([this._atlasSize, 0, this._mipChain ? 1 : 0, this._freeThreshold], 12);
     this._levels.forEach((l, i) => d.set([this._levelOffsets[i], l.pagesX, l.pagesY, 0], 16 + i * 4));
@@ -857,7 +870,7 @@ export class VirtualTexture extends Disposable {
   // ---------------------------------------------------------------- shader building blocks
   private declareParams(pb: ProgramBuilder, scope: PBGlobalScope, group = 0) {
     // [0] (totalPages, physicalPages, stamp, maxPageAge)
-    // [1] (numLevels, allocBudget, loadCapacity, pinnedFromLevel)
+    // [1] (numLevels, fill budget of this update, loadCapacity, pinnedFromLevel)
     // [2] (slotsPerRow, slotSize, border, pageSize)
     // [3] (atlasSize, numRects, mipChain, freeThreshold)
     // [4 + l] (first page id, pagesX, pagesY, 0) of level l
