@@ -1408,6 +1408,32 @@ export class SceneNode
     }
   }
   /**
+   * Puts the listed children in the listed order, in the places they hold now among the
+   * children left out; nodes that are not children of this node are skipped. Only the order
+   * changes: no attach or remove events are dispatched.
+   * @internal
+   */
+  _orderChildren(order: readonly SceneNode[]) {
+    const listed = new Set(order);
+    const refs = new Map<SceneNode, DRef<SceneNode>>();
+    const slots: number[] = [];
+    this._children.forEach((ref, i) => {
+      const child = ref.get()!;
+      if (listed.has(child)) {
+        refs.set(child, ref);
+        slots.push(i);
+      }
+    });
+    let next = 0;
+    for (const child of order) {
+      const ref = refs.get(child);
+      if (ref) {
+        this._children[slots[next++]] = ref;
+        refs.delete(child);
+      }
+    }
+  }
+  /**
    * Position of the xform relative to it's parent
    */
   get position(): Vector3 {

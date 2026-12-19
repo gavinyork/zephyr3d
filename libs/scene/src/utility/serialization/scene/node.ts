@@ -513,6 +513,9 @@ export function getSceneNodeClass(manager: ResourceManager): SerializableClass {
                 console.error(`Invalid scene node: ${child}`);
               }
             }
+            // The children load at once and each is attached as soon as it is made, a prefab
+            // instance after a plain node: back to the order they were saved in
+            this._orderChildren(value.object as SceneNode[]);
           }
         },
         {
