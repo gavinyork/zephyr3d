@@ -82,6 +82,14 @@ const BLOCKING_FLAG = 10;
  * inside it, where the field is held still. @internal
  */
 const BLOCKING_FLOW_GROWTH = 0.5;
+/**
+ * Standard deviation, in mesh cells, of the Gaussian the field is band-limited by before it
+ * displaces a mesh (see {@link WaterInteraction.sampleDisplacement}): half the response is left
+ * at about three cells, a quarter at the mesh's Nyquist of two, nothing at one. @internal
+ */
+const BAND_LIMIT_SIGMA = 0.5;
+/** Most taps of the band limit on either side of the vertex, along each axis. @internal */
+const BAND_LIMIT_HALF_TAPS = 4;
 
 /**
  * Footprint shape of a {@link WaterDisturber}.
@@ -1970,6 +1978,70 @@ export class WaterInteraction extends Disposable {
     return scope.wiSampleHeight(xz) as PBShaderExp;
   }
   /**
+   * Field height at a world XZ for displacing a mesh whose vertices are `cell` metres apart,
+   * band-limited to what the mesh can show by a Gaussian of {@link BAND_LIMIT_SIGMA} cells.
+   *
+   * A wake front is a few texels wide; a mesh coarser than that samples it at its vertices and
+   * shows it as steps along the triangle edges. Band-limited, the mesh carries the swell and the
+   * normals, which take the field at full resolution (see `blendNormal`), the detail, as with
+   * the other wave generators. A cell of half a texel or less, or none, takes the field as it is.
+   * @internal
+   */
+  sampleDisplacement(scope: PBInsideFunctionScope, xz: PBShaderExp, cell: PBShaderExp): PBShaderExp {
+    const pb = scope.$builder;
+    const that = this;
+    pb.func('wiSampleDisplacement', [pb.vec2('xz'), pb.float('cell')], function () {
+      this.$l.texel = this.wiParams.w;
+      this.$l.sigma = pb.mul(this.cell, BAND_LIMIT_SIGMA);
+      this.$if(pb.lessThanEqual(this.sigma, pb.mul(this.texel, 0.5)), function () {
+        this.$return(that.sampleHeight(this, this.xz));
+      });
+      // Taps out to two deviations; none of them reaches into the window from a vertex this far
+      // outside it, where the field is zero
+      this.$l.reach = pb.mul(this.sigma, 2);
+      this.$l.uv = pb.mul(pb.sub(this.xz, this.wiParams.xy), this.wiParams.z);
+      this.$l.margin = pb.mul(this.reach, this.wiParams.z);
+      this.$if(
+        pb.or(
+          pb.lessThan(pb.min(this.uv.x, this.uv.y), pb.neg(this.margin)),
+          pb.greaterThan(pb.max(this.uv.x, this.uv.y), pb.add(1, this.margin))
+        ),
+        function () {
+          this.$return(pb.float(0));
+        }
+      );
+      // Two texels apart, the finest the field holds, or further apart where that would take more
+      // than BAND_LIMIT_HALF_TAPS taps to reach
+      this.$l.tapStep = pb.max(
+        pb.min(this.sigma, pb.mul(this.texel, 2)),
+        pb.div(this.reach, BAND_LIMIT_HALF_TAPS)
+      );
+      this.$l.halfTaps = pb.min(
+        pb.int(pb.ceil(pb.sub(pb.div(this.reach, this.tapStep), 0.001))),
+        pb.int(BAND_LIMIT_HALF_TAPS)
+      );
+      this.$l.taps = pb.add(pb.mul(this.halfTaps, 2), 1);
+      this.$l.ratio = pb.div(this.tapStep, this.sigma);
+      this.$l.falloff = pb.mul(this.ratio, this.ratio, -0.5);
+      this.$l.total = pb.float(0);
+      this.$l.weightSum = pb.float(0);
+      this.$for(pb.int('i'), 0, this.taps, function () {
+        this.$l.a = pb.float(pb.sub(this.i, this.halfTaps));
+        this.$for(pb.int('j'), 0, this.taps, function () {
+          this.$l.b = pb.float(pb.sub(this.j, this.halfTaps));
+          this.$l.weight = pb.exp(
+            pb.mul(this.falloff, pb.add(pb.mul(this.a, this.a), pb.mul(this.b, this.b)))
+          );
+          this.$l.tapPos = pb.add(this.xz, pb.mul(pb.vec2(this.a, this.b), this.tapStep));
+          this.total = pb.add(this.total, pb.mul(this.weight, that.sampleHeight(this, this.tapPos)));
+          this.weightSum = pb.add(this.weightSum, this.weight);
+        });
+      });
+      this.$return(pb.div(this.total, this.weightSum));
+    });
+    return scope.wiSampleDisplacement(xz, cell) as PBShaderExp;
+  }
+  /**
    * Foam coverage of the field at a world XZ, 0 to 1, faded across the sponge band.
    * @internal
    */
@@ -2381,7 +2453,10 @@ export class InteractiveWaveGenerator extends Disposable implements WaveGenerato
     const that = this;
     pb.func('wiCalcPrevPosition', [pb.vec3('inPos'), pb.vec3('outPos').out(), pb.float('cell')], function () {
       that._base.calcPrevVertexPosition!(this, this.inPos, this.outPos, this.cell);
-      this.outPos = pb.add(this.outPos, pb.vec3(0, that._interaction.sampleHeight(this, this.inPos.xz), 0));
+      this.outPos = pb.add(
+        this.outPos,
+        pb.vec3(0, that._interaction.sampleDisplacement(this, this.inPos.xz, this.cell), 0)
+      );
     });
     scope.wiCalcPrevPosition(inPos, outPos, vertexSpacing ?? pb.float(0));
   }
@@ -2422,8 +2497,9 @@ export class InteractiveWaveGenerator extends Disposable implements WaveGenerato
       function () {
         that._base.calcVertexPositionAndNormal(this, this.inPos, this.outPos, this.outNormal, this.cell);
         // Sampled at the undisplaced position, which is also where the fragment
-        // stage samples it, so the vertex height and the fragment slope agree.
-        this.$l.h = that._interaction.sampleHeight(this, this.inPos.xz);
+        // stage samples it, and band-limited to the mesh: the fragment slope
+        // keeps the detail the vertices cannot show.
+        this.$l.h = that._interaction.sampleDisplacement(this, this.inPos.xz, this.cell);
         this.outPos = pb.add(this.outPos, pb.vec3(0, this.h, 0));
       }
     );
