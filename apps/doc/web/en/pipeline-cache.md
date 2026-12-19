@@ -38,7 +38,7 @@ All recordings go into the same `/pipeline-cache.json`, each pipeline noting the
 
 **Warmup cameras.** Places the player only reaches later are easy to miss. Right-click a camera other than the active one in the scene hierarchy and check `Pipeline Warmup Camera`. While recording, the first time a scene is shown, each of its warmup cameras renders a few frames behind the scenes, so what it sees is recorded too. What is on screen does not change.
 
-**Preload lists.** While recording, each scene loaded also records the assets it fetches into its preload list. When the project is built, the editor loads every scene once more to record the assets it needs from the start, and ships each list with the size of every file, so the loading progress is weighted by bytes.
+**Preload lists.** While recording, each scene loaded also records the assets it fetches into its preload list. When the project is built, the editor loads every scene once more to record the assets it needs from the start, and ships each list with the size of every file, so the loading progress is weighted by bytes. Some nodes only learn what to load once the scene file is read, such as the prefabs, models and impostors of foliage layers; loading a scene waits for them (`Scene.whenAssetsLoaded()`), so they are recorded too and show with the scene.
 
 **Settings.** `Project Settings → Precompile Recorded Pipelines` (on by default) controls whether builds ship the pipeline cache and compile it at startup. `Project → Clear Pipeline Cache...` deletes all recordings, for example after large material changes, so the next session starts clean.
 

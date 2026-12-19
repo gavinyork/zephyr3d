@@ -1067,6 +1067,30 @@ export class FoliageSystem extends GraphNode {
     // Also called while the base constructor attaches the node, before the fields exist
     this._dirtyChunks?.clear();
     this.scene?.queuePerCameraUpdateNode(this);
+    this.loadLayerAssets();
+  }
+  /**
+   * Starts loading the assets of the layers as soon as they are known rather than at the first
+   * frame, and has the scene wait for them (Scene.whenAssetsLoaded): loading a scene then fetches
+   * them, so they are recorded for preloading and the layers show with the scene
+   */
+  private loadLayerAssets() {
+    const scene = this.scene;
+    if (!this._layers || !scene || !this.attached) {
+      return;
+    }
+    const pending: Promise<void>[] = [];
+    for (const layer of this._layers) {
+      if (!layer._parts) {
+        pending.push(this.loadLayer(layer));
+      }
+      if (this.impostorPending(layer)) {
+        pending.push(this.loadImpostor(layer));
+      }
+    }
+    if (pending.length > 0) {
+      scene.trackAssetLoad(Promise.all(pending));
+    }
   }
   /** Schedules some chunks of a layer to be rebuilt */
   private invalidateChunks(layer: FoliageLayer, keys: Iterable<string>) {
@@ -1162,9 +1186,9 @@ export class FoliageSystem extends GraphNode {
     const heightData = terrain?.heightData ?? null;
     const pending = [
       ...this._layers.filter((layer) => !layer._parts).map((layer) => this.loadLayer(layer)),
-      ...this._layers.map((layer) => this.loadImpostor(layer))
+      ...this._layers.filter((layer) => this.impostorPending(layer)).map((layer) => this.loadImpostor(layer))
     ];
-    Promise.all(pending).then(() => {
+    const build = () => {
       if (serial !== this._buildSerial || this.disposed) {
         return;
       }
@@ -1176,7 +1200,13 @@ export class FoliageSystem extends GraphNode {
           this.buildChunk(layer, key, terrain);
         }
       }
-    });
+    };
+    if (pending.length === 0) {
+      // Loaded with the scene: the layers show from its first frame
+      build();
+    } else {
+      Promise.all(pending).then(build);
+    }
   }
   /** Rebuilds the chunks marked dirty, once every layer is loaded */
   private rebuildChunks() {
@@ -1471,8 +1501,9 @@ export class FoliageSystem extends GraphNode {
           const engine = getEngine();
           const vfs = engine.resourceManager.VFS;
           if (await vfs.exists(files.info)) {
+            // Through the asset manager, so it is recorded for preloading
             const info = JSON.parse(
-              (await vfs.readFile(files.info, { encoding: 'utf8' })) as string
+              await engine.resourceManager.assetManager.fetchTextData(files.info)
             ) as ImpostorInfo;
             const manager = engine.resourceManager;
             const [base, normalDepth, orm] = await Promise.all([

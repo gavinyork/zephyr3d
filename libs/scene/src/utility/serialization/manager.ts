@@ -1286,7 +1286,9 @@ export class ResourceManager {
     }
     const loadTask = (async () => {
       try {
-        const content = (await this._vfs.readFile(normalizedPath, { encoding: 'utf8' })) as string;
+        // Through the asset manager, so it is recorded for preloading and found in its cache
+        // when preloaded; parsed for each caller, which may change what it gets
+        const content = await this._assetManager.fetchTextData(normalizedPath);
         const json = JSON.parse(content) as { type: string; data: object };
         return json;
       } catch (err) {
@@ -1329,6 +1331,8 @@ export class ResourceManager {
    *
    * @remarks
    * - Deserializes the scene graph.
+   * - Waits for the assets nodes load for themselves once read, such as those of foliage
+   *   layers (see {@link Scene.whenAssetsLoaded}), so they are fetched while the scene loads.
    * - Attaches scripts referenced by nodes after load (asynchronous).
    *
    * @param filename - Path to the scene JSON file in VFS.
@@ -1341,7 +1345,9 @@ export class ResourceManager {
     const previousEmbeddedDir = this._embeddedDir;
     this._embeddedDir = options?.embeddedDir || previousEmbeddedDir;
     try {
-      return await this.deserializeObject<Scene>(null, json);
+      const scene = await this.deserializeObject<Scene>(null, json);
+      await scene?.whenAssetsLoaded();
+      return scene;
     } finally {
       this._embeddedDir = previousEmbeddedDir;
     }

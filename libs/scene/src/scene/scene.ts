@@ -131,6 +131,8 @@ export class Scene
   private _terrains: ClipmapTerrain[];
   /** @internal Punctual lights attached under the root, in the order they were attached; see lights. */
   private _lights: PunctualLight[];
+  /** @internal Assets nodes are loading for themselves; see whenAssetsLoaded. */
+  private _assetLoads: Set<Promise<unknown>>;
   /**
    * Creates an instance of Scene.
    *
@@ -177,7 +179,35 @@ export class Scene
     this._virtualTextureClients = [];
     this._terrains = [];
     this._lights = [];
+    this._assetLoads = new Set();
     this._mainCamera = new DRef();
+  }
+  /**
+   * Resolves once the assets the nodes of the scene are loading for themselves are loaded,
+   * including those they start loading meanwhile.
+   *
+   * @remarks
+   * Some nodes load what they draw only once they know it, after the scene file is read: the
+   * prefabs, models and impostors of foliage layers, say. Loading a scene from a file waits for
+   * this, so the scene is complete when it is shown; a scene built in code can wait for it
+   * before it is shown. Loads that fail count as done.
+   */
+  async whenAssetsLoaded(): Promise<void> {
+    while (this._assetLoads.size > 0) {
+      await Promise.allSettled([...this._assetLoads]);
+    }
+  }
+  /**
+   * Registers an asset load of a node, for {@link Scene.whenAssetsLoaded} to wait for.
+   *
+   * @internal
+   */
+  trackAssetLoad(load: Promise<unknown>) {
+    this._assetLoads.add(load);
+    const done = () => {
+      this._assetLoads.delete(load);
+    };
+    load.then(done, done);
   }
   /** Virtual texture users updated by every camera rendering this scene. */
   get virtualTextureClients(): readonly VirtualTextureClient[] {
@@ -867,6 +897,7 @@ export class Scene
     this._nodeUpdateQueue.clear();
     this._drawableUpdateQueue.clear();
     this._perCameraUpdateQueue.clear();
+    this._assetLoads.clear();
     this._env.dispose();
     this._gi?.dispose();
     this._gi = null;
