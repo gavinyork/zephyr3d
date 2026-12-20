@@ -261,6 +261,12 @@ const REFRACT_MARCH_THICKNESS = 0.05;
  */
 const SSR_STEP_OFFSET_FRAMES = 1024;
 /**
+ * Steps of the reflection march through the depth pyramid. They are spread evenly over the ray on
+ * screen and only a hit ends the march early, so every ray that reflects the sky takes all of them.
+ * Fewer steps lose thin detail such as grass blades from the reflection, which the waves hide.
+ */
+const SSR_MARCH_STEPS = 32;
+/**
  * Fraction of the far plane an infinite surface is pulled in to. Must stay
  * below 1: the cleared depth value is tested for by equality.
  */
@@ -419,6 +425,10 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
   /** (mesh vertex spacing in metres, 0, 0, 0), for a mesh surface. */
   private readonly _surfaceParams: Vector4;
   private _skirtDistance: number;
+  /**
+   * (max distance, iterations, thickness, pixel stride) of the reflection march used without a
+   * depth pyramid
+   */
   private readonly _ssrParams: Vector4;
   /** (wind direction x, z, Cox-Munk upwind slope variance, crosswind slope variance) */
   private readonly _unresolvedSlope: Vector4;
@@ -2769,7 +2779,7 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
                     ShaderHelper.getInvProjectionMatrix(this),
                     ShaderHelper.getCameraParams(this).xy,
                     pb.int(ShaderHelper.getHiZDepthTextureMipLevelCount(this)),
-                    this.ssrParams.y,
+                    SSR_MARCH_STEPS,
                     this.ssrParams.x,
                     pb.vec4(ShaderHelper.getRenderSize(this), ShaderHelper.getHiZDepthTextureSize(this)),
                     ShaderHelper.getHiZDepthTexture(this),
