@@ -2,12 +2,101 @@ import type { Nullable } from '@zephyr3d/base';
 import { Vector2 } from '@zephyr3d/base';
 import { AbstractPostEffect, PostEffectLayer } from './posteffect';
 import { linearToGamma } from '../shaders/misc';
-import type { AbstractDevice, BindGroup, GPUProgram, Texture2D } from '@zephyr3d/device';
+import type {
+  AbstractDevice,
+  BindGroup,
+  GPUProgram,
+  PBInsideFunctionScope,
+  PBShaderExp,
+  Texture2D
+} from '@zephyr3d/device';
 import type { DrawContext } from '../render';
 import { fetchSampler } from '../utility/misc';
 
 /**
+ * Saturation, contrast and hue of a linear colour in [0, 1], clamped to [0, 1]. The hue is a
+ * rotation in radians.
+ * @internal
+ */
+export function applyColorAdjust(
+  scope: PBInsideFunctionScope,
+  color: PBShaderExp,
+  saturation: PBShaderExp,
+  contrast: PBShaderExp,
+  hue: PBShaderExp
+): PBShaderExp {
+  const pb = scope.$builder;
+  pb.func(
+    'Z_applyColorAdjust',
+    [pb.vec3('color'), pb.float('saturation'), pb.float('contrast'), pb.float('hue')],
+    function () {
+      this.$l.luma = pb.dot(this.color, pb.vec3(0.299, 0.587, 0.114));
+      // A local: parameters are read-only
+      this.$l.c = pb.mix(pb.vec3(this.luma), this.color, this.saturation);
+      // Contrast pivots on sRGB-encoded 0.5 (linear ~0.21, near mid-grey). Pivoting on linear
+      // 0.5 -- a bright value, sRGB ~0.74 -- pulled nearly the whole frame darker and clipped
+      // linear values below 0.5 - 0.5 / contrast to black (0.041 at contrast 1.09, which
+      // took out shadows and the sky). In sRGB the clip point at 1.09 is linear 0.0032.
+      // Exact transfer functions: the cheap pow-only encode is far off near black, which
+      // is the range this is meant to protect.
+      this.$if(pb.notEqual(this.contrast, 1), function () {
+        this.$l.enc = pb.max(this.c, pb.vec3(0));
+        this.enc = pb.mix(
+          pb.mul(this.enc, 12.92),
+          pb.sub(pb.mul(pb.pow(this.enc, pb.vec3(1 / 2.4)), 1.055), pb.vec3(0.055)),
+          pb.step(pb.vec3(0.0031308), this.enc)
+        );
+        this.enc = pb.max(
+          pb.add(pb.mul(pb.sub(this.enc, pb.vec3(0.5)), this.contrast), pb.vec3(0.5)),
+          pb.vec3(0)
+        );
+        // mix by step rather than select: WebGL2 has no per-component ternary
+        this.c = pb.mix(
+          pb.div(this.enc, 12.92),
+          pb.pow(pb.div(pb.add(this.enc, pb.vec3(0.055)), 1.055), pb.vec3(2.4)),
+          pb.step(pb.vec3(0.04045), this.enc)
+        );
+      });
+
+      this.$l.cosHue = pb.cos(this.hue);
+      this.$l.sinHue = pb.sin(this.hue);
+      this.$l.r = pb.dot(
+        this.c,
+        pb.vec3(
+          pb.add(pb.add(0.299, pb.mul(0.701, this.cosHue)), pb.mul(0.168, this.sinHue)),
+          pb.add(pb.sub(0.587, pb.mul(0.587, this.cosHue)), pb.mul(0.33, this.sinHue)),
+          pb.sub(pb.sub(0.114, pb.mul(0.114, this.cosHue)), pb.mul(0.497, this.sinHue))
+        )
+      );
+      this.$l.g = pb.dot(
+        this.c,
+        pb.vec3(
+          pb.sub(pb.sub(0.299, pb.mul(0.299, this.cosHue)), pb.mul(0.328, this.sinHue)),
+          pb.add(pb.add(0.587, pb.mul(0.413, this.cosHue)), pb.mul(0.035, this.sinHue)),
+          pb.add(pb.sub(0.114, pb.mul(0.114, this.cosHue)), pb.mul(0.292, this.sinHue))
+        )
+      );
+      this.$l.b = pb.dot(
+        this.c,
+        pb.vec3(
+          pb.add(pb.sub(0.299, pb.mul(0.3, this.cosHue)), pb.mul(1.25, this.sinHue)),
+          pb.sub(pb.sub(0.587, pb.mul(0.588, this.cosHue)), pb.mul(1.05, this.sinHue)),
+          pb.sub(pb.add(0.114, pb.mul(0.886, this.cosHue)), pb.mul(0.203, this.sinHue))
+        )
+      );
+      this.$return(pb.clamp(pb.vec3(this.r, this.g, this.b), pb.vec3(0), pb.vec3(1)));
+    }
+  );
+  return pb.getGlobalScope().Z_applyColorAdjust(color, saturation, contrast, hue) as PBShaderExp;
+}
+
+/**
  * Color adjustment post effect with optional sharpen.
+ *
+ * @remarks
+ * Directly after a tone mapping pass that takes it over (see `Tonemap.colorAdjust`), the
+ * adjustment runs in that pass while both are enabled, and the sharpening works on the HDR colour
+ * before the curve.
  * @public
  */
 export class ColorAdjust extends AbstractPostEffect {
@@ -18,6 +107,7 @@ export class ColorAdjust extends AbstractPostEffect {
   private _contrast: number;
   private _hue: number;
   private _sharpen: number;
+  private _mergedInto: Nullable<AbstractPostEffect>;
   /**
    * Creates an instance of color adjust post effect.
    */
@@ -30,6 +120,22 @@ export class ColorAdjust extends AbstractPostEffect {
     this._contrast = 1;
     this._hue = 0;
     this._sharpen = 0;
+    this._mergedInto = null;
+  }
+  /**
+   * The effect whose pass carries out this one while both are enabled, see
+   * `Tonemap.colorAdjust`.
+   * @internal
+   */
+  get mergedInto() {
+    return this._mergedInto;
+  }
+  set mergedInto(val: Nullable<AbstractPostEffect>) {
+    this._mergedInto = val;
+  }
+  /** {@inheritDoc AbstractPostEffect.active} @internal */
+  get active() {
+    return this._enabled && !this._mergedInto?.enabled;
   }
   /** Saturation multiplier, 1 means unchanged. */
   get saturation() {
@@ -52,7 +158,10 @@ export class ColorAdjust extends AbstractPostEffect {
   set hue(val: number) {
     this._hue = val;
   }
-  /** Sharpen amount, 0 means disabled. */
+  /**
+   * Sharpen amount, 0 means disabled. Run in the tone mapping pass, edges against much brighter
+   * areas are left unsharpened.
+   */
   get sharpen() {
     return this._sharpen;
   }
@@ -151,61 +260,7 @@ export class ColorAdjust extends AbstractPostEffect {
               this.color3 = pb.add(this.color3, pb.mul(this.lap, this.sharpen));
             });
 
-            this.$l.luma = pb.dot(this.color3, pb.vec3(0.299, 0.587, 0.114));
-            this.color3 = pb.mix(pb.vec3(this.luma), this.color3, this.saturation);
-            // Contrast pivots on sRGB-encoded 0.5 (linear ~0.21, near mid-grey). Pivoting on linear
-            // 0.5 -- a bright value, sRGB ~0.74 -- pulled nearly the whole frame darker and clipped
-            // linear values below 0.5 - 0.5 / contrast to black (0.041 at contrast 1.09, which
-            // took out shadows and the sky). In sRGB the clip point at 1.09 is linear 0.0032.
-            // Exact transfer functions: the cheap pow-only encode is far off near black, which
-            // is the range this is meant to protect.
-            this.$if(pb.notEqual(this.contrast, 1), function () {
-              this.$l.enc = pb.max(this.color3, pb.vec3(0));
-              this.enc = pb.mix(
-                pb.mul(this.enc, 12.92),
-                pb.sub(pb.mul(pb.pow(this.enc, pb.vec3(1 / 2.4)), 1.055), pb.vec3(0.055)),
-                pb.step(pb.vec3(0.0031308), this.enc)
-              );
-              this.enc = pb.max(
-                pb.add(pb.mul(pb.sub(this.enc, pb.vec3(0.5)), this.contrast), pb.vec3(0.5)),
-                pb.vec3(0)
-              );
-              // mix by step rather than select: WebGL2 has no per-component ternary
-              this.color3 = pb.mix(
-                pb.div(this.enc, 12.92),
-                pb.pow(pb.div(pb.add(this.enc, pb.vec3(0.055)), 1.055), pb.vec3(2.4)),
-                pb.step(pb.vec3(0.04045), this.enc)
-              );
-            });
-
-            this.$l.cosHue = pb.cos(this.hue);
-            this.$l.sinHue = pb.sin(this.hue);
-            this.$l.r = pb.dot(
-              this.color3,
-              pb.vec3(
-                pb.add(pb.add(0.299, pb.mul(0.701, this.cosHue)), pb.mul(0.168, this.sinHue)),
-                pb.add(pb.sub(0.587, pb.mul(0.587, this.cosHue)), pb.mul(0.33, this.sinHue)),
-                pb.sub(pb.sub(0.114, pb.mul(0.114, this.cosHue)), pb.mul(0.497, this.sinHue))
-              )
-            );
-            this.$l.g = pb.dot(
-              this.color3,
-              pb.vec3(
-                pb.sub(pb.sub(0.299, pb.mul(0.299, this.cosHue)), pb.mul(0.328, this.sinHue)),
-                pb.add(pb.add(0.587, pb.mul(0.413, this.cosHue)), pb.mul(0.035, this.sinHue)),
-                pb.add(pb.sub(0.114, pb.mul(0.114, this.cosHue)), pb.mul(0.292, this.sinHue))
-              )
-            );
-            this.$l.b = pb.dot(
-              this.color3,
-              pb.vec3(
-                pb.add(pb.sub(0.299, pb.mul(0.3, this.cosHue)), pb.mul(1.25, this.sinHue)),
-                pb.sub(pb.sub(0.587, pb.mul(0.588, this.cosHue)), pb.mul(1.05, this.sinHue)),
-                pb.sub(pb.add(0.114, pb.mul(0.886, this.cosHue)), pb.mul(0.203, this.sinHue))
-              )
-            );
-
-            this.$l.result = pb.clamp(pb.vec3(this.r, this.g, this.b), pb.vec3(0), pb.vec3(1));
+            this.$l.result = applyColorAdjust(this, this.color3, this.saturation, this.contrast, this.hue);
             this.$if(pb.notEqual(this.srgbOut, 0), function () {
               this.result = linearToGamma(this, this.result);
             });

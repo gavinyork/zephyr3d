@@ -967,6 +967,8 @@ export function getCameraClass(): SerializableClass {
         },
         {
           name: 'Sharpen',
+          description:
+            'Crisper detail and edges. With tone mapping on, edges against much brighter areas such as the sun or bright sky are left as they are.',
           type: 'float',
           phase: 1,
           default: 0,

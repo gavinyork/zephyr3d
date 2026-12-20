@@ -1093,7 +1093,10 @@ export class Camera extends SceneNode {
       this._postEffectColorAdjust.get()!.hue = val;
     }
   }
-  /** Color adjustment sharpen amount, 0 means disabled. */
+  /**
+   * Color adjustment sharpen amount, 0 means disabled. With tone mapping on, edges against much
+   * brighter areas are left unsharpened.
+   */
   get colorAdjustSharpen() {
     return this._colorAdjustSharpen;
   }
@@ -2637,6 +2640,8 @@ export class Camera extends SceneNode {
       this._postEffectColorAdjust.set(colorAdjust);
       this._compositor.appendPostEffect(colorAdjust);
     }
+    // Next to each other in the chain: the tone mapping pass carries out the colour adjustment
+    this._postEffectTonemap.get()!.colorAdjust = this._postEffectColorAdjust.get();
     if (!this._postEffectFXAA.get()) {
       const fxaa = new FXAA();
       fxaa.enabled = false;

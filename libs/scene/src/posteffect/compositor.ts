@@ -84,7 +84,7 @@ export class Compositor {
   }
   /** @internal */
   layerHasEnabledEffect(layer: PostEffectLayer): boolean {
-    return this._postEffects[layer].some((ref) => !!ref.get()?.enabled);
+    return this._postEffects[layer].some((ref) => !!ref.get()?.active);
   }
   /** Collect semantic frame resources requested by every enabled effect. @internal */
   collectRequirements(ctx: DrawContext): FrameResourceRequirements {
@@ -92,7 +92,7 @@ export class Compositor {
     for (const layer of this._postEffects) {
       for (const ref of layer) {
         const effect = ref.get();
-        if (effect?.enabled) {
+        if (effect?.active) {
           mergeFrameResourceRequirements(requirements, effect.getFrameResourceRequirements(ctx));
         }
       }
@@ -121,7 +121,7 @@ export class Compositor {
     const { graph, ctx, layer, blackboard, input } = options;
     const effects = this._postEffects[layer]
       .map((ref) => ref.get())
-      .filter((effect): effect is AbstractPostEffect => !!effect && effect.enabled);
+      .filter((effect): effect is AbstractPostEffect => !!effect && effect.active);
     if (effects.length === 0) {
       return { color: input, wroteFinal: false };
     }

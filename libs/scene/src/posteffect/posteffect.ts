@@ -151,6 +151,14 @@ export class AbstractPostEffect extends Disposable {
   set enabled(val) {
     this._enabled = !!val;
   }
+  /**
+   * Whether the compositor runs this effect: {@link AbstractPostEffect.enabled}, unless the pass
+   * of another effect carries it out.
+   * @internal
+   */
+  get active() {
+    return this._enabled;
+  }
   /** Whether this post effect will be rendered at opaque phase */
   get layer() {
     return this._layer;

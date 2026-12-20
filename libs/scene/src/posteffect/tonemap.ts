@@ -1,6 +1,9 @@
 import { AbstractPostEffect, PostEffectLayer } from './posteffect';
 import type { PostEffectSetupContext } from './posteffect';
 import { SSR_interleavedGradientNoise } from '../shaders/ssr';
+import { linearToGamma } from '../shaders/misc';
+import type { ColorAdjust } from './coloradjust';
+import { applyColorAdjust } from './coloradjust';
 import type {
   AbstractDevice,
   BindGroup,
@@ -315,6 +318,9 @@ export class Tonemap extends AbstractPostEffect {
   private readonly _adaptParams3: Vector4;
   private readonly _adaptSumsSize: Vector4;
   private readonly _curveLUT: Float32Array<ArrayBuffer>;
+  private _colorAdjust: Nullable<ColorAdjust>;
+  private readonly _colorAdjustParams: Vector4;
+  private readonly _sharpenParams: Vector4;
   /**
    * Creates an instance of tonemap post effect
    */
@@ -379,6 +385,31 @@ export class Tonemap extends AbstractPostEffect {
     this._adaptParams3 = new Vector4();
     this._adaptSumsSize = new Vector4();
     this._curveLUT = new Float32Array(CURVE_SAMPLES);
+    this._colorAdjust = null;
+    this._colorAdjustParams = new Vector4();
+    this._sharpenParams = new Vector4();
+  }
+  /**
+   * The colour adjustment directly after this effect in the chain, which this pass carries out
+   * while both are enabled, saving the adjustment its own full screen pass.
+   *
+   * @remarks
+   * Saturation, contrast and hue come out as they would in a pass of their own. The sharpening
+   * works on the HDR colour before the curve instead, and leaves alone edges against content much
+   * brighter than display white, which it would otherwise ring around.
+   * @internal
+   */
+  get colorAdjust() {
+    return this._colorAdjust;
+  }
+  set colorAdjust(val: Nullable<ColorAdjust>) {
+    if (this._colorAdjust) {
+      this._colorAdjust.mergedInto = null;
+    }
+    this._colorAdjust = val;
+    if (val) {
+      val.mergedInto = this;
+    }
   }
   /**
    * Whether the exposure follows the brightness of the scene, like an eye or a camera adapting.
@@ -902,6 +933,22 @@ export class Tonemap extends AbstractPostEffect {
     bg.setValue('leParams3', this._localExposureParams3);
     bg.setValue('leParams4', this._localExposureParams4);
     bg.setValue('leParams5', this._localExposureParams5);
+    // The colour adjustment carried out here
+    const colorAdjust = this._colorAdjust?.enabled ? this._colorAdjust : null;
+    this._colorAdjustParams.setXYZW(
+      colorAdjust?.saturation ?? 1,
+      colorAdjust?.contrast ?? 1,
+      colorAdjust ? (colorAdjust.hue * Math.PI) / 180 : 0,
+      colorAdjust ? 1 : 0
+    );
+    this._sharpenParams.setXYZW(
+      Math.max(colorAdjust?.sharpen ?? 0, 0),
+      1 / inputColorTexture.width,
+      1 / inputColorTexture.height,
+      0
+    );
+    bg.setValue('caParams', this._colorAdjustParams);
+    bg.setValue('sharpenParams', this._sharpenParams);
     bg.setTexture('leGrid', localExposure ? grid : inputColorTexture, fetchSampler('clamp_linear_nomip'));
     bg.setTexture(
       'leBlurred',
@@ -1311,6 +1358,10 @@ export class Tonemap extends AbstractPostEffect {
           this.leParams5 = pb.vec4().uniform(0);
           this.leGrid = pb.tex2D().uniform(0);
           this.leBlurred = pb.tex2D().uniform(0);
+          // Colour adjustment. x: saturation, y: contrast, z: hue rotation in radians, w: 1 to apply
+          this.caParams = pb.vec4().uniform(0);
+          // x: sharpen amount, 0 for none, y, z: size of an input texel in uv
+          this.sharpenParams = pb.vec4().uniform(0);
           this.$outputs.outColor = pb.vec4();
           // Sums (log luminance times weight, weight) of bin k of the grid at grid position (gx, gy),
           // bilinear across cells; two bins to a texel, the bins' tiles side by side
@@ -1331,10 +1382,14 @@ export class Tonemap extends AbstractPostEffect {
           pb.main(function () {
             this.$l.vSample = pb.textureSample(this.tex, this.$inputs.uv);
             this.$l.color = pb.mul(this.vSample.rgb, this.exposure);
+            // What the input is multiplied by, for the sharpening
+            this.$l.scale = this.exposure;
             // Adapted exposure in stops, sampled unconditionally to stay in uniform control flow
             this.$l.adapt = pb.textureSampleLevel(this.adaptTex, pb.vec2(0.5), 0);
             this.$if(pb.notEqual(this.autoExposure, 0), function () {
-              this.color = pb.mul(this.color, pb.exp2(pb.add(this.adapt.x, this.adaptOffset)));
+              this.$l.adaptScale = pb.exp2(pb.add(this.adapt.x, this.adaptOffset));
+              this.color = pb.mul(this.color, this.adaptScale);
+              this.scale = pb.mul(this.scale, this.adaptScale);
             });
             this.$if(pb.notEqual(this.leParams4.x, 0), function () {
               // Local exposure: the base scaled towards the mid level, the detail kept.
@@ -1433,7 +1488,64 @@ export class Tonemap extends AbstractPostEffect {
                 pb.mul(this.centred, this.contrast),
                 pb.mul(this.detail, this.leParams.z)
               );
-              this.color = pb.mul(this.color, pb.exp2(pb.sub(this.localLog, this.lumLog)));
+              this.$l.localScale = pb.exp2(pb.sub(this.localLog, this.lumLog));
+              this.color = pb.mul(this.color, this.localScale);
+              this.scale = pb.mul(this.scale, this.localScale);
+            });
+            this.$if(pb.greaterThan(this.sharpenParams.x, 0), function () {
+              // Sharpening of the HDR colour against its four neighbours, the pixel's exposure
+              // applied to all five. Faded out across edges of over a display white in exposed
+              // luminance, which it would ring around.
+              this.$l.n1 = pb.textureSampleLevel(
+                this.tex,
+                pb.sub(this.$inputs.uv, pb.vec2(this.sharpenParams.y, 0)),
+                0
+              ).rgb;
+              this.$l.n2 = pb.textureSampleLevel(
+                this.tex,
+                pb.add(this.$inputs.uv, pb.vec2(this.sharpenParams.y, 0)),
+                0
+              ).rgb;
+              this.$l.n3 = pb.textureSampleLevel(
+                this.tex,
+                pb.sub(this.$inputs.uv, pb.vec2(0, this.sharpenParams.z)),
+                0
+              ).rgb;
+              this.$l.n4 = pb.textureSampleLevel(
+                this.tex,
+                pb.add(this.$inputs.uv, pb.vec2(0, this.sharpenParams.z)),
+                0
+              ).rgb;
+              const lum = pb.vec3(0.2126, 0.7152, 0.0722);
+              this.$l.lumDiff = pb.abs(
+                pb.sub(
+                  pb.vec4(
+                    pb.dot(this.n1, lum),
+                    pb.dot(this.n2, lum),
+                    pb.dot(this.n3, lum),
+                    pb.dot(this.n4, lum)
+                  ),
+                  pb.vec4(pb.dot(this.vSample.rgb, lum))
+                )
+              );
+              this.$l.edgeMask = pb.clamp(
+                pb.sub(
+                  1,
+                  pb.mul(
+                    this.scale,
+                    pb.max(pb.max(this.lumDiff.x, this.lumDiff.y), pb.max(this.lumDiff.z, this.lumDiff.w))
+                  )
+                ),
+                0,
+                1
+              );
+              this.color = pb.add(
+                this.color,
+                pb.mul(
+                  pb.sub(pb.mul(this.vSample.rgb, 4), pb.add(this.n1, this.n2, this.n3, this.n4)),
+                  pb.mul(this.sharpenParams.x, this.edgeMask, this.scale)
+                )
+              );
             });
             // White balance, then the curve; the LUT gives the display colour sRGB encoded
             this.color = pb.vec3(
@@ -1446,14 +1558,28 @@ export class Tonemap extends AbstractPostEffect {
               pb.vec3(0),
               pb.vec3(1)
             );
-            this.$if(pb.equal(this.srgbOut, 0), function () {
-              // Exact sRGB decoding, for a target that encodes on write or an effect that follows.
-              // mix by step rather than select: WebGL2 has no per-component ternary
-              this.color = pb.mix(
-                pb.div(this.color, 12.92),
-                pb.pow(pb.div(pb.add(this.color, pb.vec3(0.055)), 1.055), pb.vec3(2.4)),
-                pb.step(pb.vec3(0.04045), this.color)
+            // Exact sRGB decoding, for a target that encodes on write, an effect that follows or
+            // the colour adjustment. mix by step rather than select: WebGL2 has no per-component
+            // ternary
+            const decode = (scope: PBInsideFunctionScope) =>
+              pb.mix(
+                pb.div(scope.color, 12.92),
+                pb.pow(pb.div(pb.add(scope.color, pb.vec3(0.055)), 1.055), pb.vec3(2.4)),
+                pb.step(pb.vec3(0.04045), scope.color)
               );
+            this.$if(pb.notEqual(this.caParams.w, 0), function () {
+              this.color = applyColorAdjust(
+                this,
+                decode(this),
+                this.caParams.x,
+                this.caParams.y,
+                this.caParams.z
+              );
+              this.$if(pb.notEqual(this.srgbOut, 0), function () {
+                this.color = linearToGamma(this, this.color);
+              });
+            }).$elseif(pb.equal(this.srgbOut, 0), function () {
+              this.color = decode(this);
             });
             // Dither before the 8-bit write. This pass ends the HDR chain, so it is where a
             // shallow gradient gets quantized -- and a bloom halo is the shallowest gradient the
