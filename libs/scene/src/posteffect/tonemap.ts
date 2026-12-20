@@ -216,6 +216,13 @@ function emitAdapt(this: PBInsideFunctionScope, pb: ProgramBuilder): PBShaderExp
  */
 export type AutoExposureMode = 'perceptual' | 'curve';
 
+/** Which colour adjustment a tone mapping program carries out @internal */
+const enum TonemapVariant {
+  Plain = 0,
+  ColorAdjust = 1,
+  ColorAdjustSharpen = 2
+}
+
 /**
  * The tonemap post effect
  * @public
@@ -235,8 +242,11 @@ export class Tonemap extends AbstractPostEffect {
       new Float32Array(DEFAULT_CURVE_POINTS.map((p) => p[1]))
     );
   }
-  private static _programTonemap: Nullable<GPUProgram> = null;
-  private static _bindgroupTonemap: Nullable<BindGroup> = null;
+  /** Tone mapping programs and their bind groups, by {@link TonemapVariant} */
+  private static readonly _programsTonemap: Map<
+    TonemapVariant,
+    { program: GPUProgram; bindGroup: BindGroup }
+  > = new Map();
   private static _programMeter: Nullable<GPUProgram> = null;
   private static _bindgroupMeter: Nullable<BindGroup> = null;
   private static _programReduce: Nullable<GPUProgram> = null;
@@ -848,8 +858,16 @@ export class Tonemap extends AbstractPostEffect {
   /** {@inheritDoc AbstractPostEffect.apply} */
   apply(ctx: DrawContext, inputColorTexture: Texture2D, sceneDepthTexture: Texture2D, srgbOutput: boolean) {
     const device = ctx.device;
-    this._prepare(device, inputColorTexture);
-    this._tonemap(device, inputColorTexture, srgbOutput);
+    // The colour adjustment carried out here, only its own code compiled in
+    const colorAdjust = this._colorAdjust?.enabled ? this._colorAdjust : null;
+    const sharpen = Math.max(colorAdjust?.sharpen ?? 0, 0);
+    const variant = !colorAdjust
+      ? TonemapVariant.Plain
+      : sharpen > 0
+        ? TonemapVariant.ColorAdjustSharpen
+        : TonemapVariant.ColorAdjust;
+    const { program, bindGroup } = this._prepare(device, variant);
+    this._tonemap(device, inputColorTexture, srgbOutput, program, bindGroup, colorAdjust, sharpen);
     this._adaptCurrent = null;
     this._localExposureGrid = null;
     this._localExposureBlurred = null;
@@ -871,10 +889,17 @@ export class Tonemap extends AbstractPostEffect {
     this.resetAutoExposure();
   }
   /** @internal */
-  private _tonemap(device: AbstractDevice, inputColorTexture: Texture2D, sRGBOutput: boolean) {
+  private _tonemap(
+    device: AbstractDevice,
+    inputColorTexture: Texture2D,
+    sRGBOutput: boolean,
+    program: GPUProgram,
+    bg: BindGroup,
+    colorAdjust: Nullable<ColorAdjust>,
+    sharpen: number
+  ) {
     // Without auto exposure the adjustment texture is not read; any texture keeps the binding valid
     const adapt = this._adaptCurrent;
-    const bg = Tonemap._bindgroupTonemap!;
     bg.setValue('srgbOut', sRGBOutput ? 1 : 0);
     // Only dither when this pass feeds an 8-bit target. Writing into a half-float intermediate
     // (an effect still follows) has ~11 bits of mantissa to spare, so noise there is pure loss.
@@ -933,29 +958,26 @@ export class Tonemap extends AbstractPostEffect {
     bg.setValue('leParams3', this._localExposureParams3);
     bg.setValue('leParams4', this._localExposureParams4);
     bg.setValue('leParams5', this._localExposureParams5);
-    // The colour adjustment carried out here
-    const colorAdjust = this._colorAdjust?.enabled ? this._colorAdjust : null;
-    this._colorAdjustParams.setXYZW(
-      colorAdjust?.saturation ?? 1,
-      colorAdjust?.contrast ?? 1,
-      colorAdjust ? (colorAdjust.hue * Math.PI) / 180 : 0,
-      colorAdjust ? 1 : 0
-    );
-    this._sharpenParams.setXYZW(
-      Math.max(colorAdjust?.sharpen ?? 0, 0),
-      1 / inputColorTexture.width,
-      1 / inputColorTexture.height,
-      0
-    );
-    bg.setValue('caParams', this._colorAdjustParams);
-    bg.setValue('sharpenParams', this._sharpenParams);
+    if (colorAdjust) {
+      this._colorAdjustParams.setXYZW(
+        colorAdjust.saturation,
+        colorAdjust.contrast,
+        (colorAdjust.hue * Math.PI) / 180,
+        0
+      );
+      bg.setValue('caParams', this._colorAdjustParams);
+    }
+    if (sharpen > 0) {
+      this._sharpenParams.setXYZW(sharpen, 1 / inputColorTexture.width, 1 / inputColorTexture.height, 0);
+      bg.setValue('sharpenParams', this._sharpenParams);
+    }
     bg.setTexture('leGrid', localExposure ? grid : inputColorTexture, fetchSampler('clamp_linear_nomip'));
     bg.setTexture(
       'leBlurred',
       localExposure ? blurred : inputColorTexture,
       fetchSampler('clamp_linear_nomip')
     );
-    device.setProgram(Tonemap._programTonemap);
+    device.setProgram(program);
     device.setBindGroup(0, bg);
     this.drawFullscreenQuad();
   }
@@ -1315,9 +1337,12 @@ export class Tonemap extends AbstractPostEffect {
     }
   }
   /** @internal */
-  private _prepare(device: AbstractDevice, _srcTexture: Texture2D) {
-    if (!Tonemap._programTonemap) {
-      Tonemap._programTonemap = device.buildRenderProgram({
+  private _prepare(device: AbstractDevice, variant: TonemapVariant) {
+    let entry = Tonemap._programsTonemap.get(variant);
+    if (!entry) {
+      const colorAdjust = variant !== TonemapVariant.Plain;
+      const sharpen = variant === TonemapVariant.ColorAdjustSharpen;
+      const program = device.buildRenderProgram({
         vertex(pb) {
           this.flip = pb.int().uniform(0);
           this.$inputs.pos = pb.vec2().attrib('position');
@@ -1358,10 +1383,14 @@ export class Tonemap extends AbstractPostEffect {
           this.leParams5 = pb.vec4().uniform(0);
           this.leGrid = pb.tex2D().uniform(0);
           this.leBlurred = pb.tex2D().uniform(0);
-          // Colour adjustment. x: saturation, y: contrast, z: hue rotation in radians, w: 1 to apply
-          this.caParams = pb.vec4().uniform(0);
-          // x: sharpen amount, 0 for none, y, z: size of an input texel in uv
-          this.sharpenParams = pb.vec4().uniform(0);
+          if (colorAdjust) {
+            // Colour adjustment. x: saturation, y: contrast, z: hue rotation in radians
+            this.caParams = pb.vec4().uniform(0);
+          }
+          if (sharpen) {
+            // x: sharpen amount, y, z: size of an input texel in uv
+            this.sharpenParams = pb.vec4().uniform(0);
+          }
           this.$outputs.outColor = pb.vec4();
           // Sums (log luminance times weight, weight) of bin k of the grid at grid position (gx, gy),
           // bilinear across cells; two bins to a texel, the bins' tiles side by side
@@ -1382,14 +1411,20 @@ export class Tonemap extends AbstractPostEffect {
           pb.main(function () {
             this.$l.vSample = pb.textureSample(this.tex, this.$inputs.uv);
             this.$l.color = pb.mul(this.vSample.rgb, this.exposure);
-            // What the input is multiplied by, for the sharpening
-            this.$l.scale = this.exposure;
+            if (sharpen) {
+              // What the input is multiplied by, for the sharpening
+              this.$l.scale = this.exposure;
+            }
             // Adapted exposure in stops, sampled unconditionally to stay in uniform control flow
             this.$l.adapt = pb.textureSampleLevel(this.adaptTex, pb.vec2(0.5), 0);
             this.$if(pb.notEqual(this.autoExposure, 0), function () {
-              this.$l.adaptScale = pb.exp2(pb.add(this.adapt.x, this.adaptOffset));
-              this.color = pb.mul(this.color, this.adaptScale);
-              this.scale = pb.mul(this.scale, this.adaptScale);
+              if (sharpen) {
+                this.$l.adaptScale = pb.exp2(pb.add(this.adapt.x, this.adaptOffset));
+                this.color = pb.mul(this.color, this.adaptScale);
+                this.scale = pb.mul(this.scale, this.adaptScale);
+              } else {
+                this.color = pb.mul(this.color, pb.exp2(pb.add(this.adapt.x, this.adaptOffset)));
+              }
             });
             this.$if(pb.notEqual(this.leParams4.x, 0), function () {
               // Local exposure: the base scaled towards the mid level, the detail kept.
@@ -1488,11 +1523,15 @@ export class Tonemap extends AbstractPostEffect {
                 pb.mul(this.centred, this.contrast),
                 pb.mul(this.detail, this.leParams.z)
               );
-              this.$l.localScale = pb.exp2(pb.sub(this.localLog, this.lumLog));
-              this.color = pb.mul(this.color, this.localScale);
-              this.scale = pb.mul(this.scale, this.localScale);
+              if (sharpen) {
+                this.$l.localScale = pb.exp2(pb.sub(this.localLog, this.lumLog));
+                this.color = pb.mul(this.color, this.localScale);
+                this.scale = pb.mul(this.scale, this.localScale);
+              } else {
+                this.color = pb.mul(this.color, pb.exp2(pb.sub(this.localLog, this.lumLog)));
+              }
             });
-            this.$if(pb.greaterThan(this.sharpenParams.x, 0), function () {
+            if (sharpen) {
               // Sharpening of the HDR colour against its four neighbours, the pixel's exposure
               // applied to all five. Faded out across edges of over a display white in exposed
               // luminance, which it would ring around.
@@ -1546,7 +1585,7 @@ export class Tonemap extends AbstractPostEffect {
                   pb.mul(this.sharpenParams.x, this.edgeMask, this.scale)
                 )
               );
-            });
+            }
             // White balance, then the curve; the LUT gives the display colour sRGB encoded
             this.color = pb.vec3(
               pb.dot(this.wbRow0.xyz, this.color),
@@ -1567,7 +1606,7 @@ export class Tonemap extends AbstractPostEffect {
                 pb.pow(pb.div(pb.add(scope.color, pb.vec3(0.055)), 1.055), pb.vec3(2.4)),
                 pb.step(pb.vec3(0.04045), scope.color)
               );
-            this.$if(pb.notEqual(this.caParams.w, 0), function () {
+            if (colorAdjust) {
               this.color = applyColorAdjust(
                 this,
                 decode(this),
@@ -1578,9 +1617,11 @@ export class Tonemap extends AbstractPostEffect {
               this.$if(pb.notEqual(this.srgbOut, 0), function () {
                 this.color = linearToGamma(this, this.color);
               });
-            }).$elseif(pb.equal(this.srgbOut, 0), function () {
-              this.color = decode(this);
-            });
+            } else {
+              this.$if(pb.equal(this.srgbOut, 0), function () {
+                this.color = decode(this);
+              });
+            }
             // Dither before the 8-bit write. This pass ends the HDR chain, so it is where a
             // shallow gradient gets quantized -- and a bloom halo is the shallowest gradient the
             // renderer produces: it can fall by less than 1/255 over several pixels, which
@@ -1607,8 +1648,10 @@ export class Tonemap extends AbstractPostEffect {
           });
         }
       })!;
-      Tonemap._programTonemap.name = '@Tonemap';
-      Tonemap._bindgroupTonemap = device.createBindGroup(Tonemap._programTonemap.bindGroupLayouts[0]);
+      program.name = `@Tonemap${colorAdjust ? (sharpen ? '_ColorAdjustSharpen' : '_ColorAdjust') : ''}`;
+      entry = { program, bindGroup: device.createBindGroup(program.bindGroupLayouts[0]) };
+      Tonemap._programsTonemap.set(variant, entry);
     }
+    return entry;
   }
 }
