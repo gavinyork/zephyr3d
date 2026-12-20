@@ -24,8 +24,9 @@ import {
   type SimulationParams
 } from './solver';
 import type { DeepPartial, Nullable } from '@zephyr3d/base';
-import { InterpolatorScalar, Vector3, Quaternion, Matrix4x4, clamp01 } from '@zephyr3d/base';
+import { InterpolatorScalar, Vector3, Quaternion, clamp01 } from '@zephyr3d/base';
 import type { SceneNode } from '../../scene';
+import { getWorldRotationScale } from './world_rotation_scale';
 
 /**
  * Depth-based physics parameter curves.
@@ -474,7 +475,10 @@ export class JointDynamicsSystemController {
         airVelocities.push(new Vector3());
       }
       for (let i = 0; i < this._pointsRW.length; i++) {
-        air(this._pointsRW[i].positionCurrent, airVelocities[i]);
+        // Fixed points follow the animation, the air does not move them
+        if (this._pointsR[i].weight > EPSILON) {
+          air(this._pointsRW[i].positionCurrent, airVelocities[i]);
+        }
       }
     }
 
@@ -486,12 +490,6 @@ export class JointDynamicsSystemController {
       colRW.positionCurrentTransform = t.getWorldPosition(colRW.positionCurrentTransform);
       colRW.directionCurrentTransform = t.getWorldRotation(colRW.directionCurrentTransform);
       colRW.worldScale = t.getWorldScale(colRW.worldScale);
-      Matrix4x4.compose(
-        colRW.worldScale,
-        colRW.directionCurrentTransform,
-        colRW.positionCurrentTransform,
-        colRW.worldToLocal
-      ).inplaceInvertAffine();
     }
 
     for (let i = 0; i < this._grabbersRW.length; i++) {
@@ -574,8 +572,13 @@ export class JointDynamicsSystemController {
     );
 
     for (let i = 0; i < outputs.length; i++) {
-      this._pointTransforms[i].setWorldPosition(outputs[i].position);
-      this._pointTransforms[i].setWorldRotation(outputs[i].rotation);
+      const transform = this._pointTransforms[i];
+      if (transform.setWorldPose) {
+        transform.setWorldPose(outputs[i].position, outputs[i].rotation);
+      } else {
+        transform.setWorldPosition(outputs[i].position);
+        transform.setWorldRotation(outputs[i].rotation);
+      }
     }
     const lastOutputLocalRots = this._lastOutputLocalRotations;
     for (let i = 0; i < pointCount; i++) {
@@ -871,7 +874,6 @@ export class JointDynamicsSystemController {
       colRW.directionCurrentTransform = rot.clone();
       colRW.directionPreviousTransform = rot.clone();
       colRW.worldScale = scale.clone();
-      colRW.worldToLocal = Matrix4x4.compose(scale, rot, pos).inplaceInvertAffine();
     }
     for (let i = 0; i < this._grabbersRW.length; i++) {
       this._grabbersRW[i].position = this._grabberTransforms[i].getWorldPosition();
@@ -1353,7 +1355,7 @@ export class JointDynamicsSystemController {
       return undefined;
     }
     const rotation = out ?? new Quaternion();
-    parent.worldMatrix.decompose(null, rotation, null);
+    rotation.set(getWorldRotationScale(parent).rotation);
     return rotation;
   }
 
@@ -1524,10 +1526,7 @@ export class JointDynamicsSystemController {
       positionPreviousTransform: pos.clone(),
       directionCurrentTransform: rot.clone(),
       directionPreviousTransform: rot.clone(),
-      worldToLocal: Matrix4x4.identity(),
       worldScale: scale.clone(),
-      localBoundsMin: Vector3.zero(),
-      localBoundsMax: Vector3.zero(),
       boxAxes: [Vector3.axisPX(), Vector3.axisPY(), Vector3.axisPZ()],
       boxHalfExtents: Vector3.zero(),
       radius: 0,

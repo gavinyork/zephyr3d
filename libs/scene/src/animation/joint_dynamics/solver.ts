@@ -34,7 +34,6 @@ import {
 } from './collision';
 
 const AXIS_Y = new Vector3(0, 1, 0);
-const VEC3_ONE = new Vector3(1, 1, 1);
 const _computeCapsuleAxis = new Vector3();
 const _computeCapsuleHalfDir = new Vector3();
 const _applySystemTransformOffset = new Vector3();
@@ -56,10 +55,6 @@ const _simRootRotationOffset = new Quaternion();
 const _simRootDeltaRot = new Quaternion();
 const _colliderCurPos = new Vector3();
 const _colliderCurDir = new Quaternion();
-const _colliderCorner = new Vector3();
-const _colliderCenter = new Vector3();
-const _colliderTailCorner = new Vector3();
-const _colliderTailCenter = new Vector3();
 const _pass1CurrentTransformPos = new Vector3();
 const _pass1MoveDir = new Vector3();
 const _pass1ExtForce = new Vector3();
@@ -287,7 +282,8 @@ export function simulate(
       movableLimitTargets,
       flatPlanes,
       collidersR,
-      collidersRW
+      collidersRW,
+      params.enableBroadPhase
     );
 
     if (!params.isPaused) {
@@ -298,7 +294,7 @@ export function simulate(
       }
 
       // Clamp animated fixed points before solving to avoid pulling children through colliders.
-      fixedPointColliderPushout(pointsR, pointsRW, collidersR, collidersRW);
+      fixedPointColliderPushout(pointsR, pointsRW, collidersR, collidersRW, params.enableBroadPhase);
 
       for (let iRelax = params.relaxation - 1; iRelax >= 0; --iRelax) {
         constraintUpdate(
@@ -313,7 +309,7 @@ export function simulate(
       }
 
       // Remove inward normal velocity left by collision resolution.
-      postCollisionVelocityFix(pointsR, pointsRW, collidersR, collidersRW);
+      postCollisionVelocityFix(pointsR, pointsRW, collidersR, collidersRW, params.enableBroadPhase);
     }
 
     pointUpdatePass2(
@@ -346,10 +342,6 @@ function computeCapsule(
 function colliderUpdate(collidersR: readonly ColliderR[], collidersRW: ColliderRW[], stepDelta: number) {
   const curPos = _colliderCurPos;
   const curDir = _colliderCurDir;
-  const corner = _colliderCorner;
-  const center = _colliderCenter;
-  const tailCorner = _colliderTailCorner;
-  const tailCenter = _colliderTailCenter;
   for (let i = 0; i < collidersR.length; i++) {
     const colR = collidersR[i];
     const colRW = collidersRW[i];
@@ -358,6 +350,20 @@ function colliderUpdate(collidersR: readonly ColliderR[], collidersRW: ColliderR
     const worldScaleUniform = (ws.x + ws.y + ws.z) / 3;
     colRW.radius = colR.radius * worldScaleUniform;
     colRW.height = colR.height * worldScaleUniform;
+
+    if (!colR.boxHalfExtents && colRW.height === 0) {
+      // A sphere does not turn: its direction is the zero vector whatever the rotation
+      Vector3.lerp(
+        colRW.positionPreviousTransform,
+        colRW.positionCurrentTransform,
+        stepDelta,
+        colRW.positionCurrent
+      );
+      colRW.directionCurrent.setXYZ(0, 0, 0);
+      colRW.boundsCenter.set(colRW.positionCurrent);
+      colRW.boundsRadius = colRW.radius;
+      continue;
+    }
 
     Vector3.lerp(colRW.positionPreviousTransform, colRW.positionCurrentTransform, stepDelta, curPos);
     Quaternion.slerp(colRW.directionPreviousTransform, colRW.directionCurrentTransform, stepDelta, curDir);
@@ -391,27 +397,6 @@ function colliderUpdate(collidersR: readonly ColliderR[], collidersRW: ColliderR
     } else {
       colRW.boundsCenter.set(colRW.positionCurrent);
       colRW.boundsRadius = colRW.radius;
-    }
-
-    Vector3.scale(VEC3_ONE, colR.radius, corner);
-    colRW.worldToLocal.transformPointAffine(colRW.positionCurrent, center);
-    Vector3.sub(center, corner, colRW.localBoundsMin);
-    Vector3.add(center, corner, colRW.localBoundsMax);
-
-    if (colRW.height > EPSILON) {
-      Vector3.scale(VEC3_ONE, colR.radius * colR.radiusTailScale, tailCorner);
-      Vector3.add(colRW.positionCurrent, colRW.directionCurrent, tailCenter);
-      colRW.worldToLocal.transformPointAffine(tailCenter, tailCenter);
-      colRW.localBoundsMin.setXYZ(
-        Math.min(colRW.localBoundsMin.x, tailCenter.x - tailCorner.x),
-        Math.min(colRW.localBoundsMin.y, tailCenter.y - tailCorner.y),
-        Math.min(colRW.localBoundsMin.z, tailCenter.z - tailCorner.z)
-      );
-      colRW.localBoundsMax.setXYZ(
-        Math.max(colRW.localBoundsMax.x, tailCenter.x + tailCorner.x),
-        Math.max(colRW.localBoundsMax.y, tailCenter.y + tailCorner.y),
-        Math.max(colRW.localBoundsMax.z, tailCenter.z + tailCorner.z)
-      );
     }
   }
 }
@@ -451,6 +436,70 @@ function segmentMayCollideBroadPhase(point1: Vector3, point2: Vector3, colRW: Co
   return delta.magnitudeSq <= colRW.boundsRadius * colRW.boundsRadius;
 }
 
+/**
+ * Square of how far from the center of a collider's bounds a point may be to come within
+ * `padding` of them. The tests below that use it run in doubles, and it has slack for the
+ * single-precision rounding of the tests they stand in front of, which is relative to the size of
+ * the coordinates rather than to the distance, so they never pass over a collider one of those
+ * would find in reach.
+ */
+function boundsReachSq(colRW: ColliderRW, padding: number): number {
+  const center = colRW.boundsCenter;
+  const slack = 1e-5 * (Math.abs(center[0]) + Math.abs(center[1]) + Math.abs(center[2]) + 1);
+  const r = (colRW.boundsRadius + padding) * (1 + 1e-5) + slack;
+  return r * r;
+}
+
+/**
+ * Whether the shape the collision tests see lies inside the collider's bounds. A box does not, as
+ * its tests pad each axis and so reach past the bounds at the corners, and neither does a capsule
+ * scaled too short to get capsule bounds.
+ */
+function boundsEncloseCollider(colR: ColliderR, colRW: ColliderRW): boolean {
+  return !colR.boxHalfExtents && (colR.height <= EPSILON || colRW.height > EPSILON);
+}
+
+/**
+ * Whether a point may come within `padding` of a collider's bounds. When the bounds enclose the
+ * collider (see boundsEncloseCollider), one that fails it is out of reach of the point.
+ */
+function pointMayTouchBounds(point: Vector3, colRW: ColliderRW, padding: number): boolean {
+  const center = colRW.boundsCenter;
+  const dx = point[0] - center[0];
+  const dy = point[1] - center[1];
+  const dz = point[2] - center[2];
+  return dx * dx + dy * dy + dz * dz <= boundsReachSq(colRW, padding);
+}
+
+/**
+ * Whether the segment from `a` to `b` may come within `padding` of a collider's bounds. Each end
+ * point lies on the segment, so this holds whenever one of the point or segment broad-phase tests
+ * above does, and a collider that fails it can be passed over with this one test instead of
+ * three.
+ */
+function segmentMayTouchBounds(a: Vector3, b: Vector3, colRW: ColliderRW, padding: number): boolean {
+  const ax = a[0];
+  const ay = a[1];
+  const az = a[2];
+  const center = colRW.boundsCenter;
+  const cx = center[0];
+  const cy = center[1];
+  const cz = center[2];
+  const dx = b[0] - ax;
+  const dy = b[1] - ay;
+  const dz = b[2] - az;
+  const tx = cx - ax;
+  const ty = cy - ay;
+  const tz = cz - az;
+  const lenSq = dx * dx + dy * dy + dz * dz;
+  let t = lenSq > 0 ? (tx * dx + ty * dy + tz * dz) / lenSq : 0;
+  t = t < 0 ? 0 : t > 1 ? 1 : t;
+  const ex = tx - dx * t;
+  const ey = ty - dy * t;
+  const ez = tz - dz * t;
+  return ex * ex + ey * ey + ez * ez <= boundsReachSq(colRW, padding);
+}
+
 function pointUpdatePass1(
   pointsR: readonly PointR[],
   pointsRW: PointRW[],
@@ -468,7 +517,8 @@ function pointUpdatePass1(
   movableLimitTargets: readonly Vector3[],
   flatPlanes: readonly FlatPlane[],
   collidersR: readonly ColliderR[],
-  collidersRW: readonly ColliderRW[]
+  collidersRW: readonly ColliderRW[],
+  enableBroadPhase: boolean
 ) {
   const currentTransformPos = _pass1CurrentTransformPos;
   const moveDir = _pass1MoveDir;
@@ -568,6 +618,13 @@ function pointUpdatePass1(
           const colRci = collidersR[ci];
           const colRWci = collidersRW[ci];
           if (colRWci.enabled === 0 || colRci.isInverseCollider) {
+            continue;
+          }
+          if (
+            enableBroadPhase &&
+            boundsEncloseCollider(colRci, colRWci) &&
+            !pointMayTouchBounds(ptRW.positionCurrent, colRWci, ptR.pointRadius)
+          ) {
             continue;
           }
           const hRes = pushoutFromCollider(colRci, colRWci, ptRW.positionCurrent, ptR, _pass1PushResult);
@@ -720,7 +777,8 @@ function fixedPointColliderPushout(
   pointsR: readonly PointR[],
   pointsRW: PointRW[],
   collidersR: readonly ColliderR[],
-  collidersRW: readonly ColliderRW[]
+  collidersRW: readonly ColliderRW[],
+  enableBroadPhase: boolean
 ): void {
   for (let pi = 0; pi < pointsR.length; pi++) {
     if (pointsR[pi].weight > EPSILON) {
@@ -732,6 +790,13 @@ function fixedPointColliderPushout(
       const colR = collidersR[ci];
       const colRW = collidersRW[ci];
       if (colRW.enabled === 0 || colR.isInverseCollider) {
+        continue;
+      }
+      if (
+        enableBroadPhase &&
+        boundsEncloseCollider(colR, colRW) &&
+        !pointMayTouchBounds(ptRW.positionCurrent, colRW, ptR.pointRadius)
+      ) {
         continue;
       }
       const res = pushoutFromCollider(colR, colRW, ptRW.positionCurrent, ptR, _fixedPushResult);
@@ -752,7 +817,8 @@ function postCollisionVelocityFix(
   pointsR: readonly PointR[],
   pointsRW: PointRW[],
   collidersR: readonly ColliderR[],
-  collidersRW: readonly ColliderRW[]
+  collidersRW: readonly ColliderRW[],
+  enableBroadPhase: boolean
 ): void {
   for (let pi = 0; pi < pointsR.length; pi++) {
     const ptR = pointsR[pi];
@@ -765,6 +831,15 @@ function postCollisionVelocityFix(
       const colR = collidersR[ci];
       const colRW = collidersRW[ci];
       if (colRW.enabled === 0 || colR.isInverseCollider) {
+        continue;
+      }
+      // A sphere or capsule touches the point only within 5% of its radius from its surface (see
+      // below), and the bounds of a capsule reach its axis at least as far out as its head radius
+      if (
+        enableBroadPhase &&
+        boundsEncloseCollider(colR, colRW) &&
+        !pointMayTouchBounds(ptRW.positionCurrent, colRW, colRW.radius * 0.05 + ptR.pointRadius)
+      ) {
         continue;
       }
 
@@ -879,78 +954,92 @@ function constraintUpdate(
     const rwA = pointsRW[c.indexA];
     const rwB = pointsRW[c.indexB];
 
-    Vector3.sub(rwB.positionCurrent, rwA.positionCurrent, direction);
-    const distance = direction.magnitude;
-
-    let shrinkLen = c.length;
-    let stretchLen = shrinkLen;
-    if (
-      c.type === ConstraintType.Structural_Horizontal ||
-      c.type === ConstraintType.Bending_Horizontal ||
-      c.type === ConstraintType.Shear
-    ) {
-      stretchLen += ptRA.sliderJointLength + ptRB.sliderJointLength;
-    }
-
-    let force = 0;
-    if (distance <= shrinkLen) {
-      force = distance - shrinkLen;
-    } else if (distance >= stretchLen) {
-      force = distance - stretchLen;
-    }
-
-    const isShrink = force >= 0;
-    let power = 0;
+    let shrinkPower = 0;
+    let stretchPower = 0;
     switch (c.type) {
       case ConstraintType.Structural_Vertical:
-        power = isShrink
-          ? ptRA.structuralShrinkVertical + ptRB.structuralShrinkVertical
-          : ptRA.structuralStretchVertical + ptRB.structuralStretchVertical;
+        shrinkPower = ptRA.structuralShrinkVertical + ptRB.structuralShrinkVertical;
+        stretchPower = ptRA.structuralStretchVertical + ptRB.structuralStretchVertical;
         break;
       case ConstraintType.Structural_Horizontal:
-        power = isShrink
-          ? Math.min(constraintShrinkLimit, ptRA.structuralShrinkHorizontal + ptRB.structuralShrinkHorizontal)
-          : ptRA.structuralStretchHorizontal + ptRB.structuralStretchHorizontal;
+        shrinkPower = Math.min(
+          constraintShrinkLimit,
+          ptRA.structuralShrinkHorizontal + ptRB.structuralShrinkHorizontal
+        );
+        stretchPower = ptRA.structuralStretchHorizontal + ptRB.structuralStretchHorizontal;
         break;
       case ConstraintType.Shear:
-        power = isShrink
-          ? Math.min(constraintShrinkLimit, ptRA.shearShrink + ptRB.shearShrink)
-          : ptRA.shearStretch + ptRB.shearStretch;
+        shrinkPower = Math.min(constraintShrinkLimit, ptRA.shearShrink + ptRB.shearShrink);
+        stretchPower = ptRA.shearStretch + ptRB.shearStretch;
         break;
       case ConstraintType.Bending_Vertical:
-        power = isShrink
-          ? ptRA.bendingShrinkVertical + ptRB.bendingShrinkVertical
-          : ptRA.bendingStretchVertical + ptRB.bendingStretchVertical;
+        shrinkPower = ptRA.bendingShrinkVertical + ptRB.bendingShrinkVertical;
+        stretchPower = ptRA.bendingStretchVertical + ptRB.bendingStretchVertical;
         break;
       case ConstraintType.Bending_Horizontal:
-        power = isShrink
-          ? Math.min(constraintShrinkLimit, ptRA.bendingShrinkHorizontal + ptRB.bendingShrinkHorizontal)
-          : ptRA.bendingStretchHorizontal + ptRB.bendingStretchHorizontal;
+        shrinkPower = Math.min(
+          constraintShrinkLimit,
+          ptRA.bendingShrinkHorizontal + ptRB.bendingShrinkHorizontal
+        );
+        stretchPower = ptRA.bendingStretchHorizontal + ptRB.bendingStretchHorizontal;
         break;
     }
 
-    if (power > 0) {
-      if (distance > EPSILON) {
-        Vector3.scale(direction, 1 / distance, dirN);
-      } else {
-        dirN.setXYZ(0, 0, 0);
+    // A constraint with no strength either way (bending with the stiffness at 0, say) moves
+    // nothing, so its length is not even measured
+    if (shrinkPower > 0 || stretchPower > 0) {
+      Vector3.sub(rwB.positionCurrent, rwA.positionCurrent, direction);
+      const distance = direction.magnitude;
+
+      let shrinkLen = c.length;
+      let stretchLen = shrinkLen;
+      if (
+        c.type === ConstraintType.Structural_Horizontal ||
+        c.type === ConstraintType.Bending_Horizontal ||
+        c.type === ConstraintType.Shear
+      ) {
+        stretchLen += ptRA.sliderJointLength + ptRB.sliderJointLength;
       }
-      Vector3.scale(dirN, force * power, disp);
-      const wAB = weightA + weightB;
-      Vector3.scale(disp, weightA / wAB, scaledDisp);
-      Vector3.add(rwA.positionCurrent, scaledDisp, rwA.positionCurrent);
-      Vector3.scale(disp, weightB / wAB, scaledDisp);
-      Vector3.sub(rwB.positionCurrent, scaledDisp, rwB.positionCurrent);
+
+      let force = 0;
+      if (distance <= shrinkLen) {
+        force = distance - shrinkLen;
+      } else if (distance >= stretchLen) {
+        force = distance - stretchLen;
+      }
+
+      const power = force >= 0 ? shrinkPower : stretchPower;
+      if (power > 0) {
+        if (distance > EPSILON) {
+          Vector3.scale(direction, 1 / distance, dirN);
+        } else {
+          dirN.setXYZ(0, 0, 0);
+        }
+        Vector3.scale(dirN, force * power, disp);
+        const wAB = weightA + weightB;
+        Vector3.scale(disp, weightA / wAB, scaledDisp);
+        Vector3.add(rwA.positionCurrent, scaledDisp, rwA.positionCurrent);
+        Vector3.scale(disp, weightB / wAB, scaledDisp);
+        Vector3.sub(rwB.positionCurrent, scaledDisp, rwB.positionCurrent);
+      }
     }
 
     if (c.isCollision !== 0) {
       let friction = 0;
+      const maxPointRadius = Math.max(ptRA.pointRadius, ptRB.pointRadius);
       for (let i = 0; i < collidersR.length; i++) {
         const colRW = collidersRW[i];
         if (colRW.enabled === 0) {
           continue;
         }
         const colR = collidersR[i];
+        if (
+          enableBroadPhase &&
+          !colR.isInverseCollider &&
+          !segmentMayTouchBounds(rwA.positionCurrent, rwB.positionCurrent, colRW, maxPointRadius)
+        ) {
+          continue;
+        }
         const canPointA =
           !enableBroadPhase ||
           colR.isInverseCollider ||

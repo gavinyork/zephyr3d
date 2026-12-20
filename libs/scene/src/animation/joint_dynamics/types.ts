@@ -1,6 +1,6 @@
 // Data structures ported from SPCRJointDynamicsJob.cs.
 
-import type { Matrix4x4, Quaternion, Vector3 } from '@zephyr3d/base';
+import type { Quaternion, Vector3 } from '@zephyr3d/base';
 import type { SceneNode } from '../../scene';
 
 /**
@@ -218,14 +218,8 @@ export interface ColliderRW {
   directionCurrentTransform: Quaternion;
   /** Previous frame's world rotation */
   directionPreviousTransform: Quaternion;
-  /** World-to-local matrix for AABB bounds computation */
-  worldToLocal: Matrix4x4;
   /** World-space scale of the collider node (product of all ancestor scales × own local scale) */
   worldScale: Vector3;
-  /** Local-space AABB min corner */
-  localBoundsMin: Vector3;
-  /** Local-space AABB max corner */
-  localBoundsMax: Vector3;
   /** Scaled radius for current frame (base radius × world scale) */
   radius: number;
   /** Scaled capsule height for current frame (base height times world scale) */
@@ -391,6 +385,11 @@ export interface TransformAccess {
   setWorldPosition(p: Vector3): void;
   /** Write world-space rotation (implementation must convert to local if parented) */
   setWorldRotation(q: Quaternion): void;
+  /**
+   * Write world-space position and rotation together, notifying the change once instead of once
+   * for each. Optional: setWorldPosition and then setWorldRotation are used when it is absent.
+   */
+  setWorldPose?(p: Vector3, q: Quaternion): void;
   /** Write local-space position */
   setLocalPosition(p: Vector3): void;
   /** Write local-space rotation */

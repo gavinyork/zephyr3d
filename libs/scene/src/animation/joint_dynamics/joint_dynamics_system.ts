@@ -14,6 +14,7 @@ import type {
 import { JointDynamicsSystemController } from './controller';
 import { ColliderForce, type BoneNode, type ColliderR, type GrabberR, type TransformAccess } from './types';
 import type { SkeletonBindPose } from '../skeleton';
+import { getWorldRotationScale } from './world_rotation_scale';
 
 const _quat = new Quaternion();
 const _vec3 = new Vector3();
@@ -44,12 +45,12 @@ export function createTransformAccess(obj: SceneNode, exposeNode = true): Transf
     },
     getWorldRotation(out?: Quaternion): Quaternion {
       const q = out ?? new Quaternion();
-      obj.worldMatrix.decompose(null, q, null);
+      q.set(getWorldRotationScale(obj).rotation);
       return q;
     },
     getWorldScale(out?: Vector3): Vector3 {
       const s = out ?? new Vector3();
-      obj.worldMatrix.decompose(s, null, null);
+      s.set(getWorldRotationScale(obj).scale);
       return s;
     },
     getLocalPosition(out?: Vector3): Vector3 {
@@ -71,11 +72,17 @@ export function createTransformAccess(obj: SceneNode, exposeNode = true): Transf
     setWorldRotation(q: Quaternion): void {
       // Convert world rotation to local space.
       if (obj.parent) {
-        obj.parent.worldMatrix.decompose(null, _quat, null);
-        Quaternion.multiply(Quaternion.inverse(_quat, _quat), q, obj.rotation);
+        Quaternion.multiply(
+          Quaternion.inverse(getWorldRotationScale(obj.parent).rotation, _quat),
+          q,
+          obj.rotation
+        );
       } else {
         obj.rotation.set(q);
       }
+    },
+    setWorldPose(p: Vector3, q: Quaternion): void {
+      obj.setWorldPose(p, q);
     },
     setLocalPosition(p: Vector3): void {
       obj.position.set(p);
@@ -102,12 +109,12 @@ function createOffsetTransformAccess(
     },
     getWorldRotation(out?: Quaternion): Quaternion {
       const q = out ?? new Quaternion();
-      obj.worldMatrix.decompose(null, q, null);
+      q.set(getWorldRotationScale(obj).rotation);
       return q;
     },
     getWorldScale(out?: Vector3): Vector3 {
       const s = out ?? new Vector3();
-      obj.worldMatrix.decompose(s, null, null);
+      s.set(getWorldRotationScale(obj).scale);
       return s;
     },
     getLocalPosition(out?: Vector3): Vector3 {
@@ -128,8 +135,11 @@ function createOffsetTransformAccess(
     },
     setWorldRotation(q: Quaternion): void {
       if (obj.parent) {
-        obj.parent.worldMatrix.decompose(null, _quat, null);
-        Quaternion.multiply(Quaternion.inverse(_quat, _quat), q, obj.rotation);
+        Quaternion.multiply(
+          Quaternion.inverse(getWorldRotationScale(obj.parent).rotation, _quat),
+          q,
+          obj.rotation
+        );
       } else {
         obj.rotation.set(q);
       }
