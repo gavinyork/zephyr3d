@@ -379,10 +379,12 @@
     "oit-abuffer": {
       "accepted": {
         "linux-x64": [
-          "1b6fb0b974a5f693768198c419677bce"
+          "1b6fb0b974a5f693768198c419677bce",
+          "1f9327b309f86c5b9c9d9375cea846b9"
         ],
         "win32-x64": [
-          "1b6fb0b974a5f693768198c419677bce"
+          "1b6fb0b974a5f693768198c419677bce",
+          "d81d7906401db9821d34ea02492b73e8"
         ]
       },
       "size": 512
@@ -478,10 +480,10 @@
     "point-light-shadow-dom": {
       "accepted": {
         "linux-x64": [
-          "64e7d803e280d7f1363ceb70c71b9278"
+          "2cf9483cd77e8cc1b8cb53bd53ea8e3d"
         ],
         "win32-x64": [
-          "64e7d803e280d7f1363ceb70c71b9278"
+          "2cf9483cd77e8cc1b8cb53bd53ea8e3d"
         ]
       },
       "size": 512
@@ -555,10 +557,10 @@
     "post-tonemap-bloom": {
       "accepted": {
         "linux-x64": [
-          "52ea8ae7203749e67a3d91f4af803bea"
+          "19dbf18e9f0defe6a06549258889ff40"
         ],
         "win32-x64": [
-          "52ea8ae7203749e67a3d91f4af803bea"
+          "19dbf18e9f0defe6a06549258889ff40"
         ]
       },
       "size": 512
@@ -687,10 +689,10 @@
     "rect-light-shadow-dom": {
       "accepted": {
         "linux-x64": [
-          "1df308c1d1396b7ee5082c06b8900dbe"
+          "8b6b39996f7313d021bd0cd0cc16698e"
         ],
         "win32-x64": [
-          "1df308c1d1396b7ee5082c06b8900dbe"
+          "8b6b39996f7313d021bd0cd0cc16698e"
         ]
       },
       "size": 512
@@ -1105,10 +1107,10 @@
     "water-foam-gerstner": {
       "accepted": {
         "linux-x64": [
-          "57265758bd7b6548d1a71b832bf2277e"
+          "d5b5138463698b426e63e815bd0a607c"
         ],
         "win32-x64": [
-          "57265758bd7b6548d1a71b832bf2277e"
+          "d5b5138463698b426e63e815bd0a607c"
         ]
       },
       "size": 512
@@ -1116,10 +1118,10 @@
     "water-foam-storm": {
       "accepted": {
         "linux-x64": [
-          "e07af25a029fff6e2b3139defb1ca23c"
+          "19968e8ffaef55e6055c4d1062ef796e"
         ],
         "win32-x64": [
-          "e07af25a029fff6e2b3139defb1ca23c"
+          "19968e8ffaef55e6055c4d1062ef796e"
         ]
       },
       "size": 512
@@ -1127,10 +1129,10 @@
     "water-horizon-reflect": {
       "accepted": {
         "linux-x64": [
-          "36109bb0c6e5106fca54ab1bfe701797"
+          "5a49c1656ca6b976315bf36fb02322f7"
         ],
         "win32-x64": [
-          "36109bb0c6e5106fca54ab1bfe701797"
+          "5a49c1656ca6b976315bf36fb02322f7"
         ]
       },
       "size": 512
@@ -1138,10 +1140,10 @@
     "water-infinite-horizon": {
       "accepted": {
         "linux-x64": [
-          "2c4dfea15f783fbc47d059364d8945f3"
+          "514df44daea1d01e5d45c03e0d80bd98"
         ],
         "win32-x64": [
-          "2c4dfea15f783fbc47d059364d8945f3"
+          "514df44daea1d01e5d45c03e0d80bd98"
         ]
       },
       "size": 512
@@ -1182,10 +1184,10 @@
     "water-subsurface-backlit": {
       "accepted": {
         "linux-x64": [
-          "d273b6202a75e830a62a0c0242ca24e5"
+          "718a7799db070e6444b771f330763075"
         ],
         "win32-x64": [
-          "d273b6202a75e830a62a0c0242ca24e5"
+          "718a7799db070e6444b771f330763075"
         ]
       },
       "size": 512
@@ -1193,10 +1195,10 @@
     "water-surface-grazing": {
       "accepted": {
         "linux-x64": [
-          "fecbd842a1d48e181a7b70a9acfd38fd"
+          "0f86d98ac09bee0e7b269eb0862f633a"
         ],
         "win32-x64": [
-          "fecbd842a1d48e181a7b70a9acfd38fd"
+          "0f86d98ac09bee0e7b269eb0862f633a"
         ]
       },
       "size": 512
