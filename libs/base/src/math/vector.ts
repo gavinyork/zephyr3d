@@ -149,7 +149,7 @@ export class Vector2 extends VectorBase {
   }
   /** Get the length of the vector. */
   get magnitude() {
-    return Math.hypot(this[0], this[1]);
+    return Math.sqrt(this[0] * this[0] + this[1] * this[1]);
   }
   /** Get the squared length of the vector. */
   get magnitudeSq() {
@@ -173,7 +173,7 @@ export class Vector2 extends VectorBase {
    * @returns self
    */
   setAndNormalize(x: number, y: number) {
-    const mag = Math.hypot(x, y);
+    const mag = Math.sqrt(x * x + y * y);
     return this.setXY(x / mag, y / mag);
   }
   /**
@@ -315,7 +315,9 @@ export class Vector2 extends VectorBase {
    * @returns distance between v1 and v2
    */
   static distance(v1: Vector2, v2: Vector2) {
-    return Math.hypot(v1.x - v2.x, v1.y - v2.y);
+    const dx = v1.x - v2.x;
+    const dy = v1.y - v2.y;
+    return Math.sqrt(dx * dx + dy * dy);
   }
   /**
    * Calculates the squared distance between two Vector2's.
@@ -674,7 +676,7 @@ export class Vector3 extends VectorBase {
   }
   /** Get the length of the vector. */
   get magnitude() {
-    return Math.hypot(this[0], this[1], this[2]);
+    return Math.sqrt(this[0] * this[0] + this[1] * this[1] + this[2] * this[2]);
   }
   /** Get the squared length of the vector. */
   get magnitudeSq() {
@@ -708,7 +710,7 @@ export class Vector3 extends VectorBase {
    * @returns self
    */
   setAndNormalize(x: number, y: number, z: number) {
-    const mag = Math.hypot(x, y, z);
+    const mag = Math.sqrt(x * x + y * y + z * z);
     return this.setXYZ(x / mag, y / mag, z / mag);
   }
   /**
@@ -864,7 +866,10 @@ export class Vector3 extends VectorBase {
    * @returns distance between v1 and v2
    */
   static distance(v1: Vector3, v2: Vector3) {
-    return Math.hypot(v1.x - v2.x, v1.y - v2.y, v1.z - v2.z);
+    const dx = v1.x - v2.x;
+    const dy = v1.y - v2.y;
+    const dz = v1.z - v2.z;
+    return Math.sqrt(dx * dx + dy * dy + dz * dz);
   }
   /**
    * Calculates the squared distance between two Vector3's.
@@ -1283,7 +1288,7 @@ export class Vector4 extends VectorBase {
   }
   /** Get the length of the vector. */
   get magnitude() {
-    return Math.hypot(this[0], this[1], this[2], this[3]);
+    return Math.sqrt(this[0] * this[0] + this[1] * this[1] + this[2] * this[2] + this[3] * this[3]);
   }
   /** Get the squared length of the vector. */
   get magnitudeSq() {
@@ -1327,7 +1332,7 @@ export class Vector4 extends VectorBase {
    * @returns self
    */
   setAndNormalize(x: number, y: number, z: number, w: number) {
-    const mag = Math.hypot(x, y, z, w);
+    const mag = Math.sqrt(x * x + y * y + z * z + w * w);
     return this.setXYZW(x / mag, y / mag, z / mag, w / mag);
   }
   /**
@@ -1933,12 +1938,12 @@ export class Quaternion extends VectorBase {
    * @returns self
    */
   setAndNormalize(x: number, y: number, z: number, w: number) {
-    const mag = Math.hypot(x, y, z, w);
+    const mag = Math.sqrt(x * x + y * y + z * z + w * w);
     return this.setXYZW(x / mag, y / mag, z / mag, w / mag);
   }
   /** Get the length of the quaternion. */
   get magnitude() {
-    return Math.hypot(this[0], this[1], this[2], this[3]);
+    return Math.sqrt(this[0] * this[0] + this[1] * this[1] + this[2] * this[2] + this[3] * this[3]);
   }
   /** Get the squared length of the quaternion. */
   get magnitudeSq() {
@@ -2093,7 +2098,7 @@ export class Quaternion extends VectorBase {
     let twistW = this.w;
 
     // Normalize twist quaternion
-    const twistLen = Math.hypot(twistX, twistY, twistZ, twistW);
+    const twistLen = Math.sqrt(twistX * twistX + twistY * twistY + twistZ * twistZ + twistW * twistW);
 
     if (twistLen < 0.000001) {
       // No rotation or rotation perpendicular to axis
@@ -2135,7 +2140,7 @@ export class Quaternion extends VectorBase {
     // We can extract the angle from the quaternion components
 
     // Ensure twist is normalized
-    const len = Math.hypot(this.x, this.y, this.z, this.w);
+    const len = Math.sqrt(this.x * this.x + this.y * this.y + this.z * this.z + this.w * this.w);
     if (len < 0.000001) {
       return 0;
     }
@@ -3159,7 +3164,7 @@ export class Matrix3x3 extends VectorBase {
     let x = axis.x;
     let y = axis.y;
     let z = axis.z;
-    const n = Math.hypot(x, y, z);
+    const n = Math.sqrt(x * x + y * y + z * z);
     x /= n;
     y /= n;
     z /= n;
@@ -4392,7 +4397,7 @@ export class Matrix4x4 extends VectorBase {
     let x = axis.x;
     let y = axis.y;
     let z = axis.z;
-    const n = Math.hypot(x, y, z);
+    const n = Math.sqrt(x * x + y * y + z * z);
     x /= n;
     y /= n;
     z /= n;
@@ -5645,9 +5650,9 @@ export class Matrix4x4 extends VectorBase {
       c2y = this[9],
       c2z = this[10];
 
-    let sx = Math.hypot(c0x, c0y, c0z);
-    let sy = Math.hypot(c1x, c1y, c1z);
-    let sz = Math.hypot(c2x, c2y, c2z);
+    let sx = Math.sqrt(c0x * c0x + c0y * c0y + c0z * c0z);
+    let sy = Math.sqrt(c1x * c1x + c1y * c1y + c1z * c1z);
+    let sz = Math.sqrt(c2x * c2x + c2y * c2y + c2z * c2z);
 
     const eps = 1e-8;
     if (sx < eps || sy < eps || sz < eps) {
