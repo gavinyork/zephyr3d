@@ -1,11 +1,4 @@
-import type {
-  AbstractDevice,
-  BindGroup,
-  GPUProgram,
-  PBInsideFunctionScope,
-  PBShaderExp,
-  Texture2D
-} from '@zephyr3d/device';
+import type { AbstractDevice, BindGroup, GPUProgram, Texture2D } from '@zephyr3d/device';
 import type { Nullable } from '@zephyr3d/base';
 import { Vector4 } from '@zephyr3d/base';
 import { fetchSampler } from '../utility/misc';
@@ -43,14 +36,26 @@ const BLUR_MAX_RADIUS = 31;
 const BLUR_FALLOFF = -16.7;
 /** Luminance texels along a side of a grid cell */
 const CELL_TEXELS = BLOCK_TEXELS * CELL_BLOCKS;
-/** Lanes of a workgroup of the compute build, one per first-level block of a cell */
-const GRID_THREADS = CELL_BLOCKS * CELL_BLOCKS;
-/** Sums a lane of the compute build keeps per bin: log luminance times weight, and weight */
+/** Lanes along a side of a workgroup of the compute build */
+const GRID_LANES = 16;
+const GRID_THREADS = GRID_LANES * GRID_LANES;
+/** Taps of a lane of the compute build along a side of its cell, GRID_LANES texels apart */
+const GRID_TAPS = CELL_TEXELS / GRID_LANES;
+/** Sums of the compute build per bin: log luminance times weight, and weight */
 const GRID_SLOTS = LOCAL_EXPOSURE_BINS * 2;
+/** Copies of the sums the lanes of the compute build add to in turn, so that few add to one at once */
+const GRID_COPIES = 16;
+/**
+ * Fixed point scale of the sums of the compute build. A copy takes 256 texels of at most 64 times
+ * a weight of 1 (the log2 luminance from its floor, see GRID_LOG_MAX): 2^30 at most.
+ */
+const GRID_FIXED_SCALE = 65536;
+/** Highest log2 luminance the fixed point sums take, 64 stops above the floor */
+const GRID_LOG_MAX = LOCAL_EXPOSURE_LOG_FLOOR + 64;
 
 /**
  * Range of the log2 luminance the auto exposure meters, for the meter the compute build gathers
- * on the side.
+ * on the side. At most 64 stops: the compute build sums it in fixed point.
  * @internal
  */
 export interface LocalExposureMeterRange {
@@ -138,10 +143,12 @@ export function getLocalExposureGridWidth(layout: LocalExposureLayout) {
  * the texels so that they fit in half floats. The first level keeps a block's bins next to each
  * other, so the texels that gather the same block run together and read it from the cache.
  *
- * With compute shaders the luminance, both levels and the input of the blur are one pass that
- * reads each tap once: a workgroup per cell, a lane per block, each lane with sums of its own per
- * bin in shared memory, which the lanes then add up a bin each. The same pass gathers the auto
- * exposure's meter for every cell, see {@link LocalExposureBuilder.meter}.
+ * With compute shaders the luminance, the grid and the input of the blur are one pass that reads
+ * each tap once: a workgroup per cell, whose lanes tap neighbouring texels together and add to sums
+ * per bin in shared memory, in fixed point so that they can add atomically, in any order, to the
+ * same result. The log luminance waits in shared memory, in half floats, for the means of the blur.
+ * The same pass gathers the auto exposure's meter for every cell, see
+ * {@link LocalExposureBuilder.meter}.
  * @internal
  */
 export class LocalExposureBuilder {
@@ -613,17 +620,14 @@ export class LocalExposureBuilder {
     }
     const LOG_RANGE = LOCAL_EXPOSURE_LOG_MAX - LOCAL_EXPOSURE_LOG_MIN;
     const PAIRS = LOCAL_EXPOSURE_BINS / 2;
-    /** Quads of 2x2 texels along a side of a block */
-    const QUADS = BLOCK_TEXELS / 2;
-    /** Most lanes along a side of a texel of the blurred luminance */
-    const BLUR_LANES_MAX = BLUR_TEXELS_MAX / BLOCK_TEXELS;
+    /** Texels a lane adds up for the blur's input, whatever the size of its texels */
+    const BLUR_TEXELS_PER_LANE = (CELL_TEXELS * CELL_TEXELS) / GRID_THREADS;
+    /** Most lanes on a texel of the blurred luminance */
+    const BLUR_LANES_MAX = GRID_THREADS / (CELL_TEXELS / BLUR_TEXELS_MAX) ** 2;
     LocalExposureBuilder._programGrid = device.buildComputeProgram({
       label: 'LocalExposureGrid',
-      workgroupSize: [CELL_BLOCKS, CELL_BLOCKS, 1],
+      workgroupSize: [GRID_LANES, GRID_LANES, 1],
       compute(pb) {
-        const addTo = (scope: PBInsideFunctionScope, index: PBShaderExp, value: PBShaderExp) => {
-          scope.hist.setAt(index, pb.add(scope.hist.at(index), value));
-        };
         // x, y: 1 / the input's size, z: what the input is multiplied by for scene units,
         // w: input texels along a side of a luminance texel
         this.params = pb.vec4().uniform(0);
@@ -638,172 +642,226 @@ export class LocalExposureBuilder {
         this.grid = pb.texStorage2D.rgba16float().storage(0);
         this.blurSetup = pb.texStorage2D.rgba16float().storage(0);
         this.meter = pb.texStorage2D.rgba32float().storage(0);
-        // Each lane's own sums, slot 2k the log luminance times weight of bin k and slot 2k + 1
-        // the weight, slot-major so that the lanes at a slot fall in different banks. Then the
-        // totals of the lanes. GRID_SLOTS and GRID_THREADS are equal: a lane adds up a slot
-        this.hist = pb.float[GRID_SLOTS * GRID_THREADS]().workgroup();
+        // The sums per bin in fixed point, slot 2k the log luminance from its floor times weight
+        // of bin k and slot 2k + 1 the weight, GRID_COPIES of each side by side
+        this.hist = pb.atomic_uint[GRID_SLOTS * GRID_COPIES]().workgroup();
+        // The meter's sums in fixed point, the weighted log luminance from the range's minimum,
+        // then the weights
+        this.meterSums = pb.atomic_uint[2 * GRID_COPIES]().workgroup();
+        // The cell's log luminance, two texels a word: GRID_LANES x GRID_LANES patches, a lane's
+        // two neighbouring patches of a row in a word
+        this.stage = pb.uint[(CELL_TEXELS * CELL_TEXELS) / 2]().workgroup();
+        // Sums of luminance and texels of the lanes on a texel of the blurred luminance
+        this.partial = pb.vec2[GRID_THREADS]().workgroup();
         pb.main(function () {
           this.$l.lane = pb.ivec2(this.$builtins.localInvocationId.xy);
-          this.$l.t = pb.add(pb.mul(this.lane.y, CELL_BLOCKS), this.lane.x);
+          this.$l.t = pb.add(pb.mul(this.lane.y, GRID_LANES), this.lane.x);
+          this.$l.histCopy = pb.sub(this.t, pb.mul(pb.div(this.t, GRID_COPIES), GRID_COPIES));
           this.$l.cell = pb.ivec2(this.$builtins.workGroupId.xy);
           this.$l.size = pb.ivec2(this.params2.xy);
-          this.$l.origin = pb.add(pb.mul(this.cell, CELL_TEXELS), pb.mul(this.lane, BLOCK_TEXELS));
-          this.$for(pb.int('s'), 0, GRID_SLOTS, function () {
-            this.hist.setAt(pb.add(pb.mul(this.s, GRID_THREADS), this.t), 0);
+          this.$l.cellOrigin = pb.mul(this.cell, CELL_TEXELS);
+          this.$for(pb.int('s'), 0, (GRID_SLOTS * GRID_COPIES) / GRID_THREADS, function () {
+            pb.atomicStore(this.hist.at(pb.add(pb.mul(this.s, GRID_THREADS), this.t)), pb.uint(0));
           });
-          this.$l.blurSum = pb.float(0);
-          this.$l.blurCount = pb.float(0);
+          this.$if(pb.lessThan(this.t, 2 * GRID_COPIES), function () {
+            pb.atomicStore(this.meterSums.at(this.t), pb.uint(0));
+          });
+          pb.workgroupBarrier();
           this.$l.meterSum = pb.float(0);
           this.$l.meterWeight = pb.float(0);
-          // The lane's block 2x2 texels at a time, their taps issued together
-          this.$for(pb.int('q'), 0, QUADS * QUADS, function () {
-            this.$l.qy = pb.div(this.q, QUADS);
-            this.$l.quadOrigin = pb.add(
-              this.origin,
-              pb.mul(pb.ivec2(pb.sub(this.q, pb.mul(this.qy, QUADS)), this.qy), 2)
-            );
-            for (let j = 0; j < 4; j++) {
-              this.$l[`c${j}`] = pb.add(this.quadOrigin, pb.ivec2(j & 1, j >> 1));
+          // A row of patches at a time; each tap of the lanes reads one patch, texels side by side
+          this.$for(pb.int('j'), 0, GRID_TAPS, function () {
+            this.$l.row = pb.add(this.cellOrigin.y, pb.mul(this.j, GRID_LANES), this.lane.y);
+            for (let i = 0; i < GRID_TAPS; i++) {
+              this.$l[`c${i}`] = pb.ivec2(pb.add(this.cellOrigin.x, this.lane.x, GRID_LANES * i), this.row);
               // A bilinear tap at the centre of the texel's block of the input
-              this.$l[`uv${j}`] = pb.mul(
-                pb.mul(pb.add(pb.vec2(this[`c${j}`]), pb.vec2(0.5)), this.params.w),
+              this.$l[`uv${i}`] = pb.mul(
+                pb.mul(pb.add(pb.vec2(this[`c${i}`]), pb.vec2(0.5)), this.params.w),
                 this.params.xy
               );
-              this.$l[`rgb${j}`] = pb.textureSampleLevel(this.tex, this[`uv${j}`], 0).rgb;
+              this.$l[`rgb${i}`] = pb.textureSampleLevel(this.tex, this[`uv${i}`], 0).rgb;
             }
-            for (let j = 0; j < 4; j++) {
-              this.$if(pb.all(pb.lessThan(this[`c${j}`], this.size)), function () {
-                this.$l.lum = pb.mul(pb.dot(this[`rgb${j}`], pb.vec3(0.2126, 0.7152, 0.0722)), this.params.z);
-                this.$l.l = pb.max(
-                  pb.log2(pb.max(this.lum, Math.pow(2, LOCAL_EXPOSURE_LOG_FLOOR))),
-                  LOCAL_EXPOSURE_LOG_FLOOR
-                );
+            for (let i = 0; i < GRID_TAPS; i++) {
+              this.$l[`l${i}`] = pb.max(
+                pb.log2(
+                  pb.max(
+                    pb.mul(pb.dot(this[`rgb${i}`], pb.vec3(0.2126, 0.7152, 0.0722)), this.params.z),
+                    Math.pow(2, LOCAL_EXPOSURE_LOG_FLOOR)
+                  )
+                ),
+                LOCAL_EXPOSURE_LOG_FLOOR
+              );
+              this.$if(pb.all(pb.lessThan(this[`c${i}`], this.size)), function () {
                 // Splat into the two bins around the luminance, linearly
                 this.$l.fb = pb.mul(
-                  pb.clamp(pb.div(pb.sub(this.l, LOCAL_EXPOSURE_LOG_MIN), LOG_RANGE), 0, 1),
+                  pb.clamp(pb.div(pb.sub(this[`l${i}`], LOCAL_EXPOSURE_LOG_MIN), LOG_RANGE), 0, 1),
                   LOCAL_EXPOSURE_BINS - 1
                 );
                 this.$l.k0 = pb.int(pb.floor(this.fb));
                 this.$l.f = pb.sub(this.fb, pb.float(this.k0));
-                this.$l.w0 = pb.sub(1, this.f);
-                this.$l.a0 = pb.add(pb.mul(this.k0, 2 * GRID_THREADS), this.t);
-                this.$l.a1 = pb.add(
-                  pb.mul(pb.min(pb.add(this.k0, 1), pb.int(LOCAL_EXPOSURE_BINS - 1)), 2 * GRID_THREADS),
-                  this.t
+                this.$l.k1 = pb.min(pb.add(this.k0, 1), pb.int(LOCAL_EXPOSURE_BINS - 1));
+                this.$l.lf = pb.mul(
+                  pb.sub(pb.min(this[`l${i}`], GRID_LOG_MAX), LOCAL_EXPOSURE_LOG_FLOOR),
+                  GRID_FIXED_SCALE
                 );
-                addTo(this, this.a0, pb.mul(this.l, this.w0));
-                addTo(this, pb.add(this.a0, GRID_THREADS), this.w0);
-                addTo(this, this.a1, pb.mul(this.l, this.f));
-                addTo(this, pb.add(this.a1, GRID_THREADS), this.f);
-                this.blurSum = pb.add(this.blurSum, pb.exp2(this.l));
-                this.blurCount = pb.add(this.blurCount, 1);
+                this.$l.a0 = pb.add(pb.mul(this.k0, 2 * GRID_COPIES), this.histCopy);
+                this.$l.a1 = pb.add(pb.mul(this.k1, 2 * GRID_COPIES), this.histCopy);
+                pb.atomicAdd(this.hist.at(this.a0), pb.uint(pb.add(pb.mul(this.lf, pb.sub(1, this.f)), 0.5)));
+                pb.atomicAdd(
+                  this.hist.at(pb.add(this.a0, GRID_COPIES)),
+                  pb.uint(pb.add(pb.mul(pb.sub(1, this.f), GRID_FIXED_SCALE), 0.5))
+                );
+                pb.atomicAdd(this.hist.at(this.a1), pb.uint(pb.add(pb.mul(this.lf, this.f), 0.5)));
+                pb.atomicAdd(
+                  this.hist.at(pb.add(this.a1, GRID_COPIES)),
+                  pb.uint(pb.add(pb.mul(this.f, GRID_FIXED_SCALE), 0.5))
+                );
                 // The meter: centre-weighted, about three times as much in the middle of the view
                 // as at its sides
-                this.$l.d = pb.mul(pb.sub(this[`uv${j}`], pb.vec2(0.5)), pb.vec2(this.params3.z, 1));
+                this.$l.d = pb.mul(pb.sub(this[`uv${i}`], pb.vec2(0.5)), pb.vec2(this.params3.z, 1));
                 this.$l.w = pb.exp(pb.neg(pb.dot(this.d, this.d)));
                 this.meterSum = pb.add(
                   this.meterSum,
-                  pb.mul(pb.clamp(pb.max(this.l, this.params4.x), this.params4.y, this.params4.z), this.w)
+                  pb.mul(
+                    pb.sub(
+                      pb.clamp(pb.max(this[`l${i}`], this.params4.x), this.params4.y, this.params4.z),
+                      this.params4.y
+                    ),
+                    this.w
+                  )
                 );
                 this.meterWeight = pb.add(this.meterWeight, this.w);
               });
             }
+            for (let p = 0; p < GRID_TAPS / 2; p++) {
+              this.stage.setAt(
+                pb.add(pb.mul(pb.add(pb.mul(this.j, GRID_TAPS / 2), p), GRID_THREADS), this.t),
+                pb.pack2x16float(pb.vec2(this[`l${2 * p}`], this[`l${2 * p + 1}`]))
+              );
+            }
           });
-          pb.workgroupBarrier();
-          // Slot t over the lanes, each lane starting at its own so that they read different banks
-          this.$l.total = pb.float(0);
-          this.$for(pb.int('u'), 0, GRID_THREADS, function () {
-            this.$l.v = pb.add(this.u, this.t);
-            this.$l.idx = this.$choice(
-              pb.greaterThanEqual(this.v, GRID_THREADS),
-              pb.sub(this.v, GRID_THREADS),
-              this.v
-            );
-            this.total = pb.add(this.total, this.hist.at(pb.add(pb.mul(this.t, GRID_THREADS), this.idx)));
-          });
-          pb.workgroupBarrier();
-          this.hist.setAt(this.t, this.total);
-          this.hist.setAt(pb.add(this.t, GRID_THREADS), this.blurSum);
-          this.hist.setAt(pb.add(this.t, GRID_THREADS * 2), this.blurCount);
-          this.hist.setAt(pb.add(this.t, GRID_THREADS * 3), this.meterSum);
-          this.hist.setAt(pb.add(this.t, GRID_THREADS * 4), this.meterWeight);
+          pb.atomicAdd(
+            this.meterSums.at(this.histCopy),
+            pb.uint(pb.add(pb.mul(this.meterSum, GRID_FIXED_SCALE), 0.5))
+          );
+          pb.atomicAdd(
+            this.meterSums.at(pb.add(this.histCopy, GRID_COPIES)),
+            pb.uint(pb.add(pb.mul(this.meterWeight, GRID_FIXED_SCALE), 0.5))
+          );
           pb.workgroupBarrier();
           // The cell's texel of each pair of bins, divided by the texels of a cell
           this.$if(pb.lessThan(this.t, PAIRS), function () {
-            this.$l.k = pb.mul(this.t, 4);
+            this.$l.v = pb.vec4(0);
+            this.$for(pb.int('c'), 0, GRID_COPIES, function () {
+              this.$l.base = pb.add(pb.mul(this.t, 4 * GRID_COPIES), this.c);
+              this.v = pb.add(
+                this.v,
+                pb.vec4(
+                  pb.float(pb.atomicLoad(this.hist.at(this.base))),
+                  pb.float(pb.atomicLoad(this.hist.at(pb.add(this.base, GRID_COPIES)))),
+                  pb.float(pb.atomicLoad(this.hist.at(pb.add(this.base, 2 * GRID_COPIES)))),
+                  pb.float(pb.atomicLoad(this.hist.at(pb.add(this.base, 3 * GRID_COPIES))))
+                )
+              );
+            });
+            // Out of fixed point, the log luminance back from its floor
+            this.v = pb.div(this.v, GRID_FIXED_SCALE);
+            this.v = pb.vec4(
+              pb.add(this.v.x, pb.mul(this.v.y, LOCAL_EXPOSURE_LOG_FLOOR)),
+              this.v.y,
+              pb.add(this.v.z, pb.mul(this.v.w, LOCAL_EXPOSURE_LOG_FLOOR)),
+              this.v.w
+            );
             pb.textureStore(
               this.grid,
               pb.uvec2(
                 pb.uint(pb.add(pb.mul(this.t, pb.int(this.params2.z)), this.cell.x)),
                 pb.uint(this.cell.y)
               ),
-              pb.div(
-                pb.vec4(
-                  this.hist.at(this.k),
-                  this.hist.at(pb.add(this.k, 1)),
-                  this.hist.at(pb.add(this.k, 2)),
-                  this.hist.at(pb.add(this.k, 3))
-                ),
-                CELL_TEXELS * CELL_TEXELS
-              )
+              pb.div(this.v, CELL_TEXELS * CELL_TEXELS)
             );
           });
-          // The log of the mean luminance over a texel of the blurred luminance, from its lanes
-          this.$l.span = pb.div(pb.int(this.params2.w), BLOCK_TEXELS);
-          this.$l.blurTexel = pb.div(this.lane, pb.ivec2(this.span));
-          this.$if(
-            pb.and(
-              pb.equal(pb.mul(this.blurTexel.x, this.span), this.lane.x),
-              pb.equal(pb.mul(this.blurTexel.y, this.span), this.lane.y)
-            ),
-            function () {
-              this.$l.sum = pb.float(0);
-              this.$l.count = pb.float(0);
-              this.$for(pb.int('dy'), 0, BLUR_LANES_MAX, function () {
-                this.$for(pb.int('dx'), 0, BLUR_LANES_MAX, function () {
-                  this.$if(
-                    pb.and(pb.lessThan(this.dx, this.span), pb.lessThan(this.dy, this.span)),
-                    function () {
-                      this.$l.idx = pb.add(
-                        pb.mul(pb.add(this.lane.y, this.dy), CELL_BLOCKS),
-                        this.lane.x,
-                        this.dx
-                      );
-                      this.sum = pb.add(this.sum, this.hist.at(pb.add(this.idx, GRID_THREADS)));
-                      this.count = pb.add(this.count, this.hist.at(pb.add(this.idx, GRID_THREADS * 2)));
-                    }
-                  );
-                });
-              });
-              this.$l.dst = pb.add(
-                pb.mul(this.cell, pb.ivec2(pb.div(pb.int(CELL_BLOCKS), this.span))),
-                this.blurTexel
-              );
-              this.$if(
-                pb.and(
-                  pb.lessThan(this.dst.x, pb.int(this.params3.x)),
-                  pb.lessThan(this.dst.y, pb.int(this.params3.y))
-                ),
-                function () {
-                  // The log of the mean luminance, not the mean of its log
-                  this.$l.mean = pb.div(this.sum, pb.max(this.count, 1));
-                  pb.textureStore(
-                    this.blurSetup,
-                    pb.uvec2(this.dst),
-                    pb.vec4(pb.log2(pb.max(this.mean, Math.pow(2, LOCAL_EXPOSURE_LOG_FLOOR))), 0, 0, 1)
-                  );
-                }
-              );
-            }
-          );
-          this.$if(pb.equal(this.t, GRID_THREADS - 1), function () {
+          this.$if(pb.equal(this.t, PAIRS), function () {
             this.$l.sum = pb.float(0);
             this.$l.weight = pb.float(0);
-            this.$for(pb.int('u'), 0, GRID_THREADS, function () {
-              this.sum = pb.add(this.sum, this.hist.at(pb.add(this.u, GRID_THREADS * 3)));
-              this.weight = pb.add(this.weight, this.hist.at(pb.add(this.u, GRID_THREADS * 4)));
+            this.$for(pb.int('c'), 0, GRID_COPIES, function () {
+              this.sum = pb.add(this.sum, pb.float(pb.atomicLoad(this.meterSums.at(this.c))));
+              this.weight = pb.add(
+                this.weight,
+                pb.float(pb.atomicLoad(this.meterSums.at(pb.add(this.c, GRID_COPIES))))
+              );
             });
-            pb.textureStore(this.meter, pb.uvec2(this.cell), pb.vec4(this.sum, this.weight, 0, 0));
+            // Out of fixed point, the log luminance back from the range's minimum
+            this.sum = pb.div(this.sum, GRID_FIXED_SCALE);
+            this.weight = pb.div(this.weight, GRID_FIXED_SCALE);
+            pb.textureStore(
+              this.meter,
+              pb.uvec2(this.cell),
+              pb.vec4(pb.add(this.sum, pb.mul(this.weight, this.params4.y)), this.weight, 0, 0)
+            );
+          });
+          // The blur's input: the lanes on a texel of the blurred luminance take some of its rows
+          this.$l.span = pb.int(this.params2.w);
+          this.$l.perSide = pb.div(pb.int(CELL_TEXELS), this.span);
+          this.$l.lanesPer = pb.div(pb.int(GRID_THREADS), pb.mul(this.perSide, this.perSide));
+          this.$l.rows = pb.div(this.span, this.lanesPer);
+          this.$l.b = pb.div(this.t, this.lanesPer);
+          this.$l.part = pb.sub(this.t, pb.mul(this.b, this.lanesPer));
+          this.$l.by = pb.div(this.b, this.perSide);
+          this.$l.bx = pb.sub(this.b, pb.mul(this.by, this.perSide));
+          this.$l.first = pb.ivec2(
+            pb.mul(this.bx, this.span),
+            pb.add(pb.mul(this.by, this.span), pb.mul(this.part, this.rows))
+          );
+          this.$l.sum = pb.float(0);
+          this.$l.count = pb.float(0);
+          this.$for(pb.int('k'), 0, BLUR_TEXELS_PER_LANE, function () {
+            this.$l.ky = pb.div(this.k, this.span);
+            this.$l.p = pb.add(this.first, pb.ivec2(pb.sub(this.k, pb.mul(this.ky, this.span)), this.ky));
+            this.$if(pb.all(pb.lessThan(pb.add(this.cellOrigin, this.p), this.size)), function () {
+              this.$l.patchX = pb.div(this.p.x, GRID_LANES);
+              this.$l.patchY = pb.div(this.p.y, GRID_LANES);
+              this.$l.pairX = pb.div(this.patchX, 2);
+              this.$l.word = pb.add(
+                pb.mul(pb.add(pb.mul(this.patchY, GRID_TAPS / 2), this.pairX), GRID_THREADS),
+                pb.mul(pb.sub(this.p.y, pb.mul(this.patchY, GRID_LANES)), GRID_LANES),
+                pb.sub(this.p.x, pb.mul(this.patchX, GRID_LANES))
+              );
+              this.$l.pairL = pb.unpack2x16float(this.stage.at(this.word));
+              this.sum = pb.add(
+                this.sum,
+                pb.exp2(
+                  this.$choice(pb.equal(this.patchX, pb.mul(this.pairX, 2)), this.pairL.x, this.pairL.y)
+                )
+              );
+              this.count = pb.add(this.count, 1);
+            });
+          });
+          this.partial.setAt(this.t, pb.vec2(this.sum, this.count));
+          pb.workgroupBarrier();
+          this.$if(pb.equal(this.part, 0), function () {
+            this.$l.total = pb.vec2(0);
+            this.$for(pb.int('k'), 0, BLUR_LANES_MAX, function () {
+              this.$if(pb.lessThan(this.k, this.lanesPer), function () {
+                this.total = pb.add(this.total, this.partial.at(pb.add(this.t, this.k)));
+              });
+            });
+            this.$l.dst = pb.add(pb.mul(this.cell, pb.ivec2(this.perSide)), pb.ivec2(this.bx, this.by));
+            this.$if(
+              pb.and(
+                pb.lessThan(this.dst.x, pb.int(this.params3.x)),
+                pb.lessThan(this.dst.y, pb.int(this.params3.y))
+              ),
+              function () {
+                // The log of the mean luminance, not the mean of its log
+                this.$l.mean = pb.div(this.total.x, pb.max(this.total.y, 1));
+                pb.textureStore(
+                  this.blurSetup,
+                  pb.uvec2(this.dst),
+                  pb.vec4(pb.log2(pb.max(this.mean, Math.pow(2, LOCAL_EXPOSURE_LOG_FLOOR))), 0, 0, 1)
+                );
+              }
+            );
           });
         });
       }
