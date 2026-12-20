@@ -877,11 +877,6 @@ export class FoamFieldWaveGenerator extends Disposable implements WaveGenerator 
   private readonly _field: WaterFoamField;
   /** Velocity of the water from the drift, from the shore waves while they are on. */
   flowSource: Nullable<FoamFlowSource>;
-  /**
-   * The water's flow, which carries the foam as well as the drift; null for none. Its uniforms
-   * are declared by the generator wrapped, which carries the waves along it.
-   */
-  flowMap: Nullable<WaterFlowMap>;
   calcPrevVertexPosition?: WaveGenerator['calcPrevVertexPosition'];
   calcSurfaceCoverage?: WaveGenerator['calcSurfaceCoverage'];
   calcSheetThickness?: WaveGenerator['calcSheetThickness'];
@@ -891,7 +886,6 @@ export class FoamFieldWaveGenerator extends Disposable implements WaveGenerator 
     this._base = base;
     this._field = field;
     this.flowSource = null;
-    this.flowMap = null;
     // Optional parts of the surface pass straight through, present only where
     // the base has them
     if (base.calcPrevVertexPosition) {
@@ -919,9 +913,7 @@ export class FoamFieldWaveGenerator extends Disposable implements WaveGenerator 
     return this._base.wind;
   }
   clone() {
-    const other = new FoamFieldWaveGenerator(this._base.clone(), this._field);
-    other.flowMap = this.flowMap;
-    return other as this;
+    return new FoamFieldWaveGenerator(this._base.clone(), this._field) as this;
   }
   get version() {
     return this._base.version + this._field.version;
@@ -963,6 +955,9 @@ export class FoamFieldWaveGenerator extends Disposable implements WaveGenerator 
     }
     const funcName = `ffCalcNormalAndFoam${foamFlow ? 'S' : ''}${footprint ? 'F' : ''}`;
     pb.func(funcName, params, function () {
+      if (foamFlow) {
+        this.$l.fflowIn = this.fflow;
+      }
       this.$l.nf = that._base.calcFragmentNormalAndFoam(
         this,
         this.xz,
@@ -978,9 +973,9 @@ export class FoamFieldWaveGenerator extends Disposable implements WaveGenerator 
         // before the cut. Over the whole field, not only where it holds foam:
         // the flow source may show foam the field lacks (the near shore).
         this.$if(pb.greaterThan(this.ff.y, 0), function () {
-          this.$l.drift = that.flowMap
-            ? pb.add(this.ffDrift, that.flowMap.velocity(this, this.xz))
-            : this.ffDrift;
+          // The drift and the water's own velocity, which the generator wrapped carries its foam
+          // at and so has added to the velocity handed to it (the flow's, see FlowWaveGenerator)
+          this.$l.drift = pb.add(this.ffDrift, pb.sub(this.fflow, this.fflowIn));
           this.$l.flow = that.flowSource
             ? that.flowSource.calcFoamFlow(this, this.xz, this.drift)
             : this.drift;

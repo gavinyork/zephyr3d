@@ -699,7 +699,6 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
       // Then the foam field, whose foam the shore waves and the
       // interaction field compose theirs over
       this._foamFieldGenerator = new FoamFieldWaveGenerator(inner, this._foamField);
-      this._foamFieldGenerator.flowMap = this._flowGenerator ? this._flowMap : null;
       effective = this._foamFieldGenerator;
       this._foamSource = new WaveFoamSource(
         inner,
@@ -1686,6 +1685,8 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
       // control flow; the foam textures are sampled with them under branches.
       scope.$l.restXZGrad = pb.vec4(pb.dpdx(scope.$inputs.restPos.xz), pb.dpdy(scope.$inputs.restPos.xz));
       const that = this;
+      // Whether the shading found the roughness, see surfaceRoughness
+      let roughnessFound = false;
       // A generator reporting the slopes it filters out is given the footprint to filter by
       const slopeFootprint = !!this.waveGenerator?.calcUnresolvedSlopeVariance;
       // The waves' normal and foam, the most of the work after the shading, are left to the
@@ -2030,14 +2031,28 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
           1
         );
       } else {
+        // The surface's roughness, found with the shading, which takes it, for the scene
+        // roughness buffer too; left as is where the shading is skipped, which draws nothing
+        scope.$l.surfaceRoughness = pb.float(WATER_BASE_ROUGHNESS);
+        roughnessFound = true;
         const shade = (s: PBInsideFunctionScope) => {
-          // The foam field's wall foam layer, see FOAM_WALL
-          s.$l.wallFoam = that._foamFieldGenerator
+          // The foam field's wall foam layer, see FOAM_WALL, which only the shore waves lay
+          s.$l.wallFoam = that.hasWallFoam()
             ? pb.mul(
                 that._foamField.sample(s, scope.$inputs.restPos.xz).z,
                 that.infinite ? pb.sub(1, scope.$inputs.skirt) : pb.float(1)
               )
             : pb.float(0);
+          const slopeVar = that.unresolvedSlopeVariance(s, scope.restXZGrad);
+          if (slopeVar) {
+            s.$l.slopeVar = slopeVar;
+          }
+          s.surfaceRoughness = that.waterRoughness(
+            s,
+            scope.$inputs.worldPos,
+            scope.restXZGrad,
+            slopeVar ? s.slopeVar : null
+          );
           return pb.vec4(
             pb.min(
               that.waterShading(
@@ -2056,7 +2071,9 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
                 scope.groundFoamDensity,
                 scope.groundGrad,
                 scope.groundNormal,
-                scope.groundFoamWeight
+                scope.groundFoamWeight,
+                scope.surfaceRoughness,
+                slopeVar ? s.slopeVar : null
               ),
               pb.vec3(WATER_MAX_RADIANCE)
             ),
@@ -2082,7 +2099,11 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
         (MaterialVaryingFlags.SCENE_STORE_ROUGHNESS | MaterialVaryingFlags.SCENE_STORE_NORMAL)
       ) {
         scope.$l.outRoughness = pb.vec4(
-          pb.vec3(this.waterRoughness(scope, scope.$inputs.worldPos, scope.restXZGrad)),
+          pb.vec3(
+            roughnessFound
+              ? scope.surfaceRoughness
+              : this.waterRoughness(scope, scope.$inputs.worldPos, scope.restXZGrad)
+          ),
           0
         );
         this.outputFragmentColor(
@@ -2122,26 +2143,33 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
    * variance (Beckmann m^2 = 2 sigma^2 per axis). Without the generator's
    * account of them, distance flattens the normals and the lobe widens with it.
    * Also written to the scene roughness buffer.
+   * @param slopeVar - The slopes too fine for the pixel, if found already, see
+   *   unresolvedSlopeVariance
    */
-  waterRoughness(scope: PBInsideFunctionScope, worldPos: PBShaderExp, restXZGrad: PBShaderExp) {
+  waterRoughness(
+    scope: PBInsideFunctionScope,
+    worldPos: PBShaderExp,
+    restXZGrad: PBShaderExp,
+    slopeVar?: Nullable<PBShaderExp>
+  ) {
     const pb = scope.$builder;
-    const that = this;
-    pb.func('waterRoughness', [pb.vec3('worldPos'), pb.vec4('restXZGrad')], function () {
-      const slopeVar = that.unresolvedSlopeVariance(this, this.restXZGrad);
-      if (slopeVar) {
-        this.$l.slopeVar = slopeVar;
+    const slopes = slopeVar ?? this.unresolvedSlopeVariance(scope, restXZGrad);
+    if (slopes) {
+      pb.func('waterRoughnessOfSlopes', [pb.vec3('slopeVar')], function () {
         this.$l.alpha2 = pb.add(
           WATER_BASE_ROUGHNESS ** 4,
           pb.max(pb.add(this.slopeVar.x, this.slopeVar.y), 0)
         );
         this.$return(pb.sqrt(pb.sqrt(this.alpha2)));
-      } else {
-        this.$l.dist = pb.length(pb.sub(this.worldPos, ShaderHelper.getCameraPosition(this)));
-        this.$l.normalScale = pb.clamp(pb.div(100, this.dist), 0, 1);
-        this.$return(pb.mix(WATER_DISTANT_ROUGHNESS, WATER_BASE_ROUGHNESS, this.normalScale));
-      }
+      });
+      return scope.waterRoughnessOfSlopes(slopes) as PBShaderExp;
+    }
+    pb.func('waterRoughness', [pb.vec3('worldPos')], function () {
+      this.$l.dist = pb.length(pb.sub(this.worldPos, ShaderHelper.getCameraPosition(this)));
+      this.$l.normalScale = pb.clamp(pb.div(100, this.dist), 0, 1);
+      this.$return(pb.mix(WATER_DISTANT_ROUGHNESS, WATER_BASE_ROUGHNESS, this.normalScale));
     });
-    return scope.waterRoughness(worldPos, restXZGrad) as PBShaderExp;
+    return scope.waterRoughness(worldPos) as PBShaderExp;
   }
   /**
    * Where to sample the scene behind the water, and the medium path length to it.
@@ -2499,12 +2527,15 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
     groundFoamDensity: PBShaderExp,
     groundGrad: PBShaderExp,
     groundNormal: PBShaderExp,
-    groundFoamWeight: PBShaderExp
+    groundFoamWeight: PBShaderExp,
+    roughness: PBShaderExp,
+    slopeVar: Nullable<PBShaderExp>
   ) {
     const pb = scope.$builder;
     const that = this;
     const debugOutput = this.debugOutput;
     const hasGroundFoam = !!(this._shoreWaveGenerator && this._foamFieldGenerator);
+    const hasWallFoam = this.hasWallFoam();
     // The environment's prefiltered radiance, for the distant sky reflection
     const envLight = this.needCalculateEnvLight() ? (this.drawContext.env?.light.envLight ?? null) : null;
     // An additive light pass (a light after the first, see LightPass) adds its lights alone: the
@@ -2647,15 +2678,15 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
         pb.float('groundFoamDensity'),
         pb.vec4('groundGrad'),
         pb.vec3('groundNormal'),
-        pb.float('groundFoamWeight')
+        pb.float('groundFoamWeight'),
+        pb.float('roughness'),
+        ...(slopeVar ? [pb.vec3('slopeVar')] : [])
       ],
       function () {
         this.$l.screenUV = pb.div(pb.vec2(this.$builtins.fragCoord.xy), ShaderHelper.getRenderSize(this));
         this.$l.dist = pb.length(pb.sub(this.worldPos, ShaderHelper.getCameraPosition(this)));
-        const slopeVar = that.unresolvedSlopeVariance(this, this.restXZGrad);
         if (slopeVar) {
           // The generator has already faded the slopes too fine for the pixel
-          this.$l.slopeVar = slopeVar;
           this.$l.normal = pb.normalize(this.worldNormal);
         } else {
           this.$l.normalScale = pb.clamp(pb.div(100, this.dist), 0, 1);
@@ -2664,7 +2695,6 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
             ? pb.normalize(pb.mix(that.restUp(this), this.worldNormal, this.normalScale))
             : pb.normalize(pb.mul(this.worldNormal, pb.vec3(this.normalScale, 1, this.normalScale)));
         }
-        this.$l.roughness = that.waterRoughness(this, this.worldPos, this.restXZGrad);
         this.$l.wPos = this.scenePos;
         this.$l.eyeVec = pb.sub(this.worldPos.xyz, ShaderHelper.getCameraPosition(this));
         this.$l.eyeVecNorm = pb.normalize(this.eyeVec);
@@ -2774,10 +2804,7 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
                   );
             }
           );
-          this.$l.refl = pb.reflect(
-            pb.normalize(pb.sub(this.worldPos, ShaderHelper.getCameraPosition(this))),
-            this.shadingNormal
-          );
+          this.$l.refl = this.reflectVecW;
           // Fallback where the trace misses. From above: the sky, with the
           // reflection y floored so grazing rays do not read the bake's black
           // lower hemisphere. From below: the medium's asymptotic colour
@@ -2983,40 +3010,54 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
           0,
           1
         );
-        this.$l.wallDensity = pb.clamp(this.wallFoam, 0, 1);
+        if (hasWallFoam) {
+          this.$l.wallDensity = pb.clamp(this.wallFoam, 0, 1);
+        }
         // The foam texture, carried at the flow the generators report; only
         // where there is foam to cut from it
         const pattern = declareFoamPattern(this, 'foamPattern');
-        this.$if(pb.greaterThan(pb.max(this.crestDensity, this.wallDensity), 0), function () {
-          sampleFoamPattern(
-            this,
-            this.foamTex,
-            this.restXZ,
-            this.restXZGrad,
-            this.foamUVScale,
-            this.foamFlow,
-            pb.vec2(FOAM_DRIFT_VELOCITY.x, FOAM_DRIFT_VELOCITY.y),
-            this.waterClock,
-            pattern
-          );
-        });
+        this.$if(
+          pb.greaterThan(hasWallFoam ? pb.max(this.crestDensity, this.wallDensity) : this.crestDensity, 0),
+          function () {
+            sampleFoamPattern(
+              this,
+              this.foamTex,
+              this.restXZ,
+              this.restXZGrad,
+              this.foamUVScale,
+              this.foamFlow,
+              pb.vec2(FOAM_DRIFT_VELOCITY.x, FOAM_DRIFT_VELOCITY.y),
+              this.waterClock,
+              pattern
+            );
+          }
+        );
         const whiteFoam = (s: PBInsideFunctionScope, density: PBShaderExp, p: FoamPattern) =>
           s.waterWhiteFoam(density, p.value, p.slopeX, p.slopeZ, p.weight, s.foamLookParams.x) as PBShaderExp;
         this.$l.crestWhite = whiteFoam(this, this.crestDensity, pattern);
-        // Wall foam, cut from the same texture by its own density: whole against
-        // the wall, fraying as it thins. Its strength scales opacity after the cut.
-        this.$l.wallCut = whiteFoam(this, this.wallDensity, pattern);
-        this.$l.wallWhite = pb.mul(this.wallCut.x, this.foamShadingParams.z);
-        // The two layers combine as independent covers.
-        this.$l.foam = pb.sub(1, pb.mul(pb.sub(1, this.crestWhite.x), pb.sub(1, this.wallWhite)));
-        this.$l.foamGrad = pb.add(
-          pb.mul(this.crestWhite.yz, pb.sub(1, this.wallWhite)),
-          pb.mul(this.wallCut.yz, this.foamShadingParams.z, pb.sub(1, this.crestWhite.x))
-        );
-        this.$l.bubbleDensity = pb.sub(
-          1,
-          pb.mul(pb.sub(1, this.crestDensity), pb.sub(1, pb.mul(this.wallDensity, this.foamShadingParams.z)))
-        );
+        if (hasWallFoam) {
+          // Wall foam, cut from the same texture by its own density: whole against
+          // the wall, fraying as it thins. Its strength scales opacity after the cut.
+          this.$l.wallCut = whiteFoam(this, this.wallDensity, pattern);
+          this.$l.wallWhite = pb.mul(this.wallCut.x, this.foamShadingParams.z);
+          // The two layers combine as independent covers.
+          this.$l.foam = pb.sub(1, pb.mul(pb.sub(1, this.crestWhite.x), pb.sub(1, this.wallWhite)));
+          this.$l.foamGrad = pb.add(
+            pb.mul(this.crestWhite.yz, pb.sub(1, this.wallWhite)),
+            pb.mul(this.wallCut.yz, this.foamShadingParams.z, pb.sub(1, this.crestWhite.x))
+          );
+          this.$l.bubbleDensity = pb.sub(
+            1,
+            pb.mul(
+              pb.sub(1, this.crestDensity),
+              pb.sub(1, pb.mul(this.wallDensity, this.foamShadingParams.z))
+            )
+          );
+        } else {
+          this.$l.foam = this.crestWhite.x;
+          this.$l.foamGrad = this.crestWhite.yz;
+          this.$l.bubbleDensity = this.crestDensity;
+        }
         // Normal of the white foam's relief: the cut's slope times a step of a
         // quarter texel of octave 0 per metre of view depth. The relief grows
         // with distance up to where the pattern takes larger octaves, whose
@@ -3474,8 +3515,17 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
       groundFoamDensity,
       groundGrad,
       groundNormal,
-      groundFoamWeight
+      groundFoamWeight,
+      roughness,
+      ...(slopeVar ? [slopeVar] : [])
     );
+  }
+  /**
+   * Whether the water shows the foam field's wall foam: only the shore waves lay it (see
+   * ShoreWaveGenerator), so without them the layer is empty and is neither read nor shaded
+   */
+  private hasWallFoam() {
+    return !!(this._shoreWaveGenerator && this._foamFieldGenerator);
   }
   applyUniforms(bindGroup: BindGroup, ctx: DrawContext, needUpdate: boolean, pass: number) {
     super.applyUniforms(bindGroup, ctx, needUpdate, pass);
