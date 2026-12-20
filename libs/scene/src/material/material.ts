@@ -24,6 +24,24 @@ type ProgramCacheEntry = {
   refCount: number;
 };
 
+/** A state of a material, by the inputs of the global hash it is keyed with */
+type StateLookup = {
+  pass: number;
+  materialHash: Nullable<string>;
+  materialFlags: number;
+  variantHash: Nullable<string>;
+  switches: number;
+  state: MaterialState;
+};
+
+/** How many state lookups a material remembers, more than the draw contexts of a frame */
+const MAX_STATE_LOOKUPS = 16;
+
+/** Draw context switches that are part of the global hash */
+function getStateSwitches(ctx: DrawContext) {
+  return (ctx.drawEnvLight ? 1 : 0) | (ctx.currentShadowLight ? 2 : 0) | (ctx.lightBlending ? 4 : 0);
+}
+
 /**
  * Base class for all materials.
  *
@@ -115,10 +133,16 @@ export class Material extends Disposable implements Clonable<Material>, IDisposa
    */
   protected readonly _id: number;
   /**
-   * Latest computed global hash per pass, set during `apply()`, read in `bind()`.
+   * State per pass, set during `apply()`, read in `bind()`.
    * @internal
    */
-  private _currentHash: string[];
+  private _currentStates: MaterialState[];
+  /**
+   * States `apply()` looked up recently, newest last, by what their global hash is built from.
+   * A draw context met again then finds its state without building the hash.
+   * @internal
+   */
+  private _stateLookups: StateLookup[];
   /**
    * Incremented when material states affecting render bundles change (e.g., bind group id changes
    * or `optionChanged(true)`), used to trigger re-recording of render bundles.
@@ -147,7 +171,8 @@ export class Material extends Disposable implements Clonable<Material>, IDisposa
     this._optionTag = 0;
     this._appearanceTag = 0;
     this._changeTag = 0;
-    this._currentHash = [];
+    this._currentStates = [];
+    this._stateLookups = [];
   }
   /**
    * Create a shallow clone of this material.
@@ -334,57 +359,7 @@ export class Material extends Disposable implements Clonable<Material>, IDisposa
   apply(ctx: DrawContext) {
     const numPasses = this.getNumPassesForRender(ctx);
     for (let pass = 0; pass < numPasses; pass++) {
-      const hash = this.calcGlobalHash(ctx, pass);
-      let state = this._states[hash];
-      if (!state) {
-        let programEntry = Material._programCache[hash];
-        let program = programEntry?.program;
-        if (!program) {
-          program = this.createProgram(ctx, pass) ?? null;
-          if (!program) {
-            console.error('[Material.apply] program build failed', {
-              material: this.constructor.name,
-              pass,
-              renderPassType: ctx.renderPass?.type ?? null,
-              materialFlags: ctx.materialFlags,
-              queue: ctx.queue,
-              lightBlending: ctx.lightBlending,
-              hasOIT: !!ctx.oit,
-              hasShadowLight: !!ctx.currentShadowLight,
-              renderPassHash: ctx.renderPassHash
-            });
-            state = {
-              program: null,
-              bindGroup: null,
-              bindGroupTag: '',
-              renderStateSet: ctx.device.createRenderStateSet(),
-              materialTag: -1,
-              OIT: null,
-              oitUniformTag: -1
-            };
-            this._states[hash] = state;
-            return false;
-          }
-          program.name = `@${this.constructor.name}_program_${this._nextProgramId++}`;
-          programEntry = { program, refCount: 0 };
-          Material._programCache[hash] = programEntry;
-        }
-        programEntry!.refCount++;
-        const bindGroup =
-          program.bindGroupLayouts.length > 2
-            ? ctx.device.createBindGroup(program.bindGroupLayouts[2])
-            : null;
-        state = {
-          program,
-          bindGroup,
-          bindGroupTag: bindGroup?.getVersion() ?? '',
-          renderStateSet: ctx.device.createRenderStateSet(),
-          materialTag: -1,
-          OIT: null,
-          oitUniformTag: -1
-        };
-        this._states[hash] = state;
-      }
+      const state = this.findState(ctx, pass) ?? this.lookUpState(ctx, pass);
       if (!state.program) {
         return false;
       }
@@ -398,7 +373,7 @@ export class Material extends Disposable implements Clonable<Material>, IDisposa
       }
       state.materialTag = this._optionTag;
       this.updateRenderStates(pass, state.renderStateSet, ctx);
-      this._currentHash[pass] = hash;
+      this._currentStates[pass] = state;
       if (state.bindGroup) {
         const id = state.bindGroup.getVersion();
         if (id !== state.bindGroupTag) {
@@ -411,6 +386,96 @@ export class Material extends Disposable implements Clonable<Material>, IDisposa
     return true;
   }
   /**
+   * Finds the state for the draw context among the states looked up recently.
+   * @internal
+   */
+  private findState(ctx: DrawContext, pass: number): Nullable<MaterialState> {
+    const materialHash = this.getHash(pass);
+    const materialFlags = ctx.materialFlags;
+    const variantHash = ctx.shaderVariantHash ?? ctx.renderPassHash;
+    const switches = getStateSwitches(ctx);
+    const lookups = this._stateLookups;
+    for (let i = lookups.length - 1; i >= 0; i--) {
+      const lookup = lookups[i];
+      if (
+        lookup.pass === pass &&
+        lookup.materialFlags === materialFlags &&
+        lookup.switches === switches &&
+        lookup.materialHash === materialHash &&
+        lookup.variantHash === variantHash
+      ) {
+        // Passes build their hashes again each time they draw: keep the string the pass uses now,
+        // which the next materials of the pass compare with
+        lookup.variantHash = variantHash;
+        return lookup.state;
+      }
+    }
+    return null;
+  }
+  /**
+   * Gets the state for the draw context by its global hash, creating it the first time, and
+   * remembers the lookup.
+   * @internal
+   */
+  private lookUpState(ctx: DrawContext, pass: number): MaterialState {
+    const hash = this.calcGlobalHash(ctx, pass);
+    let state = this._states[hash];
+    if (!state) {
+      let programEntry = Material._programCache[hash];
+      let program = programEntry?.program;
+      if (!program) {
+        program = this.createProgram(ctx, pass) ?? null;
+        if (program) {
+          program.name = `@${this.constructor.name}_program_${this._nextProgramId++}`;
+          programEntry = { program, refCount: 0 };
+          Material._programCache[hash] = programEntry;
+        } else {
+          console.error('[Material.apply] program build failed', {
+            material: this.constructor.name,
+            pass,
+            renderPassType: ctx.renderPass?.type ?? null,
+            materialFlags: ctx.materialFlags,
+            queue: ctx.queue,
+            lightBlending: ctx.lightBlending,
+            hasOIT: !!ctx.oit,
+            hasShadowLight: !!ctx.currentShadowLight,
+            renderPassHash: ctx.renderPassHash
+          });
+        }
+      }
+      if (program) {
+        programEntry!.refCount++;
+      }
+      const bindGroup =
+        program && program.bindGroupLayouts.length > 2
+          ? ctx.device.createBindGroup(program.bindGroupLayouts[2])
+          : null;
+      state = {
+        program,
+        bindGroup,
+        bindGroupTag: bindGroup?.getVersion() ?? '',
+        renderStateSet: ctx.device.createRenderStateSet(),
+        materialTag: -1,
+        OIT: null,
+        oitUniformTag: -1
+      };
+      this._states[hash] = state;
+    }
+    const lookups = this._stateLookups;
+    if (lookups.length >= MAX_STATE_LOOKUPS) {
+      lookups.shift();
+    }
+    lookups.push({
+      pass,
+      materialHash: this.getHash(pass),
+      materialFlags: ctx.materialFlags,
+      variantHash: ctx.shaderVariantHash ?? ctx.renderPassHash,
+      switches: getStateSwitches(ctx),
+      state
+    });
+    return state;
+  }
+  /**
    * Bind the program, bind group, and render states for the specified pass.
    *
    * Must be called after `apply(ctx)` for the same pass.
@@ -421,8 +486,7 @@ export class Material extends Disposable implements Clonable<Material>, IDisposa
    * @internal
    */
   bind(device: AbstractDevice, pass: number) {
-    const hash = this._currentHash[pass];
-    const state = this._states[hash];
+    const state = this._currentStates[pass];
     if (!state) {
       console.error('Material.bind() failed: state not found');
       return false;
@@ -551,6 +615,9 @@ export class Material extends Disposable implements Clonable<Material>, IDisposa
       }
     }
     this._states = {};
+    // Arrays shared with the material instances, emptied in place
+    this._stateLookups.length = 0;
+    this._currentStates.length = 0;
   }
   /**
    * Convert a pass index to a hash seed string.

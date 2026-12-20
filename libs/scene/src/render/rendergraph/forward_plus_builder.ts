@@ -210,6 +210,8 @@ function cloneActualSSSListInfo(source: RenderItemListInfo, _targetQueue: Render
     instanceItemList: filterActualSSSItemList(source.instanceItemList),
     skinInstanceItemList: filterActualSSSItemList(source.skinInstanceItemList),
     materialList: filterActualSSSMaterialList(source.materialList),
+    // Gathered from the filtered lists when drawn
+    itemMaterials: new Map(),
     instanceList: {},
     instanceLods: {},
     renderQueue: source.renderQueue

@@ -176,7 +176,49 @@ export interface RenderItemListInfo {
   /** Level of detail of each instance list, by the same key */
   instanceLods: Record<string, number>;
   materialList: Set<Material>;
+  /**
+   * Materials the items of each item list above draw with, by the list. Each kind of item draws
+   * with shader flags of its own, so a material is applied for the kinds it has items in.
+   * See {@link getItemListMaterials}.
+   */
+  itemMaterials: Map<RenderQueueItem[], Set<Material>>;
   renderQueue: RenderQueue;
+}
+
+/**
+ * Gets the materials the items of an item list of a render item list info draw with.
+ *
+ * @remarks
+ * A render queue records them as it inserts the items. A list put together by other means has
+ * them gathered from its items the first time they are asked for, so it must not change after.
+ *
+ * @param info - The render item list info that holds the list
+ * @param items - One of the item lists of the info
+ * @returns The core materials of the items
+ * @internal
+ */
+export function getItemListMaterials(info: RenderItemListInfo, items: RenderQueueItem[]): Set<Material> {
+  let materials = info.itemMaterials.get(items);
+  if (!materials) {
+    materials = new Set();
+    for (const item of items) {
+      const material = item.drawable.getMaterial()?.coreMaterial;
+      if (material) {
+        materials.add(material);
+      }
+    }
+    info.itemMaterials.set(items, materials);
+  }
+  return materials;
+}
+
+function addItemListMaterial(info: RenderItemListInfo, items: RenderQueueItem[], material: Material) {
+  let materials = info.itemMaterials.get(items);
+  if (!materials) {
+    materials = new Set();
+    info.itemMaterials.set(items, materials);
+  }
+  materials.add(material);
 }
 
 /**
@@ -631,13 +673,19 @@ export class RenderQueue extends Disposable {
       this._needHiZ ||= !!drawable.needHiZ?.();
       this._needSceneColorWithDepth ||= transmission && needDepth;
       this._drawTransparent ||= trans;
+      const batchable = drawable.isBatchable();
       if (camera.needsObjectColors()) {
-        drawable.getMaterial()!.objectColor = drawable.getObjectColor();
+        // Only a batch reads the object color from the material, which holds the instance data
+        // of a drawable. Other draws read the drawable's own, and setting it on a material that
+        // drawables share would change the material for each of them.
+        if (batchable) {
+          drawable.getMaterial()!.objectColor = drawable.getObjectColor();
+        }
         this._objectColorMaps[0].set(drawable.getDrawableId(), drawable);
       }
       // Meshes colored by level of detail draw with another material than the one whose instance
       // data a batch would hold
-      if (drawable.isBatchable() && !camera.lodColoration) {
+      if (batchable && !camera.lodColoration) {
         const info = trans
           ? transmission
             ? unlit
@@ -704,6 +752,7 @@ export class RenderQueue extends Disposable {
         });
         if (material) {
           list.materialList.add(material.coreMaterial);
+          addItemListMaterial(list, queue, material.coreMaterial);
         }
         drawable.applyTransformUniforms(this);
       }
@@ -727,15 +776,13 @@ export class RenderQueue extends Disposable {
     }
     this._objectColorsRegistered = true;
     const map = this._objectColorMaps[0];
-    const register = (drawable: Drawable) => {
+    // See push(): only batched drawables take the object color from their material
+    for (const drawable of this._instanceInfo.keys()) {
       const material = drawable.getMaterial();
       if (material) {
         material.objectColor = drawable.getObjectColor();
       }
       map.set(drawable.getDrawableId(), drawable);
-    };
-    for (const drawable of this._instanceInfo.keys()) {
-      register(drawable);
     }
     const itemList = this._itemList;
     if (itemList) {
@@ -754,7 +801,7 @@ export class RenderQueue extends Disposable {
               info.skinAndMorphItemList
             ]) {
               for (const item of list) {
-                register(item.drawable);
+                map.set(item.drawable.getDrawableId(), item.drawable);
               }
             }
           }
@@ -883,6 +930,8 @@ export class RenderQueue extends Disposable {
           const drawables = instanceList[x];
           let bindGroup: Nullable<CachedBindGroup> = null;
           let item: Nullable<RenderQueueItem> = null;
+          let items: Nullable<RenderQueueItem[]> = null;
+          let lastMaterial: Nullable<Material> = null;
           for (let i = 0; i < drawables.length; i++) {
             const drawable = drawables[i];
             const instanceUniforms = drawable.getInstanceUniforms();
@@ -901,10 +950,9 @@ export class RenderQueue extends Disposable {
                 },
                 lod: info.instanceLods[x] ?? 0
               };
-              this.binaryInsert(
-                drawable.getBoneMatrices() ? info.skinInstanceItemList : info.instanceItemList,
-                item
-              );
+              items = drawable.getBoneMatrices() ? info.skinInstanceItemList : info.instanceItemList;
+              this.binaryInsert(items, item);
+              lastMaterial = null;
               drawable.applyInstanceOffsetAndStride(this, stride, bindGroup.offset);
             }
             const instanceInfo = { bindGroup, offset: bindGroup.offset };
@@ -913,9 +961,12 @@ export class RenderQueue extends Disposable {
             drawable.applyMaterialUniforms(instanceInfo);
             bindGroup.offset += stride;
             item!.instanceData!.numInstances++;
-            const mat = drawable.getMaterial();
-            if (mat) {
-              info.materialList.add(mat.coreMaterial);
+            // The instances of a batch mostly share one material
+            const mat = drawable.getMaterial()?.coreMaterial ?? null;
+            if (mat && mat !== lastMaterial) {
+              lastMaterial = mat;
+              info.materialList.add(mat);
+              addItemListMaterial(info, items!, mat);
             }
           }
         }
@@ -1078,6 +1129,7 @@ export class RenderQueue extends Disposable {
       instanceItemList: [],
       skinInstanceItemList: [],
       materialList: new Set(),
+      itemMaterials: new Map(),
       instanceList: {},
       instanceLods: {},
       renderQueue: this

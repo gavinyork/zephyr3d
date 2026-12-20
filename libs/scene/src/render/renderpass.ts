@@ -3,7 +3,7 @@ import { DEBUG_VIEWS, DEPTH_CLEAR_VALUE, Disposable, Vector4 } from '@zephyr3d/b
 import { CullCandidateCollector, CullVisitor } from './cull_visitor';
 import type { CullDrawnCallback, ShadowCasterFilter } from './cull_visitor';
 import type { RenderItemListInfo, RenderQueueItem } from './render_queue';
-import { RenderQueue } from './render_queue';
+import { getItemListMaterials, RenderQueue } from './render_queue';
 import type { Camera } from '../camera/camera';
 import type { DrawContext } from './drawable';
 import type { SceneNode } from '../scene/scene_node';
@@ -12,6 +12,29 @@ import { MaterialVaryingFlags, RENDER_PASS_TYPE_LIGHT } from '../values';
 import type { BindGroup, FrameBufferClearColors } from '@zephyr3d/device';
 import { getDevice } from '../app/api';
 import { beginWireframe, endWireframe, isWireframePass } from './debug_views';
+
+/**
+ * Applies the materials the items of an item list draw with. Every kind of item of a render item
+ * list (plain, skinned, instanced...) draws with shader flags of its own, so a material is applied
+ * for the kinds it has items in, not for each kind the list holds: that would also set up variants
+ * that never draw, such as a skinned one for a static mesh.
+ */
+function applyItemListMaterials(info: RenderItemListInfo, items: RenderQueueItem[], ctx: DrawContext) {
+  for (const material of getItemListMaterials(info, items)) {
+    material.apply(ctx);
+  }
+}
+
+/** Inputs of the hash that keys the render bundles of the item lists a pass draws */
+interface DrawHashInputs {
+  hash: string;
+  reverseWinding: boolean;
+  bindGroup: string;
+  framebuffer: string;
+  sceneColor: number;
+  linearDepth: number;
+  renderPassHash: Nullable<string>;
+}
 
 /**
  * Base class for any kind of render passes
@@ -30,6 +53,8 @@ export abstract class RenderPass extends Disposable {
   protected _clearDepth: Nullable<number>;
   /** @internal */
   protected _clearStencil: Nullable<number>;
+  /** @internal The draw hash last built and what it was built from */
+  private readonly _drawHash: DrawHashInputs;
   /**
    * Creates an instanceof RenderPass
    * @param type - Render pass type
@@ -42,6 +67,15 @@ export abstract class RenderPass extends Disposable {
     this._clearDepth = DEPTH_CLEAR_VALUE;
     this._clearStencil = 0;
     this._globalBindGroups = {};
+    this._drawHash = {
+      hash: '',
+      reverseWinding: false,
+      bindGroup: '',
+      framebuffer: '',
+      sceneColor: 0,
+      linearDepth: 0,
+      renderPassHash: null
+    };
   }
   /** Color value that is used to clear the frame buffer  */
   get clearColor(): Nullable<Immutable<Vector4>> {
@@ -251,14 +285,44 @@ export abstract class RenderPass extends Disposable {
       (!!ctx.SSS || !!ctx.currentShadowLight || !!ctx.lightBlending)
     );
   }
+  /**
+   * Gets the hash that keys the render bundles of the item lists drawn with the current state.
+   *
+   * @remarks
+   * A pass draws all its lists with the same state, so the hash is built again only when that
+   * state changes, and the lookups keyed by it get the same string every time.
+   */
+  private getDrawHash(ctx: DrawContext, reverseWinding: boolean) {
+    const inputs = this._drawHash;
+    const bindGroup = ctx.device.getBindGroup(0)[0].getGPUId();
+    const framebuffer = ctx.device.getFramebuffer()?.getHash() ?? '';
+    const sceneColor = ctx.sceneColorTexture?.uid ?? 0;
+    const linearDepth = ctx.linearDepthTexture?.uid ?? 0;
+    if (
+      !inputs.hash ||
+      inputs.reverseWinding !== reverseWinding ||
+      inputs.bindGroup !== bindGroup ||
+      inputs.framebuffer !== framebuffer ||
+      inputs.sceneColor !== sceneColor ||
+      inputs.linearDepth !== linearDepth ||
+      inputs.renderPassHash !== ctx.renderPassHash
+    ) {
+      inputs.reverseWinding = reverseWinding;
+      inputs.bindGroup = bindGroup;
+      inputs.framebuffer = framebuffer;
+      inputs.sceneColor = sceneColor;
+      inputs.linearDepth = linearDepth;
+      inputs.renderPassHash = ctx.renderPassHash;
+      inputs.hash = `${reverseWinding ? '1' : '0'}-${bindGroup}-${framebuffer}-${sceneColor}-${linearDepth}-${
+        ctx.renderPassHash
+      }`;
+    }
+    return inputs.hash;
+  }
   /** @internal */
   protected drawItemList(itemList: RenderItemListInfo, ctx: DrawContext, reverseWinding: boolean) {
     ctx.instanceData = null;
-    const windingHash = reverseWinding ? '1' : '0';
-    const bindGroupHash = ctx.device.getBindGroup(0)[0].getGPUId();
-    const framebufferHash = ctx.device.getFramebuffer()?.getHash() ?? '';
-    const ctxHash = `${ctx.sceneColorTexture?.uid ?? 0}-${ctx.linearDepthTexture?.uid ?? 0}`;
-    const hash = `${windingHash}-${bindGroupHash}-${framebufferHash}-${ctxHash}-${ctx.renderPassHash}`;
+    const hash = this.getDrawHash(ctx, reverseWinding);
     if (itemList) {
       if (itemList.itemList.length > 0) {
         ctx.materialFlags &= ~(
@@ -266,7 +330,7 @@ export abstract class RenderPass extends Disposable {
           MaterialVaryingFlags.INSTANCING |
           MaterialVaryingFlags.MORPH_ANIMATION
         );
-        itemList.materialList.forEach((mat) => mat.apply(ctx));
+        applyItemListMaterials(itemList, itemList.itemList, ctx);
         this.internalDrawItemList(
           ctx,
           itemList.itemList,
@@ -279,7 +343,7 @@ export abstract class RenderPass extends Disposable {
       if (itemList.skinItemList.length > 0) {
         ctx.materialFlags |= MaterialVaryingFlags.SKIN_ANIMATION;
         ctx.materialFlags &= ~(MaterialVaryingFlags.MORPH_ANIMATION | MaterialVaryingFlags.INSTANCING);
-        itemList.materialList.forEach((mat) => mat.apply(ctx));
+        applyItemListMaterials(itemList, itemList.skinItemList, ctx);
         this.internalDrawItemList(
           ctx,
           itemList.skinItemList,
@@ -292,7 +356,7 @@ export abstract class RenderPass extends Disposable {
       if (itemList.morphItemList.length > 0) {
         ctx.materialFlags |= MaterialVaryingFlags.MORPH_ANIMATION;
         ctx.materialFlags &= ~(MaterialVaryingFlags.SKIN_ANIMATION | MaterialVaryingFlags.INSTANCING);
-        itemList.materialList.forEach((mat) => mat.apply(ctx));
+        applyItemListMaterials(itemList, itemList.morphItemList, ctx);
         this.internalDrawItemList(
           ctx,
           itemList.morphItemList,
@@ -305,7 +369,7 @@ export abstract class RenderPass extends Disposable {
       if (itemList.skinAndMorphItemList.length > 0) {
         ctx.materialFlags |= MaterialVaryingFlags.SKIN_ANIMATION | MaterialVaryingFlags.MORPH_ANIMATION;
         ctx.materialFlags &= ~MaterialVaryingFlags.INSTANCING;
-        itemList.materialList.forEach((mat) => mat.apply(ctx));
+        applyItemListMaterials(itemList, itemList.skinAndMorphItemList, ctx);
         this.internalDrawItemList(
           ctx,
           itemList.skinAndMorphItemList,
@@ -318,7 +382,7 @@ export abstract class RenderPass extends Disposable {
       if (itemList.instanceItemList.length > 0) {
         ctx.materialFlags |= MaterialVaryingFlags.INSTANCING;
         ctx.materialFlags &= ~(MaterialVaryingFlags.SKIN_ANIMATION | MaterialVaryingFlags.MORPH_ANIMATION);
-        itemList.materialList.forEach((mat) => mat.apply(ctx));
+        applyItemListMaterials(itemList, itemList.instanceItemList, ctx);
         this.internalDrawItemList(
           ctx,
           itemList.instanceItemList,
@@ -331,7 +395,7 @@ export abstract class RenderPass extends Disposable {
       if (itemList.skinInstanceItemList.length > 0) {
         ctx.materialFlags |= MaterialVaryingFlags.SKIN_ANIMATION | MaterialVaryingFlags.INSTANCING;
         ctx.materialFlags &= ~MaterialVaryingFlags.MORPH_ANIMATION;
-        itemList.materialList.forEach((mat) => mat.apply(ctx));
+        applyItemListMaterials(itemList, itemList.skinInstanceItemList, ctx);
         this.internalDrawItemList(
           ctx,
           itemList.skinInstanceItemList,
