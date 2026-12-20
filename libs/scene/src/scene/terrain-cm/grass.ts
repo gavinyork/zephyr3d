@@ -14,6 +14,7 @@ import { RENDER_PASS_TYPE_SHADOWMAP } from '../../values';
 import { BLADE_LOD_INDEX_COUNTS, ClipmapBladeGrassMaterial, createBladeIndices } from './bladegrassmaterial';
 import { warnUnsupported } from '../../utility/unsupported';
 import { RenderGraphExecutor } from '../../render/rendergraph/executor';
+import { getActiveProbeVolume } from '../../render/gi/probe_volume';
 
 const INSTANCE_BYTES = 4 * 4;
 /** Number of placement cells along each axis of a grass tile */
@@ -1109,7 +1110,21 @@ export class GrassLayer extends Disposable {
           interaction
         )
       );
-    place(0, occlusionMode, null, null, null);
+    const placed = place(0, occlusionMode, null, null, null);
+    // The blades seen are lit from the probe volume once each, instead of at each fragment
+    const material = this._material.get();
+    const probes = placed && terrain.scene ? getActiveProbeVolume(terrain.scene) : null;
+    if (probes && material instanceof ClipmapBladeGrassMaterial) {
+      RenderGraphExecutor.profileScope('GrassGI', () =>
+        this._gpu!.computeBladeGI(
+          camera,
+          probes,
+          material.windLean,
+          material.farNormalStart,
+          material.farNormalEnd
+        )
+      );
+    }
     // Target i + 1 holds the casters of shadow map i. Blades hidden behind the terrain from the
     // camera still cast shadows, so these skip the occlusion culling. A layer casting no
     // shadows, or no shadow maps to cast into (see GrassRenderer.calcShadowCullPlanes), places
@@ -1215,6 +1230,9 @@ export class GrassLayer extends Disposable {
         return;
       }
       material.setInstanceBuffer(instances, gpu.getLowListBase(target), gpu.getDetailLevels());
+      if (target === 0) {
+        material.setProbeLightingBuffer(gpu.getProbeLightingBuffer());
+      }
       // The camera the blades were placed for, also in the shadow map passes
       material.prepareDraw(
         ctx.camera,

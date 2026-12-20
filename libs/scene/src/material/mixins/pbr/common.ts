@@ -1751,8 +1751,11 @@ export function mixinPBRCommon<T extends typeof MeshMaterial>(BaseCls: T) {
           const subsurfaceColor = ctx.env!.light.envLight.hasIrradiance()
             ? that.getSubsurfaceColor(this)
             : null;
-          // The probes sampled once, for the sky's specular occlusion and the irradiance below
-          const probes = ctx.env!.light.envLight.sampleProbes(this, this.normal, ctx, !!subsurfaceColor);
+          // The probes sampled once, for the sky's specular occlusion and the irradiance below,
+          // unless the material has them sampled ahead
+          const probes =
+            that.getProbeSample(this, this.viewVec) ??
+            ctx.env!.light.envLight.sampleProbes(this, this.normal, ctx, !!subsurfaceColor);
           // Darkens sky reflection where probes see little sky; not what SSR rays hit
           this.$l.skySpecularOcclusion = ctx.env!.light.envLight.getSkySpecularOcclusion(
             this,

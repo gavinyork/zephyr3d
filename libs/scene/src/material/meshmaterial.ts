@@ -21,6 +21,7 @@ import {
 } from '../values';
 import { Material } from './material';
 import type { DepthPass } from '../render';
+import type { EnvProbeSample } from '../render/envlight';
 import { type DrawContext, type ShadowMapPass } from '../render';
 import { encodeNormalizedFloatToRGBA } from '../shaders/misc';
 import { interleavedGradientNoise } from '../shaders/noise';
@@ -356,6 +357,22 @@ export class MeshMaterial extends Material implements Clonable<MeshMaterial> {
    * @returns Subsurface color (vec3), or null for a surface that lets no light through
    */
   getSubsurfaceColor(_scope: PBInsideFunctionScope): Nullable<PBShaderExp> {
+    return null;
+  }
+  /**
+   * Fragment-stage hook for materials that read the probe volume ahead of the fragments, once for
+   * many of them, instead of each fragment walking it: the irradiance and sky visibility the
+   * indirect lighting takes, as {@link EnvironmentLighting.sampleProbes} returns them, with the
+   * irradiance at the back too for a material lit through from behind.
+   *
+   * Called inside the lighting functions. Return null where the volume does not cover the draw
+   * (see getProbeVolumeForDraw), as the fragment's own walk would find nothing there either.
+   *
+   * @param _scope - Current fragment shader scope
+   * @param _viewVec - Unit vector from the fragment toward the viewer
+   * @returns The sample, or null for the fragment to walk the volume itself
+   */
+  getProbeSample(_scope: PBInsideFunctionScope, _viewVec: PBShaderExp): Nullable<EnvProbeSample> {
     return null;
   }
   /**

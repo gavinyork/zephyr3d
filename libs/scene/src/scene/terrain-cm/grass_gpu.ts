@@ -18,8 +18,14 @@ import { fetchSampler } from '../../utility/misc';
 import type { ClipmapTerrain } from './terrain-cm';
 import { WindField } from '../wind';
 import type { GrassInteraction } from '../grass_interaction';
+import type { ProbeVolume } from '../../render/gi/probe_volume';
+import { declareProbeUniforms, sampleProbeIrradianceAndSky } from '../../shaders/probes';
 
 const WORKGROUP_SIZE = 8;
+/** Threads per workgroup of the probe lighting pass, see GrassGpuPlacement.computeBladeGI */
+const GI_WORKGROUP_SIZE = 64;
+/** Most workgroups along x of a dispatch: the probe lighting pass takes further rows past it */
+const MAX_DISPATCH_GROUPS = 65535;
 /**
  * Largest placement window side, in cells. Bounds the per-frame work and the instance buffer
  * when the draw distance is unlimited or the cells are tiny.
@@ -229,6 +235,14 @@ type PlacementTarget = {
    * instances the high detail list holds; the low one holds the rest of the buffer
    */
   lowBase: number;
+  /**
+   * Procedural blades seen from the camera only: the probe lighting of each blade, by instance,
+   * and the bind group of the pass writing it, see GrassGpuPlacement.computeBladeGI
+   */
+  giBuffer: DRef<GPUDataBuffer>;
+  giBindGroup: DRef<BindGroup>;
+  /** Whether giBuffer lights the blades the lists hold now */
+  giFresh: boolean;
 };
 
 /**
@@ -265,6 +279,14 @@ type PlacementTarget = {
  */
 export class GrassGpuPlacement extends Disposable {
   private static readonly _programs: Partial<Record<GrassLayerKind, GPUProgram>> = {};
+  private static _giProgram: Nullable<GPUProgram> = null;
+  /** (camera position, threads per dispatch row) of the probe lighting pass */
+  private static readonly _giCamera = new Vector4();
+  /**
+   * (wind lean, distance the normal starts blending to the clump's, distance it ends, first
+   * instance of the low detail list) of the probe lighting pass
+   */
+  private static readonly _giParams = new Vector4();
   private static readonly _cameraPos = new Vector3();
   private static readonly _planes = new Float32Array(GRASS_CULL_PLANES * 4);
   private readonly _densityTexture: DRef<Texture2D>;
@@ -558,6 +580,7 @@ export class GrassGpuPlacement extends Disposable {
    * @param casterHull - With cullPlanes of a shadow map: the 8 corners (xyz) of the slice of the
    *   view its cascade covers, then the direction the light travels in. The casters lie in the
    *   slice swept toward the light, and the placement windows are clipped to where that reaches.
+   * @returns Whether the pass ran; when not, the lists are left empty
    */
   generate(
     camera: Camera,
@@ -578,6 +601,8 @@ export class GrassGpuPlacement extends Disposable {
     interaction?: Nullable<GrassInteraction>
   ) {
     const placementTarget = this.getTarget(target);
+    // The probe lighting was of the blades placed before, see computeBladeGI
+    placementTarget.giFresh = false;
     const density = this._densityTexture.get();
     const heightMap = terrain.heightMap;
     // Draw arguments of each detail level, whose indices follow each other: (index count,
@@ -595,7 +620,7 @@ export class GrassGpuPlacement extends Disposable {
     placementTarget.argsBuffer.get()!.bufferSubData(0, this._args.subarray(0, levels * 5));
     placementTarget.edgeArgsBuffer.get()?.bufferSubData(0, this._args.subarray(levels * 5));
     if (!density || !heightMap) {
-      return;
+      return false;
     }
     const blade = this._kind === 'blade' && !!bladeShape;
     const region = terrain.worldRegion;
@@ -743,7 +768,7 @@ export class GrassGpuPlacement extends Disposable {
       this._params.setXYZW(seed * 4, drawDistance, radius, bladeHeight * 0.5);
     }
     if (highCount + lowCount <= 0) {
-      return;
+      return false;
     }
     this.ensureCapacity(placementTarget, highCount, lowCount);
     const bindGroup = this.getBindGroup(placementTarget);
@@ -856,6 +881,7 @@ export class GrassGpuPlacement extends Disposable {
         device.copyBuffer(placementTarget.argsBuffer.get()!, edgeArgs, (i * 5 + 1) * 4, (i * 5 + 1) * 4, 4);
       }
     }
+    return true;
   }
   /**
    * Window of placement units within a radius of a point, clipped to the grid and to
@@ -1044,6 +1070,82 @@ export class GrassGpuPlacement extends Disposable {
     return this._detailLevels;
   }
   /**
+   * Lights the procedural blades of the last generate() call into target 0 from a probe volume,
+   * each blade once at the middle of its center line, for the blade material to take in place of
+   * walking the volume at each fragment: the probes lie far apart next to a blade, and the walk is
+   * the most of what shading a fragment costs. Runs a compute pass, so it must be called outside
+   * of render passes, after generate() and after the volume's update for the frame.
+   *
+   * A blade gets the irradiance at the normal the material lights its center line by (turned
+   * toward the camera and, far away, blended toward the clump's normal, see
+   * ClipmapBladeGrassMaterial), the irradiance at the opposite normal, the coverage and the sky
+   * visibility, as the material's indirect lighting takes them. Four half float pairs per
+   * instance: (front rg), (front b, back r), (back gb), (coverage, ±(1 + sky visibility)), where
+   * the sign is that of the face the camera sees.
+   * @param camera - The camera the blades were placed for
+   * @param probes - The volume, updated for the frame
+   * @param windLean - How far the wind leans the blades over, see ClipmapBladeGrassMaterial.windLean
+   * @param farNormalStart - See ClipmapBladeGrassMaterial.farNormalStart
+   * @param farNormalEnd - See ClipmapBladeGrassMaterial.farNormalEnd
+   * @returns Whether the pass ran; when not, getProbeLightingBuffer() returns null
+   */
+  computeBladeGI(
+    camera: Camera,
+    probes: ProbeVolume,
+    windLean: number,
+    farNormalStart: number,
+    farNormalEnd: number
+  ) {
+    const target = this._targets[0];
+    const instances = target?.instanceBuffer.get();
+    if (this._kind !== 'blade' || !instances || target.capacity <= 0) {
+      return false;
+    }
+    const device = getDevice();
+    let buffer = target.giBuffer.get();
+    if (!buffer) {
+      buffer = device.createBuffer(target.capacity * 16, {
+        usage: 'uniform',
+        storage: true,
+        dynamic: false,
+        managed: false
+      });
+      target.giBuffer.set(buffer);
+      target.giBindGroup.dispose();
+    }
+    const program = GrassGpuPlacement.getGIProgram();
+    let bindGroup = target.giBindGroup.get();
+    if (!bindGroup) {
+      bindGroup = device.createBindGroup(program.bindGroupLayouts[0]);
+      bindGroup.setBuffer('instances', instances);
+      bindGroup.setBuffer('args', target.argsBuffer.get()!);
+      bindGroup.setBuffer('gi', buffer);
+      target.giBindGroup.set(bindGroup);
+    }
+    // A thread per instance of either list, the threads past a list's count left idle
+    const groups = Math.ceil(target.capacity / GI_WORKGROUP_SIZE);
+    const groupsX = Math.min(groups, MAX_DISPATCH_GROUPS);
+    const cameraPos = camera.getWorldPosition(GrassGpuPlacement._cameraPos);
+    GrassGpuPlacement._giCamera.setXYZW(cameraPos.x, cameraPos.y, cameraPos.z, groupsX * GI_WORKGROUP_SIZE);
+    GrassGpuPlacement._giParams.setXYZW(windLean, farNormalStart, farNormalEnd, target.lowBase);
+    bindGroup.setValue('giCamera', GrassGpuPlacement._giCamera);
+    bindGroup.setValue('giParams', GrassGpuPlacement._giParams);
+    probes.applyBindGroup(bindGroup);
+    device.setProgram(program);
+    device.setBindGroup(0, bindGroup);
+    device.compute(groupsX, Math.ceil(groups / groupsX), 1);
+    target.giFresh = true;
+    return true;
+  }
+  /**
+   * The probe lighting computeBladeGI() wrote for the blades the lists of target 0 hold, null
+   * when it did not run for them
+   */
+  getProbeLightingBuffer() {
+    const target = this._targets[0];
+    return target?.giFresh ? target.giBuffer.get() : null;
+  }
+  /**
    * Draws the blades of the last generate() call into a target; the material must be bound
    * @param target - The target
    */
@@ -1110,7 +1212,10 @@ export class GrassGpuPlacement extends Disposable {
         bindGroup: new DRef(),
         primitive: new DRef(),
         capacity: 0,
-        lowBase: 0
+        lowBase: 0,
+        giBuffer: new DRef(),
+        giBindGroup: new DRef(),
+        giFresh: false
       });
     }
     return this._targets[index];
@@ -1121,6 +1226,8 @@ export class GrassGpuPlacement extends Disposable {
     target.edgeArgsBuffer.dispose();
     target.bindGroup.dispose();
     target.primitive.dispose();
+    target.giBuffer.dispose();
+    target.giBindGroup.dispose();
   }
   /**
    * Sizes a target's instance buffer for the lists, regrowing it with some slack, which goes to the
@@ -1149,6 +1256,8 @@ export class GrassGpuPlacement extends Disposable {
       target.instanceBuffer.set(buffer);
       target.primitive.dispose();
       target.bindGroup.dispose();
+      target.giBuffer.dispose();
+      target.giBindGroup.dispose();
     }
   }
   private getBindGroup(target: PlacementTarget) {
@@ -1998,6 +2107,133 @@ export class GrassGpuPlacement extends Disposable {
       this._programs[kind] = program;
     }
     return program;
+  }
+  /** The pass of computeBladeGI() */
+  private static getGIProgram() {
+    if (!this._giProgram) {
+      this._giProgram = getDevice().buildComputeProgram({
+        label: 'GrassBladeGI',
+        workgroupSize: [GI_WORKGROUP_SIZE, 1, 1],
+        compute(pb) {
+          this.instances = pb.vec4[0]().storageBufferReadonly(0);
+          this.args = pb.uint[0]().storageBufferReadonly(0);
+          this.gi = pb.uint[0]().storageBuffer(0);
+          // (camera position, threads per dispatch row)
+          this.giCamera = pb.vec4().uniform(0);
+          // (wind lean, distance the normal starts blending to the clump's, distance it ends,
+          // first instance of the low detail list)
+          this.giParams = pb.vec4().uniform(0);
+          declareProbeUniforms(this, 0);
+          pb.main(function () {
+            this.$l.slot = pb.add(
+              pb.mul(this.$builtins.globalInvocationId.y, pb.uint(this.giCamera.w)),
+              this.$builtins.globalInvocationId.x
+            );
+            // Each list holds as many blades as its draw arguments count, see generate()
+            this.$l.lowBase = pb.uint(this.giParams.w);
+            this.$l.inList = pb.lessThan(this.slot, this.args.at(1));
+            this.$if(pb.greaterThanEqual(this.slot, this.lowBase), function () {
+              this.inList = pb.lessThan(pb.sub(this.slot, this.lowBase), this.args.at(6));
+            });
+            this.$if(this.inList, function () {
+              // Layout: see ClipmapBladeGrassMaterial
+              this.$l.first = pb.mul(this.slot, INSTANCE_VEC4.blade);
+              this.$l.inst0 = this.instances.at(this.first);
+              this.$l.inst1 = this.instances.at(pb.add(this.first, 1));
+              this.$l.inst2 = this.instances.at(pb.add(this.first, 2));
+              this.$l.inst3 = this.instances.at(pb.add(this.first, 3));
+              // The blade frame as the material builds it, without the sway: the lean the wind
+              // and this frame's trample lean (the bits above the level and flags) give it
+              this.$l.trampleBits = pb.floor(pb.mul(this.inst0.w, 1 / GRASS_BLADE_TRAMPLE_SHIFT));
+              this.$l.trample = pb.div(
+                pb.sub(
+                  this.trampleBits,
+                  pb.mul(
+                    pb.floor(pb.mul(this.trampleBits, 1 / GRASS_BLADE_TRAMPLE_STEPS)),
+                    GRASS_BLADE_TRAMPLE_STEPS
+                  )
+                ),
+                GRASS_BLADE_TRAMPLE_STEPS - 1
+              );
+              this.$l.tilt = pb.add(
+                this.inst3.z,
+                pb.mul(pb.sub(1, this.inst3.z), pb.clamp(pb.mul(this.inst1.z, this.giParams.x), 0, 0.95))
+              );
+              this.tilt = pb.max(this.tilt, pb.min(this.trample, 0.95));
+              this.$l.tiltAngle = pb.mul(this.tilt, Math.PI * 0.5);
+              this.$l.sinTilt = pb.sin(this.tiltAngle);
+              this.$l.cosTilt = pb.cos(this.tiltAngle);
+              this.$l.facing = pb.vec3(pb.cos(this.inst1.x), 0, pb.sin(this.inst1.x));
+              this.$l.widthDir = pb.vec3(pb.neg(this.facing.z), 0, this.facing.x);
+              this.$l.tipDir = pb.add(pb.mul(this.facing, this.sinTilt), pb.vec3(0, this.cosTilt, 0));
+              this.$l.bendDir = pb.add(
+                pb.mul(this.facing, pb.neg(this.cosTilt)),
+                pb.vec3(0, this.sinTilt, 0)
+              );
+              // Middle of the Bezier center line, whose tangent there runs along the tip direction
+              this.$l.mid = pb.add(
+                this.inst0.xyz,
+                pb.mul(
+                  pb.add(pb.mul(this.tipDir, 0.5), pb.mul(this.bendDir, pb.mul(this.inst3.w, 0.75))),
+                  this.inst3.x
+                )
+              );
+              this.$l.toCamera = pb.sub(this.giCamera.xyz, this.mid);
+              this.$l.bladeNormal = pb.normalize(pb.cross(this.widthDir, this.tipDir));
+              this.$l.facesCamera = pb.sub(pb.mul(pb.step(0, pb.dot(this.bladeNormal, this.toCamera)), 2), 1);
+              // The clump's normal: the terrain normal leaned toward the clump's facing by the tilt
+              this.$l.clumpFacing = pb.vec3(pb.cos(this.inst2.x), 0, pb.sin(this.inst2.x));
+              this.$l.packedX = pb.floor(pb.div(this.inst2.z, 4096));
+              this.$l.terrainXZ = pb.sub(
+                pb.mul(
+                  pb.div(pb.vec2(this.packedX, pb.sub(this.inst2.z, pb.mul(this.packedX, 4096))), 4095),
+                  2
+                ),
+                pb.vec2(1)
+              );
+              this.$l.terrainNormal = pb.vec3(
+                this.terrainXZ.x,
+                pb.sqrt(pb.max(0, pb.sub(1, pb.dot(this.terrainXZ, this.terrainXZ)))),
+                this.terrainXZ.y
+              );
+              this.$l.clumpNormal = pb.normalize(
+                pb.add(this.terrainNormal, pb.mul(this.clumpFacing, pb.mul(this.sinTilt, 0.5)))
+              );
+              this.$l.far = pb.smoothStep(
+                this.giParams.y,
+                pb.max(this.giParams.z, pb.add(this.giParams.y, 1e-3)),
+                pb.length(this.toCamera)
+              );
+              this.$l.normal = pb.normalize(
+                pb.mix(pb.mul(this.bladeNormal, this.facesCamera), this.clumpNormal, this.far)
+              );
+              this.$l.sky = pb.float(0);
+              this.$l.back = pb.vec3(0);
+              this.$l.front = sampleProbeIrradianceAndSky(
+                this,
+                this.mid,
+                this.normal,
+                this.toCamera,
+                this.sky,
+                this.back
+              );
+              // Kept within the half float range
+              this.$l.frontRGB = pb.min(this.front.rgb, pb.vec3(65000));
+              this.back = pb.min(this.back, pb.vec3(65000));
+              this.$l.dst = pb.mul(this.slot, 4);
+              this.gi.setAt(this.dst, pb.pack2x16float(this.frontRGB.rg));
+              this.gi.setAt(pb.add(this.dst, 1), pb.pack2x16float(pb.vec2(this.frontRGB.b, this.back.r)));
+              this.gi.setAt(pb.add(this.dst, 2), pb.pack2x16float(this.back.gb));
+              this.gi.setAt(
+                pb.add(this.dst, 3),
+                pb.pack2x16float(pb.vec2(this.front.a, pb.mul(this.facesCamera, pb.add(1, this.sky))))
+              );
+            });
+          });
+        }
+      })!;
+    }
+    return this._giProgram;
   }
   protected onDispose() {
     super.onDispose();

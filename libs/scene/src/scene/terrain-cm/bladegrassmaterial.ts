@@ -11,6 +11,8 @@ import type {
 } from '@zephyr3d/device';
 import { applyMaterialMixins, MeshMaterial, mixinPBRMetallicRoughness, ShaderHelper } from '../../material';
 import type { DrawContext } from '../../render';
+import type { EnvProbeSample } from '../../render/envlight';
+import { getProbeVolumeForDraw } from '../../render/gi/probe_volume';
 import type { Camera } from '../../camera';
 import type { WindField } from '../wind';
 import { RENDER_PASS_TYPE_LIGHT, RENDER_PASS_TYPE_SHADOWMAP } from '../../values';
@@ -22,6 +24,7 @@ import {
   GRASS_BLADE_TRAMPLE_STEPS
 } from './grass_gpu';
 import { fetchSampler } from '../../utility/misc';
+import { getDevice } from '../../app/api';
 
 /**
  * Vertex pairs across a blade at the high and the low detail level, each closed by one tip
@@ -119,6 +122,10 @@ export class ClipmapBladeGrassMaterial
   private readonly _terrain: DWeakRef<ClipmapTerrain>;
   /** @internal */
   private readonly _instances: DRef<GPUDataBuffer>;
+  /** Probe lighting of each blade, see setProbeLightingBuffer @internal */
+  private readonly _probeLighting: DRef<GPUDataBuffer>;
+  /** Bound for the probe lighting where none was written: no blade covered @internal */
+  private static _noProbeLighting: Nullable<GPUDataBuffer> = null;
   /** @internal */
   private readonly _colorMap: DRef<Texture2D>;
   /** (taper, tip detail, clump color variation, root occlusion) @internal */
@@ -177,6 +184,7 @@ export class ClipmapBladeGrassMaterial
     this.specularFactor = new Vector4(1, 1, 1, 0.3);
     this._terrain = new DWeakRef(terrain);
     this._instances = new DRef();
+    this._probeLighting = new DRef();
     this._colorMap = new DRef();
     this._shape = new Vector4(0.7, 1.5, 0.6, 0.5);
     this._look = new Vector4(0.5, 0.5, 15, 60);
@@ -242,6 +250,22 @@ export class ClipmapBladeGrassMaterial
       lod.setXYZW(detailLevels[0], lowListBase, lastLevel, 0);
       this.uniformChanged();
     }
+  }
+  /**
+   * Sets the probe lighting of the blades written by GrassGpuPlacement.computeBladeGI, which the
+   * light pass takes in place of walking the probe volume at each fragment; null where it was not
+   * written, leaving the blades uncovered by the volume
+   * @internal
+   */
+  setProbeLightingBuffer(buffer: Nullable<GPUDataBuffer>) {
+    if (buffer !== this._probeLighting.get()) {
+      this._probeLighting.set(buffer);
+      this.uniformChanged();
+    }
+  }
+  /** Whether a draw takes the blades' probe lighting, see setProbeLightingBuffer @internal */
+  private readsProbeLighting(ctx: DrawContext) {
+    return !!getProbeVolumeForDraw(ctx);
   }
   /**
    * Updates the per-frame values before drawing for a camera: the camera position the blades are
@@ -552,6 +576,20 @@ export class ClipmapBladeGrassMaterial
         bindGroup.setTexture('zColorMap', this._colorMap.get()!, fetchSampler('clamp_linear'));
       }
     }
+    if (this.readsProbeLighting(ctx)) {
+      bindGroup.setBuffer(
+        'zBladeGI',
+        this._probeLighting.get() ?? ClipmapBladeGrassMaterial.getNoProbeLighting()
+      );
+    }
+  }
+  /** @internal */
+  private static getNoProbeLighting() {
+    if (!this._noProbeLighting) {
+      // Zero coverage for every blade read: the indirect lighting falls back to the sky
+      this._noProbeLighting = getDevice().createBuffer(16, { usage: 'uniform', storage: true });
+    }
+    return this._noProbeLighting;
   }
   /**
    * Emits the world position and flat normal of the current vertex of a blade as seen from a
@@ -792,13 +830,11 @@ export class ClipmapBladeGrassMaterial
       scope.$choice(scope.isLow, pb.uint(BLADE_LOW_VERTEX_BASE), pb.uint(0))
     );
     scope.$l.pairs = scope.$choice(scope.isLow, pb.float(BLADE_LOW_PAIRS), pb.float(BLADE_HIGH_PAIRS));
-    scope.$l.first = pb.mul(
-      pb.add(
-        pb.uint(scope.$builtins.instanceIndex),
-        scope.$choice(scope.isLow, pb.uint(scope.zBladeLod.y), pb.uint(0))
-      ),
-      BLADE_INSTANCE_VEC4
+    scope.$l.bladeSlot = pb.add(
+      pb.uint(scope.$builtins.instanceIndex),
+      scope.$choice(scope.isLow, pb.uint(scope.zBladeLod.y), pb.uint(0))
     );
+    scope.$l.first = pb.mul(scope.bladeSlot, BLADE_INSTANCE_VEC4);
     scope.$l.inst0 = scope.zBladeInstances.at(scope.first);
     scope.$l.inst1 = scope.zBladeInstances.at(pb.add(scope.first, 1));
     scope.$l.inst2 = scope.zBladeInstances.at(pb.add(scope.first, 2));
@@ -886,6 +922,9 @@ export class ClipmapBladeGrassMaterial
         pb.add(1, pb.mul(scope.zBladeShape.z, pb.sub(pb.mul(scope.inst2.y, 2), 1)))
       );
       scope.$outputs.zBladeAO = pb.sub(1, pb.mul(scope.zBladeShape.w, pb.sub(1, scope.t)));
+      if (this.readsProbeLighting(this.drawContext)) {
+        scope.$outputs.zBladeSlot = scope.bladeSlot;
+      }
     }
     ShaderHelper.setClipSpacePosition(
       scope,
@@ -915,6 +954,9 @@ export class ClipmapBladeGrassMaterial
       scope.zBladeTransmission = pb.vec4().uniform(2);
       scope.zBladeRoundness = pb.float().uniform(2);
       scope.zBladeSelfShadow = pb.float().uniform(2);
+      if (this.readsProbeLighting(this.drawContext)) {
+        scope.zBladeGI = pb.uint[0]().storageBufferReadonly(2);
+      }
       if (this.featureUsed<boolean>(ClipmapBladeGrassMaterial.FEATURE_COLOR_MAP)) {
         scope.zColorMap = pb.tex2D().uniform(2);
         scope.$l.albedo = pb.textureSampleLevel(
@@ -1021,6 +1063,35 @@ export class ClipmapBladeGrassMaterial
   receivesWaterCaustics() {
     return false;
   }
+  /**
+   * The probe lighting of the blade, written once per blade at the middle of its center line (see
+   * GrassGpuPlacement.computeBladeGI). That was for the face the camera sees there; where the
+   * fragment shows the other face (a blade seen nearly edge-on, which turns across its length)
+   * the irradiance at the two faces trade places, as the normal it is lit by turns over. Far away
+   * the normals blend toward the clump's, the same on either face, and the two stay.
+   */
+  getProbeSample(scope: PBInsideFunctionScope, viewVec: PBShaderExp): Nullable<EnvProbeSample> {
+    if (!this.needFragmentColor() || !this.readsProbeLighting(this.drawContext)) {
+      return null;
+    }
+    const pb = scope.$builder;
+    scope.$l.zGIBase = pb.mul(scope.$inputs.zBladeSlot, 4);
+    scope.$l.zGI0 = pb.unpack2x16float(scope.zBladeGI.at(scope.zGIBase));
+    scope.$l.zGI1 = pb.unpack2x16float(scope.zBladeGI.at(pb.add(scope.zGIBase, 1)));
+    scope.$l.zGI2 = pb.unpack2x16float(scope.zBladeGI.at(pb.add(scope.zGIBase, 2)));
+    scope.$l.zGI3 = pb.unpack2x16float(scope.zBladeGI.at(pb.add(scope.zGIBase, 3)));
+    scope.$l.zGISwap = pb.mul(
+      pb.abs(pb.sub(pb.step(0, pb.dot(scope.$inputs.worldNorm, viewVec)), pb.step(0, scope.zGI3.y))),
+      pb.sub(1, scope.$inputs.zBladeFar.x)
+    );
+    scope.$l.zGIFront = pb.vec3(scope.zGI0, scope.zGI1.x);
+    scope.$l.zGIBack = pb.vec3(scope.zGI1.y, scope.zGI2);
+    return {
+      irradiance: pb.vec4(pb.mix(scope.zGIFront, scope.zGIBack, scope.zGISwap), scope.zGI3.x),
+      skyVisibility: pb.clamp(pb.sub(pb.abs(scope.zGI3.y), 1), 0, 1),
+      backIrradiance: pb.vec4(pb.mix(scope.zGIBack, scope.zGIFront, scope.zGISwap), scope.zGI3.x)
+    };
+  }
   /** Ambient occlusion darkening toward the root, see MeshMaterial.getAmbientOcclusionFactor */
   getAmbientOcclusionFactor(scope: PBInsideFunctionScope): Nullable<PBShaderExp> {
     return scope.$inputs.zBladeAO;
@@ -1032,6 +1103,7 @@ export class ClipmapBladeGrassMaterial
   protected onDispose() {
     super.onDispose();
     this._instances.dispose();
+    this._probeLighting.dispose();
     this._colorMap.dispose();
     this._terrain.dispose();
   }
