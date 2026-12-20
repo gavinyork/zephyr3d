@@ -87,6 +87,7 @@ export class RigidBody extends PhysicsPart {
     if (value !== this._motionType) {
       this._motionType = value;
       this.world?._markBodyDirty(this);
+      this.node?._physicsMotionChanged();
     }
   }
   /** Mass in kilograms, for dynamic bodies. Default 1. */

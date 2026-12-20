@@ -39,6 +39,8 @@ import type { MSDFText } from './msdftext';
 
 /** Scratch for {@link SceneNode.setWorldPose}. */
 const tmpQuat = new Quaternion();
+/** Bit of what a node takes from its ancestors: {@link SceneNode.movedByPhysics} */
+const ANCESTRY_MOVED_BY_PHYSICS = 1;
 
 /**
  * Iteration callback used by traversal helpers.
@@ -230,6 +232,14 @@ export class SceneNode
    * the show state of the node or an ancestor changed, or the node moved to another parent
    */
   private _hiddenState: number;
+  /**
+   * @internal What the node takes from its ancestors, as last computed: ANCESTRY_MOVED_BY_PHYSICS or
+   * 0, -1 when it has to be computed again: when the node or an ancestor moved to another parent, or
+   * the physics of the node or an ancestor changed
+   */
+  private _ancestryState: number;
+  /** @internal {@link SceneNode.batchGroupAbove} as last computed, valid along with _ancestryState */
+  private _batchGroupAbove: Nullable<BatchGroup>;
   /** @internal CPU picking flag. */
   protected _pickable: boolean;
   /** @internal GPU picking flag. */
@@ -331,6 +341,8 @@ export class SceneNode
     this._boxDrawMode = SceneNode.BBOXDRAW_DISABLED;
     this._visible = 'inherit';
     this._hiddenState = -1;
+    this._ancestryState = -1;
+    this._batchGroupAbove = null;
     this._pickable = false;
     this._gpuPickable = true;
     this._shadowMobility = 'auto';
@@ -575,6 +587,7 @@ export class SceneNode
       current.dispose();
     }
     value?._setNode(this);
+    this.invalidateAncestry();
   }
   /** Adds a GPU cloth component to this node. */
   addGPUClothComponent(component: GPUClothComponent) {
@@ -926,6 +939,61 @@ export class SceneNode
     this._hiddenState = -1;
     for (const child of this._children) {
       child.get()?.invalidateHidden();
+    }
+  }
+  /**
+   * The nearest batch group above the node, which draws the node along with its other meshes; null
+   * if there is none.
+   * @internal
+   */
+  get batchGroupAbove(): Nullable<BatchGroup> {
+    this.resolveAncestry();
+    return this._batchGroupAbove;
+  }
+  /**
+   * Whether a rigid body that is not static, or a character controller, is on the node or a node
+   * above it, so that the node moves with the simulation.
+   * @internal
+   */
+  get movedByPhysics(): boolean {
+    return (this.resolveAncestry() & ANCESTRY_MOVED_BY_PHYSICS) !== 0;
+  }
+  /** @internal Told that the rigid body or character controller of the node may have changed */
+  _physicsMotionChanged() {
+    this.invalidateAncestry();
+  }
+  /**
+   * What the node takes from its ancestors, kept like {@link SceneNode.hidden}: shadow casting and
+   * distance fields ask it of every node every frame, and it changes only when the node or an
+   * ancestor moves to another parent or has its physics changed
+   */
+  private resolveAncestry(): number {
+    if (this._ancestryState < 0) {
+      const physics = this._physics;
+      const body = physics?.body;
+      let state =
+        (body && body.motionType !== 'static') || physics?.character ? ANCESTRY_MOVED_BY_PHYSICS : 0;
+      let group: Nullable<BatchGroup> = null;
+      const parent = this._parent;
+      if (parent) {
+        state |= parent.resolveAncestry() & ANCESTRY_MOVED_BY_PHYSICS;
+        group = parent.isBatchGroup() ? parent : parent._batchGroupAbove;
+      }
+      this._batchGroupAbove = group;
+      this._ancestryState = state;
+    }
+    return this._ancestryState;
+  }
+  /** Has what the node and its descendants take from their ancestors computed again */
+  private invalidateAncestry() {
+    if (this._ancestryState < 0) {
+      // Nor do its descendants have it kept, as they compute it from its own
+      return;
+    }
+    this._ancestryState = -1;
+    this._batchGroupAbove = null;
+    for (const child of this._children) {
+      child.get()?.invalidateAncestry();
     }
   }
   /** Show state */
@@ -1297,6 +1365,7 @@ export class SceneNode
       }
       this._parent = p;
       this.invalidateHidden();
+      this.invalidateAncestry();
       this._onTransformChanged(false);
       if (willDetach) {
         this._detached();

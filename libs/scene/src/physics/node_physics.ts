@@ -100,6 +100,7 @@ export class NodePhysics extends makeObservable(Disposable)<PhysicsEventMap>() {
       this._body = value ?? null;
       current?._setOwner(null);
       value?._setOwner(this);
+      this._node?._physicsMotionChanged();
     }
   }
   /** The node's character controller, or null. Setting one removes the node's rigid body. */
@@ -116,6 +117,7 @@ export class NodePhysics extends makeObservable(Disposable)<PhysicsEventMap>() {
       this._character = value ?? null;
       current?._setOwner(null);
       value?._setOwner(this);
+      this._node?._physicsMotionChanged();
     }
   }
   /** The node's collision shapes. */
@@ -267,6 +269,7 @@ export class NodePhysics extends makeObservable(Disposable)<PhysicsEventMap>() {
     this._colliders = [];
     this._body = null;
     this._character = null;
+    this._node?._physicsMotionChanged();
     this._joint = null;
     this._vehicle = null;
     this._wheel = null;

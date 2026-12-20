@@ -420,17 +420,7 @@ export class Mesh extends MeshBase implements BatchDrawable {
    * @internal
    */
   movesOnItsOwn(): boolean {
-    if (this._skinBindingName || this._morphData) {
-      return true;
-    }
-    for (let node: Nullable<SceneNode> = this; node; node = node.parent) {
-      const physics = node.physics;
-      const body = physics?.body;
-      if ((body && body.motionType !== 'static') || physics?.character) {
-        return true;
-      }
-    }
-    return false;
+    return !!this._skinBindingName || !!this._morphData || this.movedByPhysics;
   }
   /**
    * Level of detail to always draw, or -1 to select it by the projected size.

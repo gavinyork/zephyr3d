@@ -212,13 +212,8 @@ export class ShadowCasterTracker {
     this._dirty.push({ serial: ++this._serial, frame: this._frame, box: new AABB(box) });
   }
   /** The node drawn for a changed node: meshes of a batch group are drawn by the group */
-  private static casterOf(node: SceneNode) {
-    for (let p = node.parent; p; p = p.parent) {
-      if (p.isBatchGroup()) {
-        return p;
-      }
-    }
-    return node;
+  private static casterOf(node: SceneNode): SceneNode {
+    return node.batchGroupAbove ?? node;
   }
   /** Whether a node draws into shadow maps, so that the regions it enters need redrawing */
   private static castsShadow(node: SceneNode) {
