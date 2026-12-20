@@ -287,6 +287,8 @@ interface ProbeAxis {
   slot: Int32Array;
   /** Within the full-weight region of the finer level, a cell to spare. */
   inner: Uint8Array;
+  /** {@link ProbeAxis.inner} by slot. */
+  innerAt: Uint8Array;
 }
 
 /**
@@ -503,7 +505,8 @@ export class ProbeVolume {
     const axisLength = Math.max(...grid);
     this._axes = [0, 1, 2].map(() => ({
       slot: new Int32Array(axisLength),
-      inner: new Uint8Array(axisLength)
+      inner: new Uint8Array(axisLength),
+      innerAt: new Uint8Array(axisLength)
     }));
     this._markLayer = new Int32Array(grid[0] * grid[1]);
     this._markRow = new Int32Array(grid[0]);
@@ -1180,6 +1183,7 @@ export class ProbeVolume {
           axis.slot[k] = wrapIndex(w, n[a]);
           // The edge distance is concave in x, so the ends of the probe's footprint decide
           axis.inner[k] = finer?.origin && fullWeight(p - s) && fullWeight(p + s) ? 1 : 0;
+          axis.innerAt[axis.slot[k]] = axis.inner[k];
         }
       }
       const [ax, ay, az] = this._axes;
@@ -1193,10 +1197,11 @@ export class ProbeVolume {
         for (let ky = 0; ky < n[1]; ky++) {
           const base = n[0] * (ay.slot[ky] + n[1] * sz);
           const inner = ay.inner[ky] & az.inner[kz];
-          for (let kx = 0; kx < n[0]; kx++) {
-            const i = base + ax.slot[kx];
+          // A row of the window holds the same probes as a row of the storage, which goes in order
+          for (let x = 0; x < n[0]; x++) {
+            const i = base + x;
             const readable = near[i] === 1 || drawn[i] >= drawnFrom;
-            const want = (inner & ax.inner[kx]) === 0 && readable ? 1 : 0;
+            const want = (inner & ax.innerAt[x]) === 0 && readable ? 1 : 0;
             wanted[i] = want;
             count += want;
             // Probes no surface reads go unread too, see PROBE_READABLE: the level above answers
@@ -1393,14 +1398,36 @@ export class ProbeVolume {
     const bx = x1 + 1 - o[0];
     const by = y1 + 1 - o[1];
     const bz = z1 + 1 - o[2];
-    for (let c = 0; c < 8; c++) {
-      const x = c & 1 ? bx : ax;
-      const y = c & 2 ? by : ay;
-      const z = c & 4 ? bz : az;
-      // A corner past the window's last probe changes none within it
-      if (x < n[0] && y < n[1] && z < n[2]) {
-        // Signed by how many of its ends are past the box
-        m[x + n[0] * (y + n[1] * z)] += ((c ^ (c >> 1) ^ (c >> 2)) & 1) !== 0 ? -v : v;
+    const nx = n[0];
+    const ny = n[1];
+    // Each corner signed by how many of its ends are past the box; a corner past the window's
+    // last probe changes none within it, and the first corner is always within
+    const i = ax + nx * (ay + ny * az);
+    const dx = bx - ax;
+    const dy = nx * (by - ay);
+    const dz = nx * ny * (bz - az);
+    const hasX = bx < nx;
+    const hasY = by < ny;
+    m[i] += v;
+    if (hasX) {
+      m[i + dx] -= v;
+    }
+    if (hasY) {
+      m[i + dy] -= v;
+      if (hasX) {
+        m[i + dx + dy] += v;
+      }
+    }
+    if (bz < n[2]) {
+      m[i + dz] -= v;
+      if (hasX) {
+        m[i + dx + dz] += v;
+      }
+      if (hasY) {
+        m[i + dy + dz] += v;
+        if (hasX) {
+          m[i + dx + dy + dz] -= v;
+        }
       }
     }
     level.marked = true;
