@@ -536,6 +536,7 @@ export class ClusteredLight {
   /** Perspective depth slicing: split depth, first exponential slice, exponential slice count. */
   private readonly _sliceParam: Vector4;
   private _numShadowLights: number;
+  private _lightTypeMask: number;
   private _orthographic: boolean;
   /** Scratch list of the lights competing for the slots after the mask-backed ones. */
   private readonly _rest: PunctualLight[];
@@ -579,6 +580,7 @@ export class ClusteredLight {
     this._clusterParam = new Vector4();
     this._sliceParam = new Vector4();
     this._numShadowLights = 0;
+    this._lightTypeMask = 0;
     this._orthographic = false;
     this._rest = [];
     this._sortScores = new Float64Array(64);
@@ -595,6 +597,10 @@ export class ClusteredLight {
    */
   get numShadowLights() {
     return this._numShadowLights;
+  }
+  /** Types of the lights of the last {@link ClusteredLight.calculateLightIndex}, as bits `1 << type` */
+  get lightTypeMask() {
+    return this._lightTypeMask;
   }
   /**
    * Whether the clusters were built for an orthographic camera, which slices depth linearly
@@ -1267,8 +1273,10 @@ export class ClusteredLight {
     const globalLights = this._globalLights;
     globalLights.fill(0);
     let numGlobal = 0;
+    this._lightTypeMask = 0;
     const writeLight = (light: PunctualLight, slot: number) => {
       const offset = slot * 16;
+      this._lightTypeMask |= 1 << light.lightType;
       const colorIntensity = light.diffuseAndIntensity;
       const posRange = light.positionAndRange;
       const dirCutoff = light.directionAndCutoff;

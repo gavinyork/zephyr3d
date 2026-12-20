@@ -4,7 +4,7 @@ import {
   LIGHT_TYPE_DIRECTIONAL,
   LIGHT_TYPE_POINT,
   LIGHT_TYPE_RECT,
-  // LIGHT_TYPE_SPOT,
+  LIGHT_TYPE_SPOT,
   RENDER_PASS_TYPE_LIGHT,
   RENDER_PASS_TYPE_CAPTURE
 } from '../../values';
@@ -69,6 +69,13 @@ export type IMixinLight = {
     worldTangent?: PBShaderExp,
     worldBinormal?: PBShaderExp
   ): PBShaderExp;
+  lightTypeUsed(type: number): boolean;
+  branchOnRectLight(
+    scope: PBInsideFunctionScope,
+    type: PBShaderExp,
+    rect: (this: PBInsideFunctionScope) => void,
+    punctual: (this: PBInsideFunctionScope) => void
+  ): void;
   calculateLightAttenuation(
     scope: PBInsideFunctionScope,
     type: PBShaderExp,
@@ -110,6 +117,43 @@ export type IMixinLight = {
   ): void;
 } & TextureMixinInstanceTypes<['normal']> &
   IMixinAlbedoColor;
+
+/** A light type branch: the value of a light of one of `types`. */
+type LightTypeBranch = {
+  types: number[];
+  value: (this: PBInsideFunctionScope) => PBShaderExp;
+};
+
+/**
+ * Returns, in a function taking `lightType`, the value of the branch for it. The last branch
+ * stands for whatever type the others leave, so it carries no test.
+ */
+function returnByLightType(scope: PBInsideFunctionScope, branches: LightTypeBranch[]) {
+  const pb = scope.$builder;
+  branches.forEach((branch, i) => {
+    if (i === branches.length - 1) {
+      scope.$return(branch.value.call(scope));
+    } else {
+      scope.$if(
+        branch.types.map((t) => pb.equal(scope.lightType, t)).reduce((a, b) => pb.or(a, b)),
+        function () {
+          this.$return(branch.value.call(this));
+        }
+      );
+    }
+  });
+}
+
+/**
+ * The branches of the light types reaching the shader, or all of them where none does.
+ */
+function usedLightTypeBranches(
+  material: { lightTypeUsed(type: number): boolean },
+  branches: LightTypeBranch[]
+) {
+  const used = branches.filter((branch) => branch.types.some((t) => material.lightTypeUsed(t)));
+  return used.length > 0 ? used : branches;
+}
 
 /**
  * Light mixin
@@ -785,6 +829,38 @@ export function mixinLight<T extends typeof MeshMaterial>(BaseCls: T) {
       );
       return pb.getGlobalScope().Z_rectLightVectorIrradiance(worldPos, posRange, axisX, axisY);
     }
+    /**
+     * Whether a light of `type` can reach the shader being built: false for the types no light
+     * of the light pass has, whose code the shader leaves out.
+     */
+    lightTypeUsed(type: number) {
+      const mask = this.drawContext?.lightTypeMask;
+      return mask === undefined || (mask & (1 << type)) !== 0;
+    }
+    /**
+     * Emits `rect` for a rect light and `punctual` for the other types, without the test or
+     * either branch where the light pass has lights of one side only.
+     */
+    branchOnRectLight(
+      scope: PBInsideFunctionScope,
+      type: PBShaderExp,
+      rect: (this: PBInsideFunctionScope) => void,
+      punctual: (this: PBInsideFunctionScope) => void
+    ) {
+      const pb = scope.$builder;
+      const rectLights = this.lightTypeUsed(LIGHT_TYPE_RECT);
+      const punctualLights =
+        this.lightTypeUsed(LIGHT_TYPE_DIRECTIONAL) ||
+        this.lightTypeUsed(LIGHT_TYPE_POINT) ||
+        this.lightTypeUsed(LIGHT_TYPE_SPOT);
+      if (rectLights && punctualLights) {
+        scope.$if(pb.equal(type, LIGHT_TYPE_RECT), rect).$else(punctual);
+      } else if (rectLights) {
+        rect.call(scope);
+      } else {
+        punctual.call(scope);
+      }
+    }
     calculateLightAttenuation(
       scope: PBInsideFunctionScope,
       type: PBShaderExp,
@@ -801,10 +877,56 @@ export function mixinLight<T extends typeof MeshMaterial>(BaseCls: T) {
       // attenuation - the rect's vector form factor included - for every light.
       // Named per mode because the spot light body it calls differs by mode, and
       // apart when `punctual`: a caller that has ruled out a rect light carries
-      // none of its code.
+      // none of its code. Types no light of the pass has carry none either.
       const funcName = `${physical ? 'Z_calculateLightAttenuationPhysical' : 'Z_calculateLightAttenuation'}${
         punctual ? 'Punctual' : ''
       }`;
+      const branches = usedLightTypeBranches(this, [
+        {
+          types: [LIGHT_TYPE_DIRECTIONAL],
+          value() {
+            return pb.float(1);
+          }
+        },
+        {
+          types: [LIGHT_TYPE_POINT],
+          value() {
+            return that.calculatePointLightAttenuation(this, this.worldPos, this.posRange);
+          }
+        },
+        ...(punctual
+          ? []
+          : [
+              {
+                types: [LIGHT_TYPE_RECT],
+                value(this: PBInsideFunctionScope) {
+                  // extra.xyz carries the rect's half-height axis; see RectLight.computeUniforms.
+                  return pb.mul(
+                    that.calculateRectLightVectorIrradiance(
+                      this,
+                      this.worldPos,
+                      this.posRange,
+                      this.dirCutoff.xyz,
+                      this.extra.xyz
+                    ).w,
+                    Math.PI
+                  );
+                }
+              }
+            ]),
+        {
+          types: [LIGHT_TYPE_SPOT],
+          value() {
+            return that.calculateSpotLightAttenuation(
+              this,
+              this.worldPos,
+              this.posRange,
+              this.dirCutoff,
+              this.extra.xy
+            );
+          }
+        }
+      ]);
       pb.func(
         funcName,
         [
@@ -815,38 +937,7 @@ export function mixinLight<T extends typeof MeshMaterial>(BaseCls: T) {
           pb.vec4('extra')
         ],
         function () {
-          this.$if(pb.equal(this.lightType, LIGHT_TYPE_DIRECTIONAL), function () {
-            this.$return(pb.float(1));
-          });
-          this.$if(pb.equal(this.lightType, LIGHT_TYPE_POINT), function () {
-            this.$return(that.calculatePointLightAttenuation(this, this.worldPos, this.posRange));
-          });
-          if (!punctual) {
-            this.$if(pb.equal(this.lightType, LIGHT_TYPE_RECT), function () {
-              // extra.xyz carries the rect's half-height axis; see RectLight.computeUniforms.
-              this.$return(
-                pb.mul(
-                  that.calculateRectLightVectorIrradiance(
-                    this,
-                    this.worldPos,
-                    this.posRange,
-                    this.dirCutoff.xyz,
-                    this.extra.xyz
-                  ).w,
-                  Math.PI
-                )
-              );
-            });
-          }
-          this.$return(
-            that.calculateSpotLightAttenuation(
-              this,
-              this.worldPos,
-              this.posRange,
-              this.dirCutoff,
-              this.extra.xy
-            )
-          );
+          returnByLightType(this, branches);
         }
       );
       const attenuation = pb
@@ -859,13 +950,17 @@ export function mixinLight<T extends typeof MeshMaterial>(BaseCls: T) {
       // matters because a shadow-casting sun goes through the clustered path
       // when the screen-space shadow mask is on and through a per-light additive
       // pass when it is off.
-      const caustic = this.receivesWaterCaustics()
-        ? ShaderHelper.calculateWaterCaustic(scope, worldPos.xyz, type, dirCutoff.xyz, this.drawContext)
-        : null;
+      // Both are for the sun only.
+      const sun = this.lightTypeUsed(LIGHT_TYPE_DIRECTIONAL);
+      const caustic =
+        sun && this.receivesWaterCaustics()
+          ? ShaderHelper.calculateWaterCaustic(scope, worldPos.xyz, type, dirCutoff.xyz, this.drawContext)
+          : null;
       // Volumetric cloud shadow of the sun, the same way
-      const cloudShadow = this.receivesCloudShadow()
-        ? ShaderHelper.calculateCloudShadow(scope, worldPos.xyz, type, dirCutoff.xyz, this.drawContext)
-        : null;
+      const cloudShadow =
+        sun && this.receivesCloudShadow()
+          ? ShaderHelper.calculateCloudShadow(scope, worldPos.xyz, type, dirCutoff.xyz, this.drawContext)
+          : null;
       const shaded = cloudShadow ? pb.mul(attenuation, cloudShadow) : attenuation;
       return caustic ? pb.mul(caustic, shaded) : shaded;
     }
@@ -889,14 +984,55 @@ export function mixinLight<T extends typeof MeshMaterial>(BaseCls: T) {
       punctual = false
     ) {
       const pb = scope.$builder;
-      if (!extra || punctual) {
+      const that = this;
+      // Each type's code only where a light of the pass has it
+      const sun = this.lightTypeUsed(LIGHT_TYPE_DIRECTIONAL);
+      const rect = !!extra && !punctual && this.lightTypeUsed(LIGHT_TYPE_RECT);
+      // Lights shining from their position, a rect light among them where its form factor is
+      // not asked for: it falls back to the direction of its centre.
+      const positional =
+        this.lightTypeUsed(LIGHT_TYPE_POINT) ||
+        this.lightTypeUsed(LIGHT_TYPE_SPOT) ||
+        (!extra && !punctual && this.lightTypeUsed(LIGHT_TYPE_RECT));
+      if (!rect) {
+        if (sun !== positional) {
+          return sun ? pb.neg(dirCutoff.xyz) : pb.normalize(pb.sub(posRange.xyz, worldPos.xyz));
+        }
         return scope.$choice(
           pb.equal(type, LIGHT_TYPE_DIRECTIONAL),
           pb.neg(dirCutoff.xyz),
           pb.normalize(pb.sub(posRange.xyz, worldPos.xyz))
         );
       }
-      const that = this;
+      const branches: LightTypeBranch[] = [];
+      if (sun) {
+        branches.push({
+          types: [LIGHT_TYPE_DIRECTIONAL],
+          value() {
+            return pb.neg(this.dirCutoff.xyz);
+          }
+        });
+      }
+      branches.push({
+        types: [LIGHT_TYPE_RECT],
+        value() {
+          return that.calculateRectLightVectorIrradiance(
+            this,
+            this.worldPos,
+            this.posRange,
+            this.dirCutoff.xyz,
+            this.extra.xyz
+          ).xyz;
+        }
+      });
+      if (positional) {
+        branches.push({
+          types: [LIGHT_TYPE_POINT, LIGHT_TYPE_SPOT],
+          value() {
+            return pb.normalize(pb.sub(this.posRange.xyz, this.worldPos));
+          }
+        });
+      }
       pb.func(
         'Z_calculateLightDirection',
         [
@@ -907,26 +1043,12 @@ export function mixinLight<T extends typeof MeshMaterial>(BaseCls: T) {
           pb.vec4('extra')
         ],
         function () {
-          this.$if(pb.equal(this.lightType, LIGHT_TYPE_DIRECTIONAL), function () {
-            this.$return(pb.neg(this.dirCutoff.xyz));
-          });
-          this.$if(pb.equal(this.lightType, LIGHT_TYPE_RECT), function () {
-            this.$return(
-              that.calculateRectLightVectorIrradiance(
-                this,
-                this.worldPos,
-                this.posRange,
-                this.dirCutoff.xyz,
-                this.extra.xyz
-              ).xyz
-            );
-          });
-          this.$return(pb.normalize(pb.sub(this.posRange.xyz, this.worldPos)));
+          returnByLightType(this, branches);
         }
       );
       return pb
         .getGlobalScope()
-        .Z_calculateLightDirection(type, worldPos.xyz, posRange, dirCutoff, extra) as PBShaderExp;
+        .Z_calculateLightDirection(type, worldPos.xyz, posRange, dirCutoff, extra!) as PBShaderExp;
     }
     /**
      * Invokes `callback` once per light affecting the fragment.
@@ -982,7 +1104,7 @@ export function mixinLight<T extends typeof MeshMaterial>(BaseCls: T) {
             pb.float(1)
           );
         });
-      } else {
+      } else if (that.drawContext.lightTypeMask !== 0) {
         // Emits the shading of the light at buffer index `index` (an int or uint).
         const shadeLight = function (this: PBInsideFunctionScope, index: PBShaderExp) {
           this.$l.positionRange = ShaderHelper.getLightPositionAndRange(this, index);

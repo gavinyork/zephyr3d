@@ -139,7 +139,7 @@ export class LightPass extends RenderPass {
       ShaderHelper.usesWaterCaustics(ctx) ? 1 : 0
     }:${ctx.transmissionThickness ? 1 : 0}:${ShaderHelper.getSceneSDF(ctx)?.levels ?? 0}:${
       ShaderHelper.usesCloudShadow(ctx) ? 1 : 0
-    }:${ctx.prevSceneColorTexture ? 1 : 0}`;
+    }:${ctx.prevSceneColorTexture ? 1 : 0}:${ctx.lightTypeMask ?? -1}`;
   }
   /** @internal */
   protected _getShaderVariantHash(ctx: DrawContext, camera: Camera) {
@@ -155,7 +155,9 @@ export class LightPass extends RenderPass {
       ShaderHelper.usesWaterCaustics(ctx) ? 1 : 0
     }:${ctx.transmissionThickness ? 1 : 0}:${textureVariant(ctx.transmissionThicknessTexture)}:${
       ShaderHelper.getSceneSDF(ctx)?.levels ?? 0
-    }:${ShaderHelper.usesCloudShadow(ctx) ? 1 : 0}:${textureVariant(ctx.prevSceneColorTexture)}`;
+    }:${ShaderHelper.usesCloudShadow(ctx) ? 1 : 0}:${textureVariant(ctx.prevSceneColorTexture)}:${
+      ctx.lightTypeMask ?? -1
+    }`;
   }
   /** @internal */
   protected renderLightPass(
@@ -172,6 +174,10 @@ export class LightPass extends RenderPass {
       (ctx.env!.light.type !== 'none'
         ? ctx.env!.light.envLight.hasRadiance() || ctx.env!.light.envLight.hasIrradiance()
         : !!getActiveProbeVolume(ctx.scene));
+    // The light types shaded here, so that the lit shaders carry no code for the others
+    ctx.lightTypeMask = ctx.currentShadowLight
+      ? 1 << ctx.currentShadowLight.lightType
+      : (ctx.clusteredLight?.lightTypeMask ?? undefined);
     ctx.renderPassHash = this.getGlobalBindGroupHash(ctx, camera);
     ctx.shaderVariantHash = this._getShaderVariantHash(ctx, camera);
     const bindGroup = ctx.globalBindGroupAllocator.getGlobalBindGroup(ctx);
@@ -222,6 +228,7 @@ export class LightPass extends RenderPass {
   protected renderItems(ctx: DrawContext, camera: Camera, renderQueue: RenderQueue) {
     ctx.renderPassHash = null;
     ctx.shaderVariantHash = null;
+    ctx.lightTypeMask = undefined;
     ctx.env = ctx.scene.env;
     ctx.drawEnvLight = false;
     ctx.flip = this.isAutoFlip(ctx);
@@ -394,5 +401,6 @@ export class LightPass extends RenderPass {
       ctx.device.pool.releaseFrameBuffer(transparentTmpFramebuffer);
     }
     ctx.oit = null;
+    ctx.lightTypeMask = undefined;
   }
 }

@@ -8,7 +8,7 @@ import type { IMixinPBRBRDF } from '../pbr/brdf';
 import { mixinPBRBRDF } from '../pbr/brdf';
 import type { MaterialBlueprintIR } from '../../../utility/blueprint/material/ir';
 import { ShaderHelper } from '../../shader/helper';
-import { LIGHT_TYPE_POINT, LIGHT_TYPE_RECT } from '../../../values';
+import { LIGHT_TYPE_POINT } from '../../../values';
 import type { DrawContext } from '../../../render';
 import { getGGXLUT } from '../../../utility/textures/ggxlut';
 import { getLTCLUT } from '../../../utility/textures/ltclut';
@@ -198,7 +198,7 @@ export function mixinPBRBluePrint<T extends typeof MeshMaterial>(BaseCls: T) {
             }
           }
           that.forEachLight(this, function (type, posRange, dirCutoff, colorIntensity, extra, shadow) {
-            this.$if(pb.equal(type, LIGHT_TYPE_RECT), function () {
+            const rectLight = function (this: PBInsideFunctionScope) {
               // The same LTC integration the metallic-roughness model uses (see
               // shaders/ltc_rect.ts), composed with this model's own F0/F90.
               // Anisotropic and glint reflection fall back to the isotropic lobe;
@@ -255,20 +255,23 @@ export function mixinPBRBluePrint<T extends typeof MeshMaterial>(BaseCls: T) {
               if (outSSSDiffuse) {
                 this.sssDiffuseColor = pb.add(this.sssDiffuseColor, this.rectDiffuse);
               }
-            }).$else(function () {
+            };
+            const punctualLight = function (this: PBInsideFunctionScope) {
               this.$l.diffuse = pb.vec3();
               this.$l.specular = pb.vec3();
               this.$l.diffuseScale = pb.float(1);
               this.$l.specularScale = pb.float(1);
               this.$l.sourceRadiusFactor = pb.float(0);
-              this.$if(pb.equal(type, LIGHT_TYPE_POINT), function () {
-                this.diffuseScale = extra.x;
-                this.specularScale = extra.y;
-                this.sourceRadiusFactor = pb.div(
-                  extra.z,
-                  pb.max(pb.distance(posRange.xyz, this.worldPos), 0.0001)
-                );
-              });
+              if (that.lightTypeUsed(LIGHT_TYPE_POINT)) {
+                this.$if(pb.equal(type, LIGHT_TYPE_POINT), function () {
+                  this.diffuseScale = extra.x;
+                  this.specularScale = extra.y;
+                  this.sourceRadiusFactor = pb.div(
+                    extra.z,
+                    pb.max(pb.distance(posRange.xyz, this.worldPos), 0.0001)
+                  );
+                });
+              }
               // A rect light took the branch above: the punctual forms carry none of its code
               this.$l.lightAtten = that.calculateLightAttenuation(
                 this,
@@ -322,7 +325,8 @@ export function mixinPBRBluePrint<T extends typeof MeshMaterial>(BaseCls: T) {
                   this.lightingColor
                 );
               }
-            });
+            };
+            that.branchOnRectLight(this, type, rectLight, punctualLight);
           });
           if (outSSSDiffuse) {
             this.outSSSDiffuse = pb.vec4(this.sssDiffuseColor, this.pbrData.albedo.a);

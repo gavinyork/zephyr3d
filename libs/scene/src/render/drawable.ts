@@ -225,6 +225,12 @@ export interface DrawContext {
   primaryTransmissionLight?: Nullable<PunctualLight>;
   /** Clustered light index/structure for lighting in forward+, clustered shading, etc. */
   clusteredLight?: ClusteredLight;
+  /**
+   * Light types the light pass shades, as bits `1 << type` (see LIGHT_TYPE_DIRECTIONAL and the
+   * others): the lit shaders carry the code of these types only. Keyed into the light pass shader
+   * and bind group hashes. Unset outside the light pass.
+   */
+  lightTypeMask?: number;
   /** Material varying bit flags that influence shader selection. */
   materialFlags: number;
   /** Force cull mode override for special passes (optional). */

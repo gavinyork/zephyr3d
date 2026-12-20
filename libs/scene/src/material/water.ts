@@ -18,7 +18,7 @@ import type { WaterFlowMap } from '../render/water_flow';
 import { FlowWaveGenerator } from '../render/flow_wave_generator';
 import { FlowFoamSource } from '../render/flow_foam';
 import type { GlobalSDF } from '../render/sdf/global_sdf';
-import { LIGHT_TYPE_DIRECTIONAL, LIGHT_TYPE_RECT, MaterialVaryingFlags } from '../values';
+import { LIGHT_TYPE_DIRECTIONAL, MaterialVaryingFlags } from '../values';
 import { ShaderHelper } from './shader/helper';
 import type { Nullable } from '@zephyr3d/base';
 import { DRef, Vector2, Vector3, Vector4 } from '@zephyr3d/base';
@@ -3207,7 +3207,7 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
           // A rect light's mirror image is the rect itself: integrate the GGX
           // lobe over it with LTC, as the PBR materials do. One direction would
           // shrink it to a point highlight on a surface this smooth.
-          this.$if(pb.equal(type, LIGHT_TYPE_RECT), function () {
+          const rectLight = function (this: PBInsideFunctionScope) {
             this.$l.rectTerms = evaluateLTCRectLightTerms(
               this,
               this.worldPos,
@@ -3224,7 +3224,8 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
               this.rectTerms.x,
               pb.add(pb.mul(this.rectTerms.y, WATER_F0), pb.mul(this.rectTerms.z, 1 - WATER_F0))
             );
-          }).$else(function () {
+          };
+          const punctualLight = function (this: PBInsideFunctionScope) {
             this.specularTerm = this.lightSpecular(
               this.lightDir,
               this.eyeVecNorm,
@@ -3232,7 +3233,8 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
               this.lightEnergy,
               this.roughness
             );
-          });
+          };
+          that.branchOnRectLight(this, type, rectLight, punctualLight);
           this.$l.lightContrib = this.specularTerm;
           // Backlit-crest subsurface: grazing^2 * (view ray mirrored
           // in the rest plane, against the sun)^4 * sun-above-horizon fade.

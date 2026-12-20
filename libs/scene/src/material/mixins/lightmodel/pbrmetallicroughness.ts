@@ -11,12 +11,7 @@ import { Vector2, Vector4 } from '@zephyr3d/base';
 import type { IMixinLight } from '../lit';
 import { mixinLight } from '../lit';
 import { ShaderHelper } from '../../shader/helper';
-import {
-  LIGHT_TYPE_POINT,
-  LIGHT_TYPE_RECT,
-  MaterialVaryingFlags,
-  RENDER_PASS_TYPE_LIGHT
-} from '../../../values';
+import { LIGHT_TYPE_POINT, MaterialVaryingFlags, RENDER_PASS_TYPE_LIGHT } from '../../../values';
 
 /**
  * Reflection modes for PBRMetallicRoughness material
@@ -570,7 +565,7 @@ export function mixinPBRMetallicRoughness<T extends typeof MeshMaterial>(BaseCls
             }
           }
           that.forEachLight(this, function (type, posRange, dirCutoff, colorIntensity, extra, shadow) {
-            this.$if(pb.equal(type, LIGHT_TYPE_RECT), function () {
+            const rectLight = function (this: PBInsideFunctionScope) {
               this.$l.rectColorIntensity = colorIntensity;
               if (shadow) {
                 this.$l.rectL = pb.normalize(pb.sub(posRange.xyz, this.worldPos));
@@ -603,20 +598,23 @@ export function mixinPBRMetallicRoughness<T extends typeof MeshMaterial>(BaseCls
                 this.rectColorIntensity,
                 this.lightingColor
               );
-            }).$else(function () {
+            };
+            const punctualLight = function (this: PBInsideFunctionScope) {
               this.$l.diffuse = pb.vec3();
               this.$l.specular = pb.vec3();
               this.$l.diffuseScale = pb.float(1);
               this.$l.specularScale = pb.float(1);
               this.$l.sourceRadiusFactor = pb.float(0);
-              this.$if(pb.equal(type, LIGHT_TYPE_POINT), function () {
-                this.diffuseScale = extra.x;
-                this.specularScale = extra.y;
-                this.sourceRadiusFactor = pb.div(
-                  extra.z,
-                  pb.max(pb.distance(posRange.xyz, this.worldPos), 0.0001)
-                );
-              });
+              if (that.lightTypeUsed(LIGHT_TYPE_POINT)) {
+                this.$if(pb.equal(type, LIGHT_TYPE_POINT), function () {
+                  this.diffuseScale = extra.x;
+                  this.specularScale = extra.y;
+                  this.sourceRadiusFactor = pb.div(
+                    extra.z,
+                    pb.max(pb.distance(posRange.xyz, this.worldPos), 0.0001)
+                  );
+                });
+              }
               // A rect light took the branch above: the punctual forms carry none of its code
               this.$l.lightAtten = that.calculateLightAttenuation(
                 this,
@@ -725,7 +723,8 @@ export function mixinPBRMetallicRoughness<T extends typeof MeshMaterial>(BaseCls
                   this.lightingColor
                 );
               }
-            });
+            };
+            that.branchOnRectLight(this, type, rectLight, punctualLight);
           });
           if (outSSSDiffuse) {
             this.outSSSDiffuse = pb.vec4(this.sssDiffuseColor, this.albedo.a);

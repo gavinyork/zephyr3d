@@ -44,6 +44,7 @@ type DrawContextState = Pick<
   | 'primaryDirectionalLight'
   | 'primaryTransmissionLight'
   | 'clusteredLight'
+  | 'lightTypeMask'
   | 'screenSpaceShadowMask'
   | 'transmissionThickness'
 >;
@@ -69,6 +70,7 @@ function snapshotDrawContext(ctx: DrawContext): DrawContextState {
     primaryDirectionalLight: ctx.primaryDirectionalLight,
     primaryTransmissionLight: ctx.primaryTransmissionLight,
     clusteredLight: ctx.clusteredLight,
+    lightTypeMask: ctx.lightTypeMask,
     screenSpaceShadowMask: ctx.screenSpaceShadowMask,
     transmissionThickness: ctx.transmissionThickness
   };
