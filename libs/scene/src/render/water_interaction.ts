@@ -1,5 +1,5 @@
-import type { AABB, Nullable } from '@zephyr3d/base';
-import { Disposable, halfToFloat, Vector2, Vector3, Vector4 } from '@zephyr3d/base';
+import type { Nullable } from '@zephyr3d/base';
+import { AABB, Disposable, halfToFloat, Vector2, Vector3, Vector4 } from '@zephyr3d/base';
 import type {
   AbstractDevice,
   BindGroup,
@@ -90,6 +90,17 @@ const BLOCKING_FLOW_GROWTH = 0.5;
 const BAND_LIMIT_SIGMA = 0.5;
 /** Most taps of the band limit on either side of the vertex, along each axis. @internal */
 const BAND_LIMIT_HALF_TAPS = 4;
+/**
+ * RESTING: a field nothing forces any more settles, its ripples' amplitude
+ * falling as exp(-damping t / 2) and its foam as exp(-foamDecay t). Once they
+ * are below REST_HEIGHT metres and REST_FOAM coverage, which no view shows,
+ * the field is cleared and no longer stepped, and the material skips reading
+ * it, until an impulse or a disturber in reach of the water forces it again.
+ * What is left of the longest waves, which the damping barely touches, is a
+ * swell too broad and too low to show either. @internal
+ */
+const REST_HEIGHT = 1e-4;
+const REST_FOAM = 1e-3;
 
 /**
  * Footprint shape of a {@link WaterDisturber}.
@@ -1118,6 +1129,73 @@ export interface WaterBathymetry {
 }
 
 /**
+ * Whether two packed footprints are the same, leaving out the flag the
+ * previous one carries in its first `w`. @internal
+ */
+function sameFootprint(data: Float32Array, a: number, b: number) {
+  for (let i = 0; i < FOOTPRINT_STRIDE; i++) {
+    if (i !== 3 && data[a + i] !== data[b + i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Whether a packed footprint may displace any water with the surface under it
+ * no higher than `crest` over the still water: whether it floats, or its
+ * bottom is under that. @internal
+ */
+function footprintDips(data: Float32Array, o: number, crest: number) {
+  return data[o + 8] > data[o + 9] || data[o + 8] < crest;
+}
+
+/**
+ * Grow a world XZ rectangle, (minX, minZ, maxX, maxZ), by the bounds of a
+ * packed footprint, over the shape grown for the flow past a blocking one
+ * (see wiShapeMask). @internal
+ */
+function growFootprintBounds(data: Float32Array, o: number, out: Float64Array) {
+  const type = data[o];
+  const blocking = type >= BLOCKING_FLAG;
+  const shape = blocking ? type - BLOCKING_FLAG : type;
+  const scale = blocking ? 1 + BLOCKING_FLOW_GROWTH : 1;
+  let minX: number;
+  let minZ: number;
+  let maxX: number;
+  let maxZ: number;
+  if (shape < SHAPE_SPHERE + 0.5) {
+    const r = data[o + 4] * scale;
+    minX = data[o + 1] - r;
+    maxX = data[o + 1] + r;
+    minZ = data[o + 2] - r;
+    maxZ = data[o + 2] + r;
+  } else if (shape < SHAPE_CAPSULE + 0.5) {
+    const r = data[o + 6] * scale;
+    minX = Math.min(data[o + 1], data[o + 4]) - r;
+    maxX = Math.max(data[o + 1], data[o + 4]) + r;
+    minZ = Math.min(data[o + 2], data[o + 5]) - r;
+    maxZ = Math.max(data[o + 2], data[o + 5]) + r;
+  } else {
+    // Extents along the footprint frame u and v = (-u.z, u.x), onto the world axes
+    const ux = Math.abs(data[o + 4]);
+    const uz = Math.abs(data[o + 5]);
+    const eu = data[o + 6] * scale;
+    const ev = data[o + 7] * scale;
+    const hx = ux * eu + uz * ev;
+    const hz = uz * eu + ux * ev;
+    minX = data[o + 1] - hx;
+    maxX = data[o + 1] + hx;
+    minZ = data[o + 2] - hz;
+    maxZ = data[o + 2] + hz;
+  }
+  out[0] = Math.min(out[0], minX);
+  out[1] = Math.min(out[1], minZ);
+  out[2] = Math.max(out[2], maxX);
+  out[3] = Math.max(out[3], maxZ);
+}
+
+/**
  * A local, dynamic height field layered on top of a water surface, driven by
  * things that touch it: a ring spreading from a dropped stone, the wake behind
  * a hull. It is a 2D wave equation integrated on a square window of texels
@@ -1185,6 +1263,15 @@ export class WaterInteraction extends Disposable {
   private readonly _disturberData: Float32Array<ArrayBuffer>;
   private _waterLevel: number;
   private _levelAt: Nullable<(x: number, z: number) => number>;
+  /** Whether the water may reach into a world XZ rectangle; null for water that may be anywhere. */
+  private _overWater: Nullable<(minX: number, minZ: number, maxX: number, maxZ: number) => boolean>;
+  /** Whether each field has settled and been cleared, see RESTING: the disturbers', then the external one. */
+  private readonly _resting: [boolean, boolean];
+  /** Seconds each field has been stepped since anything last forced it, see RESTING. */
+  private readonly _quiet: [number, number];
+  /** Scratch for the ambient surface's bounds and a footprint's. */
+  private readonly _ambientBounds: AABB;
+  private readonly _footprintRect: Float64Array;
   private _obstacleTexture: Nullable<Texture2D>;
   private _obstacleFramebuffer: Nullable<FrameBuffer>;
   private _obstacleProgram: Nullable<GPUProgram>;
@@ -1272,6 +1359,11 @@ export class WaterInteraction extends Disposable {
     this._disturberData = new Float32Array(MAX_DISTURBERS * DISTURBER_STRIDE);
     this._waterLevel = 0;
     this._levelAt = null;
+    this._overWater = null;
+    this._resting = [true, true];
+    this._quiet = [0, 0];
+    this._ambientBounds = new AABB();
+    this._footprintRect = new Float64Array(4);
     this._obstacleTexture = null;
     this._obstacleFramebuffer = null;
     this._obstacleProgram = null;
@@ -1341,7 +1433,7 @@ export class WaterInteraction extends Disposable {
   /**
    * Bumped whenever the bound texture or uniforms change, so a material knows to
    * rebind. Every simulation step swaps the ping-pong textures, so this moves
-   * every step.
+   * every step, and when the field settles or its window moves while settled.
    * @internal
    */
   get version() {
@@ -1641,11 +1733,19 @@ export class WaterInteraction extends Disposable {
    * @param y - The water level.
    * @param levelAt - For still water that slopes, its height over a world XZ
    *   position, which each disturber's depth is then taken against.
+   * @param overWater - For water that does not cover the plane, whether it may
+   *   reach into a world XZ rectangle, erring towards true: a disturber outside
+   *   it leaves the field alone wherever it sits against the level.
    * @internal
    */
-  setWaterLevel(y: number, levelAt?: Nullable<(x: number, z: number) => number>) {
+  setWaterLevel(
+    y: number,
+    levelAt?: Nullable<(x: number, z: number) => number>,
+    overWater?: Nullable<(minX: number, minZ: number, maxX: number, maxZ: number) => boolean>
+  ) {
     this._waterLevel = y;
     this._levelAt = levelAt ?? null;
+    this._overWater = overWater ?? null;
   }
   /**
    * Tell the field what surface it is layered over: the ambient waves the
@@ -1680,7 +1780,9 @@ export class WaterInteraction extends Disposable {
    * Runs as many fixed steps as the elapsed time covers, up to a cap; the
    * window is moved and queued impulses are injected on the first step of a
    * frame, and each step takes its share of the disturbers' motion (see
-   * DISTURBER_SPAN). Nothing is done for a frame too short to reach a step.
+   * DISTURBER_SPAN). Nothing is done for a frame too short to reach a step,
+   * and no step is run while nothing has forced the field for long enough
+   * for it to settle (see RESTING).
    * @internal
    */
   update(time: number) {
@@ -1706,7 +1808,31 @@ export class WaterInteraction extends Disposable {
     if (steps === 0) {
       return;
     }
+    const lastOriginX = this._originX;
+    const lastOriginZ = this._originZ;
     this._moveWindow();
+    // Disturbers: the current footprint against the one from the last step.
+    // A newly registered one starts with no previous footprint, so it does not
+    // slap the water on its first frame.
+    const numDisturbers = this._gatherDisturbers();
+    // Each field is stepped while anything forces it and until it has settled
+    // after (see RESTING); the external one only takes the impulses
+    const hasImpulses = this._impulses.length > 0;
+    const elapsed = steps * FIXED_STEP;
+    const restTime = this._restTime();
+    const forced = hasImpulses || this._disturbersForce(numDisturbers);
+    const stepField = [
+      this._settle(0, forced, elapsed, restTime),
+      this._settle(1, hasImpulses, elapsed, restTime)
+    ];
+    if (!stepField[0] && !stepField[1]) {
+      this._posed(false);
+      if (this._originX !== lastOriginX || this._originZ !== lastOriginZ) {
+        // For the window's placement the material reads
+        this._version++;
+      }
+      return;
+    }
     const texel = this.texelSize;
     const k = (this._waveSpeed * FIXED_STEP) / texel;
     const retention = Math.max(0, 1 - this._damping * FIXED_STEP);
@@ -1737,10 +1863,6 @@ export class WaterInteraction extends Disposable {
       this._impulseData[i * 4 + 3] = imp.strength;
     }
     this._impulses.splice(0, numImpulses);
-    // Disturbers: the current footprint against the one from the last step.
-    // A newly registered one starts with no previous footprint, so it does not
-    // slap the water on its first frame.
-    const numDisturbers = this._gatherDisturbers();
     this._worldParams.setXYZW(this._originX, this._originZ, texel, 0);
     // Flowing water carries the field along before each step
     const flow = this._flowMap?.hasFlow ? this._flowMap : null;
@@ -1800,8 +1922,12 @@ export class WaterInteraction extends Disposable {
       this._disturberSpan.setXYZW(i / steps, (i + 1) / steps, steps / Math.max(this._poseAge, 1e-3), 0);
       bindGroup.setValue('disturberSpan', this._disturberSpan);
       // The field with the disturbers, then the same clock, window, impulses
-      // and obstacles without them
+      // and obstacles without them; a settled one stays as it is, cleared,
+      // which either texture of it is
       for (const external of [false, true]) {
+        if (!stepField[external ? 1 : 0]) {
+          continue;
+        }
         const textures = (external ? this._externalTextures : this._textures)!;
         const framebuffers = (external ? this._externalFramebuffers : this._framebuffers)!;
         let src = textures[this._current];
@@ -1822,14 +1948,124 @@ export class WaterInteraction extends Disposable {
       this._current = 1 - this._current;
     }
     device.popDeviceStates();
+    this._posed(true);
+    this._version++;
+  }
+  /**
+   * Seconds a field left alone takes to settle, see RESTING; infinite without
+   * damping, or with foam that does not fade.
+   * @internal
+   */
+  private _restTime() {
+    const ripples =
+      this._damping > 0 ? (2 * Math.log(this._maxAmplitude / REST_HEIGHT)) / this._damping : Infinity;
+    const foam =
+      this._foamAmount > 0 ? (this._foamDecay > 0 ? -Math.log(REST_FOAM) / this._foamDecay : Infinity) : 0;
+    return Math.max(ripples, foam);
+  }
+  /**
+   * Whether to step a field this frame, 0 the disturbers' and 1 the external
+   * one: while anything forces it, and until it has gone `restTime` seconds
+   * without; then it is cleared, once, and left (see RESTING).
+   * @internal
+   */
+  private _settle(field: 0 | 1, forced: boolean, elapsed: number, restTime: number) {
+    if (forced) {
+      this._quiet[field] = 0;
+      this._resting[field] = false;
+      return true;
+    }
+    if (this._resting[field]) {
+      return false;
+    }
+    this._quiet[field] += elapsed;
+    if (this._quiet[field] < restTime) {
+      return true;
+    }
+    const device = getDevice();
+    device.pushDeviceStates();
+    for (const fb of (field === 0 ? this._framebuffers : this._externalFramebuffers)!) {
+      device.setFramebuffer(fb);
+      device.clearFrameBuffer(Vector4.zero(), null, null);
+    }
+    device.popDeviceStates();
+    this._resting[field] = true;
+    // For the material to stop reading it
+    this._version++;
+    return false;
+  }
+  /**
+   * Whether any disturber packed for this frame may force the field, erring
+   * towards true: one whose footprint, at the last step or now, may sit lower
+   * than the highest the surface under it gets (a floating one always does),
+   * reaching into the window and over the water. Unless the water moves under
+   * them, by its waves or its flow, only one that has moved. Mirrors
+   * wiFootprintGrown and the step's reach around it.
+   * @internal
+   */
+  private _disturbersForce(numDisturbers: number) {
+    if (numDisturbers === 0) {
+      return false;
+    }
+    let crest = 0;
+    const ambient = this._ambient;
+    if (ambient) {
+      ambient.calcClipmapTileAABB(0, 0, 0, 0, 0, this._ambientBounds);
+      crest = this._ambientBounds.maxPoint.y;
+    }
+    const waterMoves = !!ambient || !!this._flowMap?.hasFlow;
+    const data = this._disturberData;
+    const rect = this._footprintRect;
+    const margin = 2 * this.texelSize;
+    for (let j = 0; j < numDisturbers; j++) {
+      const now = j * DISTURBER_STRIDE;
+      const prev = now + FOOTPRINT_STRIDE;
+      if (!waterMoves && sameFootprint(data, now, prev)) {
+        continue;
+      }
+      if (!footprintDips(data, now, crest) && !footprintDips(data, prev, crest)) {
+        continue;
+      }
+      rect[0] = rect[1] = Infinity;
+      rect[2] = rect[3] = -Infinity;
+      growFootprintBounds(data, now, rect);
+      growFootprintBounds(data, prev, rect);
+      const minX = rect[0] - margin;
+      const minZ = rect[1] - margin;
+      const maxX = rect[2] + margin;
+      const maxZ = rect[3] + margin;
+      if (
+        maxX < this._originX ||
+        minX > this._originX + this._windowSize ||
+        maxZ < this._originZ ||
+        minZ > this._originZ + this._windowSize
+      ) {
+        continue;
+      }
+      if (this._overWater && !this._overWater(minX, minZ, maxX, maxZ)) {
+        continue;
+      }
+      return true;
+    }
+    return false;
+  }
+  /**
+   * The disturbers have been posed for this frame: where the next frame's
+   * motion starts from. Without a step no surface height was read under them,
+   * so none is to be read back.
+   * @internal
+   */
+  private _posed(stepped: boolean) {
     for (const d of this._disturbers) {
       if (d.enabled) {
         d._prev.set(d._now);
         d._hasPrev = true;
+        if (!stepped) {
+          d._slot = -1;
+        }
       }
     }
     this._poseAge = 0;
-    this._version++;
   }
   /**
    * Evaluate every enabled disturber and pack the current and previous
@@ -1930,6 +2166,8 @@ export class WaterInteraction extends Disposable {
   setupUniforms(scope: PBGlobalScope, uniformGroup: number) {
     const pb = scope.$builder;
     scope.wiHeightTex = pb.tex2D().uniform(uniformGroup);
+    // (window origin x, z, 1 / window size, texel size),
+    // (sponge band's inner edge, amplitude clamp, whether there is anything to read, 0)
     scope.wiParams = pb.vec4().uniform(uniformGroup);
     scope.wiParams2 = pb.vec4().uniform(uniformGroup);
   }
@@ -1953,7 +2191,13 @@ export class WaterInteraction extends Disposable {
     this._ensureField(device);
     const texel = this.texelSize;
     this._sampleParams.setXYZW(this._originX, this._originZ, 1 / this._windowSize, texel);
-    this._sampleParams2.setXYZW(0.5 - this._spongeWidth, this._maxAmplitude, 0, 0);
+    // z: whether the field holds anything to read, see RESTING
+    this._sampleParams2.setXYZW(
+      0.5 - this._spongeWidth,
+      this._maxAmplitude,
+      this._resting[includeDisturbers ? 0 : 1] ? 0 : 1,
+      0
+    );
     bindGroup.setTexture(
       'wiHeightTex',
       (includeDisturbers ? this._textures : this._externalTextures)![this._current],
@@ -1991,6 +2235,10 @@ export class WaterInteraction extends Disposable {
     const pb = scope.$builder;
     const that = this;
     pb.func('wiSampleDisplacement', [pb.vec2('xz'), pb.float('cell')], function () {
+      // A settled field holds nothing, see RESTING
+      this.$if(pb.lessThan(this.wiParams2.z, 0.5), function () {
+        this.$return(pb.float(0));
+      });
       this.$l.texel = this.wiParams.w;
       this.$l.sigma = pb.mul(this.cell, BAND_LIMIT_SIGMA);
       this.$if(pb.lessThanEqual(this.sigma, pb.mul(this.texel, 0.5)), function () {
@@ -2048,6 +2296,9 @@ export class WaterInteraction extends Disposable {
   sampleFoam(scope: PBInsideFunctionScope, xz: PBShaderExp): PBShaderExp {
     const pb = scope.$builder;
     pb.func('wiSampleFoam', [pb.vec2('xz')], function () {
+      this.$if(pb.lessThan(this.wiParams2.z, 0.5), function () {
+        this.$return(pb.float(0));
+      });
       this.$l.uv = pb.mul(pb.sub(this.xz, this.wiParams.xy), this.wiParams.z);
       this.$l.f = pb.textureSampleLevel(this.wiHeightTex, this.uv, 0).z;
       this.$l.d = pb.max(pb.abs(pb.sub(this.uv.x, 0.5)), pb.abs(pb.sub(this.uv.y, 0.5)));
@@ -2082,6 +2333,9 @@ export class WaterInteraction extends Disposable {
     const pb = scope.$builder;
     const that = this;
     pb.func('wiSampleGradient', [pb.vec2('xz')], function () {
+      this.$if(pb.lessThan(this.wiParams2.z, 0.5), function () {
+        this.$return(pb.vec2(0));
+      });
       this.$l.d = this.wiParams.w;
       this.$l.hr = that.sampleHeight(this, pb.add(this.xz, pb.vec2(this.d, 0)));
       this.$l.hl = that.sampleHeight(this, pb.sub(this.xz, pb.vec2(this.d, 0)));
@@ -2278,6 +2532,9 @@ export class WaterInteraction extends Disposable {
     device.popDeviceStates();
     this._surfCurrent = 0;
     this._current = 0;
+    // Cleared, so at rest until something forces them
+    this._resting.fill(true);
+    this._quiet.fill(0);
     this._version++;
   }
   /**

@@ -377,6 +377,80 @@ export class WaterFootprint {
     return this.containsLocal((d * dx - b * dz) / det, (a * dz - c * dx) / det);
   }
   /**
+   * Whether the outline may reach into a world XZ rectangle under a world
+   * matrix, or null until {@link ready}. Errs towards true: the rectangle is
+   * taken back onto the mesh's local y = 0 plane along world Y, as
+   * {@link containsWorldXZ} does, and bounded there, and a triangle whose
+   * bounds meet those counts.
+   */
+  overlapsWorldRect(
+    minX: number,
+    minZ: number,
+    maxX: number,
+    maxZ: number,
+    worldMatrix: Immutable<Matrix4x4>
+  ): Nullable<boolean> {
+    const triangles = this._triangles;
+    if (!triangles) {
+      return null;
+    }
+    const a = worldMatrix.m00;
+    const b = worldMatrix.m02;
+    const c = worldMatrix.m20;
+    const d = worldMatrix.m22;
+    const det = a * d - b * c;
+    if (Math.abs(det) < 1e-12) {
+      return false;
+    }
+    let lMinX = Infinity;
+    let lMinZ = Infinity;
+    let lMaxX = -Infinity;
+    let lMaxZ = -Infinity;
+    for (let i = 0; i < 4; i++) {
+      const dx = (i & 1 ? maxX : minX) - worldMatrix.m03;
+      const dz = (i & 2 ? maxZ : minZ) - worldMatrix.m23;
+      const lx = (d * dx - b * dz) / det;
+      const lz = (a * dz - c * dx) / det;
+      lMinX = Math.min(lMinX, lx);
+      lMaxX = Math.max(lMaxX, lx);
+      lMinZ = Math.min(lMinZ, lz);
+      lMaxZ = Math.max(lMaxZ, lz);
+    }
+    const bounds = this._bounds;
+    if (lMaxX < bounds.x || lMinX > bounds.z || lMaxZ < bounds.y || lMinZ > bounds.w) {
+      return false;
+    }
+    const sizeX = bounds.z - bounds.x || 1;
+    const sizeZ = bounds.w - bounds.y || 1;
+    const cellX = (v: number) =>
+      Math.max(0, Math.min(this._cellsX - 1, Math.floor(((v - bounds.x) / sizeX) * this._cellsX)));
+    const cellZ = (v: number) =>
+      Math.max(0, Math.min(this._cellsZ - 1, Math.floor(((v - bounds.y) / sizeZ) * this._cellsZ)));
+    const x0 = cellX(lMinX);
+    const x1 = cellX(lMaxX);
+    const z0 = cellZ(lMinZ);
+    const z1 = cellZ(lMaxZ);
+    const start = this._cellStart!;
+    const list = this._cellTriangles!;
+    for (let cz = z0; cz <= z1; cz++) {
+      for (let cx = x0; cx <= x1; cx++) {
+        const cell = cz * this._cellsX + cx;
+        for (let i = start[cell]; i < start[cell + 1]; i++) {
+          const t = list[i] * 6;
+          if (
+            Math.max(triangles[t], triangles[t + 2], triangles[t + 4]) >= lMinX &&
+            Math.min(triangles[t], triangles[t + 2], triangles[t + 4]) <= lMaxX &&
+            Math.max(triangles[t + 1], triangles[t + 3], triangles[t + 5]) >= lMinZ &&
+            Math.min(triangles[t + 1], triangles[t + 3], triangles[t + 5]) <= lMaxZ
+          ) {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  }
+  /**
    * The outline drawn into a texture over a world XZ rectangle around it: 1
    * inside, 0 outside, for a linear sampler to be compared with 0.5. Redrawn
    * when the world matrix has changed since the last call.

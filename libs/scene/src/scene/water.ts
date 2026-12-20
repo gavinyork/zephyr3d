@@ -152,6 +152,9 @@ export class Water extends applyMixins(GraphNode, mixinDrawable) implements Draw
   private readonly _restCorners = new Float32Array(9);
   /** {@link getRestHeight}, for the interaction field's disturbers. */
   private readonly _restLevelAt = (x: number, z: number) => this.getRestHeight(x, z);
+  /** {@link overlapsXZRect}, for the interaction field's disturbers. */
+  private readonly _overlapsRect = (minX: number, minZ: number, maxX: number, maxZ: number) =>
+    this.overlapsXZRect(minX, minZ, maxX, maxZ);
   /**
    * Whether each camera was inside this body of water on its previous update;
    * the submerged test has a dead band around the surface, so it needs the
@@ -392,6 +395,23 @@ export class Water extends applyMixins(GraphNode, mixinDrawable) implements Draw
     }
     const region = this.material.region;
     return x >= region.x && x <= region.z && z >= region.y && z <= region.w;
+  }
+  /**
+   * Whether this water may reach into a world XZ rectangle, erring towards
+   * true: the outline of the {@link surfaceMesh} by its triangles' bounds, or
+   * the extent of the clipmap. Before the outline of a mesh is known, and for
+   * an {@link infinite} surface, true.
+   * @internal
+   */
+  overlapsXZRect(minX: number, minZ: number, maxX: number, maxZ: number): boolean {
+    if (this._footprint) {
+      return this._footprint.overlapsWorldRect(minX, minZ, maxX, maxZ, this.worldMatrix) ?? true;
+    }
+    if (this.infinite) {
+      return true;
+    }
+    const region = this.material.region;
+    return maxX >= region.x && minX <= region.z && maxZ >= region.y && minZ <= region.w;
   }
   /**
    * World XZ area of the water: of the outline of the {@link surfaceMesh}, or
@@ -1103,7 +1123,11 @@ export class Water extends applyMixins(GraphNode, mixinDrawable) implements Draw
       const interaction = this.material.interaction;
       if (interaction) {
         interaction.resolveNodes(this.scene);
-        interaction.setWaterLevel(this.worldMatrix.m13, this.slopedSurface ? this._restLevelAt : null);
+        interaction.setWaterLevel(
+          this.worldMatrix.m13,
+          this.slopedSurface ? this._restLevelAt : null,
+          this._overlapsRect
+        );
       }
       this.material.update(frameId, this._waveTime);
       this.invalidateWorldBoundingVolume(false);
