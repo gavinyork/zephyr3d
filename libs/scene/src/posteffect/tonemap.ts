@@ -1,7 +1,17 @@
 import { AbstractPostEffect, PostEffectLayer } from './posteffect';
 import type { PostEffectSetupContext } from './posteffect';
 import { SSR_interleavedGradientNoise } from '../shaders/ssr';
-import type { AbstractDevice, BindGroup, GPUProgram, Texture2D, Texture3D } from '@zephyr3d/device';
+import type {
+  AbstractDevice,
+  BindGroup,
+  GPUProgram,
+  PBGlobalScope,
+  PBInsideFunctionScope,
+  PBShaderExp,
+  ProgramBuilder,
+  Texture2D,
+  Texture3D
+} from '@zephyr3d/device';
 import type { DrawContext } from '../render';
 import type { RGHandle } from '../render/rendergraph/types';
 import { fetchSampler } from '../utility/misc';
@@ -19,7 +29,7 @@ import {
   WHITE_BALANCE_NEUTRAL_TEMPERATURE,
   whiteBalanceMatrix
 } from './tonemap_lut';
-import type { LocalExposureLayout, LocalExposureResolution } from './local_exposure';
+import type { LocalExposureLayout, LocalExposureMeterRange, LocalExposureResolution } from './local_exposure';
 import {
   getLocalExposureGridWidth,
   getLocalExposureLayout,
@@ -42,6 +52,14 @@ const MIDDLE_GREY = 0.18;
 const METER_LUMINANCE_MIN = 1e-4;
 const METER_MIN_LOG2 = -10;
 const METER_MAX_LOG2 = 20;
+/** The same range for the meter the local exposure's compute build gathers */
+const METER_RANGE: LocalExposureMeterRange = {
+  floor: Math.log2(METER_LUMINANCE_MIN),
+  min: METER_MIN_LOG2,
+  max: METER_MAX_LOG2
+};
+/** Lanes of the compute pass that adds up the meter and adapts */
+const ADAPT_THREADS = 256;
 /**
  * Luminance at EV100 0 of the saturation-based calibration the physical camera uses (see
  * calculatePhysicalExposure): a view whose average luminance is 0.18 × 1.2 × 2^EV100 is the one a
@@ -70,6 +88,115 @@ const MAX_ADAPT_DT = 0.25;
 const TARGET_MIDDLE_GREY = 0;
 const TARGET_PERCEPTUAL = 1;
 const TARGET_CURVE = 2;
+
+/**
+ * Declares what the adaptation reads besides the meter, see {@link emitAdapt}.
+ * @internal
+ */
+function declareAdapt(scope: PBGlobalScope, pb: ProgramBuilder) {
+  // x, y: log2 of the darkest and brightest average luminance adapted to, z: bias in stops,
+  // w: how the target is picked (TARGET_*)
+  scope.params = pb.vec4().uniform(0);
+  // x: blend towards a brighter scene, y: towards a darker scene, z: 1 to settle at once,
+  // w: log2 of middle grey
+  scope.params2 = pb.vec4().uniform(0);
+  // x: EV100 of the first curve sample, y: curve samples per EV, z: log2 of the average
+  // luminance at EV100 0
+  scope.params3 = pb.vec4().uniform(0);
+  // The exposure compensation curve, CURVE_SAMPLES stops packed four to a vec4
+  scope.curve = pb.vec4[CURVE_SAMPLES / 4]().uniform(0);
+  // Inverse grey response of the operator, TONEMAP_GREY_INVERSE_SAMPLES log2 exposures for
+  // display values evenly spaced in log2, packed four to a vec4
+  scope.greyInverse = pb.vec4[TONEMAP_GREY_INVERSE_SAMPLES / 4]().uniform(0);
+  scope.historyTex = pb.tex2D().uniform(0);
+  // Sample i of a table packed four to a vec4
+  const packedSample = (name: string, table: string) =>
+    pb.func(name, [pb.int('i')], function () {
+      this.$l.q = pb.div(this.i, pb.int(4));
+      this.$l.v = this[table].at(this.q);
+      this.$l.c = pb.sub(this.i, pb.mul(this.q, pb.int(4)));
+      this.$l.r = this.v.x;
+      this.$if(pb.equal(this.c, pb.int(1)), function () {
+        this.r = this.v.y;
+      })
+        .$elseif(pb.equal(this.c, pb.int(2)), function () {
+          this.r = this.v.z;
+        })
+        .$elseif(pb.equal(this.c, pb.int(3)), function () {
+          this.r = this.v.w;
+        });
+      this.$return(this.r);
+    });
+  packedSample('curveSample', 'curve');
+  packedSample('greyInverseSample', 'greyInverse');
+}
+
+/**
+ * The adaptation, from `this.avg`, the meter added up: the sum of the centre-weighted log2
+ * luminance in x and the sum of the weights in y. Returns (adapted log2 exposure, target log2
+ * exposure, log2 average luminance, log2 of the exposed average the target aims at).
+ * @internal
+ */
+function emitAdapt(this: PBInsideFunctionScope, pb: ProgramBuilder): PBShaderExp {
+  this.$l.logLum = pb.div(this.avg.x, pb.max(this.avg.y, 1e-6));
+  // Views darker or brighter than the range are exposed as its ends
+  this.$l.logLumClamped = pb.clamp(this.logLum, this.params.x, this.params.y);
+  // Middle grey: the average comes out at 0.18 at the input of the tone mapping curve
+  this.$l.targetEV = pb.sub(this.params2.w, this.logLumClamped);
+  this.$if(pb.equal(this.params.w, TARGET_PERCEPTUAL), function () {
+    // Krawczyk et al. 2005, the key value for the absolute adapting luminance (cd/m²):
+    // α(Y) = 1.03 − 2 / (2 + log10(Y + 1)). Their photographic operator shows the average
+    // as α / (1 + α); expose so that the operator shows it at that value too
+    this.$l.key = pb.sub(
+      1.03,
+      pb.div(2, pb.add(2, pb.mul(pb.log2(pb.add(pb.exp2(this.logLumClamped), 1)), Math.LOG10E / Math.LOG2E)))
+    );
+    this.$l.display = pb.div(this.key, pb.add(this.key, 1));
+    // α runs from 0.03 to 0.76 over the EV100 range, the display value from 0.029 to 0.43
+    this.$l.g = pb.clamp(
+      pb.mul(
+        pb.sub(pb.log2(this.display), TONEMAP_GREY_INVERSE_LOG2_MIN),
+        (TONEMAP_GREY_INVERSE_SAMPLES - 1) / (TONEMAP_GREY_INVERSE_LOG2_MAX - TONEMAP_GREY_INVERSE_LOG2_MIN)
+      ),
+      0,
+      TONEMAP_GREY_INVERSE_SAMPLES - 1
+    );
+    this.$l.g0 = pb.int(pb.floor(this.g));
+    this.$l.g1 = pb.min(pb.add(this.g0, pb.int(1)), pb.int(TONEMAP_GREY_INVERSE_SAMPLES - 1));
+    this.$l.exposedLog2 = pb.mix(
+      this.greyInverseSample(this.g0),
+      this.greyInverseSample(this.g1),
+      pb.sub(this.g, pb.float(this.g0))
+    );
+    this.targetEV = pb.sub(this.exposedLog2, this.logLumClamped);
+  });
+  // The compensation curve, all zero where it does not apply, is looked up with the view's
+  // own EV100, not the clamped one
+  this.$l.u = pb.clamp(
+    pb.mul(pb.sub(pb.sub(this.logLum, this.params3.z), this.params3.x), this.params3.y),
+    0,
+    CURVE_SAMPLES - 1
+  );
+  this.$l.i0 = pb.int(pb.floor(this.u));
+  this.$l.i1 = pb.min(pb.add(this.i0, pb.int(1)), pb.int(CURVE_SAMPLES - 1));
+  this.$l.f = pb.sub(this.u, pb.float(this.i0));
+  this.targetEV = pb.add(this.targetEV, pb.mix(this.curveSample(this.i0), this.curveSample(this.i1), this.f));
+  this.targetEV = pb.add(this.targetEV, this.params.z);
+  this.$l.previous = pb.textureLoad(this.historyTex, pb.ivec2(0, 0), 0).x;
+  // A lower target exposure means the scene got brighter
+  this.$l.rate = pb.float(0);
+  this.$if(pb.lessThan(this.targetEV, this.previous), function () {
+    this.rate = this.params2.x;
+  }).$else(function () {
+    this.rate = this.params2.y;
+  });
+  this.$l.adapted = pb.add(this.previous, pb.mul(pb.sub(this.targetEV, this.previous), this.rate));
+  this.$if(pb.notEqual(this.params2.z, 0), function () {
+    this.adapted = this.targetEV;
+  });
+  // Alpha: log2 of the exposed average the target aims at, the mid level of local exposure
+  return pb.vec4(this.adapted, this.targetEV, this.logLum, pb.add(this.targetEV, this.logLumClamped));
+}
 
 /**
  * How auto exposure decides how bright a view looks, before the exposure compensation curve
@@ -113,6 +240,8 @@ export class Tonemap extends AbstractPostEffect {
   private static _bindgroupReduce: Nullable<BindGroup> = null;
   private static _programAdapt: Nullable<GPUProgram> = null;
   private static _bindgroupAdapt: Nullable<BindGroup> = null;
+  private static _programAdaptCompute: Nullable<GPUProgram> = null;
+  private static _bindgroupAdaptCompute: Nullable<BindGroup> = null;
   private _exposure: number;
   private _dither: boolean;
   private _operator: ToneMapOperator;
@@ -159,6 +288,11 @@ export class Tonemap extends AbstractPostEffect {
   private readonly _localExposureParams5: Vector4;
   /** Adapted exposure of the last frame, carried over to the next */
   private _adaptHistory: Nullable<Texture2D>;
+  /**
+   * With compute shaders, what the adaptation writes before it becomes the history, swapped with
+   * it every update
+   */
+  private _adaptSpare: Nullable<Texture2D>;
   /** Adapted exposure of this frame, between the auto exposure pass and the tonemap pass */
   private _adaptCurrent: Nullable<Texture2D>;
   /** log2 of the pre-exposure of this frame's input, taken off the adapted exposure when tone mapping */
@@ -179,6 +313,7 @@ export class Tonemap extends AbstractPostEffect {
   private readonly _adaptParams: Vector4;
   private readonly _adaptParams2: Vector4;
   private readonly _adaptParams3: Vector4;
+  private readonly _adaptSumsSize: Vector4;
   private readonly _curveLUT: Float32Array<ArrayBuffer>;
   /**
    * Creates an instance of tonemap post effect
@@ -227,6 +362,7 @@ export class Tonemap extends AbstractPostEffect {
     this._localExposureParams4 = new Vector4();
     this._localExposureParams5 = new Vector4();
     this._adaptHistory = null;
+    this._adaptSpare = null;
     this._adaptCurrent = null;
     this._inputPreExposureLog2 = 0;
     this._adaptReset = true;
@@ -241,6 +377,7 @@ export class Tonemap extends AbstractPostEffect {
     this._adaptParams = new Vector4();
     this._adaptParams2 = new Vector4();
     this._adaptParams3 = new Vector4();
+    this._adaptSumsSize = new Vector4();
     this._curveLUT = new Float32Array(CURVE_SAMPLES);
   }
   /**
@@ -573,6 +710,8 @@ export class Tonemap extends AbstractPostEffect {
     this._localExposureGrid = null;
     this._localExposureBlurred = null;
     this._localExposureLayout = null;
+    // With compute shaders the local exposure's pass meters the scene for auto exposure too
+    let localExposureHandles: Nullable<RGHandle[]> = null;
     if (halfFloat && this._localExposureActive()) {
       const layout = getLocalExposureLayout(s.width, s.height, this._localExposureResolution);
       this._localExposureLayout = layout;
@@ -609,7 +748,8 @@ export class Tonemap extends AbstractPostEffect {
               blurredTexture,
               layout,
               1 / preExposure,
-              this._localExposureBlurredLuminanceKernelSizePercent
+              this._localExposureBlurredLuminanceKernelSizePercent,
+              METER_RANGE
             );
           } finally {
             device.popDeviceStates();
@@ -620,6 +760,7 @@ export class Tonemap extends AbstractPostEffect {
         return [grid, blurred];
       });
       dependencies.push(...handles);
+      localExposureHandles = handles;
     }
     if (!this._autoExposure || !halfFloat) {
       this._adaptCurrent = null;
@@ -634,10 +775,16 @@ export class Tonemap extends AbstractPostEffect {
       this.resetAutoExposure();
     }
     // Meter the scene and adapt in a pass of its own; the tonemap pass reads its 1x1 result
+    const meteredByLocalExposure = !!localExposureHandles && LocalExposureBuilder.usesCompute(s.ctx.device);
     const exposure = s.graph.addPass('Tonemap:AutoExposure', (builder) => {
       builder.read(s.input);
       for (const dep of s.dependencies) {
         builder.read(dep);
+      }
+      if (meteredByLocalExposure) {
+        for (const handle of localExposureHandles!) {
+          builder.read(handle);
+        }
       }
       const out = builder.createTexture({
         format: 'rgba16f',
@@ -655,7 +802,8 @@ export class Tonemap extends AbstractPostEffect {
             rg.getTexture<Texture2D>(s.input),
             rg.getTexture<Texture2D>(out),
             preExposure,
-            physical
+            physical,
+            meteredByLocalExposure ? this._localExposureBuilder.meter : null
           );
         } finally {
           device.popDeviceStates();
@@ -680,6 +828,9 @@ export class Tonemap extends AbstractPostEffect {
     super.onDispose();
     this._adaptHistory?.dispose();
     this._adaptHistory = null;
+    this._adaptSpare?.dispose();
+    this._adaptSpare = null;
+    this._localExposureBuilder.dispose();
     this._lut?.dispose();
     this._lut = null;
     this._lutOperator = null;
@@ -779,7 +930,11 @@ export class Tonemap extends AbstractPostEffect {
   /**
    * Meters the scene, reduces it to one centre-weighted log average and moves last frame's
    * exposure towards the one picked for it. Writes the log2 of the exposure to the red channel of
-   * `out`, keeps a copy for the next frame and reads it back for the camera's pre-exposure.
+   * `out`, keeps a copy for the next frame and reads it back for the camera's pre-exposure. With
+   * compute shaders the meter is added up and the exposure adapted in one pass.
+   * @param meter - The meter of this frame's input when already gathered: per texel the sum of the
+   *   weighted log2 luminance and the sum of the weights, as the local exposure's compute build
+   *   leaves them
    * @internal
    */
   private _updateExposure(
@@ -787,45 +942,51 @@ export class Tonemap extends AbstractPostEffect {
     input: Texture2D,
     out: Texture2D,
     preExposure: number,
-    physical: boolean
+    physical: boolean,
+    meter: Nullable<Texture2D>
   ): Texture2D {
     this._prepareAutoExposure(device);
+    const compute = device.type === 'webgpu';
     if (!this._adaptHistory || this._adaptHistory.disposed) {
-      this._adaptHistory = device.createTexture2D('rgba16f', 1, 1, { mipmapping: false })!;
-      this._adaptHistory.name = 'TonemapAdaptHistory';
+      this._adaptHistory = this._createAdaptTexture(device, compute);
       this.resetAutoExposure();
+    }
+    if (compute && (!this._adaptSpare || this._adaptSpare.disposed)) {
+      this._adaptSpare = this._createAdaptTexture(device, compute);
     }
     const frame = device.frameInfo.frameCounter;
     // Several views of one camera in a frame adapt once
     const dt =
       frame === this._adaptFrame ? 0 : Math.min(MAX_ADAPT_DT, (device.frameInfo.elapsedFrame || 0) * 0.001);
     this._adaptFrame = frame;
-    // 1. Meter: each texel averages a 4x4 grid of bilinear taps over its share of the input
-    const meter = device.pool.fetchTemporalTexture2D(false, 'rgba16f', METER_SIZE, METER_SIZE, false);
-    device.setFramebuffer([meter]);
-    device.setViewport(null);
-    device.setScissor(null);
-    // Metered in the scene's units, with the pre-exposure taken off
-    this._meterParams.setXYZW(1 / preExposure, input.width / Math.max(1, input.height), METER_SIZE, 0);
-    const bgMeter = Tonemap._bindgroupMeter!;
-    bgMeter.setTexture('tex', input, fetchSampler('clamp_linear_nomip'));
-    bgMeter.setValue('params', this._meterParams);
-    device.setProgram(Tonemap._programMeter);
-    device.setBindGroup(0, bgMeter);
-    this.drawFullscreenQuad();
-    // 2. Reduce 4x4 at a time down to one texel
-    let src = meter;
-    const temps = [meter];
-    for (let size = METER_SIZE >> 2; size >= 1; size >>= 2) {
-      const dst = device.pool.fetchTemporalTexture2D(false, 'rgba16f', size, size, false);
-      this._reduce(device, src, dst);
-      temps.push(dst);
-      src = dst;
+    const temps: Texture2D[] = [];
+    let sums = meter;
+    if (!sums) {
+      // 1. Meter: each texel averages a 4x4 grid of bilinear taps over its share of the input
+      sums = device.pool.fetchTemporalTexture2D(false, 'rgba16f', METER_SIZE, METER_SIZE, false);
+      temps.push(sums);
+      device.setFramebuffer([sums]);
+      device.setViewport(null);
+      device.setScissor(null);
+      // Metered in the scene's units, with the pre-exposure taken off
+      this._meterParams.setXYZW(1 / preExposure, input.width / Math.max(1, input.height), METER_SIZE, 0);
+      const bgMeter = Tonemap._bindgroupMeter!;
+      bgMeter.setTexture('tex', input, fetchSampler('clamp_linear_nomip'));
+      bgMeter.setValue('params', this._meterParams);
+      device.setProgram(Tonemap._programMeter);
+      device.setBindGroup(0, bgMeter);
+      this.drawFullscreenQuad();
+      if (!compute) {
+        // 2. Reduce 4x4 at a time down to one texel
+        for (let size = METER_SIZE >> 2; size >= 1; size >>= 2) {
+          const dst = device.pool.fetchTemporalTexture2D(false, 'rgba16f', size, size, false);
+          this._reduce(device, sums, dst);
+          temps.push(dst);
+          sums = dst;
+        }
+      }
     }
     // 3. Adapt from last frame's exposure, then carry the result over to the next frame
-    device.setFramebuffer([out]);
-    device.setViewport(null);
-    device.setScissor(null);
     const target =
       this._autoExposureMode === 'curve' ? TARGET_CURVE : physical ? TARGET_PERCEPTUAL : TARGET_MIDDLE_GREY;
     const greyLog2 = Math.log2(MIDDLE_GREY * LUMINANCE_PER_EV100);
@@ -851,31 +1012,61 @@ export class Tonemap extends AbstractPostEffect {
       0
     );
     this._bakeCurve(target === TARGET_MIDDLE_GREY ? null : this._autoExposureCurve);
-    const bgAdapt = Tonemap._bindgroupAdapt!;
-    bgAdapt.setTexture('avgTex', src, fetchSampler('clamp_nearest_nomip'));
-    bgAdapt.setTexture('historyTex', this._adaptHistory, fetchSampler('clamp_nearest_nomip'));
-    bgAdapt.setValue('params', this._adaptParams);
-    bgAdapt.setValue('params2', this._adaptParams2);
-    bgAdapt.setValue('params3', this._adaptParams3);
-    bgAdapt.setValue('curve', this._curveLUT);
     if (this._greyInverseOperator !== this._operator) {
       this._greyInverse = tonemapGreyInverse(this._operator);
       this._greyInverseOperator = this._operator;
     }
-    bgAdapt.setValue('greyInverse', this._greyInverse);
-    device.setProgram(Tonemap._programAdapt);
-    device.setBindGroup(0, bgAdapt);
-    this.drawFullscreenQuad();
-    this._reduce(device, out, this._adaptHistory);
+    if (compute) {
+      // Adds up the meter and adapts into the spare, which then becomes the history
+      const bg = Tonemap._bindgroupAdaptCompute!;
+      this._setAdaptValues(bg);
+      this._adaptSumsSize.setXYZW(sums.width, sums.height, 0, 0);
+      bg.setValue('sumsSize', this._adaptSumsSize);
+      bg.setTexture('sumsTex', sums, fetchSampler('clamp_nearest_nomip'));
+      bg.setTexture('adaptOut', this._adaptSpare!);
+      device.setProgram(Tonemap._programAdaptCompute);
+      device.setBindGroup(0, bg);
+      device.compute(1, 1, 1);
+      device.copyTexture2D(this._adaptSpare!, 0, out, 0);
+      const history = this._adaptHistory;
+      this._adaptHistory = this._adaptSpare;
+      this._adaptSpare = history;
+    } else {
+      device.setFramebuffer([out]);
+      device.setViewport(null);
+      device.setScissor(null);
+      const bg = Tonemap._bindgroupAdapt!;
+      this._setAdaptValues(bg);
+      bg.setTexture('avgTex', sums, fetchSampler('clamp_nearest_nomip'));
+      device.setProgram(Tonemap._programAdapt);
+      device.setBindGroup(0, bg);
+      this.drawFullscreenQuad();
+      this._reduce(device, out, this._adaptHistory);
+    }
     this._adaptReset = false;
     this._snapAfterReadback = false;
     if (physical) {
-      this._readBack(this._adaptHistory);
+      this._readBack(this._adaptHistory!);
     }
     for (const tex of temps) {
       device.pool.releaseTexture(tex);
     }
     return out;
+  }
+  /** The 1x1 texture the adapted exposure is kept in, a storage texture with compute shaders @internal */
+  private _createAdaptTexture(device: AbstractDevice, compute: boolean) {
+    const tex = device.createTexture2D('rgba16f', 1, 1, { mipmapping: false, writable: compute })!;
+    tex.name = 'TonemapAdaptHistory';
+    return tex;
+  }
+  /** Values the adaptation reads besides the meter @internal */
+  private _setAdaptValues(bg: BindGroup) {
+    bg.setTexture('historyTex', this._adaptHistory!, fetchSampler('clamp_nearest_nomip'));
+    bg.setValue('params', this._adaptParams);
+    bg.setValue('params2', this._adaptParams2);
+    bg.setValue('params3', this._adaptParams3);
+    bg.setValue('curve', this._curveLUT);
+    bg.setValue('greyInverse', this._greyInverse);
   }
   /** Samples the exposure compensation curve over its EV100 range, zero without one @internal */
   private _bakeCurve(curve: Nullable<Interpolator>) {
@@ -1011,120 +1202,70 @@ export class Tonemap extends AbstractPostEffect {
     Tonemap._programAdapt = device.buildRenderProgram({
       vertex,
       fragment(pb) {
-        // x, y: log2 of the darkest and brightest average luminance adapted to, z: bias in stops,
-        // w: how the target is picked (TARGET_*)
-        this.params = pb.vec4().uniform(0);
-        // x: blend towards a brighter scene, y: towards a darker scene, z: 1 to settle at once,
-        // w: log2 of middle grey
-        this.params2 = pb.vec4().uniform(0);
-        // x: EV100 of the first curve sample, y: curve samples per EV, z: log2 of the average
-        // luminance at EV100 0
-        this.params3 = pb.vec4().uniform(0);
-        // The exposure compensation curve, CURVE_SAMPLES stops packed four to a vec4
-        this.curve = pb.vec4[CURVE_SAMPLES / 4]().uniform(0);
-        // Inverse grey response of the operator, TONEMAP_GREY_INVERSE_SAMPLES log2 exposures for
-        // display values evenly spaced in log2, packed four to a vec4
-        this.greyInverse = pb.vec4[TONEMAP_GREY_INVERSE_SAMPLES / 4]().uniform(0);
+        declareAdapt(this, pb);
         this.avgTex = pb.tex2D().uniform(0);
-        this.historyTex = pb.tex2D().uniform(0);
         this.$outputs.outColor = pb.vec4();
-        // Sample i of a table packed four to a vec4
-        const packedSample = (name: string, table: string) =>
-          pb.func(name, [pb.int('i')], function () {
-            this.$l.q = pb.div(this.i, pb.int(4));
-            this.$l.v = this[table].at(this.q);
-            this.$l.c = pb.sub(this.i, pb.mul(this.q, pb.int(4)));
-            this.$l.r = this.v.x;
-            this.$if(pb.equal(this.c, pb.int(1)), function () {
-              this.r = this.v.y;
-            })
-              .$elseif(pb.equal(this.c, pb.int(2)), function () {
-                this.r = this.v.z;
-              })
-              .$elseif(pb.equal(this.c, pb.int(3)), function () {
-                this.r = this.v.w;
-              });
-            this.$return(this.r);
-          });
-        packedSample('curveSample', 'curve');
-        packedSample('greyInverseSample', 'greyInverse');
         pb.main(function () {
           this.$l.avg = pb.textureLoad(this.avgTex, pb.ivec2(0, 0), 0);
-          this.$l.logLum = pb.div(this.avg.x, pb.max(this.avg.y, 1e-6));
-          // Views darker or brighter than the range are exposed as its ends
-          this.$l.logLumClamped = pb.clamp(this.logLum, this.params.x, this.params.y);
-          // Middle grey: the average comes out at 0.18 at the input of the tone mapping curve
-          this.$l.targetEV = pb.sub(this.params2.w, this.logLumClamped);
-          this.$if(pb.equal(this.params.w, TARGET_PERCEPTUAL), function () {
-            // Krawczyk et al. 2005, the key value for the absolute adapting luminance (cd/m²):
-            // α(Y) = 1.03 − 2 / (2 + log10(Y + 1)). Their photographic operator shows the average
-            // as α / (1 + α); expose so that the operator shows it at that value too
-            this.$l.key = pb.sub(
-              1.03,
-              pb.div(
-                2,
-                pb.add(2, pb.mul(pb.log2(pb.add(pb.exp2(this.logLumClamped), 1)), Math.LOG10E / Math.LOG2E))
-              )
-            );
-            this.$l.display = pb.div(this.key, pb.add(this.key, 1));
-            // α runs from 0.03 to 0.76 over the EV100 range, the display value from 0.029 to 0.43
-            this.$l.g = pb.clamp(
-              pb.mul(
-                pb.sub(pb.log2(this.display), TONEMAP_GREY_INVERSE_LOG2_MIN),
-                (TONEMAP_GREY_INVERSE_SAMPLES - 1) /
-                  (TONEMAP_GREY_INVERSE_LOG2_MAX - TONEMAP_GREY_INVERSE_LOG2_MIN)
-              ),
-              0,
-              TONEMAP_GREY_INVERSE_SAMPLES - 1
-            );
-            this.$l.g0 = pb.int(pb.floor(this.g));
-            this.$l.g1 = pb.min(pb.add(this.g0, pb.int(1)), pb.int(TONEMAP_GREY_INVERSE_SAMPLES - 1));
-            this.$l.exposedLog2 = pb.mix(
-              this.greyInverseSample(this.g0),
-              this.greyInverseSample(this.g1),
-              pb.sub(this.g, pb.float(this.g0))
-            );
-            this.targetEV = pb.sub(this.exposedLog2, this.logLumClamped);
-          });
-          // The compensation curve, all zero where it does not apply, is looked up with the view's
-          // own EV100, not the clamped one
-          this.$l.u = pb.clamp(
-            pb.mul(pb.sub(pb.sub(this.logLum, this.params3.z), this.params3.x), this.params3.y),
-            0,
-            CURVE_SAMPLES - 1
-          );
-          this.$l.i0 = pb.int(pb.floor(this.u));
-          this.$l.i1 = pb.min(pb.add(this.i0, pb.int(1)), pb.int(CURVE_SAMPLES - 1));
-          this.$l.f = pb.sub(this.u, pb.float(this.i0));
-          this.targetEV = pb.add(
-            this.targetEV,
-            pb.mix(this.curveSample(this.i0), this.curveSample(this.i1), this.f)
-          );
-          this.targetEV = pb.add(this.targetEV, this.params.z);
-          this.$l.previous = pb.textureLoad(this.historyTex, pb.ivec2(0, 0), 0).x;
-          // A lower target exposure means the scene got brighter
-          this.$l.rate = pb.float(0);
-          this.$if(pb.lessThan(this.targetEV, this.previous), function () {
-            this.rate = this.params2.x;
-          }).$else(function () {
-            this.rate = this.params2.y;
-          });
-          this.$l.adapted = pb.add(this.previous, pb.mul(pb.sub(this.targetEV, this.previous), this.rate));
-          this.$if(pb.notEqual(this.params2.z, 0), function () {
-            this.adapted = this.targetEV;
-          });
-          // Alpha: log2 of the exposed average the target aims at, the mid level of local exposure
-          this.$outputs.outColor = pb.vec4(
-            this.adapted,
-            this.targetEV,
-            this.logLum,
-            pb.add(this.targetEV, this.logLumClamped)
-          );
+          this.$outputs.outColor = emitAdapt.call(this, pb);
         });
       }
     })!;
     Tonemap._programAdapt.name = '@TonemapAdapt';
     Tonemap._bindgroupAdapt = device.createBindGroup(Tonemap._programAdapt.bindGroupLayouts[0]);
+    if (device.type === 'webgpu') {
+      Tonemap._programAdaptCompute = device.buildComputeProgram({
+        label: 'TonemapAdapt',
+        workgroupSize: [ADAPT_THREADS, 1, 1],
+        compute(pb) {
+          declareAdapt(this, pb);
+          // x, y: texels across and down of the meter
+          this.sumsSize = pb.vec4().uniform(0);
+          // The meter: per texel the weighted log2 luminance and the weight, to add up
+          this.sumsTex = pb.tex2D().sampleType('unfilterable-float').uniform(0);
+          this.adaptOut = pb.texStorage2D.rgba16float().storage(0);
+          this.partial = pb.vec2[ADAPT_THREADS]().workgroup();
+          pb.main(function () {
+            this.$l.t = pb.int(this.$builtins.localInvocationId.x);
+            this.$l.width = pb.int(this.sumsSize.x);
+            this.$l.n = pb.mul(this.width, pb.int(this.sumsSize.y));
+            this.$l.acc = pb.vec2(0);
+            this.$l.i = this.t;
+            this.$while(pb.lessThan(this.i, this.n), function () {
+              this.$l.row = pb.div(this.i, this.width);
+              this.acc = pb.add(
+                this.acc,
+                pb.textureLoad(
+                  this.sumsTex,
+                  pb.ivec2(pb.sub(this.i, pb.mul(this.row, this.width)), this.row),
+                  0
+                ).xy
+              );
+              this.i = pb.add(this.i, ADAPT_THREADS);
+            });
+            this.partial.setAt(this.t, this.acc);
+            pb.workgroupBarrier();
+            for (let stride = ADAPT_THREADS >> 1; stride >= 1; stride >>= 1) {
+              this.$if(pb.lessThan(this.t, stride), function () {
+                this.partial.setAt(
+                  this.t,
+                  pb.add(this.partial.at(this.t), this.partial.at(pb.add(this.t, stride)))
+                );
+              });
+              pb.workgroupBarrier();
+            }
+            this.$if(pb.equal(this.t, 0), function () {
+              this.$l.avg = this.partial.at(0);
+              pb.textureStore(this.adaptOut, pb.uvec2(0, 0), emitAdapt.call(this, pb));
+            });
+          });
+        }
+      })!;
+      Tonemap._programAdaptCompute.name = '@TonemapAdaptCompute';
+      Tonemap._bindgroupAdaptCompute = device.createBindGroup(
+        Tonemap._programAdaptCompute.bindGroupLayouts[0]
+      );
+    }
   }
   /** @internal */
   private _prepare(device: AbstractDevice, _srcTexture: Texture2D) {
