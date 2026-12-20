@@ -717,48 +717,51 @@ function probeSample(
         this.p,
         pb.mul(pb.add(pb.mul(this.n, this.p2.y), pb.mul(this.v, this.p2.z, this.viewFade)), this.lo.w)
       );
-      if (both) {
-        this.$l.levelSky = pb.float(0);
-      }
-      if (back) {
-        this.$l.levelBack = pb.vec3(0);
-      }
-      this.$l.s = sampleProbeLevel(
-        this,
-        this.l,
-        this.p,
-        this.biased,
-        this.n,
-        mode === 'sky' ? 'sky' : both ? 'both' : 'irradiance',
-        feedback ? this.axis : null,
-        both ? this.levelSky : null,
-        back ? this.levelBack : null
+      // Distance in probes to the edge of the window centred on the anchor, (n - 1) / 2 - 0.5
+      // probes each way, bounded by the actual window's
+      this.$l.lg = probeLevelGrid(this, this.l);
+      this.$l.g = pb.sub(pb.div(this.biased, this.lo.w), this.lo.xyz);
+      this.$l.edge = pb.min(this.g, pb.sub(pb.sub(this.lg.xyz, pb.vec3(1)), this.g));
+      this.edge = pb.min(
+        this.edge,
+        pb.sub(
+          pb.sub(pb.mul(this.lg.xyz, 0.5), pb.vec3(1)),
+          pb.abs(pb.div(pb.sub(this.biased, this.anchor), this.lo.w))
+        )
       );
-      this.$if(pb.greaterThan(this.s.a, 1e-5), function () {
-        // Distance in probes to the edge of the window centred on the anchor, (n - 1) / 2 - 0.5
-        // probes each way, bounded by the actual window's
-        this.$l.lg = probeLevelGrid(this, this.l);
-        this.$l.g = pb.sub(pb.div(this.biased, this.lo.w), this.lo.xyz);
-        this.$l.edge = pb.min(this.g, pb.sub(pb.sub(this.lg.xyz, pb.vec3(1)), this.g));
-        this.edge = pb.min(
-          this.edge,
-          pb.sub(
-            pb.sub(pb.mul(this.lg.xyz, 0.5), pb.vec3(1)),
-            pb.abs(pb.div(pb.sub(this.biased, this.anchor), this.lo.w))
-          )
-        );
-        this.$l.t = pb.smoothStep(0.5, 2.5, pb.min(pb.min(this.edge.x, this.edge.y), this.edge.z));
-        // The last level has none above to answer for its young probes
-        this.$l.maturity = this.$choice(pb.equal(this.l, pb.sub(this.levels, 1)), pb.float(1), this.s.a);
-        this.$l.share = pb.mul(this.t, this.maturity, pb.sub(1, this.accW));
-        this.acc = pb.add(this.acc, pb.mul(this.s.rgb, this.share));
+      this.$l.t = pb.smoothStep(0.5, 2.5, pb.min(pb.min(this.edge.x, this.edge.y), this.edge.z));
+      // A level faded out here answers nothing: its probes are not read
+      this.$if(pb.greaterThan(this.t, 0), function () {
         if (both) {
-          this.accSky = pb.add(this.accSky, pb.mul(this.levelSky, this.share));
+          this.$l.levelSky = pb.float(0);
         }
         if (back) {
-          this.accBack = pb.add(this.accBack, pb.mul(this.levelBack, this.share));
+          this.$l.levelBack = pb.vec3(0);
         }
-        this.accW = pb.add(this.accW, this.share);
+        this.$l.s = sampleProbeLevel(
+          this,
+          this.l,
+          this.p,
+          this.biased,
+          this.n,
+          mode === 'sky' ? 'sky' : both ? 'both' : 'irradiance',
+          feedback ? this.axis : null,
+          both ? this.levelSky : null,
+          back ? this.levelBack : null
+        );
+        this.$if(pb.greaterThan(this.s.a, 1e-5), function () {
+          // The last level has none above to answer for its young probes
+          this.$l.maturity = this.$choice(pb.equal(this.l, pb.sub(this.levels, 1)), pb.float(1), this.s.a);
+          this.$l.share = pb.mul(this.t, this.maturity, pb.sub(1, this.accW));
+          this.acc = pb.add(this.acc, pb.mul(this.s.rgb, this.share));
+          if (both) {
+            this.accSky = pb.add(this.accSky, pb.mul(this.levelSky, this.share));
+          }
+          if (back) {
+            this.accBack = pb.add(this.accBack, pb.mul(this.levelBack, this.share));
+          }
+          this.accW = pb.add(this.accW, this.share);
+        });
       });
     });
     this.$l.e = pb.div(this.acc, pb.max(this.accW, 1e-4));

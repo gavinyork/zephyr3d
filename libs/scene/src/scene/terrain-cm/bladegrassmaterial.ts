@@ -993,9 +993,18 @@ export class ClipmapBladeGrassMaterial
     worldPos: PBShaderExp,
     posRange: PBShaderExp,
     dirCutoff: PBShaderExp,
-    extra?: PBShaderExp
+    extra?: PBShaderExp,
+    punctual = false
   ) {
-    const attenuation = super.calculateLightAttenuation(scope, type, worldPos, posRange, dirCutoff, extra);
+    const attenuation = super.calculateLightAttenuation(
+      scope,
+      type,
+      worldPos,
+      posRange,
+      dirCutoff,
+      extra,
+      punctual
+    );
     if (!this.needFragmentColor()) {
       return attenuation;
     }
@@ -1007,6 +1016,10 @@ export class ClipmapBladeGrassMaterial
       attenuation,
       pb.exp(pb.neg(pb.div(depth, pb.max(lightDir.y, BLADE_SELF_SHADOW_MIN_ELEVATION))))
     );
+  }
+  /** Blades grow on dry land: the water's caustics are not looked up for them */
+  receivesWaterCaustics() {
+    return false;
   }
   /** Ambient occlusion darkening toward the root, see MeshMaterial.getAmbientOcclusionFactor */
   getAmbientOcclusionFactor(scope: PBInsideFunctionScope): Nullable<PBShaderExp> {

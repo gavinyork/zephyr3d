@@ -106,7 +106,7 @@ function skySpecularOcclusion(
 /**
  * The probe volume sampled once at a fragment for both its irradiance and its sky visibility, see
  * {@link EnvironmentLighting.sampleProbes}
- * @internal
+ * @public
  */
 export type EnvProbeSample = {
   /** vec4: the probe irradiance (rgb) as {@link EnvironmentLighting.getIrradiance} takes it, and the coverage (a) */
@@ -307,38 +307,52 @@ export abstract class EnvironmentLighting extends Disposable {
    * Needs the `worldPos` varying; returns the raw irradiance without a draw context.
    * `probeIrradiance` is the probe irradiance and coverage, if sampled already, see
    * {@link EnvironmentLighting.getIrradiance}.
+   * @param irradiance - Raw sky irradiance along a normal, in the scope it is evaluated in;
+   *   evaluated only where the probes leave some of the sky showing
    * @internal
    */
   protected applyProbes(
     scope: PBInsideFunctionScope,
     normal: PBShaderExp,
     ctx: Nullable<DrawContext>,
-    irradiance: PBShaderExp,
+    irradiance: (scope: PBInsideFunctionScope, normal: PBShaderExp) => PBShaderExp,
     probeIrradiance?: PBShaderExp
   ) {
     const pb = scope.$builder;
     if (!ctx) {
-      return irradiance;
+      return irradiance(scope, normal);
     }
     // The light uniforms of the material's light pass; see ShaderHelper.getEnvLightStrength
-    const sky = pb.mul(irradiance, scope.light.envLightStrength) as PBShaderExp;
+    const sky = (s: PBInsideFunctionScope, n: PBShaderExp) =>
+      pb.mul(irradiance(s, n), s.light.envLightStrength) as PBShaderExp;
     if (!getProbeVolumeForDraw(ctx)) {
-      return sky;
-    }
-    if (probeIrradiance) {
-      return pb.mix(sky, probeIrradiance.rgb, probeIrradiance.a) as PBShaderExp;
+      return sky(scope, normal);
     }
     const global = pb.getGlobalScope();
+    if (probeIrradiance) {
+      // Where the probes cover the fragment in full the sky has no part in it
+      const funcName = `Z_envIrradianceOverProbes_${this.getType()}`;
+      pb.func(funcName, [pb.vec3('n'), pb.vec4('probe')], function () {
+        this.$if(pb.greaterThanEqual(this.probe.a, 1), function () {
+          this.$return(this.probe.rgb);
+        });
+        this.$return(pb.mix(sky(this, this.n), this.probe.rgb, this.probe.a));
+      });
+      return global[funcName](normal, probeIrradiance) as PBShaderExp;
+    }
     const worldPos = global.$inputs.worldPos as PBShaderExp | undefined;
     if (!worldPos) {
-      return sky;
+      return sky(scope, normal);
     }
-    const funcName = 'Z_envIrradianceWithProbes';
-    pb.func(funcName, [pb.vec3('n'), pb.vec3('p'), pb.vec3('env')], function () {
+    const funcName = `Z_envIrradianceWithProbes_${this.getType()}`;
+    pb.func(funcName, [pb.vec3('n'), pb.vec3('p')], function () {
       this.$l.probe = sampleProbeIrradiance(this, this.p, this.n, pb.sub(this.camera.position.xyz, this.p));
-      this.$return(pb.mix(this.env, this.probe.rgb, this.probe.a));
+      this.$if(pb.greaterThanEqual(this.probe.a, 1), function () {
+        this.$return(this.probe.rgb);
+      });
+      this.$return(pb.mix(sky(this, this.n), this.probe.rgb, this.probe.a));
     });
-    return global[funcName](normal, worldPos, sky) as PBShaderExp;
+    return global[funcName](normal, worldPos) as PBShaderExp;
   }
 }
 
@@ -774,7 +788,7 @@ export class EnvShIBL extends EnvironmentLighting {
       scope,
       normal,
       ctx ?? null,
-      pb.getGlobalScope().Z_sh_eval(normal) as PBShaderExp,
+      (s, n) => s.$builder.getGlobalScope().Z_sh_eval(n) as PBShaderExp,
       probeIrradiance
     );
     if (!EnvShIBL.hasSSGIHistory(ctx)) {
@@ -1117,7 +1131,7 @@ export class EnvConstantAmbient extends EnvironmentLighting {
       scope,
       normal,
       ctx ?? null,
-      scope[EnvConstantAmbient.UNIFORM_NAME_CONSTANT_AMBIENT].rgb as PBShaderExp,
+      (s) => s[EnvConstantAmbient.UNIFORM_NAME_CONSTANT_AMBIENT].rgb as PBShaderExp,
       probeIrradiance
     );
   }
@@ -1243,16 +1257,16 @@ export class EnvHemisphericAmbient extends EnvironmentLighting {
     probeIrradiance?: PBShaderExp
   ) {
     const pb = scope.$builder;
-    const factor = pb.add(pb.mul(normal.y, 0.5), 0.5);
     return this.applyProbes(
       scope,
       normal,
       ctx ?? null,
-      pb.mix(
-        scope[EnvHemisphericAmbient.UNIFORM_NAME_AMBIENT_DOWN],
-        scope[EnvHemisphericAmbient.UNIFORM_NAME_AMBIENT_UP],
-        factor
-      ).rgb as PBShaderExp,
+      (s, n) =>
+        pb.mix(
+          s[EnvHemisphericAmbient.UNIFORM_NAME_AMBIENT_DOWN],
+          s[EnvHemisphericAmbient.UNIFORM_NAME_AMBIENT_UP],
+          pb.add(pb.mul(n.y, 0.5), 0.5)
+        ).rgb as PBShaderExp,
       probeIrradiance
     );
   }
@@ -1331,7 +1345,7 @@ export class EnvProbesOnly extends EnvironmentLighting {
     ctx?: DrawContext,
     probeIrradiance?: PBShaderExp
   ) {
-    return this.applyProbes(scope, normal, ctx ?? null, scope.$builder.vec3(0), probeIrradiance);
+    return this.applyProbes(scope, normal, ctx ?? null, (s) => s.$builder.vec3(0), probeIrradiance);
   }
   /**
    * {@inheritDoc EnvironmentLighting.hasRadiance}
