@@ -2721,6 +2721,8 @@ function renderSceneColorGrab(
   const isolateSceneColorDepth = frame.options.needsTransmissionDepthForSSR;
   const savedDepthPrepassAttachment = ctx.depthPrepassAttachment;
   const savedMaterialFlags = ctx.materialFlags;
+  const savedRenderOpaque = _scenePass.renderOpaque;
+  const savedRenderTransparent = _scenePass.renderTransparent;
 
   // The background copy has no surface MRT attachments.
   const sceneColorMaterialFlags = ctx.materialFlags & ~SURFACE_MRT_FLAGS;
@@ -2739,6 +2741,11 @@ function renderSceneColorGrab(
     sceneColorStatePushed = true;
     device.setFramebuffer(sceneColorFramebuffer);
     _scenePass.transmission = false;
+    // The opaque scene, sky and fog only, as renderMainLightPass grabs it when it takes the
+    // background off its own target: the light pass seeds the main target with this copy and the
+    // transparent pass draws the transparent queue over it, which would blend it twice
+    _scenePass.renderOpaque = true;
+    _scenePass.renderTransparent = false;
     if (isolateSceneColorDepth) {
       ctx.depthPrepassAttachment = undefined;
       _scenePass.clearDepth = DEPTH_CLEAR_VALUE;
@@ -2751,6 +2758,8 @@ function renderSceneColorGrab(
     _scenePass.render(ctx, null, null, renderQueue);
   } finally {
     ctx.materialFlags = savedMaterialFlags;
+    _scenePass.renderOpaque = savedRenderOpaque;
+    _scenePass.renderTransparent = savedRenderTransparent;
     if (isolateSceneColorDepth) {
       ctx.depthPrepassAttachment = savedDepthPrepassAttachment;
     }
