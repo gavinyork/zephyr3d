@@ -38,6 +38,7 @@ import type { LocalExposureResolution } from '../posteffect/local_exposure';
 import { FXAA } from '../posteffect/fxaa';
 import { Bloom } from '../posteffect/bloom';
 import { SAO } from '../posteffect/sao';
+import { GTAO, type GTAOQuality } from '../posteffect/gtao';
 import { MotionBlur } from '../posteffect/motionblur';
 import { ColorAdjust } from '../posteffect/coloradjust';
 import { getDevice } from '../app/api';
@@ -157,6 +158,16 @@ export type SSSResolvedSettings = {
   blurDepthCutoff: number;
   normalCutoff: number;
 };
+
+/**
+ * Technique the {@link Camera.SSAO} switch runs.
+ *
+ * - `gtao`: Ground Truth Ambient Occlusion, see {@link GTAO}.
+ * - `sao`: the previous Scalable Ambient Obscurance, kept for comparison while GTAO is validated.
+ *
+ * @public
+ */
+export type SSAOMethod = 'gtao' | 'sao';
 
 /** Screen Space Global Illumination quality preset. @public */
 export type SSGIQualityPreset = 'quality' | 'balanced' | 'performance' | 'custom';
@@ -526,6 +537,16 @@ export class Camera extends SceneNode {
   protected _SSAOIntensity: number;
   /** @internal SSAO blur depth cutoff. */
   protected _SSAOBlurDepthCutoff: number;
+  /** @internal Technique the SSAO switch runs. */
+  protected _SSAOMethod: SSAOMethod;
+  /** @internal GTAO post effect reference. */
+  protected _postEffectGTAO: DRef<GTAO>;
+  /** @internal GTAO search quality. */
+  protected _SSAOQuality: GTAOQuality;
+  /** @internal GTAO thin occluder compensation. */
+  protected _SSAOThickness: number;
+  /** @internal Shows the GTAO term instead of the occluded scene. */
+  protected _SSAODebugView: boolean;
 
   /** @internal Pending GPU-pick promise (one-shot). */
   protected _pickResultPromise: Nullable<Promise<Nullable<PickResult>>>;
@@ -731,6 +752,11 @@ export class Camera extends SceneNode {
     this._SSAOBias = 0.05;
     this._SSAOIntensity = 1;
     this._SSAOBlurDepthCutoff = 2;
+    this._SSAOMethod = 'gtao';
+    this._postEffectGTAO = new DRef();
+    this._SSAOQuality = 'auto';
+    this._SSAOThickness = 0;
+    this._SSAODebugView = false;
     this._pickResult = null;
     this._commandBufferReuse = true;
     this._lodDistanceScale = 1;
@@ -2011,10 +2037,75 @@ export class Camera extends SceneNode {
    * Gets whether SSAO is enabled.
    */
   get SSAO() {
-    return this._postEffectSSAO.get()!.enabled;
+    return this._SSAO;
   }
   set SSAO(val) {
-    this._postEffectSSAO.get()!.enabled = !!val;
+    this._SSAO = !!val;
+    this.syncSSAOEffects();
+  }
+  /**
+   * Technique the {@link Camera.SSAO} switch runs, `gtao` by default.
+   *
+   * @remarks
+   * `sao` keeps the previous Scalable Ambient Obscurance for comparison and is going away once
+   * GTAO is validated. Radius, bias and intensity apply to both, but their looks differ: GTAO's
+   * intensity is an exponent on the visibility rather than a per-tap strength.
+   */
+  get SSAOMethod(): SSAOMethod {
+    return this._SSAOMethod;
+  }
+  set SSAOMethod(val: SSAOMethod) {
+    this._SSAOMethod = val === 'sao' ? 'sao' : 'gtao';
+    this.syncSSAOEffects();
+  }
+  /**
+   * Quality of the GTAO horizon search; `auto` picks `low` when the frame has motion vectors (TAA on) to accumulate the noise over time, `medium` otherwise.
+   */
+  get SSAOQuality(): GTAOQuality {
+    return this._SSAOQuality;
+  }
+  set SSAOQuality(val: GTAOQuality) {
+    this._SSAOQuality = val ?? 'auto';
+    const gtao = this._postEffectGTAO.get();
+    if (gtao) {
+      gtao.quality = this._SSAOQuality;
+    }
+  }
+  /**
+   * GTAO thin occluder compensation, 0..1: thin objects in front of a surface (poles, foliage)
+   * occlude less of what lies behind them.
+   */
+  get SSAOThickness() {
+    return this._SSAOThickness;
+  }
+  set SSAOThickness(val) {
+    this._SSAOThickness = Math.min(1, Math.max(0, val ?? 0));
+    const gtao = this._postEffectGTAO.get();
+    if (gtao) {
+      gtao.thickness = this._SSAOThickness;
+    }
+  }
+  /** Shows the filtered GTAO term instead of the occluded scene. */
+  get SSAODebugView() {
+    return this._SSAODebugView;
+  }
+  set SSAODebugView(val) {
+    this._SSAODebugView = !!val;
+    const gtao = this._postEffectGTAO.get();
+    if (gtao) {
+      gtao.debugOutput = this._SSAODebugView;
+    }
+  }
+  /** Enables the effect of the chosen SSAO technique and disables the other. @internal */
+  private syncSSAOEffects() {
+    const sao = this._postEffectSSAO.get();
+    if (sao) {
+      sao.enabled = this._SSAO && this._SSAOMethod === 'sao';
+    }
+    const gtao = this._postEffectGTAO.get();
+    if (gtao) {
+      gtao.enabled = this._SSAO && this._SSAOMethod === 'gtao';
+    }
   }
   /**
    * SSAO occlusion radius, in world units (metres).
@@ -2031,6 +2122,9 @@ export class Camera extends SceneNode {
     if (this._postEffectSSAO.get()) {
       this._postEffectSSAO.get()!.occlusionRadius = val;
     }
+    if (this._postEffectGTAO.get()) {
+      this._postEffectGTAO.get()!.radius = val;
+    }
   }
   /** SSAO bias */
   get SSAOBias() {
@@ -2041,6 +2135,9 @@ export class Camera extends SceneNode {
     if (this._postEffectSSAO.get()) {
       this._postEffectSSAO.get()!.bias = val;
     }
+    if (this._postEffectGTAO.get()) {
+      this._postEffectGTAO.get()!.bias = val;
+    }
   }
   /** SSAO intensity */
   get SSAOIntensity() {
@@ -2050,6 +2147,9 @@ export class Camera extends SceneNode {
     this._SSAOIntensity = val;
     if (this._postEffectSSAO.get()) {
       this._postEffectSSAO.get()!.intensity = val;
+    }
+    if (this._postEffectGTAO.get()) {
+      this._postEffectGTAO.get()!.intensity = val;
     }
   }
   /** SSAO depth cutoff */
@@ -2575,6 +2675,20 @@ export class Camera extends SceneNode {
       this._postEffectSSAO.set(ssao);
       this._compositor.appendPostEffect(ssao);
     }
+    if (!this._postEffectGTAO.get()) {
+      // Same slot as SAO: the two are alternatives behind the SSAO switch
+      const gtao = new GTAO();
+      gtao.enabled = false;
+      gtao.radius = this._SSAOOcclusionRadius;
+      gtao.bias = this._SSAOBias;
+      gtao.intensity = this._SSAOIntensity;
+      gtao.quality = this._SSAOQuality;
+      gtao.thickness = this._SSAOThickness;
+      gtao.debugOutput = this._SSAODebugView;
+      this._postEffectGTAO.set(gtao);
+      this._compositor.appendPostEffect(gtao);
+    }
+    this.syncSSAOEffects();
     // Every effect from here down shares the `end` layer, and appendPostEffect keeps insertion
     // order within a layer, so the chain is TAA -> MotionBlur -> Bloom -> Tonemap -> ColorAdjust
     // -> FXAA.
@@ -3033,6 +3147,7 @@ export class Camera extends SceneNode {
     this._postEffectFXAA.dispose();
     this._postEffectMotionBlur.dispose();
     this._postEffectSSAO.dispose();
+    this._postEffectGTAO.dispose();
     this._postEffectSSS.dispose();
     this._postEffectPostSSS.dispose();
     this._postEffectSSGI.dispose();

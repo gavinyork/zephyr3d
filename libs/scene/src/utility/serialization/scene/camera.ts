@@ -3,12 +3,14 @@ import { defineProps, type SerializableClass } from '../types';
 import { Camera, OrthoCamera, PerspectiveCamera } from '../../../camera';
 import type {
   CameraOITMode,
+  SSAOMethod,
   SSGIQualityPreset,
   SSRTraceMethod,
   SSSDebugView,
   SSSQualityPreset
 } from '../../../camera';
 import type { SSSDebugOutput } from '../../../posteffect/postsss';
+import type { GTAOQuality } from '../../../posteffect/gtao';
 import { Tonemap } from '../../../posteffect/tonemap';
 import type { AutoExposureMode } from '../../../posteffect/tonemap';
 import type { ToneMapOperator } from '../../../posteffect/tonemap_lut';
@@ -2059,6 +2061,92 @@ export function getCameraClass(): SerializableClass {
           },
           set(this: Camera, value) {
             this.SSAO = value.bool[0];
+          }
+        },
+        {
+          name: 'SSAOMethod',
+          type: 'string',
+          phase: 0,
+          default: 'gtao',
+          options: {
+            label: 'Method',
+            group: 'PostProcessing/SSAO',
+            enum: {
+              labels: ['GTAO', 'SAO'],
+              values: ['gtao', 'sao']
+            }
+          },
+          get(this: Camera, value) {
+            value.str[0] = this.SSAOMethod;
+          },
+          set(this: Camera, value) {
+            this.SSAOMethod = value.str[0] as SSAOMethod;
+          },
+          isValid(this: Camera) {
+            return this.SSAO;
+          }
+        },
+        {
+          name: 'SSAOQuality',
+          type: 'string',
+          phase: 0,
+          default: 'auto',
+          options: {
+            label: 'Quality',
+            group: 'PostProcessing/SSAO',
+            enum: {
+              labels: ['Auto', 'Low', 'Medium', 'High'],
+              values: ['auto', 'low', 'medium', 'high']
+            }
+          },
+          get(this: Camera, value) {
+            value.str[0] = this.SSAOQuality;
+          },
+          set(this: Camera, value) {
+            this.SSAOQuality = value.str[0] as GTAOQuality;
+          },
+          isValid(this: Camera) {
+            return this.SSAO && this.SSAOMethod === 'gtao';
+          }
+        },
+        {
+          name: 'SSAOThickness',
+          type: 'float',
+          phase: 0,
+          default: 0,
+          options: {
+            label: 'Thickness',
+            group: 'PostProcessing/SSAO',
+            minValue: 0,
+            maxValue: 1
+          },
+          get(this: Camera, value) {
+            value.num[0] = this.SSAOThickness;
+          },
+          set(this: Camera, value) {
+            this.SSAOThickness = value.num[0];
+          },
+          isValid(this: Camera) {
+            return this.SSAO && this.SSAOMethod === 'gtao';
+          }
+        },
+        {
+          name: 'SSAODebugView',
+          type: 'bool',
+          phase: 0,
+          default: false,
+          options: {
+            label: 'Debug View',
+            group: 'PostProcessing/SSAO'
+          },
+          get(this: Camera, value) {
+            value.bool[0] = this.SSAODebugView;
+          },
+          set(this: Camera, value) {
+            this.SSAODebugView = value.bool[0];
+          },
+          isValid(this: Camera) {
+            return this.SSAO && this.SSAOMethod === 'gtao';
           }
         },
         {

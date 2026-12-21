@@ -6,6 +6,7 @@ export type { LocalExposureResolution } from './local_exposure';
 export type { ToneMapOperator } from './tonemap_lut';
 export * from './bloom';
 export * from './sao';
+export * from './gtao';
 export * from './sss';
 export * from './postsss';
 export * from './fxaa';

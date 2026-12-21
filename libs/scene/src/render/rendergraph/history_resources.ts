@@ -21,6 +21,8 @@ export const RGHistoryResources = {
   SSGI_MOMENTS: 'ssgiMoments',
   /** Temporally accumulated screen space ambient occlusion traced alongside SSGI. */
   SSGI_AO: 'ssgiAO',
+  /** Temporally accumulated GTAO visibility and the linear depth it belongs to. */
+  GTAO: 'gtao',
   /**
    * Previous frame's resolved water caustic map.
    *
