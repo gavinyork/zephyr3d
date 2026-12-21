@@ -18,7 +18,7 @@
 | Bloom | `camera.bloom` | 高亮区域光晕 |
 | SSR | `camera.SSR` | 屏幕空间反射 |
 | SSGI | `camera.SSGI` | 基于历史 HDR 场景颜色的屏幕空间漫反射全局光照 |
-| SSAO/SAO | `camera.SSAO` | 屏幕空间环境光遮蔽 |
+| SSAO | `camera.SSAO` | 屏幕空间环境光遮蔽（GTAO），在光照之前算出、只压暗间接光，见[SSAO](zh-cn/posteffect-ssao.md) |
 | Motion Blur | `camera.motionBlur` | 相机或物体运动造成的模糊 |
 | Skin SSS | 无开关：画面中有 `SSSMaterial` 时自动启用（`PostSSS`，仅 WebGPU） | 皮肤次表面散射，见[皮肤与次表面散射](zh-cn/material-skin.md) |
 | Color Adjust | `camera.colorAdjust` | 饱和度、对比度、色相和锐化调整 |

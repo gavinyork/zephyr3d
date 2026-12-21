@@ -3,7 +3,6 @@ import { defineProps, type SerializableClass } from '../types';
 import { Camera, OrthoCamera, PerspectiveCamera } from '../../../camera';
 import type {
   CameraOITMode,
-  SSAOMethod,
   SSGIQualityPreset,
   SSRTraceMethod,
   SSSDebugView,
@@ -2064,29 +2063,6 @@ export function getCameraClass(): SerializableClass {
           }
         },
         {
-          name: 'SSAOMethod',
-          type: 'string',
-          phase: 0,
-          default: 'gtao',
-          options: {
-            label: 'Method',
-            group: 'PostProcessing/SSAO',
-            enum: {
-              labels: ['GTAO', 'SAO'],
-              values: ['gtao', 'sao']
-            }
-          },
-          get(this: Camera, value) {
-            value.str[0] = this.SSAOMethod;
-          },
-          set(this: Camera, value) {
-            this.SSAOMethod = value.str[0] as SSAOMethod;
-          },
-          isValid(this: Camera) {
-            return this.SSAO;
-          }
-        },
-        {
           name: 'SSAOQuality',
           type: 'string',
           phase: 0,
@@ -2106,7 +2082,7 @@ export function getCameraClass(): SerializableClass {
             this.SSAOQuality = value.str[0] as GTAOQuality;
           },
           isValid(this: Camera) {
-            return this.SSAO && this.SSAOMethod === 'gtao';
+            return this.SSAO;
           }
         },
         {
@@ -2127,7 +2103,7 @@ export function getCameraClass(): SerializableClass {
             this.SSAOThickness = value.num[0];
           },
           isValid(this: Camera) {
-            return this.SSAO && this.SSAOMethod === 'gtao';
+            return this.SSAO;
           }
         },
         {
@@ -2146,7 +2122,7 @@ export function getCameraClass(): SerializableClass {
             this.SSAODebugView = value.bool[0];
           },
           isValid(this: Camera) {
-            return this.SSAO && this.SSAOMethod === 'gtao';
+            return this.SSAO;
           }
         },
         {

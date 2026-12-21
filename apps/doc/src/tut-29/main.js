@@ -8,6 +8,7 @@ import {
   DirectionalLight,
   BoxShape,
   PlaneShape,
+  SphereShape,
   TorusShape,
   PBRMetallicRoughnessMaterial,
   getInput,
@@ -22,50 +23,61 @@ const myApp = new Application({
 
 myApp.ready().then(function () {
   const scene = new Scene();
-  scene.env.light.strength = 0.4;
 
   const dirLight = new DirectionalLight(scene);
   dirLight.rotation.fromEulerAngle(-Math.PI / 4, Math.PI / 4, 0);
   dirLight.castShadow = true;
   dirLight.shadow.mode = 'pcf-opt';
 
-  // Create scene
+  // Objects resting on the floor and against a wall: ambient occlusion gathers in the creases
+  // and contact areas between them
   const material = new PBRMetallicRoughnessMaterial();
   material.metallic = 0.1;
   material.roughness = 0.9;
-  const box = new Mesh(scene, new BoxShape({ size: 10 }), material);
-  box.position.setXYZ(16, 5, -12);
-  dirLight.shadow.shadowRegion.addStaticCaster(box);
+  function addMesh(shape, x, y, z) {
+    const mesh = new Mesh(scene, shape, material);
+    mesh.position.setXYZ(x, y, z);
+    dirLight.shadow.shadowRegion.addStaticCaster(mesh);
+    return mesh;
+  }
   new Mesh(scene, new PlaneShape({ size: 60 }), material);
-  const torus = new Mesh(scene, new TorusShape(), material);
-  torus.scale.setXYZ(8, 8, 8);
-  torus.position.setXYZ(0, 3, 0);
-  dirLight.shadow.shadowRegion.addStaticCaster(torus);
+  addMesh(new BoxShape({ sizeX: 30, sizeY: 12, sizeZ: 1 }), 0, 6, -10);
+  addMesh(new BoxShape({ size: 8 }), 7, 4, -5.5);
+  const stacked = addMesh(new BoxShape({ size: 4 }), 6, 10, -6.5);
+  stacked.rotation.fromEulerAngle(0, Math.PI / 6, 0);
+  addMesh(new SphereShape({ radius: 3 }), -7, 3, -6.5);
+  const torus = addMesh(new TorusShape(), -3, 1.5, 5);
+  torus.scale.setXYZ(5, 5, 5);
 
   // Create camera
   scene.mainCamera = new PerspectiveCamera(scene, Math.PI / 3, 1, 600);
-  scene.mainCamera.lookAt(new Vector3(0, 40, 60), Vector3.zero(), new Vector3(0, 1, 0));
+  scene.mainCamera.lookAt(new Vector3(0, 22, 34), new Vector3(0, 3, -3), new Vector3(0, 1, 0));
   scene.mainCamera.controller = new OrbitCameraController();
+  scene.mainCamera.SSAOOcclusionRadius = 2;
   scene.mainCamera.SSAOIntensity = 2;
-  scene.mainCamera.SSAOOcclusionRadius = 3.5;
 
   getInput().use(scene.mainCamera.handleEvent, scene.mainCamera);
 
-  // Toggle SSAO through the UI buttons
-  const btnOff = document.querySelector('#btn-off');
-  const btnOn = document.querySelector('#btn-on');
+  // Toggle SSAO, or show the occlusion term alone, through the UI buttons
+  const buttons = {
+    off: document.querySelector('#btn-off'),
+    on: document.querySelector('#btn-on'),
+    ao: document.querySelector('#btn-ao')
+  };
 
-  function setSSAO(enabled) {
-    scene.mainCamera.SSAO = enabled;
-    btnOff.classList.toggle('active', !enabled);
-    btnOn.classList.toggle('active', enabled);
-    btnOff.setAttribute('aria-pressed', String(!enabled));
-    btnOn.setAttribute('aria-pressed', String(enabled));
+  function setMode(mode) {
+    scene.mainCamera.SSAO = mode !== 'off';
+    scene.mainCamera.SSAODebugView = mode === 'ao';
+    for (const [name, button] of Object.entries(buttons)) {
+      button.classList.toggle('active', name === mode);
+      button.setAttribute('aria-pressed', String(name === mode));
+    }
   }
 
-  btnOff.addEventListener('click', () => setSSAO(false));
-  btnOn.addEventListener('click', () => setSSAO(true));
-  setSSAO(true);
+  for (const [name, button] of Object.entries(buttons)) {
+    button.addEventListener('click', () => setMode(name));
+  }
+  setMode('on');
 
   getEngine().setRenderable(scene, 0);
 

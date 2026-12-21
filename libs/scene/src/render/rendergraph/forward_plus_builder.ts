@@ -572,7 +572,7 @@ export function deriveForwardPlusOptions(
     sceneNormal: false,
     sceneRoughness: false,
     shadowMask: false,
-    screenAO: !!camera.SSAO && camera.SSAOMethod === 'gtao',
+    screenAO: !!camera.SSAO,
     ssr: !!ssr,
     ssgi: !!ssgi,
     gpuPicking: camera.needsObjectColors(),

@@ -67,8 +67,8 @@ const UPSAMPLE_DEPTH_TOLERANCE = 0.03;
  * Hard cap on the screen-space search radius, in pixels.
  *
  * @remarks
- * A performance guard like the one SAO had: a surface close to the near plane would otherwise
- * search across the whole screen. The falloff keeps using the world-space radius.
+ * A performance guard: a surface close to the near plane would otherwise search across the whole
+ * screen. The falloff keeps using the world-space radius.
  */
 const MAX_RADIUS_PIXELS = 256;
 /**
@@ -88,6 +88,13 @@ const MAX_DEPTH_MIP = 5;
 const FALLOFF_RANGE = 0.615;
 /** Weight of the center pixel in the denoiser; intermediate passes blur harder (XeGTAO). */
 const DENOISE_BETA = 1.2;
+/**
+ * Visibility is kept divided by this until the final denoise (XeGTAO XE_GTAO_OCCLUSION_TERM_SCALE).
+ * A single slice of an open surface can come out above 1, the slices of the neighbours averaging
+ * it back to 1; clamped to 1 in the 8-bit target before that, open surfaces would come out dark,
+ * the more so the fewer slices there are.
+ */
+const OCCLUSION_TERM_SCALE = 1.5;
 /** Side of the tile the Hilbert curve noise repeats over, in pixels. */
 const HILBERT_SIZE = 64;
 /** Index stride between frames along the R2 sequence (XeGTAO: found to work best with 64x64). */
@@ -240,7 +247,7 @@ export class GTAORenderer {
       } else {
         device.setFramebuffer([aoTex], depthAttachment);
       }
-      device.clearFrameBuffer(new Vector4(1, 1, 1, 1), null, null);
+      device.clearFrameBuffer(new Vector4(1 / OCCLUSION_TERM_SCALE, 1, 1, 1), null, null);
       const aoKey = `ao:${slices}:${steps}:${ortho ? 1 : 0}:${hiZ ? 1 : 0}:${half ? 1 : 0}`;
       const aoProgram = this._getProgram(ctx, aoKey, () =>
         this._createAOProgram(ctx, slices, steps, ortho, !!hiZ, half)
@@ -725,9 +732,14 @@ export class GTAORenderer {
               );
             });
             this.visibility = pb.div(this.visibility, slices);
-            this.visibility = pb.max(pb.pow(pb.clamp(this.visibility, 0, 1), this.params0.w), 0.03);
+            this.visibility = pb.max(pb.pow(pb.max(this.visibility, 0), this.params0.w), 0.03);
           });
-          this.$outputs.outColor = pb.vec4(this.visibility, this.packedEdges, 0, 1);
+          this.$outputs.outColor = pb.vec4(
+            pb.clamp(pb.div(this.visibility, OCCLUSION_TERM_SCALE), 0, 1),
+            this.packedEdges,
+            0,
+            1
+          );
         });
       }
     })!;
@@ -975,6 +987,9 @@ export class GTAORenderer {
             pb.add(pb.add(this.wUL, this.wUR), pb.add(this.wDL, this.wDR))
           );
           this.$l.ao = pb.div(this.sum, this.weight);
+          if (final) {
+            this.ao = pb.clamp(pb.mul(this.ao, OCCLUSION_TERM_SCALE), 0, 1);
+          }
           if (withDepth) {
             this.$l.depth = pb.textureLoad(
               this.linearDepthTex,

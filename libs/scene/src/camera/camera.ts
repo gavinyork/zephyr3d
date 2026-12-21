@@ -37,7 +37,6 @@ import type { ToneMapOperator } from '../posteffect/tonemap_lut';
 import type { LocalExposureResolution } from '../posteffect/local_exposure';
 import { FXAA } from '../posteffect/fxaa';
 import { Bloom } from '../posteffect/bloom';
-import { SAO } from '../posteffect/sao';
 import type { GTAOQuality } from '../render/gtao';
 import { ScreenAOView } from '../posteffect/screen_ao_view';
 import { MotionBlur } from '../posteffect/motionblur';
@@ -159,17 +158,6 @@ export type SSSResolvedSettings = {
   blurDepthCutoff: number;
   normalCutoff: number;
 };
-
-/**
- * Technique the {@link Camera.SSAO} switch runs.
- *
- * - `gtao`: Ground Truth Ambient Occlusion (Jimenez et al. 2016), computed ahead of the light pass
- *   and darkening the indirect light only.
- * - `sao`: the previous Scalable Ambient Obscurance, kept for comparison while GTAO is validated.
- *
- * @public
- */
-export type SSAOMethod = 'gtao' | 'sao';
 
 /** Screen Space Global Illumination quality preset. @public */
 export type SSGIQualityPreset = 'quality' | 'balanced' | 'performance' | 'custom';
@@ -526,21 +514,16 @@ export class Camera extends SceneNode {
   /** @internal Skin SSS post effect reference. */
   protected _postEffectPostSSS: DRef<PostSSS>;
   protected _SSSDebugOutput: SSSDebugOutput;
-  /** @internal SSAO enable flag (via post effect). */
+  /** @internal SSAO enable flag. */
   protected _SSAO: boolean;
-  /** @internal SSAO post effect reference. */
-  protected _postEffectSSAO: DRef<SAO>;
-  /** @internal SSAO scale (sampling radius multiplier). */
+  /** @internal SSAO occlusion radius in world units. */
   protected _SSAOOcclusionRadius: number;
   /** @internal SSAO bias (self-shadowing reduction). */
   protected _SSAOBias: number;
-  /** @internal SSAO sample radius. */
   /** @internal SSAO intensity. */
   protected _SSAOIntensity: number;
-  /** @internal SSAO blur depth cutoff. */
+  /** @internal Deprecated SSAO blur depth cutoff, kept for the property only. */
   protected _SSAOBlurDepthCutoff: number;
-  /** @internal Technique the SSAO switch runs. */
-  protected _SSAOMethod: SSAOMethod;
   /** @internal Shows the screen-space ambient occlusion, see {@link Camera.SSAODebugView}. */
   protected _postEffectAOView: DRef<ScreenAOView>;
   /** @internal GTAO search quality. */
@@ -749,12 +732,10 @@ export class Camera extends SceneNode {
     this._postEffectPostSSS = new DRef();
     this._SSSDebugOutput = 'none';
     this._SSAO = false;
-    this._postEffectSSAO = new DRef();
     this._SSAOOcclusionRadius = 0.25;
     this._SSAOBias = 0.05;
     this._SSAOIntensity = 1;
     this._SSAOBlurDepthCutoff = 2;
-    this._SSAOMethod = 'gtao';
     this._postEffectAOView = new DRef();
     this._SSAOQuality = 'auto';
     this._SSAOThickness = 0;
@@ -1482,7 +1463,7 @@ export class Camera extends SceneNode {
    * Fraction of the output resolution the scene renders at, 0.25 to 1. Default 1.
    *
    * @remarks
-   * Below 1 every scene pass and the post effects ahead of TAA (SSGI, SSR, SSS, SAO) run at the
+   * Below 1 every scene pass and the effects ahead of TAA (SSAO, SSGI, SSR, SSS) run at the
    * output size times this, which takes their cost down with the square of it: 0.67 renders 45%
    * of the pixels. {@link Camera.TAA} then accumulates the jittered frames into a history at the
    * full output size, recovering most of the detail, and the effects after it (motion blur,
@@ -1635,9 +1616,9 @@ export class Camera extends SceneNode {
    * in [0, 1]. 0 disables the composite entirely.
    *
    * The occlusion comes from the same rays that produce the irradiance, at no
-   * extra trace cost, and is multiplied into the final opaque color — the same
-   * semantics the standalone {@link SAO} post effect applies. **Enabling both at
-   * once therefore darkens twice.** Its range is the SSGI trace range
+   * extra trace cost, and is multiplied into the final opaque color, direct light
+   * included. {@link Camera.SSAO} darkens the indirect light as well, so **enabling
+   * both at once darkens twice.** Its range is the SSGI trace range
    * ({@link Camera.ssgiMaxDistance}), so this is long-range occlusion rather than
    * the small-radius contact darkening a dedicated AO pass produces.
    *
@@ -2036,32 +2017,20 @@ export class Camera extends SceneNode {
     return this._ssrParams;
   }
   /**
-   * Gets whether SSAO is enabled.
+   * Whether screen-space ambient occlusion is enabled.
+   *
+   * @remarks
+   * Ground Truth Ambient Occlusion (Jimenez et al. 2016), computed ahead of the light pass from
+   * the depth prepass. It darkens the indirect light only: the environment and probe GI, and the
+   * lights casting no shadow, as UE does. A light casting a shadow is not darkened by it. Combined
+   * with a material's occlusion map by taking the lower of the two, with the multiple bounce and
+   * specular occlusion approximations applied to the result.
    */
   get SSAO() {
     return this._SSAO;
   }
   set SSAO(val) {
     this._SSAO = !!val;
-    this.syncSSAOEffects();
-  }
-  /**
-   * Technique the {@link Camera.SSAO} switch runs, `gtao` by default.
-   *
-   * @remarks
-   * GTAO runs ahead of the light pass and darkens the indirect light only: the environment and
-   * probe GI, and the lights casting no shadow. A light casting a shadow is not darkened by it.
-   *
-   * `sao` keeps the previous Scalable Ambient Obscurance for comparison and is going away once
-   * GTAO is validated. It multiplies the whole lit opaque scene, direct light included. Radius,
-   * bias and intensity apply to both, but their looks differ: GTAO's intensity is an exponent on
-   * the visibility rather than a per-tap strength.
-   */
-  get SSAOMethod(): SSAOMethod {
-    return this._SSAOMethod;
-  }
-  set SSAOMethod(val: SSAOMethod) {
-    this._SSAOMethod = val === 'sao' ? 'sao' : 'gtao';
     this.syncSSAOEffects();
   }
   /**
@@ -2097,18 +2066,14 @@ export class Camera extends SceneNode {
     this.syncSSAOEffects();
   }
   /**
-   * Enables the SAO effect when it is the chosen technique, and the GTAO debug view when asked
-   * for. GTAO itself is no post effect: the render pipeline runs it ahead of the light pass.
+   * Enables the GTAO debug view when asked for. GTAO itself is no post effect: the render
+   * pipeline runs it ahead of the light pass.
    * @internal
    */
   private syncSSAOEffects() {
-    const sao = this._postEffectSSAO.get();
-    if (sao) {
-      sao.enabled = this._SSAO && this._SSAOMethod === 'sao';
-    }
     const aoView = this._postEffectAOView.get();
     if (aoView) {
-      aoView.enabled = this._SSAO && this._SSAOMethod === 'gtao' && this._SSAODebugView;
+      aoView.enabled = this._SSAO && this._SSAODebugView;
     }
   }
   /**
@@ -2123,39 +2088,35 @@ export class Camera extends SceneNode {
   }
   set SSAOOcclusionRadius(val) {
     this._SSAOOcclusionRadius = val;
-    if (this._postEffectSSAO.get()) {
-      this._postEffectSSAO.get()!.occlusionRadius = val;
-    }
   }
-  /** SSAO bias */
+  /**
+   * Sine of the elevation above the surface below which an occluder does not count, 0..1, default
+   * 0.05: hides the self occlusion of coarsely tessellated curved surfaces.
+   */
   get SSAOBias() {
     return this._SSAOBias;
   }
   set SSAOBias(val) {
     this._SSAOBias = val;
-    if (this._postEffectSSAO.get()) {
-      this._postEffectSSAO.get()!.bias = val;
-    }
   }
-  /** SSAO intensity */
+  /**
+   * Exponent applied to the visibility, default 1: above 1 deepens the occlusion, below 1 lightens
+   * it.
+   */
   get SSAOIntensity() {
     return this._SSAOIntensity;
   }
   set SSAOIntensity(val) {
     this._SSAOIntensity = val;
-    if (this._postEffectSSAO.get()) {
-      this._postEffectSSAO.get()!.intensity = val;
-    }
   }
-  /** SSAO depth cutoff */
+  /**
+   * @deprecated The GTAO denoiser finds the depth edges from the depth itself; this has no effect.
+   */
   get SSAOBlurDepthCutoff() {
     return this._SSAOBlurDepthCutoff;
   }
   set SSAOBlurDepthCutoff(val) {
     this._SSAOBlurDepthCutoff = val;
-    if (this._postEffectSSAO.get()) {
-      this._postEffectSSAO.get()!.blurDepthCutoff = val;
-    }
   }
   /** Whether to perform a depth pass */
   get depthPrePass() {
@@ -2660,16 +2621,6 @@ export class Camera extends SceneNode {
       this._postEffectPostSSS.set(postSSS);
       this._compositor.appendPostEffect(postSSS);
     }
-    if (!this._postEffectSSAO.get()) {
-      const ssao = new SAO();
-      ssao.enabled = false;
-      ssao.occlusionRadius = this._SSAOOcclusionRadius;
-      ssao.bias = this._SSAOBias;
-      ssao.intensity = this._SSAOIntensity;
-      ssao.blurDepthCutoff = this._SSAOBlurDepthCutoff;
-      this._postEffectSSAO.set(ssao);
-      this._compositor.appendPostEffect(ssao);
-    }
 
     // Every effect from here down shares the `end` layer, and appendPostEffect keeps insertion
     // order within a layer, so the chain is TAA -> MotionBlur -> Bloom -> Tonemap -> ColorAdjust
@@ -3136,7 +3087,6 @@ export class Camera extends SceneNode {
     this._postEffectBloom.dispose();
     this._postEffectFXAA.dispose();
     this._postEffectMotionBlur.dispose();
-    this._postEffectSSAO.dispose();
     this._postEffectAOView.dispose();
     this._postEffectSSS.dispose();
     this._postEffectPostSSS.dispose();

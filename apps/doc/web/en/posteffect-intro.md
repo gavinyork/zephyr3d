@@ -18,7 +18,7 @@ Built-in effects:
 | Bloom | `camera.bloom` | Glow from bright areas |
 | SSR | `camera.SSR` | Screen-space reflections |
 | SSGI | `camera.SSGI` | Screen-space diffuse global illumination using opaque HDR history |
-| SSAO/SAO | `camera.SSAO` | Screen-space ambient occlusion |
+| SSAO | `camera.SSAO` | Screen-space ambient occlusion (GTAO), computed ahead of lighting and darkening only the indirect light, see [SSAO](en/posteffect-ssao.md) |
 | Motion Blur | `camera.motionBlur` | Blur from camera or object motion |
 | Skin SSS | No switch: enabled automatically when an `SSSMaterial` is drawn (`PostSSS`, WebGPU only) | Skin subsurface scattering; see [Skin and Subsurface Scattering](en/material-skin.md) |
 | Color Adjust | `camera.colorAdjust` | Saturation, contrast, hue, and sharpen adjustment |

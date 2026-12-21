@@ -79,7 +79,7 @@ camera.ssgiDenoisePasses = 2;
 | --- | ---: | --- |
 | `ssgiIntensity` | `0.7` | 屏幕空间间接光相对于 IBL 的强度。控制 SSGI 对最终图像的影响程度 |
 | `ssgiSkyOcclusion` | `1` | 遮挡几何体阻挡环境光的程度。`1` 为完整的物理遮蔽；降低该值会减少变暗效果 |
-| `ssgiAOIntensity` | `0.8` | 与 SSGI 同一批光线算出的环境光遮蔽乘到最终颜色上的强度，`0` 关闭。它和 SSAO 的作用方式相同，**与 `camera.SSAO` 同开会压暗两次** |
+| `ssgiAOIntensity` | `0.8` | 与 SSGI 同一批光线算出的环境光遮蔽乘到最终颜色上的强度，`0` 关闭。它乘在整幅画面上（包括直接光），而 `camera.SSAO` 也会压暗间接光，**两者同开会压暗两次** |
 | `ssgiAOPower` | `1` | 上述遮蔽的对比度曲线，大于 1 加深遮蔽区域，小于 1 提亮 |
 | `ssgiMaxDistance` | `32` | 视空间最大追踪距离。更大的值可以捕捉更远的光线反弹，但性能开销更高 |
 | `ssgiThickness` | `0.5` | 光线命中的深度相交厚度 |

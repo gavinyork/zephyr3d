@@ -1424,8 +1424,8 @@ export class SSGI extends AbstractPostEffect {
   }
 
   /**
-   * Multiplies the traced ambient occlusion into the scene color, like the SAO
-   * effect, so enabling both double darkens.
+   * Multiplies the traced ambient occlusion into the scene color, direct light included. The
+   * screen-space AO of Camera.SSAO darkens the indirect light too, so enabling both double darkens.
    *
    * @internal
    */
