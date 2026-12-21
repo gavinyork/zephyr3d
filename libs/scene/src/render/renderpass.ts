@@ -10,7 +10,7 @@ import type { SceneNode } from '../scene/scene_node';
 import { RenderBundleWrapper } from './renderbundle_wrapper';
 import { MaterialVaryingFlags, RENDER_PASS_TYPE_LIGHT } from '../values';
 import type { BindGroup, FrameBufferClearColors } from '@zephyr3d/device';
-import { getDevice } from '../app/api';
+import { getDevice, getEngine } from '../app/api';
 import { beginWireframe, endWireframe, isWireframePass } from './debug_views';
 
 /**
@@ -34,6 +34,37 @@ interface DrawHashInputs {
   sceneColor: number;
   linearDepth: number;
   renderPassHash: Nullable<string>;
+}
+
+/**
+ * Name of the draws of a render item for frame capture tools, see AbstractDevice.debugDrawLabel:
+ * the drawable's class, the names of its node and its nearest named ancestors (three at most, the
+ * unnamed in between left out), the material's class and asset, and the instance count.
+ */
+function drawDebugLabel(item: RenderQueueItem) {
+  const drawable = item.drawable;
+  let path = '';
+  let named = 0;
+  let node: Nullable<SceneNode> = drawable.getNode();
+  for (; node?.parent && named < 3; node = node.parent) {
+    if (node.name) {
+      path = path ? `${node.name}/${path}` : node.name;
+      named++;
+    }
+  }
+  if (node?.parent) {
+    path = `.../${path}`;
+  }
+  let label = `${drawable.constructor.name} ${path}`;
+  const material = drawable.getMaterial();
+  if (material) {
+    const asset = getEngine().resourceManager.getAssetId(material.coreMaterial);
+    label += ` [${material.constructor.name}${asset ? ' ' + asset : ''}]`;
+  }
+  if (item.instanceData) {
+    label += ` x${item.instanceData.numInstances}${item.instanceData.culled ? ' culled' : ''}`;
+  }
+  return label;
 }
 
 /**
@@ -250,9 +281,13 @@ export abstract class RenderPass extends Disposable {
       recording = true;
       renderBundle.beginRenderBundle();
     }
+    const labels = ctx.device.debugGroupsEnabled;
     for (const item of items) {
       ctx.instanceData = item.instanceData;
       ctx.primitiveLod = item.lod ?? 0;
+      if (labels) {
+        ctx.device.debugDrawLabel = drawDebugLabel(item);
+      }
       const reverse = reverseWinding !== item.drawable.getNode().worldMatrixDet < 0;
       if (reverse) {
         ctx.device.reverseVertexWindingOrder(!ctx.device.isWindingOrderReversed());
@@ -272,6 +307,9 @@ export abstract class RenderPass extends Disposable {
       }
     }
     ctx.primitiveLod = 0;
+    if (labels) {
+      ctx.device.debugDrawLabel = null;
+    }
     if (wireframe) {
       endWireframe();
     }

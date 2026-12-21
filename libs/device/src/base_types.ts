@@ -3064,6 +3064,16 @@ export interface AbstractDevice extends IEventTarget<DeviceEventMap> {
   /** Closes the group opened by the latest {@link AbstractDevice.pushDebugGroup}. */
   popDebugGroup(): void;
   /**
+   * Name of the draws recorded from now on, each put in a debug group of its own; null for none.
+   *
+   * @remarks
+   * Names single draws inside a render pass, which {@link AbstractDevice.pushDebugGroup} does
+   * not split, for frame capture tools to tell them apart. Recorded only while
+   * {@link AbstractDevice.debugGroupsEnabled} is set, and only by the WebGPU backend. A render
+   * bundle keeps the names its draws were captured with.
+   */
+  debugDrawLabel: Nullable<string>;
+  /**
    * Poll a timestamp query result. Returns null when the query is still pending.
    *
    * @remarks

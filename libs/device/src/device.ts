@@ -274,6 +274,7 @@ export abstract class BaseDevice extends Observable<DeviceEventMap> {
   protected _defaultPoolKey: symbol;
   protected _temporalFramebuffer: boolean;
   protected _debugGroupsEnabled: boolean;
+  protected _debugDrawLabel: Nullable<string>;
   protected _vSync: boolean;
   private readonly _resizer: ResizeHandler;
   private readonly _stateStack: DeviceState[];
@@ -330,6 +331,7 @@ export abstract class BaseDevice extends Observable<DeviceEventMap> {
     this._cpuTimer = new CPUTimer();
     this._gpuTimer = null;
     this._debugGroupsEnabled = false;
+    this._debugDrawLabel = null;
     this._runningLoop = null;
     this._fpsCounter = { time: 0, frame: 0 };
     this._stateStack = [];
@@ -728,6 +730,12 @@ export abstract class BaseDevice extends Observable<DeviceEventMap> {
   }
   set debugGroupsEnabled(val: boolean) {
     this._debugGroupsEnabled = !!val;
+  }
+  get debugDrawLabel(): Nullable<string> {
+    return this._debugDrawLabel;
+  }
+  set debugDrawLabel(val: Nullable<string>) {
+    this._debugDrawLabel = val || null;
   }
   pushDebugGroup(_label: string): void {
     return;

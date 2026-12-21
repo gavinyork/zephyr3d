@@ -645,6 +645,11 @@ export class WebGPURenderPass {
       state = new EncoderDrawState();
       this._encoderStates.set(encoder, state);
     }
+    // The draw in a group of its own, with the state it sets, see AbstractDevice.debugDrawLabel
+    const label = this._device.debugGroupsEnabled ? this._device.debugDrawLabel : null;
+    if (label) {
+      encoder.pushDebugGroup(label);
+    }
     if (this.setBindGroupsForRender(encoder, state, program, bindGroups, bindGroupOffsets)) {
       const pipeline = this._device.pipelineCache.fetchRenderPipeline(
         program,
@@ -705,6 +710,9 @@ export class WebGPURenderPass {
           encoder.draw(count, numInstances, first);
         }
       }
+    }
+    if (label) {
+      encoder.popDebugGroup();
     }
   }
   private drawIndirectInternal(

@@ -1853,17 +1853,32 @@ export class GrassRenderer extends Disposable {
       const light = (ctx.renderPass as ShadowMapPass).light;
       if (light && light === this._shadowLight.get()) {
         const cascade = ctx.shadowMapInfo?.get(light)?.cascadeIndex ?? 0;
-        for (const layer of this._layers) {
-          layer.drawShadow(ctx, cascade);
-        }
+        this.forEachLayerLabelled(ctx, (layer) => layer.drawShadow(ctx, cascade));
       }
       return;
     }
     const bv = this._terrain.get()!.getWorldBoundingVolume()!.toAABB();
     const minY = bv.minPoint.y;
     const maxY = bv.maxPoint.y;
-    for (const layer of this._layers) {
-      layer.draw(ctx, this._terrain.get()!.worldRegion, minY - layer.bladeHeight, maxY + layer.bladeHeight);
+    this.forEachLayerLabelled(ctx, (layer) =>
+      layer.draw(ctx, this._terrain.get()!.worldRegion, minY - layer.bladeHeight, maxY + layer.bladeHeight)
+    );
+  }
+  /**
+   * Calls `fn` on each layer, naming the layer's draws after the terrain's for frame capture
+   * tools (see AbstractDevice.debugDrawLabel)
+   */
+  private forEachLayerLabelled(ctx: DrawContext, fn: (layer: GrassLayer) => void) {
+    const device = ctx.device;
+    const label = device.debugGroupsEnabled ? device.debugDrawLabel : null;
+    for (let i = 0; i < this._layers.length; i++) {
+      if (label) {
+        device.debugDrawLabel = `${label} grass layer ${i}`;
+      }
+      fn(this._layers[i]);
+    }
+    if (label) {
+      device.debugDrawLabel = label;
     }
   }
   protected onDispose() {
