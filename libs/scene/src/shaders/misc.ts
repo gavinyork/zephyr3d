@@ -292,3 +292,26 @@ export function linearToGamma(scope: PBInsideFunctionScope, color: PBShaderExp) 
   });
   return pb.getGlobalScope()[funcName](color) as PBShaderExp;
 }
+
+/**
+ * Floor modulo of an integer vector, the wrap of a toroidal (ring buffer) texture address:
+ * `v - floor(v / n) * n`, in [0, n) for negative `v` too.
+ *
+ * @remarks
+ * By float division rather than `((v % n) + n) % n`: GPUs emulate the integer remainder in
+ * many instructions, and GLSL ES leaves it undefined for negative operands. It is exact for any
+ * `v` of magnitude below 2²⁰: (v + 0.5) / n lies at least 0.5 / n from a whole number while
+ * the division errs by under a few ulp.
+ *
+ * @param scope - Current shader scope
+ * @param v - The ivec3 to wrap
+ * @param n - The positive period per component, ivec3 or vec3
+ * @returns The wrapped ivec3
+ *
+ * @internal
+ */
+export function wrapIVec3(scope: PBInsideFunctionScope, v: PBShaderExp, n: PBShaderExp) {
+  const pb = scope.$builder;
+  const wraps = pb.floor(pb.div(pb.add(pb.vec3(v), pb.vec3(0.5)), pb.vec3(n)));
+  return pb.sub(v, pb.mul(pb.ivec3(wraps), pb.ivec3(n))) as PBShaderExp;
+}

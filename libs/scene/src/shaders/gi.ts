@@ -8,6 +8,7 @@ import {
   sdfSurfaceExpand,
   SDF_LEVEL_BLEND_VOXELS
 } from './sdf';
+import { wrapIVec3 } from './misc';
 
 /**
  * Uniform names of the voxelize pass, see {@link declareVoxelizeUniforms}.
@@ -444,7 +445,7 @@ export function voxelSceneTexel(scope: PBInsideFunctionScope, worldPos: PBShader
       this.$if(this.inside, function () {
         this.$if(globalSDFVoxelCurrent(this, this.vf, this.i), function () {
           this.$l.vc = pb.ivec3(pb.floor(pb.div(pb.vec3(this.vf), 2)));
-          this.$l.t = pb.mod(pb.add(pb.mod(this.vc, this.halfV), this.halfV), this.halfV);
+          this.$l.t = wrapIVec3(this, this.vc, this.halfV);
           this.result = pb.ivec4(this.t.x, this.t.y, pb.add(this.t.z, pb.mul(this.half, this.i)), this.i);
           this.$break();
         });
@@ -492,7 +493,7 @@ export function sampleVoxelSceneRadiance(
       this.$if(this.inside, function () {
         this.$if(globalSDFVoxelCurrent(this, this.vf, this.i), function () {
           this.$l.vc = pb.ivec3(pb.floor(pb.div(pb.vec3(this.vf), 2)));
-          this.$l.t = pb.mod(pb.add(pb.mod(this.vc, this.halfV), this.halfV), this.halfV);
+          this.$l.t = wrapIVec3(this, this.vc, this.halfV);
           this.$l.rad = loadVoxelSceneRadiance(
             this,
             pb.ivec4(this.t.x, this.t.y, pb.add(this.t.z, pb.mul(this.half, this.i)), this.i),

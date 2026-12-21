@@ -1,6 +1,7 @@
 import type { Nullable } from '@zephyr3d/base';
 import type { PBGlobalScope, PBInsideFunctionScope, PBShaderExp } from '@zephyr3d/device';
 import { getSamplerOptions } from '../utility/misc';
+import { wrapIVec3 } from './misc';
 
 /**
  * Uniform names of the probe volume, see {@link declareProbeUniforms}.
@@ -212,20 +213,25 @@ export function probeWorldFromTexel(scope: PBInsideFunctionScope, level: PBShade
   pb.func(funcName, [pb.int('level'), pb.ivec3('t')], function () {
     this.$l.o = pb.ivec3(probeLevelOrigin(this, this.level).xyz);
     this.$l.n = pb.ivec3(probeLevelGrid(this, this.level).xyz);
-    this.$return(pb.add(this.o, pb.mod(pb.add(pb.mod(pb.sub(this.t, this.o), this.n), this.n), this.n)));
+    this.$return(pb.add(this.o, wrapIVec3(this, pb.sub(this.t, this.o), this.n)));
   });
   return scope[funcName](level, texel) as PBShaderExp;
 }
 
-/** Texel of the probe of a level at a world index. @internal */
+/**
+ * Texel of the probe of a level at a world index.
+ *
+ * @remarks
+ * Wrapped by {@link wrapIVec3}'s float division: integer remainders, emulated by GPUs in many
+ * instructions each, were a good part of a level's fixed cost to every surface reading the volume.
+ * @internal
+ */
 export function probeTexelFromWorld(
   scope: PBInsideFunctionScope,
   level: PBShaderExp | number,
   world: PBShaderExp
 ) {
-  const pb = scope.$builder;
-  const n = pb.ivec3(probeLevelGrid(scope, level).xyz);
-  return pb.mod(pb.add(pb.mod(world, n), n), n) as PBShaderExp;
+  return wrapIVec3(scope, world, probeLevelGrid(scope, level).xyz);
 }
 
 /** World position of a probe: world index times level spacing plus relocation offset. @internal */
@@ -472,20 +478,29 @@ function sampleProbeLevel(
           this.$l.backOct = probeTileOct(this, pb.neg(this.n));
         }
       }
-      for (let i = 0; i < 8; i++) {
-        const off = [i & 1, (i >> 1) & 1, (i >> 2) & 1];
-        this.$l[`w${i}`] = pb.add(this.cornerWorld, pb.ivec3(off[0], off[1], off[2]));
-        this.$l[`i${i}`] = pb.add(this[`tileX${off[0]}`], this[`tileY${off[1]}`], this[`tileZ${off[2]}`]);
-        this.$l[`d${i}`] = this[PROBE_DATA].at(this[`i${i}`]);
+      // The corners in a loop rather than unrolled: eight copies of the corner, and those again
+      // for each level the caller's loop unrolls into, made the shaders of every surface reading
+      // the volume large enough to miss the instruction cache most of the time (PIX: issue stalls
+      // on no instruction took ~40% of the terrain's shading)
+      this.$for(pb.int('corner'), 0, 8, function () {
+        this.$l.off = pb.ivec3(
+          pb.compAnd(this.corner, 1),
+          pb.compAnd(pb.sar(this.corner, 1), 1),
+          pb.sar(this.corner, 2)
+        );
+        this.$l.ci = pb.add(
+          this.$choice(pb.greaterThan(this.off.x, 0), this.tileX1, this.tileX0),
+          this.$choice(pb.greaterThan(this.off.y, 0), this.tileY1, this.tileY0),
+          this.$choice(pb.greaterThan(this.off.z, 0), this.tileZ1, this.tileZ0)
+        );
+        this.$l.cd = this[PROBE_DATA].at(this.ci);
         // Skip inactive (buried) probes and those with no geometry within reach (Majercik et al.
         // 2021, probe classification): the latter are barely kept current
-        this.$if(pb.and(probeActive(this, this[`d${i}`]), probeReadable(this, this[`i${i}`])), function () {
-          this.$l.pp = probePosition(this, this.level, this[`w${i}`], this[`d${i}`]);
-          this.$l.tri = pb.mul(
-            off[0] ? this.alpha.x : pb.sub(1, this.alpha.x),
-            off[1] ? this.alpha.y : pb.sub(1, this.alpha.y),
-            off[2] ? this.alpha.z : pb.sub(1, this.alpha.z)
-          );
+        this.$if(pb.and(probeActive(this, this.cd), probeReadable(this, this.ci)), function () {
+          this.$l.pp = probePosition(this, this.level, pb.add(this.cornerWorld, this.off), this.cd);
+          // Per axis alpha towards the corner's side, 1 - alpha away from it
+          this.$l.tri3 = pb.mix(pb.sub(pb.vec3(1), this.alpha), this.alpha, pb.vec3(this.off));
+          this.$l.tri = pb.mul(this.tri3.x, this.tri3.y, this.tri3.z);
           this.$l.dirToProbe = pb.normalize(pb.sub(this.pp, this.p));
           // Wrap shading: a probe behind the surface still contributes a little
           this.$l.wrap = pb.mul(pb.add(pb.dot(this.dirToProbe, this.n), 1), 0.5);
@@ -498,7 +513,7 @@ function sampleProbeLevel(
           // Chebyshev visibility of the point as the probe sees the surface
           this.$l.toBiased = pb.sub(this.biased, this.pp);
           this.$l.dist = pb.length(this.toBiased);
-          this.$l.tile = probeTileCoord(this, this[`i${i}`]);
+          this.$l.tile = probeTileCoord(this, this.ci);
           this.$l.vis = pb.textureSampleLevel(
             this[PROBE_VISIBILITY],
             probeTileUV(
@@ -535,14 +550,14 @@ function sampleProbeLevel(
             );
           }
           this.$l.irr = feedback
-            ? this[PROBE_FEEDBACK].at(pb.add(pb.mul(this[`i${i}`], 6), this.axis))
+            ? this[PROBE_FEEDBACK].at(pb.add(pb.mul(this.ci, 6), this.axis))
             : pb.textureSampleLevel(
                 this[PROBE_IRRADIANCE],
                 probeTileUV(this, this.tile, this.normalOct, this.p0.z, this.invIrrSize),
                 0
               );
           this.wfull = pb.add(this.wfull, this.w);
-          this.$l.maturityWeight = probeMaturity(this, this[`d${i}`]);
+          this.$l.maturityWeight = probeMaturity(this, this.cd);
           this.w = pb.mul(this.w, this.maturityWeight);
           this.sum = pb.add(this.sum, pb.mul(sky ? pb.vec3(this.irr.a) : this.irr.rgb, this.w));
           if (both) {
@@ -560,7 +575,7 @@ function sampleProbeLevel(
             this.wsumBack = pb.add(this.wsumBack, this.wBack);
           }
         });
-      }
+      });
     });
     if (both) {
       this.skyVisibility = pb.div(this.skySum, pb.max(this.wsum, 1e-5));
@@ -704,13 +719,13 @@ function probeSample(
     if (back) {
       this.$l.accBack = pb.vec3(0);
     }
-    this.$for(pb.int('l'), 0, PROBE_MAX_LEVELS, function () {
-      this.$if(
-        pb.or(pb.greaterThanEqual(this.l, this.levels), pb.greaterThanEqual(this.accW, 0.999)),
-        function () {
-          this.$break();
-        }
-      );
+    // Bounded by the uniform level count, not the constant maximum, so the compiler keeps a loop
+    // instead of unrolling the level's probe walk once per possible level (see the corners in
+    // sampleProbeLevel)
+    this.$for(pb.int('l'), 0, pb.min(this.levels, PROBE_MAX_LEVELS), function () {
+      this.$if(pb.greaterThanEqual(this.accW, 0.999), function () {
+        this.$break();
+      });
       this.$l.lo = probeLevelOrigin(this, this.l);
       this.$l.viewFade = mode === 'feedback' ? pb.float(1) : pb.clamp(pb.div(this.viewDist, this.lo.w), 0, 1);
       this.$l.biased = pb.add(

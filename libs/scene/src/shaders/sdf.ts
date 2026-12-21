@@ -1,5 +1,6 @@
 import type { PBGlobalScope, PBInsideFunctionScope, PBShaderExp } from '@zephyr3d/device';
 import { getDevice } from '../app/api';
+import { wrapIVec3 } from './misc';
 
 /** Uniform names of the global field, see {@link declareGlobalSDFUniforms}. */
 export const GLOBAL_SDF_TEXTURE = 'zGlobalSDFTex';
@@ -282,7 +283,7 @@ export function globalSDFCovered(scope: PBInsideFunctionScope, worldPos: PBShade
         ),
         function () {
           this.$l.b = pb.ivec3(pb.floor(pb.div(pb.vec3(this.v), GLOBAL_SDF_BRICK)));
-          this.$l.w = wrap(this, this.b, this.nbi);
+          this.$l.w = wrapIVec3(this, this.b, this.nbi);
           this.$l.tag = pb.textureLoad(
             this[GLOBAL_SDF_TAGS],
             pb.ivec3(this.w.x, this.w.y, pb.add(this.w.z, pb.mul(this.nbi.z, this.i))),
@@ -599,16 +600,19 @@ function defineGlobalSDFSample(scope: PBInsideFunctionScope, levels: number, kno
         } else {
           this.base = pb.floor(this.f);
           this.t = pb.sub(this.f, this.base);
-          // World voxel index of the lower corner, then toroidal texel
+          // World voxel index of the lower corner, then the toroidal texels of the lower and
+          // upper corner on each axis, which the eight loads pick from
           this.v0 = pb.add(pb.ivec3(this.base), pb.ivec3(this.info.xyz));
-          this.$l.c000 = loadWrapped(this, this.v0, 0, 0, 0, this.i);
-          this.$l.c100 = loadWrapped(this, this.v0, 1, 0, 0, this.i);
-          this.$l.c010 = loadWrapped(this, this.v0, 0, 1, 0, this.i);
-          this.$l.c110 = loadWrapped(this, this.v0, 1, 1, 0, this.i);
-          this.$l.c001 = loadWrapped(this, this.v0, 0, 0, 1, this.i);
-          this.$l.c101 = loadWrapped(this, this.v0, 1, 0, 1, this.i);
-          this.$l.c011 = loadWrapped(this, this.v0, 0, 1, 1, this.i);
-          this.$l.c111 = loadWrapped(this, this.v0, 1, 1, 1, this.i);
+          this.$l.w0 = wrapIVec3(this, this.v0, pb.ivec3(this.res));
+          this.$l.w1 = wrapIVec3(this, pb.add(this.v0, pb.ivec3(1)), pb.ivec3(this.res));
+          this.$l.c000 = loadWrapped(this, 0, 0, 0, this.i);
+          this.$l.c100 = loadWrapped(this, 1, 0, 0, this.i);
+          this.$l.c010 = loadWrapped(this, 0, 1, 0, this.i);
+          this.$l.c110 = loadWrapped(this, 1, 1, 0, this.i);
+          this.$l.c001 = loadWrapped(this, 0, 0, 1, this.i);
+          this.$l.c101 = loadWrapped(this, 1, 0, 1, this.i);
+          this.$l.c011 = loadWrapped(this, 0, 1, 1, this.i);
+          this.$l.c111 = loadWrapped(this, 1, 1, 1, this.i);
           this.$l.d = pb.mix(
             pb.mix(pb.mix(this.c000, this.c100, this.t.x), pb.mix(this.c010, this.c110, this.t.x), this.t.y),
             pb.mix(pb.mix(this.c001, this.c101, this.t.x), pb.mix(this.c011, this.c111, this.t.x), this.t.y),
@@ -688,11 +692,9 @@ export function sampleGlobalSDFLevel(
       this.$l.base = pb.floor(this.f);
       this.$l.t = pb.sub(this.f, this.base);
       this.$l.v0 = pb.add(pb.ivec3(this.base), pb.ivec3(this.info.xyz));
-      const load = (dx: number, dy: number, dz: number) => {
-        const v = pb.add(this.v0, pb.ivec3(dx, dy, dz));
-        const w = wrap(this, v, pb.ivec3(this.res));
-        return pb.textureLoad(this[GLOBAL_SDF_TEXTURE], pb.ivec3(w.x, w.y, pb.add(w.z, this.z0)), 0).r;
-      };
+      this.$l.w0 = wrapIVec3(this, this.v0, pb.ivec3(this.res));
+      this.$l.w1 = wrapIVec3(this, pb.add(this.v0, pb.ivec3(1)), pb.ivec3(this.res));
+      const load = (dx: number, dy: number, dz: number) => loadWrapped(this, dx, dy, dz, this.level);
       this.$return(
         pb.mix(
           pb.mix(
@@ -713,12 +715,6 @@ export function sampleGlobalSDFLevel(
   return scope[funcName](worldPos, level) as PBShaderExp;
 }
 
-/** ((v % n) + n) % n, the remainder of a negative index being negative */
-function wrap(scope: PBInsideFunctionScope, v: PBShaderExp, n: PBShaderExp) {
-  const pb = scope.$builder;
-  return pb.mod(pb.add(pb.mod(v, n), n), n);
-}
-
 /**
  * True when the brick of a level holding world voxel `v` is tagged with its own
  * world brick coordinates, i.e. composited for the current window.
@@ -737,7 +733,7 @@ export function globalSDFVoxelCurrent(
     });
     this.$l.nbi = pb.ivec3(pb.int(pb.div(this[GLOBAL_SDF_PARAMS].x, GLOBAL_SDF_BRICK)));
     this.$l.b = pb.ivec3(pb.floor(pb.div(pb.vec3(this.v), GLOBAL_SDF_BRICK)));
-    this.$l.w = wrap(this, this.b, this.nbi);
+    this.$l.w = wrapIVec3(this, this.b, this.nbi);
     this.$l.tag = pb.textureLoad(
       this[GLOBAL_SDF_TAGS],
       pb.ivec3(this.w.x, this.w.y, pb.add(this.w.z, pb.mul(this.nbi.z, this.level))),
@@ -780,7 +776,7 @@ function bricksCurrent(scope: PBInsideFunctionScope, v0: PBShaderExp, level: PBS
           bits[1] ? this.hi.y : this.lo.y,
           bits[2] ? this.hi.z : this.lo.z
         );
-        this.$l.w = wrap(this, this.b, this.nbi);
+        this.$l.w = wrapIVec3(this, this.b, this.nbi);
         this.$l.tag = pb.textureLoad(
           this[GLOBAL_SDF_TAGS],
           pb.ivec3(this.w.x, this.w.y, pb.add(this.w.z, pb.mul(this.nbi.z, this.level))),
@@ -805,21 +801,18 @@ function bricksCurrent(scope: PBInsideFunctionScope, v0: PBShaderExp, level: PBS
   return scope[funcName](v0, level) as PBShaderExp;
 }
 
-function loadWrapped(
-  scope: PBInsideFunctionScope,
-  v0: PBShaderExp,
-  dx: number,
-  dy: number,
-  dz: number,
-  level: PBShaderExp
-) {
+/**
+ * A trilinear corner of a level's voxels, from the toroidal texels `w0` and `w1` of the lower and
+ * upper corner the caller wrapped once for all eight.
+ */
+function loadWrapped(scope: PBInsideFunctionScope, dx: number, dy: number, dz: number, level: PBShaderExp) {
   const pb = scope.$builder;
-  const v = pb.add(v0, pb.ivec3(dx, dy, dz));
-  // ((v % n) + n) % n, the remainder of a negative index being negative
-  const t = pb.mod(pb.add(pb.mod(v, pb.ivec3(scope.res)), pb.ivec3(scope.res)), pb.ivec3(scope.res));
+  const x = dx ? scope.w1.x : scope.w0.x;
+  const y = dy ? scope.w1.y : scope.w0.y;
+  const z = dz ? scope.w1.z : scope.w0.z;
   return pb.textureLoad(
     scope[GLOBAL_SDF_TEXTURE],
-    pb.ivec3(t.x, t.y, pb.add(t.z, pb.mul(pb.add(scope.res, 1), level))),
+    pb.ivec3(x, y, pb.add(z, pb.mul(pb.add(scope.res, 1), level))),
     0
   ).r;
 }

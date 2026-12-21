@@ -30,6 +30,7 @@ import { sdfConeShadow } from '../../shaders/gi';
 import { declareGISunShadowUniforms, GISunShadow, sampleGISunShadow } from './gi_sun_shadow';
 import { declareProbeUniforms, PROBE_FEEDBACK_AXES, sampleProbeIrradiance } from '../../shaders/probes';
 import { getActiveProbeVolume } from './probe_volume';
+import { wrapIVec3 } from '../../shaders/misc';
 import { ShaderHelper } from '../../material/shader/helper';
 import { RenderGraphExecutor } from '../rendergraph/executor';
 
@@ -766,10 +767,7 @@ export class VoxelLighting {
           }
           this.$l.originC = pb.ivec3(pb.floor(pb.div(this.info.xyz, 2)));
           this.$l.resV = pb.ivec3(this.res);
-          this.$l.w = pb.add(
-            this.originC,
-            pb.mod(pb.add(pb.mod(pb.sub(this.t, this.originC), this.resV), this.resV), this.resV)
-          );
+          this.$l.w = pb.add(this.originC, wrapIVec3(this, pb.sub(this.t, this.originC), this.resV));
           this.$l.vs = pb.mul(this.info.w, 2);
           this.$l.p = pb.mul(pb.add(pb.vec3(this.w), pb.vec3(0.5)), this.vs);
           // Light per axis face of the voxel, so a floor thinner than the voxel is lit
