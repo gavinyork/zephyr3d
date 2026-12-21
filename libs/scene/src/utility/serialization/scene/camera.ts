@@ -10,7 +10,7 @@ import type {
   SSSQualityPreset
 } from '../../../camera';
 import type { SSSDebugOutput } from '../../../posteffect/postsss';
-import type { GTAOQuality } from '../../../posteffect/gtao';
+import type { GTAOQuality } from '../../../render/gtao';
 import { Tonemap } from '../../../posteffect/tonemap';
 import type { AutoExposureMode } from '../../../posteffect/tonemap';
 import type { ToneMapOperator } from '../../../posteffect/tonemap_lut';

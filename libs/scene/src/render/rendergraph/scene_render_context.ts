@@ -38,6 +38,7 @@ type DrawContextState = Pick<
   | 'currentShadowLight'
   | 'materialFlags'
   | 'shadowMaskClusterSample'
+  | 'screenAOSample'
   | 'compositor'
   | 'depthPrepassAttachment'
   | 'sunLight'
@@ -46,6 +47,7 @@ type DrawContextState = Pick<
   | 'clusteredLight'
   | 'lightTypeMask'
   | 'screenSpaceShadowMask'
+  | 'screenSpaceAO'
   | 'transmissionThickness'
 >;
 
@@ -64,6 +66,7 @@ function snapshotDrawContext(ctx: DrawContext): DrawContextState {
     currentShadowLight: ctx.currentShadowLight,
     materialFlags: ctx.materialFlags,
     shadowMaskClusterSample: ctx.shadowMaskClusterSample,
+    screenAOSample: ctx.screenAOSample,
     compositor: ctx.compositor,
     depthPrepassAttachment: ctx.depthPrepassAttachment,
     sunLight: ctx.sunLight,
@@ -72,6 +75,7 @@ function snapshotDrawContext(ctx: DrawContext): DrawContextState {
     clusteredLight: ctx.clusteredLight,
     lightTypeMask: ctx.lightTypeMask,
     screenSpaceShadowMask: ctx.screenSpaceShadowMask,
+    screenSpaceAO: ctx.screenSpaceAO,
     transmissionThickness: ctx.transmissionThickness
   };
 }
@@ -328,6 +332,8 @@ class SceneRenderContextImpl implements SceneRenderContext {
       // The facade target has no surface MRT or compositor attachments.
       ctx.materialFlags = savedContext.materialFlags & ~SURFACE_MRT_FLAGS;
       ctx.compositor = null;
+      // The frame camera's view, at the frame's render size
+      ctx.screenSpaceAO = false;
       ctx.sunLight = queue.sunLight;
       ctx.primaryDirectionalLight = queue.primaryDirectionalLight;
       ctx.primaryTransmissionLight = queue.primaryTransmissionLight;

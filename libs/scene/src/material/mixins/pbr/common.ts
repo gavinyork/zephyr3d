@@ -1743,9 +1743,35 @@ export function mixinPBRCommon<T extends typeof MeshMaterial>(BaseCls: T) {
             this.ambientOcclusion = pb.mul(this.ambientOcclusion, this.customOcclusion);
             this.occlusion = pb.mul(this.occlusion, this.customOcclusion);
           }
-          // Irradiance already carries the environment strength; only specular takes it here
-          this.$l.diffuseOcclusion = this.ambientOcclusion;
+          // See LitMaterial.getScreenAmbientOcclusion
+          const screenAO = ctx.screenSpaceAO ? ShaderHelper.sampleScreenAO(this) : null;
+          if (screenAO) {
+            // The occlusion map and the screen-space occlusion mostly see the same creases:
+            // the stronger one wins rather than darkening them twice
+            this.ambientOcclusion = pb.min(this.ambientOcclusion, screenAO);
+            this.occlusion = pb.mul(this.ambientOcclusion, envLightStrength);
+          }
+          const hasOcclusion = that.hasOcclusionTexture() || !!customOcclusion || !!screenAO;
           this.$l.NoV = pb.clamp(pb.dot(this.normal, this.viewVec), 0.0001, 1);
+          // Irradiance already carries the environment strength; only specular takes it here.
+          // The diffuse occlusion takes back the light bouncing in from the occluders, the
+          // specular one goes by the clearance of the reflection lobe.
+          if (hasOcclusion) {
+            this.$l.diffuseOcclusion = ShaderHelper.aoMultiBounce(
+              this,
+              this.ambientOcclusion,
+              this.data.diffuse.rgb
+            );
+            this.$l.specularOcclusion = ShaderHelper.specularOcclusion(
+              this,
+              this.NoV,
+              this.data.roughness,
+              this.ambientOcclusion
+            );
+          } else {
+            this.$l.diffuseOcclusion = this.ambientOcclusion;
+            this.$l.specularOcclusion = this.ambientOcclusion;
+          }
           // Light through the surface from behind: the sky light reaching its back comes through
           // it, so the irradiance at -N is wanted too, read in the same walk over the probes
           const subsurfaceColor = ctx.env!.light.envLight.hasIrradiance()
@@ -1811,7 +1837,7 @@ export function mixinPBRCommon<T extends typeof MeshMaterial>(BaseCls: T) {
             // The split-sum BRDF term with its occlusion and layering, but without the
             // environment strength: SSR weights reflected radiance by this, and the
             // environment strength scales the environment, not radiance read off the screen
-            this.$l.specularBRDF = pb.mul(this.FssEss, this.data.specularWeight, this.ambientOcclusion);
+            this.$l.specularBRDF = pb.mul(this.FssEss, this.data.specularWeight, this.specularOcclusion);
             if (that.clearcoat) {
               this.$if(pb.greaterThan(this.data.ccFactor.x, 0), function () {
                 this.specularBRDF = pb.mul(

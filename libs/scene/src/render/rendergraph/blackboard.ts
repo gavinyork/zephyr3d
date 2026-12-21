@@ -23,6 +23,7 @@ type FrameResourceMap = {
   readonly PostSSS: FrameResourceKey<RGTextureHandle>;
   readonly SSSProfileId: FrameResourceKey<RGTextureHandle>;
   readonly ShadowMask: FrameResourceKey<RGTextureHandle>;
+  readonly ScreenAO: FrameResourceKey<RGTextureHandle>;
   readonly TransmissionThickness: FrameResourceKey<RGTextureHandle>;
   readonly WaterCaustics: FrameResourceKey<RGTextureHandle>;
   readonly VirtualTexture: FrameResourceKey<RGTokenHandle>;
@@ -64,6 +65,11 @@ export const FrameResources = {
    */
   SSSProfileId: 'sssProfileId',
   ShadowMask: 'shadowMask',
+  /**
+   * Screen-space ambient occlusion of the opaque scene (GTAO), computed ahead of the light pass
+   * which darkens the indirect light with it.
+   */
+  ScreenAO: 'screenAO',
   /** Screen-space light-space thickness for subsurface transmission. */
   TransmissionThickness: 'transmissionThickness',
   /** Light-space caustic map projected onto whatever sits under the water. */

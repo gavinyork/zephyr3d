@@ -1,5 +1,6 @@
 import type { BindGroup, PBFunctionScope, PBInsideFunctionScope, PBShaderExp } from '@zephyr3d/device';
 import { REVERSE_Z } from '@zephyr3d/base';
+import type { Nullable } from '@zephyr3d/base';
 import {
   LIGHT_TYPE_DIRECTIONAL,
   LIGHT_TYPE_POINT,
@@ -42,6 +43,7 @@ export type IMixinLight = {
     reflectVec: PBShaderExp,
     roughness: PBShaderExp
   ): PBShaderExp;
+  getScreenAmbientOcclusion(scope: PBInsideFunctionScope): Nullable<PBShaderExp>;
   calculateViewVector(scope: PBInsideFunctionScope, worldPos: PBShaderExp): PBShaderExp;
   calculateReflectionVector(
     scope: PBInsideFunctionScope,
@@ -559,6 +561,10 @@ export function mixinLight<T extends typeof MeshMaterial>(BaseCls: T) {
     /**
      * Get irradiance of current environment light
      *
+     * @remarks
+     * Darkened by the screen-space ambient occlusion where the frame has it, see
+     * {@link LitMaterial.getScreenAmbientOcclusion}.
+     *
      * @param scope - Shader scope
      * @param normal - Fragment normal vector
      *
@@ -569,11 +575,14 @@ export function mixinLight<T extends typeof MeshMaterial>(BaseCls: T) {
         console.warn('getEnvLightIrradiance(): No need to calculate environment lighting');
         return scope.$builder.vec3(0);
       }
+      if (!this.drawContext.env!.light.envLight.hasIrradiance()) {
+        return scope.$builder.vec3(0);
+      }
       // Already scaled by the environment strength; see EnvironmentLighting.getIrradiance
-      return this.drawContext.env!.light.envLight.hasIrradiance()
-        ? (this.drawContext.env!.light.envLight.getIrradiance(scope, normal, this.drawContext)
-            .rgb as PBShaderExp)
-        : scope.$builder.vec3(0);
+      const irradiance = this.drawContext.env!.light.envLight.getIrradiance(scope, normal, this.drawContext)
+        .rgb as PBShaderExp;
+      const ao = this.getScreenAmbientOcclusion(scope);
+      return ao ? scope.$builder.mul(irradiance, ao) : irradiance;
     }
     /**
      * Get Radiance of current environment light
@@ -589,13 +598,34 @@ export function mixinLight<T extends typeof MeshMaterial>(BaseCls: T) {
         console.warn('getEnvLightRadiance(): No need to calculate environment lighting');
         return scope.$builder.vec3(0);
       }
-      return this.drawContext.env!.light.envLight.hasRadiance()
-        ? (scope.$builder.mul(
-            this.drawContext.env!.light.envLight.getRadiance(scope, reflectVec, roughness)!.rgb,
-            ShaderHelper.getEnvLightStrength(scope),
-            ShaderHelper.getEnvLightSpecularStrength(scope)
-          ) as PBShaderExp)
-        : scope.$builder.vec3(0);
+      if (!this.drawContext.env!.light.envLight.hasRadiance()) {
+        return scope.$builder.vec3(0);
+      }
+      const radiance = scope.$builder.mul(
+        this.drawContext.env!.light.envLight.getRadiance(scope, reflectVec, roughness)!.rgb,
+        ShaderHelper.getEnvLightStrength(scope),
+        ShaderHelper.getEnvLightSpecularStrength(scope)
+      ) as PBShaderExp;
+      const ao = this.getScreenAmbientOcclusion(scope);
+      return ao ? scope.$builder.mul(radiance, ao) : radiance;
+    }
+    /**
+     * Screen-space ambient occlusion at the fragment, or null when the pass has none.
+     *
+     * @remarks
+     * Computed ahead of the light pass from the depth prepass (GTAO, see Camera.SSAO), it darkens
+     * the indirect light only: the environment and probe GI, and the lights casting no shadow
+     * (see {@link LitMaterial.forEachLight}). Read through
+     * {@link LitMaterial.getEnvLightIrradiance} and {@link LitMaterial.getEnvLightRadiance}
+     * already; a material shading its environment light by other means applies it itself.
+     *
+     * @param scope - Shader scope
+     * @returns The visibility, 1 where unoccluded, of type float, or null.
+     */
+    getScreenAmbientOcclusion(scope: PBInsideFunctionScope): Nullable<PBShaderExp> {
+      return this.needCalculateEnvLight() && this.drawContext.screenSpaceAO
+        ? ShaderHelper.sampleScreenAO(scope)
+        : null;
     }
     /**
      * Checks if shadow should be computed
@@ -1057,6 +1087,11 @@ export function mixinLight<T extends typeof MeshMaterial>(BaseCls: T) {
      * given alone as `shadowMask` (1 where there is none), and `unshadowedColorIntensity` is the
      * light without it, for shading that does not fall to black in shadow. When `shadow` is
      * true, neither is shadowed and the callback samples the shadow itself.
+     *
+     * A light that casts no shadow takes the screen-space ambient occlusion as its shadow, as in
+     * UE (DeferredLightingCommon.ush: the surface shadow starts at the ambient occlusion and a
+     * light's own shadow replaces it): `colorIntensity` and `shadowMask` carry it,
+     * `unshadowedColorIntensity` does not.
      */
     forEachLight(
       scope: PBInsideFunctionScope,
@@ -1113,12 +1148,29 @@ export function mixinLight<T extends typeof MeshMaterial>(BaseCls: T) {
           this.$l.extra = ShaderHelper.getLightExtra(this, index);
           this.$l.unshadowedIntensity = this.diffuseIntensity;
           this.$l.shadowMask = pb.float(1);
+          if (that.drawContext.screenSpaceAO) {
+            // Without a shadow of its own the light takes the ambient occlusion as its shadow. On
+            // the mask path the shadow-casting lights are the first numShadowLights in the buffer;
+            // off it they are all lit in passes of their own, and none here casts a shadow.
+            this.shadowMask = that.drawContext.screenSpaceShadowMask
+              ? pb.select(
+                  this.zLightScreenAO,
+                  pb.float(1),
+                  pb.lessThanEqual(pb.int(index), ShaderHelper.getNumShadowLights(this))
+                )
+              : this.zLightScreenAO;
+            this.diffuseIntensity = pb.vec4(
+              pb.mul(this.diffuseIntensity.rgb, this.shadowMask),
+              this.diffuseIntensity.w
+            );
+          }
           if (that.drawContext.screenSpaceShadowMask) {
             // Shadow-casting lights (buffer index <= numShadowLights) attenuate
             // by the pre-rendered screen-space shadow mask; others return 1.0.
-            this.shadowMask = ShaderHelper.sampleShadowMask(this, pb.int(index));
+            this.$l.lightShadow = ShaderHelper.sampleShadowMask(this, pb.int(index));
+            this.shadowMask = pb.mul(this.shadowMask, this.lightShadow);
             this.diffuseIntensity = pb.vec4(
-              pb.mul(this.diffuseIntensity.rgb, this.shadowMask),
+              pb.mul(this.diffuseIntensity.rgb, this.lightShadow),
               this.diffuseIntensity.w
             );
             // A shadow light that a transparent queue leaves to its additive pass is not lit
@@ -1159,6 +1211,10 @@ export function mixinLight<T extends typeof MeshMaterial>(BaseCls: T) {
           // cluster's own. Shader compilers inline the shading at each call, so a walk per
           // source carried it twice, the larger program costing registers and instruction
           // cache for every fragment.
+          if (that.drawContext.screenSpaceAO) {
+            // Read once for all the lights
+            this.$l.zLightScreenAO = ShaderHelper.sampleScreenAO(this);
+          }
           const globalLights = ShaderHelper.getGlobalLights(this);
           this.$l.globalCount = pb.uint(pb.dot(pb.sign(pb.vec4(globalLights)), pb.vec4(1)));
           const countParams = ShaderHelper.getCountParams(this);

@@ -26,6 +26,7 @@ import { ShadowMaskRenderer } from '../shadow_mask_pass';
 import { drawShadowCacheDebug } from '../shadow_cache_debug';
 import { TransmissionThicknessRenderer } from '../transmission_thickness_pass';
 import { buildHiZ, getHiZFormat } from '../hzb';
+import { GTAORenderer } from '../gtao';
 import { CopyBlitter } from '../../blitter';
 import { fetchSampler } from '../../utility/misc';
 import { MaterialVaryingFlags } from '../../values';
@@ -510,6 +511,11 @@ export interface ForwardPlusOptions {
   sceneRoughness: boolean;
   /** Produce and consume the clustered screen-space shadow mask. */
   shadowMask: boolean;
+  /**
+   * Compute screen-space ambient occlusion (GTAO) ahead of the light pass, which darkens the
+   * indirect light with it. Implies {@link ForwardPlusOptions.hiZ}.
+   */
+  screenAO: boolean;
   /** Enable screen-space reflections. */
   ssr: boolean;
   /** Enable screen-space diffuse global illumination. */
@@ -566,6 +572,7 @@ export function deriveForwardPlusOptions(
     sceneNormal: false,
     sceneRoughness: false,
     shadowMask: false,
+    screenAO: !!camera.SSAO && camera.SSAOMethod === 'gtao',
     ssr: !!ssr,
     ssgi: !!ssgi,
     gpuPicking: camera.needsObjectColors(),
@@ -621,6 +628,7 @@ function resolveFrameResourceRequirements(
   ctx.HiZ = options.hiZ;
   ctx.SSGI = options.ssgi;
   ctx.screenSpaceShadowMask = options.shadowMask;
+  ctx.screenSpaceAO = options.screenAO;
   ctx.SSS = options.sss;
 }
 
@@ -634,7 +642,8 @@ function validateProducedFrameResources(
     [options.hiZ, FrameResources.HiZ],
     [options.sceneNormal, FrameResources.SceneNormal],
     [options.sceneRoughness, FrameResources.SceneRoughness],
-    [options.shadowMask && renderQueue.shadowedLights.length > 0, FrameResources.ShadowMask]
+    [options.shadowMask && renderQueue.shadowedLights.length > 0, FrameResources.ShadowMask],
+    [options.screenAO, FrameResources.ScreenAO]
   ];
   for (const [needed, resource] of required) {
     if (needed && !blackboard.has(resource)) {
@@ -1339,6 +1348,101 @@ const HiZModule: RenderModule<FrameGraphContext> = {
   }
 };
 
+/**
+ * Screen-space ambient occlusion (GTAO) of the opaque scene, from the depth prepass and the Hi-Z
+ * pyramid. Runs ahead of every pass shading the opaque queue, which darken their indirect light
+ * with it through the light bind group (ShaderHelper.sampleScreenAO).
+ * @internal
+ */
+const GTAOModule: RenderModule<FrameGraphContext> = {
+  type: 'GTAO',
+  reads: [{ resource: FrameResources.LinearDepth }, { resource: FrameResources.HiZ, optional: true }],
+  writes: [FrameResources.ScreenAO],
+  // The search reads the pyramid past its first steps
+  prepare: ({ options }) => ({ enabled: options.screenAO, requirements: { hiZ: options.screenAO } }),
+  setup(fg: FrameGraphContext) {
+    const { graph, ctx, blackboard, history } = fg;
+    const depthPassResult = requireBuildState(fg, 'depth', 'DepthPrepass', 'GTAO');
+    const linearDepthHandle = blackboard.expect(FrameResources.LinearDepth);
+    const hiZHandle = blackboard.get(FrameResources.HiZ);
+    const motionHandle = blackboard.get(FrameResources.MotionVector);
+    // The noise is accumulated over time where there are motion vectors to reproject it with
+    const temporal = !!history && !!motionHandle && GTAORenderer.supportsTemporal(ctx.device);
+    const historySize = { width: ctx.renderWidth, height: ctx.renderHeight };
+    const historyDesc: RGTextureDesc = {
+      format: GTAORenderer.historyFormat,
+      sizeMode: 'absolute',
+      ...historySize
+    };
+    const prevHandle = temporal
+      ? history!.importPreviousIfCompatible(graph, RGHistoryResources.GTAO, historyDesc, historySize)
+      : null;
+    const aoHandle = graph.addPass('GTAO', (builder) => {
+      builder.read(linearDepthHandle);
+      builder.read(depthPassResult.depthFramebufferHandle);
+      if (hiZHandle) {
+        builder.read(hiZHandle);
+      }
+      if (temporal) {
+        builder.read(motionHandle!);
+      }
+      if (prevHandle) {
+        builder.read(prevHandle);
+      }
+      const outHandle = builder.createTexture({
+        format: GTAORenderer.outputFormat,
+        label: 'screenAO',
+        allocationKey: 'ForwardPlus.ScreenAO'
+      });
+      const framebufferHandle = builder.createFramebuffer({
+        label: 'ScreenAOFramebuffer',
+        width: ctx.renderWidth,
+        height: ctx.renderHeight,
+        colorAttachments: outHandle,
+        depthAttachment: null
+      });
+      builder.setExecute((rgCtx) => {
+        const camera = ctx.camera;
+        const depthFb = rgCtx.getFramebuffer(depthPassResult.depthFramebufferHandle);
+        const depthTex = depthFb.getDepthAttachment() as Texture2D;
+        if (!depthTex) {
+          throw new Error('GTAO pass: depth prepass framebuffer has no depth attachment.');
+        }
+        const historyTex = GTAORenderer.render(
+          ctx,
+          {
+            radius: camera.SSAOOcclusionRadius,
+            intensity: camera.SSAOIntensity,
+            bias: camera.SSAOBias,
+            thickness: camera.SSAOThickness,
+            quality: camera.SSAOQuality
+          },
+          rgCtx.getTexture<Texture2D>(linearDepthHandle),
+          depthTex,
+          hiZHandle ? rgCtx.getTexture<Texture2D>(hiZHandle) : null,
+          temporal ? rgCtx.getTexture<Texture2D>(motionHandle!) : null,
+          prevHandle ? rgCtx.getTexture<Texture2D>(prevHandle) : null,
+          rgCtx.getFramebuffer(framebufferHandle)
+        );
+        if (historyTex) {
+          // Described by the texture itself, which is what the next frame checks it against
+          const size = { width: historyTex.width, height: historyTex.height };
+          history!.queueRetainedCommit(
+            RGHistoryResources.GTAO,
+            { format: historyTex.format, sizeMode: 'absolute', ...size },
+            size,
+            historyTex
+          );
+          // The history holds the texture from here on
+          ctx.device.pool.releaseTexture(historyTex);
+        }
+      });
+      return outHandle;
+    });
+    blackboard.set(FrameResources.ScreenAO, aoHandle);
+  }
+};
+
 /** @internal */
 const SSSProfileModule: RenderModule<FrameGraphContext> = {
   type: 'SSSProfile',
@@ -1348,6 +1452,7 @@ const SSSProfileModule: RenderModule<FrameGraphContext> = {
     const depthPassResult = requireBuildState(fg, 'depth', 'DepthPrepass', 'SSSProfile');
     const preLightTransmissionDepthToken = fg.state.preLightTransmissionDepthToken;
     const shadowMaskHandle = blackboard.get(FrameResources.ShadowMask);
+    const screenAOHandle = blackboard.get(FrameResources.ScreenAO);
     const thicknessHandle = blackboard.get(FrameResources.TransmissionThickness);
     const waterCausticsHandle = blackboard.get(FrameResources.WaterCaustics);
     const renderDepthAttachment = fg.state.renderDepthAttachment;
@@ -1360,6 +1465,9 @@ const SSSProfileModule: RenderModule<FrameGraphContext> = {
       }
       if (shadowMaskHandle) {
         builder.read(shadowMaskHandle);
+      }
+      if (screenAOHandle) {
+        builder.read(screenAOHandle);
       }
       if (thicknessHandle) {
         builder.read(thicknessHandle);
@@ -1392,6 +1500,7 @@ const SSSProfileModule: RenderModule<FrameGraphContext> = {
 
       builder.setExecute((rgCtx) => {
         ctx.shadowMaskTexture = shadowMaskHandle ? rgCtx.getTexture<Texture2DArray>(shadowMaskHandle) : null;
+        ctx.screenAOTexture = screenAOHandle ? rgCtx.getTexture<Texture2D>(screenAOHandle) : null;
         ctx.transmissionThicknessTexture = thicknessHandle
           ? rgCtx.getTexture<Texture2DArray>(thicknessHandle)
           : null;
@@ -1428,6 +1537,7 @@ const SceneColorGrabModule: RenderModule<FrameGraphContext> = {
     const depthPassResult = requireBuildState(fg, 'depth', 'DepthPrepass', 'SceneColorGrab');
     const preLightTransmissionDepthToken = fg.state.preLightTransmissionDepthToken;
     const shadowMaskHandle = blackboard.get(FrameResources.ShadowMask);
+    const screenAOHandle = blackboard.get(FrameResources.ScreenAO);
     const thicknessHandle = blackboard.get(FrameResources.TransmissionThickness);
     const waterCausticsHandle = blackboard.get(FrameResources.WaterCaustics);
     const renderDepthAttachment = fg.state.renderDepthAttachment;
@@ -1440,6 +1550,9 @@ const SceneColorGrabModule: RenderModule<FrameGraphContext> = {
       }
       if (shadowMaskHandle) {
         builder.read(shadowMaskHandle);
+      }
+      if (screenAOHandle) {
+        builder.read(screenAOHandle);
       }
       if (thicknessHandle) {
         builder.read(thicknessHandle);
@@ -1464,6 +1577,7 @@ const SceneColorGrabModule: RenderModule<FrameGraphContext> = {
         : undefined;
       builder.setExecute((rgCtx) => {
         ctx.shadowMaskTexture = shadowMaskHandle ? rgCtx.getTexture<Texture2DArray>(shadowMaskHandle) : null;
+        ctx.screenAOTexture = screenAOHandle ? rgCtx.getTexture<Texture2D>(screenAOHandle) : null;
         ctx.transmissionThicknessTexture = thicknessHandle
           ? rgCtx.getTexture<Texture2DArray>(thicknessHandle)
           : null;
@@ -1491,6 +1605,7 @@ const LightPassModule: RenderModule<FrameGraphContext> = {
     const { graph, ctx, frame, blackboard, options, backbuffer } = fg;
     const depthPassResult = requireBuildState(fg, 'depth', 'DepthPrepass', 'LightPass');
     const shadowMaskHandle = blackboard.get(FrameResources.ShadowMask);
+    const screenAOHandle = blackboard.get(FrameResources.ScreenAO);
     const thicknessHandle = blackboard.get(FrameResources.TransmissionThickness);
     const waterCausticsHandle = blackboard.get(FrameResources.WaterCaustics);
     const preLightTransmissionDepthToken = fg.state.preLightTransmissionDepthToken;
@@ -1545,6 +1660,9 @@ const LightPassModule: RenderModule<FrameGraphContext> = {
       builder.read(depthPassResult.depthFramebufferHandle);
       if (shadowMaskHandle) {
         builder.read(shadowMaskHandle);
+      }
+      if (screenAOHandle) {
+        builder.read(screenAOHandle);
       }
       if (thicknessHandle) {
         builder.read(thicknessHandle);
@@ -1664,6 +1782,7 @@ const LightPassModule: RenderModule<FrameGraphContext> = {
         const sceneColorCopyTex = copyHandle ? rgCtx.getTexture<Texture2D>(copyHandle) : null;
         // Legacy effects still read resolved MRT textures from DrawContext.
         ctx.shadowMaskTexture = shadowMaskHandle ? rgCtx.getTexture<Texture2DArray>(shadowMaskHandle) : null;
+        ctx.screenAOTexture = screenAOHandle ? rgCtx.getTexture<Texture2D>(screenAOHandle) : null;
         ctx.transmissionThicknessTexture = thicknessHandle
           ? rgCtx.getTexture<Texture2DArray>(thicknessHandle)
           : null;
@@ -1883,6 +2002,7 @@ const CompositeTailModule: RenderModule<FrameGraphContext> = {
     const hiZHandle = blackboard.get(FrameResources.HiZ);
     const sceneColorCopyHandle = blackboard.get(FrameResources.SceneColorCopy);
     const shadowMaskHandle = blackboard.get(FrameResources.ShadowMask);
+    const screenAOHandle = blackboard.get(FrameResources.ScreenAO);
     const thicknessHandle = blackboard.get(FrameResources.TransmissionThickness);
     const waterCausticsHandle = blackboard.get(FrameResources.WaterCaustics);
     const lightPassResult = requireBuildState(fg, 'lightPass', 'LightPass', 'CompositeTail');
@@ -1962,6 +2082,10 @@ const CompositeTailModule: RenderModule<FrameGraphContext> = {
         // after LightPass while this pass is still sampling it.
         builder.read(shadowMaskHandle);
       }
+      if (screenAOHandle) {
+        // Bound by the same clustered-light bind group, kept alive the same way
+        builder.read(screenAOHandle);
+      }
       if (thicknessHandle) {
         // Same reasoning as the shadow mask above: the thickness texture is
         // bound by the shared clustered-light bind group, so its lifetime has to
@@ -1982,6 +2106,7 @@ const CompositeTailModule: RenderModule<FrameGraphContext> = {
         // is the same, but relying on the leftover would make this pass depend
         // on execution order instead of on its own declared inputs.
         ctx.shadowMaskTexture = shadowMaskHandle ? rgCtx.getTexture<Texture2DArray>(shadowMaskHandle) : null;
+        ctx.screenAOTexture = screenAOHandle ? rgCtx.getTexture<Texture2D>(screenAOHandle) : null;
         ctx.transmissionThicknessTexture = thicknessHandle
           ? rgCtx.getTexture<Texture2DArray>(thicknessHandle)
           : null;
@@ -2164,6 +2289,7 @@ export const ForwardPlusModules = {
   TransmissionThickness: TransmissionThicknessModule,
   TransmissionDepthForSSR: TransmissionDepthForSSRModule,
   HiZ: HiZModule,
+  GTAO: GTAOModule,
   SSSProfile: SSSProfileModule,
   SceneColorGrab: SceneColorGrabModule,
   LightPass: LightPassModule,
@@ -2185,6 +2311,7 @@ const DEFAULT_FORWARD_PLUS_MODULES: readonly RenderModule<FrameGraphContext>[] =
   TransmissionThicknessModule,
   TransmissionDepthForSSRModule,
   HiZModule,
+  GTAOModule,
   SSSProfileModule,
   SceneColorGrabModule,
   LightPassModule,
@@ -2243,6 +2370,7 @@ function buildForwardPlusGraphInternal(
   ctx.SSSProfileIdTexture = null;
   // ShadowMask sets this only when it produces a texture.
   ctx.shadowMaskTexture = null;
+  ctx.screenAOTexture = null;
   ctx.transmissionThicknessTexture = null;
   // WaterCaustics turns these on together once it has produced a map; they are
   // read by every light pass, so they must start cleared each frame.

@@ -119,6 +119,7 @@ function createOptions(overrides: Partial<ForwardPlusOptions> = {}): ForwardPlus
     sceneNormal: false,
     sceneRoughness: false,
     shadowMask: false,
+    screenAO: false,
     ssr: false,
     ssgi: false,
     ssrCalcThickness: false,

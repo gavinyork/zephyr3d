@@ -135,7 +135,7 @@ export class LightPass extends RenderPass {
       ctx
     )}:${ctx.materialFlags}:${ctx.linearDepthTexture?.uid ?? 0}:${ctx.sceneColorTexture?.uid ?? 0}:${
       ctx.HiZTexture?.uid ?? 0
-    }:${ctx.screenSpaceShadowMask ? 1 : 0}:${ctx.scene.lightingMode}:${
+    }:${ctx.screenSpaceShadowMask ? 1 : 0}:${ctx.screenSpaceAO ? 1 : 0}:${ctx.scene.lightingMode}:${
       ShaderHelper.usesWaterCaustics(ctx) ? 1 : 0
     }:${ctx.transmissionThickness ? 1 : 0}:${ShaderHelper.getSceneSDF(ctx)?.levels ?? 0}:${
       ShaderHelper.usesCloudShadow(ctx) ? 1 : 0
@@ -151,7 +151,9 @@ export class LightPass extends RenderPass {
       ctx
     )}:${ctx.materialFlags}:${textureVariant(ctx.linearDepthTexture)}:${textureVariant(
       ctx.sceneColorTexture
-    )}:${textureVariant(ctx.HiZTexture)}:${ctx.screenSpaceShadowMask ? 1 : 0}:${ctx.scene.lightingMode}:${
+    )}:${textureVariant(ctx.HiZTexture)}:${ctx.screenSpaceShadowMask ? 1 : 0}:${
+      ctx.screenSpaceAO ? 1 : 0
+    }:${ctx.scene.lightingMode}:${
       ShaderHelper.usesWaterCaustics(ctx) ? 1 : 0
     }:${ctx.transmissionThickness ? 1 : 0}:${textureVariant(ctx.transmissionThicknessTexture)}:${
       ShaderHelper.getSceneSDF(ctx)?.levels ?? 0
@@ -198,6 +200,11 @@ export class LightPass extends RenderPass {
       if (ctx.screenSpaceShadowMask) {
         ShaderHelper.setShadowMaskMode(bindGroup, !!ctx.shadowMaskClusterSample);
       }
+    }
+    // Per queue too, for the same reason; on the per-light passes as well, the first of which
+    // draws the environment light when there is no shadow mask
+    if (ctx.screenSpaceAO) {
+      ShaderHelper.setScreenAOUniforms(bindGroup, ctx);
     }
     if (ctx.materialFlags & MaterialVaryingFlags.APPLY_FOG && !flags.fogSet[ctx.renderPassHash]) {
       ShaderHelper.setFogUniforms(
@@ -298,6 +305,8 @@ export class LightPass extends RenderPass {
         // surface depth.
         const useShadowMaskQueue = ctx.screenSpaceShadowMask && !this._transmission && i === 0;
         ctx.shadowMaskClusterSample = useShadowMaskQueue;
+        // Same queue as the shadow mask: the occlusion was computed from the prepass depth
+        ctx.screenAOSample = !!ctx.screenSpaceAO && !this._transmission && i === 0;
         ctx.oit = i === 0 || !items ? null : oit;
         const isolateTransparentABufferLightPasses =
           !!ctx.oit && ctx.queue === QUEUE_TRANSPARENT && ctx.oit.getType() === 'ab';

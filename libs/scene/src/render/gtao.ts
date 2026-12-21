@@ -1,5 +1,7 @@
 import type {
+  AbstractDevice,
   BindGroup,
+  FrameBuffer,
   GPUProgram,
   PBGlobalScope,
   RenderStateSet,
@@ -8,24 +10,40 @@ import type {
 } from '@zephyr3d/device';
 import type { Nullable } from '@zephyr3d/base';
 import { DEPTH_COMPARE_FARTHER, DEPTH_FARTHEST, Matrix4x4, Vector4 } from '@zephyr3d/base';
-import { AbstractPostEffect, PostEffectLayer } from './posteffect';
-import type { PostEffectSetupContext } from './posteffect';
-import { FrameResources } from '../render/rendergraph/blackboard';
-import { RGHistoryResources } from '../render/rendergraph/history_resources';
-import type { RGHandle, RGTextureDesc } from '../render/rendergraph/types';
 import { ShaderHelper } from '../material/shader/helper';
-import { linearToGamma } from '../shaders/misc';
-import type { DrawContext } from '../render';
+import type { DrawContext } from './drawable';
+import { drawFullscreenQuad } from './fullscreenquad';
+import { RenderGraphExecutor } from './rendergraph/executor';
 import { fetchSampler } from '../utility/misc';
 
 /**
- * Quality of the {@link GTAO} horizon search.
+ * Quality of the GTAO horizon search, see {@link Camera.SSAOQuality}.
  *
- * `auto` picks `low` while the effect accumulates its per-frame noise over time (motion vectors
+ * `auto` picks `low` while the result accumulates its per-frame noise over time (motion vectors
  * available, which TAA turns on) and `medium` otherwise.
  * @public
  */
 export type GTAOQuality = 'auto' | 'low' | 'medium' | 'high';
+
+/** Settings of one GTAO render, taken from the camera. @internal */
+export interface GTAOSettings {
+  /** World-space occlusion radius in metres. */
+  radius: number;
+  /** Exponent applied to the visibility: values above 1 deepen the occlusion. */
+  intensity: number;
+  /**
+   * Sine of the elevation above the tangent plane below which an occluder does not count, in the
+   * range 0..1; hides the self-occlusion of coarsely tessellated curved surfaces.
+   */
+  bias: number;
+  /**
+   * Thin occluder compensation in the range 0..1: weighs depth differences more in the falloff, so
+   * that thin objects in front of a surface (poles, foliage) occlude less of what lies behind them.
+   */
+  thickness: number;
+  /** Quality of the horizon search. */
+  quality: GTAOQuality;
+}
 
 /** Slices per pixel and steps per side of each slice, per quality level. */
 const QUALITY_SETTINGS: Record<Exclude<GTAOQuality, 'auto'>, [number, number]> = {
@@ -72,8 +90,6 @@ const TEMPORAL_BLEND = 0.125;
  * enough for the depth change of a moving camera or object from one frame to the next.
  */
 const TEMPORAL_DEPTH_TOLERANCE = 0.1;
-/** Accumulated visibility and the linear depth it belongs to, kept for the next frame. */
-const HISTORY_FORMAT: TextureFormat = 'rg16f';
 
 /**
  * Ground Truth Ambient Occlusion (Jimenez et al. 2016), after Intel's XeGTAO.
@@ -84,191 +100,58 @@ const HISTORY_FORMAT: TextureFormat = 'rg16f';
  * reads the Hi-Z pyramid past the first few pixels, which keeps large radii cache friendly.
  * The slice directions change every frame and the result is accumulated over time before a 3x3
  * edge-aware filter, as UE's GTAO does: TAA alone cannot average the noise away, its neighbourhood
- * clamp holds the history to the noisy current frame. The filter multiplies the result into the
- * scene color in the same pass.
+ * clamp holds the history to the noisy current frame.
  *
- * @public
+ * Runs before the light pass, which reads the result through the light bind group: materials
+ * darken their indirect light with it, and the lights casting no shadow, see
+ * {@link ShaderHelper.sampleScreenAO}.
+ *
+ * @internal
  */
-export class GTAO extends AbstractPostEffect {
+export class GTAORenderer {
+  /** Accumulated visibility and the linear depth it belongs to, kept for the next frame. */
+  static readonly historyFormat: TextureFormat = 'rg16f';
+  /** Format of the visibility the light pass reads. */
+  static readonly outputFormat: TextureFormat = 'r8unorm';
   private static readonly _programs: Map<string, GPUProgram> = new Map();
   private static readonly _bindGroups: Map<string, BindGroup> = new Map();
   private static _renderStateAO: Nullable<RenderStateSet> = null;
   private static _renderStateFull: Nullable<RenderStateSet> = null;
-  private _radius: number;
-  private _intensity: number;
-  private _bias: number;
-  private _thickness: number;
-  private _quality: GTAOQuality;
-  private _debugOutput: boolean;
-  /**
-   * Creates an instance of the GTAO post effect
-   */
-  constructor() {
-    super();
-    this._layer = PostEffectLayer.opaque;
-    this._radius = 0.5;
-    this._intensity = 1;
-    this._bias = 0.05;
-    this._thickness = 0;
-    this._quality = 'auto';
-    this._debugOutput = false;
-  }
-  /** World-space occlusion radius in metres. */
-  get radius() {
-    return this._radius;
-  }
-  set radius(val) {
-    this._radius = Math.max(0, val);
-  }
-  /** Exponent applied to the visibility: values above 1 deepen the occlusion. */
-  get intensity() {
-    return this._intensity;
-  }
-  set intensity(val) {
-    this._intensity = Math.max(0, val);
+  /** Whether the device can keep the history the noise is accumulated in. */
+  static supportsTemporal(device: AbstractDevice) {
+    return device.getDeviceCaps().textureCaps.supportHalfFloatColorBuffer;
   }
   /**
-   * Sine of the elevation above the tangent plane below which an occluder does not count, in the
-   * range 0..1; hides the self-occlusion of coarsely tessellated curved surfaces.
+   * Renders the ambient occlusion into `output`, a single channel target of the render size.
+   *
+   * @param depthAttachment - Scene depth: the search runs only where geometry was drawn.
+   * @param motionTexture - Motion vectors; without them nothing accumulates over time.
+   * @param prevHistory - The history kept by the previous frame, if any.
+   * @returns The history to keep for the next frame, or null without temporal accumulation. The
+   *   caller owns it and releases it to the pool.
    */
-  get bias() {
-    return this._bias;
-  }
-  set bias(val) {
-    this._bias = Math.min(1, Math.max(0, val));
-  }
-  /**
-   * Thin occluder compensation in the range 0..1: weighs depth differences more in the falloff, so
-   * that thin objects in front of a surface (poles, foliage) occlude less of what lies behind them.
-   */
-  get thickness() {
-    return this._thickness;
-  }
-  set thickness(val) {
-    this._thickness = Math.min(1, Math.max(0, val));
-  }
-  /** Quality of the horizon search. */
-  get quality() {
-    return this._quality;
-  }
-  set quality(val) {
-    this._quality = val ?? 'auto';
-  }
-  /** Outputs the filtered ambient occlusion instead of the occluded scene color. */
-  get debugOutput() {
-    return this._debugOutput;
-  }
-  set debugOutput(val) {
-    this._debugOutput = !!val;
-  }
-  /** {@inheritDoc AbstractPostEffect.requireLinearDepthTexture} */
-  requireLinearDepthTexture() {
-    return true;
-  }
-  /** {@inheritDoc AbstractPostEffect.requireDepthAttachment} */
-  requireDepthAttachment() {
-    return true;
-  }
-  /** {@inheritDoc AbstractPostEffect.requireHiZTexture} */
-  requireHiZTexture() {
-    return true;
-  }
-  /** {@inheritDoc AbstractPostEffect.setup} */
-  setup(s: PostEffectSetupContext): RGHandle {
-    const { graph, ctx, history, blackboard } = s;
-    const linearDepthHandle = blackboard.get(FrameResources.LinearDepth);
-    if (!linearDepthHandle) {
-      return s.input;
-    }
-    const hiZHandle = blackboard.get(FrameResources.HiZ);
-    const motionHandle = blackboard.get(FrameResources.MotionVector);
-    const historySize = { width: s.inputWidth, height: s.inputHeight };
-    const historyDesc: RGTextureDesc = {
-      format: HISTORY_FORMAT,
-      sizeMode: 'absolute',
-      width: s.inputWidth,
-      height: s.inputHeight
-    };
-    const temporal =
-      !!history && !!motionHandle && ctx.device.getDeviceCaps().textureCaps.supportHalfFloatColorBuffer;
-    const prevHandle = temporal
-      ? history!.importPreviousIfCompatible(graph, RGHistoryResources.GTAO, historyDesc, historySize)
-      : null;
-    return graph.addPass('PostEffect:GTAO', (builder) => {
-      builder.read(s.input);
-      for (const dep of s.dependencies) {
-        builder.read(dep);
-      }
-      builder.read(linearDepthHandle);
-      if (hiZHandle) {
-        builder.read(hiZHandle);
-      }
-      if (temporal) {
-        builder.read(motionHandle!);
-      }
-      if (prevHandle) {
-        builder.read(prevHandle);
-      }
-      const output = s.createOutput(builder, { needDepthAttachment: true });
-      builder.setExecute((rg) => {
-        const device = ctx.device;
-        device.pushDeviceStates();
-        try {
-          device.setFramebuffer(output.framebuffer ? rg.getFramebuffer(output.framebuffer) : null);
-          device.setViewport(null);
-          device.setScissor(null);
-          const historyTex = this._render(
-            ctx,
-            rg.getTexture<Texture2D>(s.input),
-            rg.getTexture<Texture2D>(linearDepthHandle),
-            hiZHandle ? rg.getTexture<Texture2D>(hiZHandle) : null,
-            temporal ? rg.getTexture<Texture2D>(motionHandle!) : null,
-            prevHandle ? rg.getTexture<Texture2D>(prevHandle) : null,
-            output.srgbOutput
-          );
-          if (historyTex) {
-            const size = { width: historyTex.width, height: historyTex.height };
-            history!.queueRetainedCommit(
-              RGHistoryResources.GTAO,
-              { format: historyTex.format, sizeMode: 'absolute', ...size },
-              size,
-              historyTex
-            );
-            // The history holds the texture from here on
-            device.pool.releaseTexture(historyTex);
-          }
-        } finally {
-          device.popDeviceStates();
-        }
-      });
-      return output.color;
-    });
-  }
-  /**
-   * Renders the effect into the current framebuffer.
-   * @returns The history to keep for the next frame, or null without temporal accumulation.
-   * @internal
-   */
-  private _render(
+  static render(
     ctx: DrawContext,
-    inputColorTexture: Texture2D,
+    settings: GTAOSettings,
     linearDepthTexture: Texture2D,
+    depthAttachment: Texture2D,
     hiZ: Nullable<Texture2D>,
     motionTexture: Nullable<Texture2D>,
     prevHistory: Nullable<Texture2D>,
-    srgbOutput: boolean
+    output: FrameBuffer
   ): Nullable<Texture2D> {
     const device = ctx.device;
     const camera = ctx.camera;
-    const output = device.getFramebuffer()!;
-    const depthAttachment = output.getDepthAttachment() as Texture2D;
     const width = depthAttachment.width;
     const height = depthAttachment.height;
     const temporal = !!motionTexture;
-    const quality = this._quality === 'auto' ? (temporal ? 'low' : 'medium') : this._quality;
+    const quality = settings.quality === 'auto' ? (temporal ? 'low' : 'medium') : settings.quality;
     const [slices, steps] = QUALITY_SETTINGS[quality] ?? QUALITY_SETTINGS.medium;
     const ortho = !camera.isPerspective();
-    this._prepareRenderStates(ctx);
+    // Offscreen targets: flipped on WebGPU as the post effects are, so that uv * size is the pixel
+    // the depth prepass wrote and the light pass reads back at the same fragment position
+    const flip = device.type === 'webgpu' ? 1 : 0;
+    this._prepareRenderStates(device);
 
     // Projection the depth prepass drew with, see ShaderHelper.setCameraUniforms
     const proj = new Matrix4x4(camera.getProjectionMatrix());
@@ -291,14 +174,18 @@ export class GTAO extends AbstractPostEffect {
     const frame = temporal ? device.frameInfo.frameCounter % 64 : 0;
     const maxMip = hiZ ? Math.min(hiZ.mipLevelCount - 1, MAX_DEPTH_MIP) : 0;
     const size = new Vector4(width, height, 1 / width, 1 / height);
-    const radius = Math.max(this._radius, 1e-4);
+    const radius = Math.max(settings.radius, 1e-4);
     const falloffRange = FALLOFF_RANGE * radius;
     const falloffFrom = radius - falloffRange;
+    const bias = Math.min(1, Math.max(0, settings.bias));
+    const thickness = Math.min(1, Math.max(0, settings.thickness));
 
     let aoTex = device.pool.fetchTemporalTexture2D(false, 'rg8unorm', width, height, false);
     let historyTex: Nullable<Texture2D> = null;
     device.pushDeviceStates();
     try {
+      device.setViewport(null);
+      device.setScissor(null);
       // Horizon search, only where geometry was drawn
       device.setFramebuffer([aoTex], depthAttachment);
       device.clearFrameBuffer(new Vector4(1, 1, 1, 1), null, null);
@@ -306,8 +193,8 @@ export class GTAO extends AbstractPostEffect {
       const aoProgram = this._getProgram(ctx, aoKey, () =>
         this._createAOProgram(ctx, slices, steps, ortho, !!hiZ)
       );
-      const aoBindGroup = GTAO._bindGroups.get(aoKey)!;
-      aoBindGroup.setValue('flip', this.needFlip(device) ? 1 : 0);
+      const aoBindGroup = this._bindGroups.get(aoKey)!;
+      aoBindGroup.setValue('flip', flip);
       aoBindGroup.setTexture('linearDepthTex', linearDepthTexture, fetchSampler('clamp_nearest_nomip'));
       if (hiZ) {
         aoBindGroup.setTexture('hiZTex', hiZ, fetchSampler('clamp_nearest'));
@@ -319,13 +206,18 @@ export class GTAO extends AbstractPostEffect {
       aoBindGroup.setValue('nearFar', new Vector4(near, far, 0, 0));
       aoBindGroup.setValue(
         'params0',
-        new Vector4(radius, -1 / falloffRange, falloffFrom / falloffRange + 1, this._intensity)
+        new Vector4(
+          radius,
+          -1 / falloffRange,
+          falloffFrom / falloffRange + 1,
+          Math.max(0, settings.intensity)
+        )
       );
       aoBindGroup.setValue(
         'params1',
         new Vector4(
-          Math.asin(this._bias),
-          this._thickness,
+          Math.asin(bias),
+          thickness,
           (frame * HILBERT_FRAME_STRIDE * R2_X) % 1,
           (frame * HILBERT_FRAME_STRIDE * R2_Y) % 1
         )
@@ -333,19 +225,19 @@ export class GTAO extends AbstractPostEffect {
       aoBindGroup.setTexture('hilbertTex', getHilbertLUT(ctx), fetchSampler('clamp_nearest_nomip'));
       device.setProgram(aoProgram);
       device.setBindGroup(0, aoBindGroup);
-      this.drawFullscreenQuad(GTAO._renderStateAO!);
+      RenderGraphExecutor.profileScope('GTAO:Search', () => drawFullscreenQuad(this._renderStateAO!));
 
       if (temporal) {
         // Accumulation over time, for the denoiser and for the next frame
         const accTex = device.pool.fetchTemporalTexture2D(false, 'rg8unorm', width, height, false);
-        historyTex = device.pool.fetchTemporalTexture2D(false, HISTORY_FORMAT, width, height, false);
+        historyTex = device.pool.fetchTemporalTexture2D(false, this.historyFormat, width, height, false);
         const history =
           prevHistory && prevHistory.width === width && prevHistory.height === height ? prevHistory : null;
         device.setFramebuffer([accTex, historyTex]);
         const key = `temporal:${history ? 1 : 0}`;
         const program = this._getProgram(ctx, key, () => this._createTemporalProgram(ctx, !!history));
-        const bindGroup = GTAO._bindGroups.get(key)!;
-        bindGroup.setValue('flip', this.needFlip(device) ? 1 : 0);
+        const bindGroup = this._bindGroups.get(key)!;
+        bindGroup.setValue('flip', flip);
         bindGroup.setTexture('aoTex', aoTex, fetchSampler('clamp_nearest_nomip'));
         bindGroup.setTexture('linearDepthTex', linearDepthTexture, fetchSampler('clamp_nearest_nomip'));
         if (history) {
@@ -356,76 +248,75 @@ export class GTAO extends AbstractPostEffect {
         bindGroup.setValue('params', new Vector4(TEMPORAL_BLEND, TEMPORAL_DEPTH_TOLERANCE, 0, 0));
         device.setProgram(program);
         device.setBindGroup(0, bindGroup);
-        this.drawFullscreenQuad(GTAO._renderStateFull!);
+        RenderGraphExecutor.profileScope('GTAO:Temporal', () => drawFullscreenQuad(this._renderStateFull!));
         device.pool.releaseTexture(aoTex);
         aoTex = accTex;
       } else {
         // Without accumulation the fixed noise pattern takes a harder blur
         const tmpTex = device.pool.fetchTemporalTexture2D(false, 'rg8unorm', width, height, false);
         device.setFramebuffer([tmpTex]);
-        const key = 'denoise';
-        const program = this._getProgram(ctx, key, () =>
-          this._createDenoiseProgram(ctx, false, false, false)
-        );
-        const bindGroup = GTAO._bindGroups.get(key)!;
-        bindGroup.setValue('flip', this.needFlip(device) ? 1 : 0);
+        const key = 'denoise:0';
+        const program = this._getProgram(ctx, key, () => this._createDenoiseProgram(ctx, false));
+        const bindGroup = this._bindGroups.get(key)!;
+        bindGroup.setValue('flip', flip);
         bindGroup.setTexture('aoTex', aoTex, fetchSampler('clamp_nearest_nomip'));
         bindGroup.setValue('size', size);
         device.setProgram(program);
         device.setBindGroup(0, bindGroup);
-        this.drawFullscreenQuad(GTAO._renderStateFull!);
+        RenderGraphExecutor.profileScope('GTAO:Denoise', () => drawFullscreenQuad(this._renderStateFull!));
         device.pool.releaseTexture(aoTex);
         aoTex = tmpTex;
       }
+      // Final denoise pass into the output
+      device.setFramebuffer(output);
+      const key = 'denoise:1';
+      const program = this._getProgram(ctx, key, () => this._createDenoiseProgram(ctx, true));
+      const bindGroup = this._bindGroups.get(key)!;
+      bindGroup.setValue('flip', flip);
+      bindGroup.setTexture('aoTex', aoTex, fetchSampler('clamp_nearest_nomip'));
+      bindGroup.setValue('size', size);
+      device.setProgram(program);
+      device.setBindGroup(0, bindGroup);
+      RenderGraphExecutor.profileScope('GTAO:Denoise', () => drawFullscreenQuad(this._renderStateFull!));
     } finally {
       device.popDeviceStates();
+      device.pool.releaseTexture(aoTex);
     }
-    // Final denoise pass, multiplied into the scene color
-    const key = `final:${this._debugOutput ? 1 : 0}:${srgbOutput ? 1 : 0}`;
-    const program = this._getProgram(ctx, key, () =>
-      this._createDenoiseProgram(ctx, true, this._debugOutput, srgbOutput)
-    );
-    const bindGroup = GTAO._bindGroups.get(key)!;
-    bindGroup.setValue('flip', this.needFlip(device) ? 1 : 0);
-    bindGroup.setTexture('aoTex', aoTex, fetchSampler('clamp_nearest_nomip'));
-    bindGroup.setTexture('colorTex', inputColorTexture, fetchSampler('clamp_nearest_nomip'));
-    bindGroup.setValue('size', size);
-    device.setProgram(program);
-    device.setBindGroup(0, bindGroup);
-    this.drawFullscreenQuad(GTAO._renderStateFull!);
-    device.pool.releaseTexture(aoTex);
     return historyTex;
   }
-  /** @internal */
-  private _prepareRenderStates(ctx: DrawContext) {
-    if (!GTAO._renderStateAO) {
-      const device = ctx.device;
+
+  private static _prepareRenderStates(device: AbstractDevice) {
+    if (!this._renderStateAO) {
       // The fullscreen quad sits at the far plane: it passes only where geometry was drawn
-      GTAO._renderStateAO = device.createRenderStateSet();
-      GTAO._renderStateAO
+      this._renderStateAO = device.createRenderStateSet();
+      this._renderStateAO
         .useDepthState()
         .enableTest(true)
         .enableWrite(false)
         .setCompareFunc(DEPTH_COMPARE_FARTHER);
-      GTAO._renderStateAO.useRasterizerState().setCullMode('none');
-      GTAO._renderStateFull = device.createRenderStateSet();
-      GTAO._renderStateFull.useDepthState().enableTest(false).enableWrite(false);
-      GTAO._renderStateFull.useRasterizerState().setCullMode('none');
+      this._renderStateAO.useRasterizerState().setCullMode('none');
+      this._renderStateFull = device.createRenderStateSet();
+      this._renderStateFull.useDepthState().enableTest(false).enableWrite(false);
+      this._renderStateFull.useRasterizerState().setCullMode('none');
     }
   }
-  /** @internal */
-  private _getProgram(ctx: DrawContext, key: string, create: () => GPUProgram) {
-    let program = GTAO._programs.get(key);
+  private static _getProgram(ctx: DrawContext, key: string, create: () => GPUProgram) {
+    let program = this._programs.get(key);
     if (!program) {
       program = create();
       program.name = `@GTAO_${key}`;
-      GTAO._programs.set(key, program);
-      GTAO._bindGroups.set(key, ctx.device.createBindGroup(program.bindGroupLayouts[0]));
+      this._programs.set(key, program);
+      this._bindGroups.set(key, ctx.device.createBindGroup(program.bindGroupLayouts[0]));
     }
     return program;
   }
-  /** @internal */
-  private _createAOProgram(ctx: DrawContext, slices: number, steps: number, ortho: boolean, hiZ: boolean) {
+  private static _createAOProgram(
+    ctx: DrawContext,
+    slices: number,
+    steps: number,
+    ortho: boolean,
+    hiZ: boolean
+  ) {
     return ctx.device.buildRenderProgram({
       vertex() {
         fullscreenVertex(this);
@@ -722,8 +613,7 @@ export class GTAO extends AbstractPostEffect {
       }
     })!;
   }
-  /** @internal */
-  private _createTemporalProgram(ctx: DrawContext, hasHistory: boolean) {
+  private static _createTemporalProgram(ctx: DrawContext, hasHistory: boolean) {
     return ctx.device.buildRenderProgram({
       vertex() {
         fullscreenVertex(this);
@@ -822,17 +712,13 @@ export class GTAO extends AbstractPostEffect {
       }
     })!;
   }
-  /** @internal */
-  private _createDenoiseProgram(ctx: DrawContext, final: boolean, debug: boolean, srgbOut: boolean) {
+  private static _createDenoiseProgram(ctx: DrawContext, final: boolean) {
     return ctx.device.buildRenderProgram({
       vertex() {
         fullscreenVertex(this);
       },
       fragment(pb) {
         this.aoTex = pb.tex2D().sampleType('unfilterable-float').uniform(0);
-        if (final) {
-          this.colorTex = pb.tex2D().sampleType('unfilterable-float').uniform(0);
-        }
         this.size = pb.vec4().uniform(0);
         this.$outputs.outColor = pb.vec4();
         pb.func('unpackEdges', [pb.float('packed')], function () {
@@ -900,20 +786,8 @@ export class GTAO extends AbstractPostEffect {
             pb.add(pb.add(this.wUL, this.wUR), pb.add(this.wDL, this.wDR))
           );
           this.$l.ao = pb.div(this.sum, this.weight);
-          if (!final) {
-            this.$outputs.outColor = pb.vec4(this.ao, this.c.y, 0, 1);
-          } else {
-            this.$l.color = pb.textureLoad(this.colorTex, this.pix, 0);
-            if (debug) {
-              this.color = pb.vec4(pb.vec3(this.ao), 1);
-            } else {
-              this.color = pb.vec4(pb.mul(this.color.rgb, this.ao), this.color.a);
-            }
-            if (srgbOut) {
-              this.color = pb.vec4(linearToGamma(this, this.color.rgb), this.color.a);
-            }
-            this.$outputs.outColor = this.color;
-          }
+          // The edges go on to the next pass; the light pass reads the visibility alone
+          this.$outputs.outColor = pb.vec4(this.ao, final ? 0 : this.c.y, 0, 1);
         });
       }
     })!;

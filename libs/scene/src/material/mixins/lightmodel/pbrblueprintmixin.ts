@@ -616,12 +616,30 @@ export function mixinPBRBluePrint<T extends typeof MeshMaterial>(BaseCls: T) {
           }
           const envLightStrength = ShaderHelper.getEnvLightStrength(this);
           const envLightSpecularStrength = ShaderHelper.getEnvLightSpecularStrength(this);
-          this.$l.occlusion = envLightStrength;
           // The irradiance carries the environment strength already (see
           // EnvironmentLighting.getIrradiance); only the specular terms take it here
-          this.$l.diffuseOcclusion = pb.float(1);
+          this.$l.occlusion = envLightStrength;
           this.$l.reflectionMode = this.zReflectionMode;
           this.$l.NoV = pb.clamp(pb.dot(this.data.normal, this.viewVec), 0.0001, 1);
+          // Screen-space ambient occlusion: the diffuse with the light bouncing back in, the
+          // specular by the clearance of the reflection lobe
+          const screenAO = that.getScreenAmbientOcclusion(this);
+          if (screenAO) {
+            this.$l.ambientOcclusion = screenAO;
+            this.$l.diffuseOcclusion = ShaderHelper.aoMultiBounce(
+              this,
+              this.ambientOcclusion,
+              this.data.diffuse.rgb
+            );
+            this.$l.specularOcclusion = ShaderHelper.specularOcclusion(
+              this,
+              this.NoV,
+              this.data.roughness,
+              this.ambientOcclusion
+            );
+          } else {
+            this.$l.diffuseOcclusion = pb.float(1);
+          }
           this.$l.ggxLutSample = pb.clamp(
             pb.textureSampleLevel(
               this.zGGXLut,
@@ -654,7 +672,8 @@ export function mixinPBRBluePrint<T extends typeof MeshMaterial>(BaseCls: T) {
             // environment strength scales the environment, not radiance read off the screen
             this.$l.specularBRDF = pb.mul(
               this.FssEss,
-              pb.float(pb.notEqual(this.reflectionMode, PBR_REFLECTION_MODE.none))
+              pb.float(pb.notEqual(this.reflectionMode, PBR_REFLECTION_MODE.none)),
+              ...(screenAO ? [this.specularOcclusion] : [])
             );
             this.$l.specularFactor = pb.mul(this.specularBRDF, this.occlusion);
             if (outRoughness) {

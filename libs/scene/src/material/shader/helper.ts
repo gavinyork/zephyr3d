@@ -76,6 +76,8 @@ const UNIFORM_NAME_SHADOW_MAP = 'Z_UniformShadowMap';
 const UNIFORM_NAME_SHADOW_MASK = 'Z_UniformShadowMask';
 const UNIFORM_NAME_SHADOW_MASK_MODE = 'Z_UniformShadowMaskMode';
 const UNIFORM_NAME_TRANSMISSION_THICKNESS = 'Z_UniformTransmissionThickness';
+const UNIFORM_NAME_SCREEN_AO = 'Z_UniformScreenAO';
+const UNIFORM_NAME_SCREEN_AO_MODE = 'Z_UniformScreenAOMode';
 const UNIFORM_NAME_CAUSTIC_MAP = 'Z_UniformCausticMap';
 const UNIFORM_NAME_CAUSTIC_HEIGHT_MAP = 'Z_UniformCausticHeightMap';
 const UNIFORM_NAME_CLOUD_SHADOW_MAP = 'Z_UniformCloudShadowMap';
@@ -144,6 +146,7 @@ export class ShaderHelper {
   /** @internal 1x1x1 fallback bound to the shadow-mask uniform when no mask exists this frame. */
   private static _dummyShadowMask: Nullable<Texture2DArray> = null;
   private static _dummyTransmissionThickness: Nullable<Texture2DArray> = null;
+  private static _dummyScreenAO: Nullable<Texture2D> = null;
   /** @internal */
   private static readonly SKIN_MATRIX_NAME = 'Z_SkinMatrix';
   private static readonly SKIN_PREV_MATRIX_NAME = 'Z_PrevSkinMatrix';
@@ -442,6 +445,14 @@ export class ShaderHelper {
         if (ctx.transmissionThickness) {
           scope[UNIFORM_NAME_TRANSMISSION_THICKNESS] = pb.tex2DArray().uniform(0);
         }
+      }
+      // Screen-space ambient occlusion of the opaque scene (r8), with the queue's mode:
+      // 1 = read it (opaque queue), 0 = unoccluded (any other). On the per-light passes too:
+      // without the shadow mask the first of them is the base pass, which draws the environment
+      // light. Presence is keyed into the global bind group hash through ctx.screenSpaceAO.
+      if (ctx.screenSpaceAO) {
+        scope[UNIFORM_NAME_SCREEN_AO] = pb.tex2D().uniform(0);
+        scope[UNIFORM_NAME_SCREEN_AO_MODE] = pb.int().uniform(0);
       }
       // Baked sky cube: rgba16f without mipmaps
       scope[UNIFORM_NAME_BAKED_SKY_MAP] = pb
@@ -2492,6 +2503,104 @@ export class ShaderHelper {
       this._dummyTransmissionThickness = tex;
     }
     return tex;
+  }
+  /**
+   * Bind the screen-space ambient occlusion and whether the current queue reads it. Call in every
+   * light pass while {@link DrawContext.screenSpaceAO} is on: one bind group serves the opaque
+   * queue, which reads it, and the transparent one, which does not.
+   * @internal
+   */
+  static setScreenAOUniforms(bindGroup: BindGroup, ctx: DrawContext) {
+    // White when the frame produced none (a pipeline without the module): unoccluded
+    bindGroup.setTexture(
+      UNIFORM_NAME_SCREEN_AO,
+      ctx.screenAOTexture ?? this.getDummyScreenAO(ctx.device),
+      fetchSampler('clamp_nearest_nomip')
+    );
+    bindGroup.setValue(UNIFORM_NAME_SCREEN_AO_MODE, ctx.screenAOSample ? 1 : 0);
+  }
+  /**
+   * Lazily-created 1x1 white texture bound to the screen-space ambient occlusion uniform when the
+   * frame produced no occlusion: reads as unoccluded.
+   * @internal
+   */
+  static getDummyScreenAO(device: AbstractDevice): Texture2D {
+    let tex = this._dummyScreenAO;
+    if (!tex || tex.disposed) {
+      tex = device.createTexture2D('rgba8unorm', 1, 1, { mipmapping: false })!;
+      tex.name = 'DummyScreenAO';
+      tex.update(new Uint8Array([255, 255, 255, 255]), 0, 0, 1, 1);
+      this._dummyScreenAO = tex;
+    }
+    return tex;
+  }
+  /**
+   * Screen-space ambient occlusion at the fragment, 1 where there is none.
+   *
+   * @remarks
+   * Computed ahead of the light pass from the depth prepass (GTAO), so it belongs to the opaque
+   * surfaces of the prepass: on any other queue this returns 1. Materials darken their indirect
+   * light with it, and the lights casting no shadow (see LitMaterial.forEachLight). Only valid in
+   * the light pass while {@link DrawContext.screenSpaceAO} is on.
+   * @internal
+   */
+  static sampleScreenAO(scope: PBInsideFunctionScope): PBShaderExp {
+    const pb = scope.$builder;
+    const that = this;
+    const funcName = 'Z_sampleScreenAO';
+    pb.func(funcName, [], function () {
+      this.$if(pb.equal(this[UNIFORM_NAME_SCREEN_AO_MODE], 0), function () {
+        this.$return(pb.float(1));
+      });
+      this.$l.uv = pb.div(pb.vec2(this.$builtins.fragCoord.xy), that.getRenderSize(this));
+      this.$return(pb.textureSampleLevel(this[UNIFORM_NAME_SCREEN_AO], this.uv, 0).r);
+    });
+    return pb.getGlobalScope()[funcName]();
+  }
+  /**
+   * Occlusion of the diffuse indirect light with the light it bounces back in: a bright surface
+   * gets back much of the light its creases trap, so its ambient occlusion does not turn grey
+   * (Jimenez et al. 2016, "Practical Realtime Strategies for Accurate Indirect Occlusion").
+   *
+   * @param ao - Ambient occlusion, float.
+   * @param albedo - Diffuse albedo, vec3.
+   * @returns The occlusion per channel, vec3.
+   * @internal
+   */
+  static aoMultiBounce(scope: PBInsideFunctionScope, ao: PBShaderExp, albedo: PBShaderExp): PBShaderExp {
+    const pb = scope.$builder;
+    const funcName = 'Z_aoMultiBounce';
+    pb.func(funcName, [pb.float('ao'), pb.vec3('albedo')], function () {
+      this.$l.a = pb.sub(pb.mul(this.albedo, 2.0404), pb.vec3(0.3324));
+      this.$l.b = pb.add(pb.mul(this.albedo, -4.7951), pb.vec3(0.6417));
+      this.$l.c = pb.add(pb.mul(this.albedo, 2.7552), pb.vec3(0.6903));
+      this.$return(
+        pb.max(
+          pb.vec3(this.ao),
+          pb.mul(pb.add(pb.mul(pb.add(pb.mul(this.a, this.ao), this.b), this.ao), this.c), this.ao)
+        )
+      );
+    });
+    return pb.getGlobalScope()[funcName](ao, albedo);
+  }
+  /**
+   * Occlusion of the specular indirect light from the ambient occlusion: the reflection lobe of a
+   * smooth surface seen head-on clears most occluders around it, a rough or grazing one does not
+   * (Lagarde and de Rousiers 2014, in UE's form, ReflectionEnvironmentShared.ush).
+   *
+   * @param NoV - Cosine of the view angle, float.
+   * @param roughness - Perceptual roughness, float.
+   * @param ao - Ambient occlusion, float.
+   * @internal
+   */
+  static specularOcclusion(
+    scope: PBInsideFunctionScope,
+    NoV: PBShaderExp,
+    roughness: PBShaderExp,
+    ao: PBShaderExp
+  ): PBShaderExp {
+    const pb = scope.$builder;
+    return pb.clamp(pb.add(pb.sub(pb.pow(pb.add(NoV, ao), pb.mul(roughness, roughness)), 1), ao), 0, 1);
   }
   /** @internal */
   static getClusteredLightIndexTexture(scope: PBInsideFunctionScope): PBShaderExp {

@@ -118,6 +118,22 @@ export interface DrawContext {
    */
   shadowMaskClusterSample?: boolean;
   /**
+   * Whether screen-space ambient occlusion was computed for this pass. Keyed into the light pass
+   * shader/bind group hashes, so the declared and bound global layouts always agree.
+   */
+  screenSpaceAO?: boolean;
+  /**
+   * Screen-space ambient occlusion of the opaque scene at the render size (r8, 1 = unoccluded),
+   * computed from this camera's depth prepass ahead of the light pass.
+   */
+  screenAOTexture?: Nullable<Texture2D>;
+  /**
+   * Whether the current clustered light pass reads {@link DrawContext.screenAOTexture}. True for
+   * the opaque queue only: the occlusion belongs to the surfaces of the depth prepass, not to the
+   * transparent ones drawn over them. Only meaningful while {@link DrawContext.screenSpaceAO} is on.
+   */
+  screenAOSample?: boolean;
+  /**
    * Whether a water caustic map was produced this frame and should modulate the
    * caustic light. Keyed into the light pass shader/bind group hashes, so the
    * declared and bound global layouts always agree.
