@@ -2065,7 +2065,9 @@ export class Camera extends SceneNode {
     this.syncSSAOEffects();
   }
   /**
-   * Quality of the GTAO horizon search; `auto` picks `low` when the frame has motion vectors (TAA on) to accumulate the noise over time, `medium` otherwise.
+   * Quality of the GTAO horizon search, see {@link GTAOQuality}; `auto` picks `low` (half
+   * resolution) when the frame has motion vectors (TAA on) to accumulate the noise over time,
+   * `medium` otherwise.
    */
   get SSAOQuality(): GTAOQuality {
     return this._SSAOQuality;

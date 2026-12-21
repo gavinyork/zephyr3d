@@ -19,6 +19,10 @@ import { fetchSampler } from '../utility/misc';
 /**
  * Quality of the GTAO horizon search, see {@link Camera.SSAOQuality}.
  *
+ * - `low`: one slice of two steps per side, searched at half resolution and upsampled by depth.
+ * - `medium`: two slices of two steps, at full resolution.
+ * - `high`: three slices of three steps, at full resolution.
+ *
  * `auto` picks `low` while the result accumulates its per-frame noise over time (motion vectors
  * available, which TAA turns on) and `medium` otherwise.
  * @public
@@ -45,12 +49,20 @@ export interface GTAOSettings {
   quality: GTAOQuality;
 }
 
-/** Slices per pixel and steps per side of each slice, per quality level. */
-const QUALITY_SETTINGS: Record<Exclude<GTAOQuality, 'auto'>, [number, number]> = {
-  low: [1, 2],
-  medium: [2, 2],
-  high: [3, 3]
+/**
+ * Slices per pixel, steps per side of each slice and whether the search runs at half resolution,
+ * per quality level.
+ */
+const QUALITY_SETTINGS: Record<Exclude<GTAOQuality, 'auto'>, [number, number, boolean]> = {
+  low: [1, 2, true],
+  medium: [2, 2, false],
+  high: [3, 3, false]
 };
+/**
+ * Relative depth difference at which a half resolution sample counts half as much in the upsample:
+ * past a few times this it belongs to another surface.
+ */
+const UPSAMPLE_DEPTH_TOLERANCE = 0.03;
 /**
  * Hard cap on the screen-space search radius, in pixels.
  *
@@ -122,6 +134,34 @@ export class GTAORenderer {
     return device.getDeviceCaps().textureCaps.supportHalfFloatColorBuffer;
   }
   /**
+   * Slices, steps per side and whether the search runs at half resolution for a quality; `auto`
+   * stands for `low` when the noise is accumulated over time. Half resolution passes the depth on
+   * to the upsample in a half float target, without which it stays at the render size.
+   */
+  private static _resolveQuality(
+    device: AbstractDevice,
+    quality: GTAOQuality,
+    temporal: boolean
+  ): [number, number, boolean] {
+    const resolved = quality === 'auto' ? (temporal ? 'low' : 'medium') : quality;
+    const [slices, steps, half] = QUALITY_SETTINGS[resolved] ?? QUALITY_SETTINGS.medium;
+    return [slices, steps, half && this.supportsTemporal(device)];
+  }
+  /**
+   * Size the search, the accumulation and the history run at for a render size: half of it on the
+   * `low` quality, every pixel of a 2x2 block taking the occlusion found at its first pixel.
+   */
+  static getWorkingSize(
+    device: AbstractDevice,
+    quality: GTAOQuality,
+    temporal: boolean,
+    width: number,
+    height: number
+  ) {
+    const half = this._resolveQuality(device, quality, temporal)[2];
+    return half ? { width: (width + 1) >> 1, height: (height + 1) >> 1 } : { width, height };
+  }
+  /**
    * Renders the ambient occlusion into `output`, a single channel target of the render size.
    *
    * @param depthAttachment - Scene depth: the search runs only where geometry was drawn.
@@ -145,8 +185,14 @@ export class GTAORenderer {
     const width = depthAttachment.width;
     const height = depthAttachment.height;
     const temporal = !!motionTexture;
-    const quality = settings.quality === 'auto' ? (temporal ? 'low' : 'medium') : settings.quality;
-    const [slices, steps] = QUALITY_SETTINGS[quality] ?? QUALITY_SETTINGS.medium;
+    const [slices, steps, half] = this._resolveQuality(device, settings.quality, temporal);
+    const { width: workWidth, height: workHeight } = this.getWorkingSize(
+      device,
+      settings.quality,
+      temporal,
+      width,
+      height
+    );
     const ortho = !camera.isPerspective();
     // Offscreen targets: flipped on WebGPU as the post effects are, so that uv * size is the pixel
     // the depth prepass wrote and the light pass reads back at the same fragment position
@@ -174,24 +220,30 @@ export class GTAORenderer {
     const frame = temporal ? device.frameInfo.frameCounter % 64 : 0;
     const maxMip = hiZ ? Math.min(hiZ.mipLevelCount - 1, MAX_DEPTH_MIP) : 0;
     const size = new Vector4(width, height, 1 / width, 1 / height);
+    const workSize = new Vector4(workWidth, workHeight, 1 / workWidth, 1 / workHeight);
     const radius = Math.max(settings.radius, 1e-4);
     const falloffRange = FALLOFF_RANGE * radius;
     const falloffFrom = radius - falloffRange;
     const bias = Math.min(1, Math.max(0, settings.bias));
     const thickness = Math.min(1, Math.max(0, settings.thickness));
 
-    let aoTex = device.pool.fetchTemporalTexture2D(false, 'rg8unorm', width, height, false);
+    let aoTex = device.pool.fetchTemporalTexture2D(false, 'rg8unorm', workWidth, workHeight, false);
     let historyTex: Nullable<Texture2D> = null;
     device.pushDeviceStates();
     try {
       device.setViewport(null);
       device.setScissor(null);
-      // Horizon search, only where geometry was drawn
-      device.setFramebuffer([aoTex], depthAttachment);
+      // Horizon search, only where geometry was drawn: by the depth test at full resolution, by
+      // the depth itself at half resolution, which has no depth buffer of its size
+      if (half) {
+        device.setFramebuffer([aoTex]);
+      } else {
+        device.setFramebuffer([aoTex], depthAttachment);
+      }
       device.clearFrameBuffer(new Vector4(1, 1, 1, 1), null, null);
-      const aoKey = `ao:${slices}:${steps}:${ortho ? 1 : 0}:${hiZ ? 1 : 0}`;
+      const aoKey = `ao:${slices}:${steps}:${ortho ? 1 : 0}:${hiZ ? 1 : 0}:${half ? 1 : 0}`;
       const aoProgram = this._getProgram(ctx, aoKey, () =>
-        this._createAOProgram(ctx, slices, steps, ortho, !!hiZ)
+        this._createAOProgram(ctx, slices, steps, ortho, !!hiZ, half)
       );
       const aoBindGroup = this._bindGroups.get(aoKey)!;
       aoBindGroup.setValue('flip', flip);
@@ -201,6 +253,9 @@ export class GTAORenderer {
         aoBindGroup.setValue('hiZSize', new Vector4(hiZ.width, hiZ.height, maxMip, 0));
       }
       aoBindGroup.setValue('size', size);
+      if (half) {
+        aoBindGroup.setValue('workSize', workSize);
+      }
       aoBindGroup.setValue('viewMul', viewMul);
       aoBindGroup.setValue('viewK', viewK);
       aoBindGroup.setValue('nearFar', new Vector4(near, far, 0, 0));
@@ -225,17 +280,27 @@ export class GTAORenderer {
       aoBindGroup.setTexture('hilbertTex', getHilbertLUT(ctx), fetchSampler('clamp_nearest_nomip'));
       device.setProgram(aoProgram);
       device.setBindGroup(0, aoBindGroup);
-      RenderGraphExecutor.profileScope('GTAO:Search', () => drawFullscreenQuad(this._renderStateAO!));
+      RenderGraphExecutor.profileScope('GTAO:Search', () =>
+        drawFullscreenQuad(half ? this._renderStateFull! : this._renderStateAO!)
+      );
 
       if (temporal) {
         // Accumulation over time, for the denoiser and for the next frame
-        const accTex = device.pool.fetchTemporalTexture2D(false, 'rg8unorm', width, height, false);
-        historyTex = device.pool.fetchTemporalTexture2D(false, this.historyFormat, width, height, false);
+        const accTex = device.pool.fetchTemporalTexture2D(false, 'rg8unorm', workWidth, workHeight, false);
+        historyTex = device.pool.fetchTemporalTexture2D(
+          false,
+          this.historyFormat,
+          workWidth,
+          workHeight,
+          false
+        );
         const history =
-          prevHistory && prevHistory.width === width && prevHistory.height === height ? prevHistory : null;
+          prevHistory && prevHistory.width === workWidth && prevHistory.height === workHeight
+            ? prevHistory
+            : null;
         device.setFramebuffer([accTex, historyTex]);
-        const key = `temporal:${history ? 1 : 0}`;
-        const program = this._getProgram(ctx, key, () => this._createTemporalProgram(ctx, !!history));
+        const key = `temporal:${history ? 1 : 0}:${half ? 1 : 0}`;
+        const program = this._getProgram(ctx, key, () => this._createTemporalProgram(ctx, !!history, half));
         const bindGroup = this._bindGroups.get(key)!;
         bindGroup.setValue('flip', flip);
         bindGroup.setTexture('aoTex', aoTex, fetchSampler('clamp_nearest_nomip'));
@@ -244,7 +309,10 @@ export class GTAORenderer {
           bindGroup.setTexture('motionTex', motionTexture, fetchSampler('clamp_nearest_nomip'));
           bindGroup.setTexture('historyTex', history, fetchSampler('clamp_nearest_nomip'));
         }
-        bindGroup.setValue('size', size);
+        bindGroup.setValue('size', workSize);
+        if (half) {
+          bindGroup.setValue('fullSize', size);
+        }
         bindGroup.setValue('params', new Vector4(TEMPORAL_BLEND, TEMPORAL_DEPTH_TOLERANCE, 0, 0));
         device.setProgram(program);
         device.setBindGroup(0, bindGroup);
@@ -253,31 +321,57 @@ export class GTAORenderer {
         aoTex = accTex;
       } else {
         // Without accumulation the fixed noise pattern takes a harder blur
-        const tmpTex = device.pool.fetchTemporalTexture2D(false, 'rg8unorm', width, height, false);
+        const tmpTex = device.pool.fetchTemporalTexture2D(false, 'rg8unorm', workWidth, workHeight, false);
         device.setFramebuffer([tmpTex]);
         const key = 'denoise:0';
-        const program = this._getProgram(ctx, key, () => this._createDenoiseProgram(ctx, false));
+        const program = this._getProgram(ctx, key, () => this._createDenoiseProgram(ctx, false, false));
         const bindGroup = this._bindGroups.get(key)!;
         bindGroup.setValue('flip', flip);
         bindGroup.setTexture('aoTex', aoTex, fetchSampler('clamp_nearest_nomip'));
-        bindGroup.setValue('size', size);
+        bindGroup.setValue('size', workSize);
         device.setProgram(program);
         device.setBindGroup(0, bindGroup);
         RenderGraphExecutor.profileScope('GTAO:Denoise', () => drawFullscreenQuad(this._renderStateFull!));
         device.pool.releaseTexture(aoTex);
         aoTex = tmpTex;
       }
-      // Final denoise pass into the output
-      device.setFramebuffer(output);
-      const key = 'denoise:1';
-      const program = this._getProgram(ctx, key, () => this._createDenoiseProgram(ctx, true));
+      // Final denoise pass, into the output unless it still has to be upsampled
+      // With the depth each sample was found at, for the upsample to compare against
+      const denoisedTex = half
+        ? device.pool.fetchTemporalTexture2D(false, 'rg16f', workWidth, workHeight, false)
+        : null;
+      device.setFramebuffer(denoisedTex ? [denoisedTex] : output);
+      const key = `denoise:1:${half ? 1 : 0}`;
+      const program = this._getProgram(ctx, key, () => this._createDenoiseProgram(ctx, true, half));
       const bindGroup = this._bindGroups.get(key)!;
       bindGroup.setValue('flip', flip);
       bindGroup.setTexture('aoTex', aoTex, fetchSampler('clamp_nearest_nomip'));
-      bindGroup.setValue('size', size);
+      bindGroup.setValue('size', workSize);
+      if (half) {
+        bindGroup.setTexture('linearDepthTex', linearDepthTexture, fetchSampler('clamp_nearest_nomip'));
+        bindGroup.setValue('fullSize', size);
+      }
       device.setProgram(program);
       device.setBindGroup(0, bindGroup);
       RenderGraphExecutor.profileScope('GTAO:Denoise', () => drawFullscreenQuad(this._renderStateFull!));
+      if (denoisedTex) {
+        device.pool.releaseTexture(aoTex);
+        aoTex = denoisedTex;
+        // Up to the render size, each pixel from the half resolution samples on its own surface
+        device.setFramebuffer(output);
+        const key = 'upsample';
+        const program = this._getProgram(ctx, key, () => this._createUpsampleProgram(ctx));
+        const bindGroup = this._bindGroups.get(key)!;
+        bindGroup.setValue('flip', flip);
+        bindGroup.setTexture('aoTex', aoTex, fetchSampler('clamp_nearest_nomip'));
+        bindGroup.setTexture('linearDepthTex', linearDepthTexture, fetchSampler('clamp_nearest_nomip'));
+        bindGroup.setValue('size', size);
+        bindGroup.setValue('workSize', workSize);
+        bindGroup.setValue('tolerance', 1 / UPSAMPLE_DEPTH_TOLERANCE);
+        device.setProgram(program);
+        device.setBindGroup(0, bindGroup);
+        RenderGraphExecutor.profileScope('GTAO:Upsample', () => drawFullscreenQuad(this._renderStateFull!));
+      }
     } finally {
       device.popDeviceStates();
       device.pool.releaseTexture(aoTex);
@@ -315,8 +409,12 @@ export class GTAORenderer {
     slices: number,
     steps: number,
     ortho: boolean,
-    hiZ: boolean
+    hiZ: boolean,
+    half: boolean
   ) {
+    // Neighbours the normal and the denoiser's edges are taken from: the adjacent pixels of the
+    // target, two pixels apart at half resolution
+    const d = half ? 2 : 1;
     return ctx.device.buildRenderProgram({
       vertex() {
         fullscreenVertex(this);
@@ -328,7 +426,11 @@ export class GTAORenderer {
           this.hiZTex = pb.tex2D().sampleType('unfilterable-float').uniform(0);
           this.hiZSize = pb.vec4().uniform(0);
         }
+        // Render size; the target's at half resolution
         this.size = pb.vec4().uniform(0);
+        if (half) {
+          this.workSize = pb.vec4().uniform(0);
+        }
         this.viewMul = pb.vec4().uniform(0);
         this.viewK = pb.vec4().uniform(0);
         this.nearFar = pb.vec4().uniform(0);
@@ -400,15 +502,23 @@ export class GTAORenderer {
           this.$return(pb.dot(this.e, pb.vec4(64 / 255, 16 / 255, 4 / 255, 1 / 255)));
         });
         pb.main(function () {
-          this.$l.pixF = pb.floor(pb.mul(this.$inputs.uv, this.size.xy));
+          // The pixel of the render size worked on: at half resolution the first of each 2x2
+          // block, which the upsample takes the result for (as UE's downsampled GTAO does)
+          if (half) {
+            this.$l.workPix = pb.floor(pb.mul(this.$inputs.uv, this.workSize.xy));
+            this.$l.pixF = pb.min(pb.mul(this.workPix, 2), pb.sub(this.size.xy, pb.vec2(1)));
+          } else {
+            this.$l.pixF = pb.floor(pb.mul(this.$inputs.uv, this.size.xy));
+            this.$l.workPix = this.pixF;
+          }
           this.$l.pix = pb.ivec2(this.pixF);
           this.$l.maxPix = pb.ivec2(pb.sub(this.size.xy, pb.vec2(1)));
           this.$l.uv = pb.mul(pb.add(this.pixF, pb.vec2(0.5)), this.size.zw);
           this.$l.dC = this.loadView(this.pix);
-          this.$l.dL = this.loadView(pb.max(pb.sub(this.pix, pb.ivec2(1, 0)), pb.ivec2(0)));
-          this.$l.dR = this.loadView(pb.min(pb.add(this.pix, pb.ivec2(1, 0)), this.maxPix));
-          this.$l.dU = this.loadView(pb.min(pb.add(this.pix, pb.ivec2(0, 1)), this.maxPix));
-          this.$l.dD = this.loadView(pb.max(pb.sub(this.pix, pb.ivec2(0, 1)), pb.ivec2(0)));
+          this.$l.dL = this.loadView(pb.max(pb.sub(this.pix, pb.ivec2(d, 0)), pb.ivec2(0)));
+          this.$l.dR = this.loadView(pb.min(pb.add(this.pix, pb.ivec2(d, 0)), this.maxPix));
+          this.$l.dU = this.loadView(pb.min(pb.add(this.pix, pb.ivec2(0, d)), this.maxPix));
+          this.$l.dD = this.loadView(pb.max(pb.sub(this.pix, pb.ivec2(0, d)), pb.ivec2(0)));
           // Depth discontinuities, tolerant of slopes (XeGTAO CalculateEdges)
           this.$l.edges = pb.sub(pb.vec4(this.dL, this.dR, this.dU, this.dD), pb.vec4(this.dC));
           this.$l.slopeLR = pb.mul(pb.sub(this.edges.y, this.edges.x), 0.5);
@@ -427,16 +537,16 @@ export class GTAORenderer {
           // Normal from the neighbours on the same surface (XeGTAO CalculateNormal)
           this.$l.P = this.viewPos(this.uv, this.dC);
           this.$l.vL = pb.normalize(
-            pb.sub(this.viewPos(pb.sub(this.uv, pb.vec2(this.size.z, 0)), this.dL), this.P)
+            pb.sub(this.viewPos(pb.sub(this.uv, pb.vec2(pb.mul(this.size.z, d), 0)), this.dL), this.P)
           );
           this.$l.vR = pb.normalize(
-            pb.sub(this.viewPos(pb.add(this.uv, pb.vec2(this.size.z, 0)), this.dR), this.P)
+            pb.sub(this.viewPos(pb.add(this.uv, pb.vec2(pb.mul(this.size.z, d), 0)), this.dR), this.P)
           );
           this.$l.vU = pb.normalize(
-            pb.sub(this.viewPos(pb.add(this.uv, pb.vec2(0, this.size.w)), this.dU), this.P)
+            pb.sub(this.viewPos(pb.add(this.uv, pb.vec2(0, pb.mul(this.size.w, d))), this.dU), this.P)
           );
           this.$l.vD = pb.normalize(
-            pb.sub(this.viewPos(pb.sub(this.uv, pb.vec2(0, this.size.w)), this.dD), this.P)
+            pb.sub(this.viewPos(pb.sub(this.uv, pb.vec2(0, pb.mul(this.size.w, d))), this.dD), this.P)
           );
           this.$l.accepted = pb.clamp(
             pb.add(
@@ -467,8 +577,17 @@ export class GTAORenderer {
           }
           this.$l.screenRadius = pb.div(this.params0.x, this.pixelSize);
           this.$l.visibility = pb.float(1);
-          // A radius under a pixel or so finds nothing but the pixel itself
-          this.$if(pb.greaterThanEqual(this.screenRadius, PIXEL_TOO_CLOSE), function () {
+          // A radius under a pixel or so finds nothing but the pixel itself. Nothing is drawn where
+          // the prepass left its clear value, the far plane: the depth test sees to that at full
+          // resolution, this at half resolution.
+          this.$l.search = pb.greaterThanEqual(this.screenRadius, PIXEL_TOO_CLOSE);
+          if (half) {
+            this.search = pb.and(
+              this.search,
+              pb.lessThan(pb.textureLoad(this.linearDepthTex, this.pix, 0).r, 1)
+            );
+          }
+          this.$if(this.search, function () {
             // Fade out where the radius covers only a few pixels
             this.visibility = pb.mul(pb.clamp(pb.div(pb.sub(10, this.screenRadius), 100), 0, 1), 0.5);
             this.screenRadius = pb.min(this.screenRadius, MAX_RADIUS_PIXELS);
@@ -476,8 +595,8 @@ export class GTAORenderer {
             // Slice angle and step offset: the R2 sequence along a Hilbert curve over 64x64 pixels,
             // offset per frame (XeGTAO SpatioTemporalNoise)
             this.$l.hilbertPix = pb.sub(
-              this.pixF,
-              pb.mul(pb.floor(pb.div(this.pixF, HILBERT_SIZE)), HILBERT_SIZE)
+              this.workPix,
+              pb.mul(pb.floor(pb.div(this.workPix, HILBERT_SIZE)), HILBERT_SIZE)
             );
             this.$l.hilbert = pb.textureLoad(this.hilbertTex, pb.ivec2(this.hilbertPix), 0).r;
             this.$l.noise = pb.fract(
@@ -613,7 +732,7 @@ export class GTAORenderer {
       }
     })!;
   }
-  private static _createTemporalProgram(ctx: DrawContext, hasHistory: boolean) {
+  private static _createTemporalProgram(ctx: DrawContext, hasHistory: boolean, half: boolean) {
     return ctx.device.buildRenderProgram({
       vertex() {
         fullscreenVertex(this);
@@ -625,7 +744,11 @@ export class GTAORenderer {
           this.motionTex = pb.tex2D().sampleType('unfilterable-float').uniform(0);
           this.historyTex = pb.tex2D().sampleType('unfilterable-float').uniform(0);
         }
+        // Size of the target; the render size too at half resolution
         this.size = pb.vec4().uniform(0);
+        if (half) {
+          this.fullSize = pb.vec4().uniform(0);
+        }
         this.params = pb.vec4().uniform(0);
         // Order agrees with the framebuffer: denoiser input, then history
         this.$outputs.outAO = pb.vec4();
@@ -634,8 +757,12 @@ export class GTAORenderer {
           this.$l.pixF = pb.floor(pb.mul(this.$inputs.uv, this.size.xy));
           this.$l.pix = pb.ivec2(this.pixF);
           this.$l.maxPix = pb.ivec2(pb.sub(this.size.xy, pb.vec2(1)));
+          // Depth and motion of the pixel the search worked on, see _createAOProgram
+          this.$l.fullPix = half
+            ? pb.ivec2(pb.min(pb.mul(this.pixF, 2), pb.sub(this.fullSize.xy, pb.vec2(1))))
+            : this.pix;
           this.$l.c = pb.textureLoad(this.aoTex, this.pix, 0).xy;
-          this.$l.depth = pb.textureLoad(this.linearDepthTex, this.pix, 0).r;
+          this.$l.depth = pb.textureLoad(this.linearDepthTex, this.fullPix, 0).r;
           this.$l.result = this.c.x;
           if (hasHistory) {
             // Range of this frame's noisy values around the pixel: the history is held to it, which
@@ -656,7 +783,7 @@ export class GTAORenderer {
                 this.maxAO = pb.max(this.maxAO, this[`n${x + 1}${y + 1}`]);
               }
             }
-            this.$l.velocity = pb.textureLoad(this.motionTex, this.pix, 0).xy;
+            this.$l.velocity = pb.textureLoad(this.motionTex, this.fullPix, 0).xy;
             // Pixels opted out of TAA carry no motion
             this.$if(
               pb.or(pb.lessThan(this.velocity.x, 5e4), pb.lessThan(this.velocity.y, 5e4)),
@@ -712,7 +839,65 @@ export class GTAORenderer {
       }
     })!;
   }
-  private static _createDenoiseProgram(ctx: DrawContext, final: boolean) {
+  /**
+   * Bilateral upsample from half resolution: each pixel blends the half resolution samples
+   * bilinearly around it, each weighed down by how far the depth it was found at is from the
+   * pixel's, so that the occlusion of one surface does not bleed onto another across a depth edge.
+   */
+  private static _createUpsampleProgram(ctx: DrawContext) {
+    return ctx.device.buildRenderProgram({
+      vertex() {
+        fullscreenVertex(this);
+      },
+      fragment(pb) {
+        this.aoTex = pb.tex2D().sampleType('unfilterable-float').uniform(0);
+        this.linearDepthTex = pb.tex2D().sampleType('unfilterable-float').uniform(0);
+        this.size = pb.vec4().uniform(0);
+        this.workSize = pb.vec4().uniform(0);
+        this.tolerance = pb.float().uniform(0);
+        this.$outputs.outColor = pb.vec4();
+        pb.main(function () {
+          this.$l.pixF = pb.floor(pb.mul(this.$inputs.uv, this.size.xy));
+          this.$l.depth = pb.textureLoad(this.linearDepthTex, pb.ivec2(this.pixF), 0).r;
+          this.$l.invDepth = pb.div(this.tolerance, pb.max(this.depth, 1e-6));
+          this.$l.maxWork = pb.sub(this.workSize.xy, pb.vec2(1));
+          // Sample q was found at pixel 2q, so this pixel sits at q = pixel / 2 among them
+          this.$l.pos = pb.mul(this.pixF, 0.5);
+          this.$l.base = pb.floor(this.pos);
+          this.$l.f = pb.sub(this.pos, this.base);
+          this.$l.sum = pb.float(0);
+          this.$l.weightSum = pb.float(0);
+          this.$l.s = pb.vec2();
+          this.$l.w = pb.float();
+          this.$l.rel = pb.float();
+          for (let y = 0; y <= 1; y++) {
+            for (let x = 0; x <= 1; x++) {
+              // Visibility and the depth it was found at
+              this.s = pb.textureLoad(
+                this.aoTex,
+                pb.ivec2(pb.min(pb.add(this.base, pb.vec2(x, y)), this.maxWork)),
+                0
+              ).rg;
+              this.rel = pb.mul(pb.abs(pb.sub(this.s.y, this.depth)), this.invDepth);
+              // Never quite zero: a pixel on no sample's surface takes the nearest one in depth
+              this.w = pb.div(
+                pb.mul(x ? this.f.x : pb.sub(1, this.f.x), y ? this.f.y : pb.sub(1, this.f.y)),
+                pb.add(1, pb.mul(this.rel, this.rel))
+              );
+              this.sum = pb.add(this.sum, pb.mul(this.s.x, this.w));
+              this.weightSum = pb.add(this.weightSum, this.w);
+            }
+          }
+          this.$outputs.outColor = pb.vec4(pb.div(this.sum, pb.max(this.weightSum, 1e-8)), 0, 0, 1);
+        });
+      }
+    })!;
+  }
+  /**
+   * The XeGTAO edge-aware 3x3 filter. With `withDepth`, at half resolution ahead of the upsample,
+   * it passes on the linear depth of the pixel each sample was found at alongside the visibility.
+   */
+  private static _createDenoiseProgram(ctx: DrawContext, final: boolean, withDepth: boolean) {
     return ctx.device.buildRenderProgram({
       vertex() {
         fullscreenVertex(this);
@@ -720,6 +905,10 @@ export class GTAORenderer {
       fragment(pb) {
         this.aoTex = pb.tex2D().sampleType('unfilterable-float').uniform(0);
         this.size = pb.vec4().uniform(0);
+        if (withDepth) {
+          this.linearDepthTex = pb.tex2D().sampleType('unfilterable-float').uniform(0);
+          this.fullSize = pb.vec4().uniform(0);
+        }
         this.$outputs.outColor = pb.vec4();
         pb.func('unpackEdges', [pb.float('packed')], function () {
           this.$l.v = pb.floor(pb.mul(this.packed, 255.5));
@@ -786,8 +975,17 @@ export class GTAORenderer {
             pb.add(pb.add(this.wUL, this.wUR), pb.add(this.wDL, this.wDR))
           );
           this.$l.ao = pb.div(this.sum, this.weight);
-          // The edges go on to the next pass; the light pass reads the visibility alone
-          this.$outputs.outColor = pb.vec4(this.ao, final ? 0 : this.c.y, 0, 1);
+          if (withDepth) {
+            this.$l.depth = pb.textureLoad(
+              this.linearDepthTex,
+              pb.ivec2(pb.min(pb.mul(pb.vec2(this.pix), 2), pb.sub(this.fullSize.xy, pb.vec2(1)))),
+              0
+            ).r;
+            this.$outputs.outColor = pb.vec4(this.ao, this.depth, 0, 1);
+          } else {
+            // The edges go on to the next pass; the light pass reads the visibility alone
+            this.$outputs.outColor = pb.vec4(this.ao, final ? 0 : this.c.y, 0, 1);
+          }
         });
       }
     })!;

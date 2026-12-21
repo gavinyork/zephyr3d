@@ -1368,7 +1368,14 @@ const GTAOModule: RenderModule<FrameGraphContext> = {
     const motionHandle = blackboard.get(FrameResources.MotionVector);
     // The noise is accumulated over time where there are motion vectors to reproject it with
     const temporal = !!history && !!motionHandle && GTAORenderer.supportsTemporal(ctx.device);
-    const historySize = { width: ctx.renderWidth, height: ctx.renderHeight };
+    // Kept at the size the search runs at, half the render size on the low quality
+    const historySize = GTAORenderer.getWorkingSize(
+      ctx.device,
+      ctx.camera.SSAOQuality,
+      temporal,
+      ctx.renderWidth,
+      ctx.renderHeight
+    );
     const historyDesc: RGTextureDesc = {
       format: GTAORenderer.historyFormat,
       sizeMode: 'absolute',
