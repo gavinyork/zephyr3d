@@ -1218,25 +1218,10 @@ export class SkyRenderer extends Disposable {
         }
       }
     }
-    if (this._bakedSkyboxDirty) {
-      this._bakedSkyboxDirty = false;
-      // A full rebake supersedes a time-sliced one in flight or asked for
-      this._bakedSkyboxGradual = false;
-      this._sliceState = -1;
-      // updateBakedSkyMap derives both the IBL and the distant-sky LUT from the fog-free cubemap,
-      // before compositing fog. Deriving the distant-sky LUT from the fogged cubemap would feed the
-      // fog color back into its own ambient term.
-      this.updateBakedSkyMap(ctx);
-    } else {
-      this._advanceSlicedBake(ctx);
-    }
     const newSunLight = oldSunLight
       ? Vector3.mul(ctx.sunLight!.color.xyz(), this.sunLightTransmittance(ctx.sunLight!))
       : Vector3.zero();
-    if (oldSunLight) {
-      ctx.sunLight!.setColor(newSunLight);
-    }
-    // Update height fog parameters
+    // Update height fog parameters, ahead of the bake: it composites the fog into the baked skybox
     if (this._fogType === 'height_fog') {
       const cameraY = Math.min(
         this._heightFogParams.parameter2.y + MAX_FOG_HEIGHT,
@@ -1256,6 +1241,21 @@ export class SkyRenderer extends Disposable {
         this._heightFogParams.lightColor.set(newSunLight);
       }
       this._heightFogParams.lightDir.set(SkyRenderer._getSunDir(ctx.sunLight));
+    }
+    if (this._bakedSkyboxDirty) {
+      this._bakedSkyboxDirty = false;
+      // A full rebake supersedes a time-sliced one in flight or asked for
+      this._bakedSkyboxGradual = false;
+      this._sliceState = -1;
+      // updateBakedSkyMap derives both the IBL and the distant-sky LUT from the fog-free cubemap,
+      // before compositing fog. Deriving the distant-sky LUT from the fogged cubemap would feed the
+      // fog color back into its own ambient term.
+      this.updateBakedSkyMap(ctx);
+    } else {
+      this._advanceSlicedBake(ctx);
+    }
+    if (oldSunLight) {
+      ctx.sunLight!.setColor(newSunLight);
     }
     return oldSunLight;
   }
@@ -1483,7 +1483,7 @@ export class SkyRenderer extends Disposable {
     for (const face of [CubeFace.PX, CubeFace.NX, CubeFace.PY, CubeFace.NY, CubeFace.PZ, CubeFace.NZ]) {
       camera.lookAtCubeFace(face);
       this._bakedSkyboxFrameBuffer.get()!.setColorAttachmentCubeFace(0, face);
-      this.renderFog(camera);
+      this.renderFog(camera, true);
     }
     device.popDeviceStates();
 
@@ -1621,14 +1621,14 @@ export class SkyRenderer extends Disposable {
     for (const face of [CubeFace.PX, CubeFace.NX, CubeFace.PY, CubeFace.NY, CubeFace.PZ, CubeFace.NZ]) {
       camera.lookAtCubeFace(face);
       fb.setColorAttachmentCubeFace(0, face);
-      this.renderFog(camera);
+      this.renderFog(camera, true);
     }
     device.popDeviceStates();
     device.setRenderStates(saveRenderStates);
     swapRefs(this._bakedSkyboxTexture, this._captureTexture);
     swapRefs(this._bakedSkyboxFrameBuffer, this._captureFrameBuffer);
   }
-  renderUberFog(camera: Camera, depthTexture: Nullable<BaseTexture>) {
+  renderUberFog(camera: Camera, depthTexture: Nullable<BaseTexture>, bake = false) {
     const device = getDevice();
     const fogProgram = depthTexture ? SkyRenderer._programFog : SkyRenderer._programFogNoDepth;
     const renderStates = SkyRenderer._renderStatesFog;
@@ -1655,7 +1655,7 @@ export class SkyRenderer extends Disposable {
     bindgroup.setValue('withAerialPerspective', this.skyType === 'scatter' ? 1 : 0);
     bindgroup.setValue('fogType', this.mappedFogType);
     bindgroup.setValue('atmosphereParams', this._atmosphereParams);
-    bindgroup.setValue('heightFogParams', this.getUploadHeightFogParams());
+    bindgroup.setValue('heightFogParams', this.getUploadHeightFogParams(bake));
     device.setProgram(fogProgram);
     device.setBindGroup(0, bindgroup);
     device.setVertexLayout(SkyRenderer._vertexLayout);
@@ -1668,11 +1668,18 @@ export class SkyRenderer extends Disposable {
    * physical space when physical lighting is active, plus the pre-exposure the shader applies to its
    * atmosphere-derived LUT samples. Legacy returns the stored params untouched so its upload stays
    * byte-identical. Stored authored values are never mutated.
+   *
+   * With `bake` everything the fog adds is taken to {@link PHYSICAL_BAKE_EXPOSURE} instead, for the
+   * fog composited into the baked skybox: its sky is stored at that exposure and its readers convert
+   * from it to the live one, so fog added at the live exposure would be raised by the pre-exposure
+   * twice, hundreds of times too bright at night, and would keep the exposure of the frame it was
+   * baked in.
    */
-  getUploadHeightFogParams() {
-    const scale = this._fogLuminanceScale;
+  getUploadHeightFogParams(bake = false) {
     const p = this._heightFogParams;
-    if (scale === 1 && this._fogPreExposure === 1 && this._viewLutScale === 1) {
+    const k = bake && this._fogPreExposure > 0 ? 1 / this._fogPreExposure : 1;
+    const scale = this._fogLuminanceScale * k;
+    if (k === 1 && scale === 1 && this._fogPreExposure === 1 && this._viewLutScale === 1) {
       return p;
     }
     const p1 = p.parameter1;
@@ -1681,12 +1688,14 @@ export class SkyRenderer extends Disposable {
       ...p,
       parameter1: new Vector4(p1.x * scale, p1.y * scale, p1.z * scale, p1.w),
       parameter4: new Vector4(p4.x * scale, p4.y * scale, p4.z * scale, p4.w),
-      preExposure: this._fogPreExposure,
-      apPreExposure: this._fogPreExposure * this._viewLutScale
+      lightColor: k === 1 ? p.lightColor : Vector3.scale(p.lightColor, k),
+      skyLightScale: p.skyLightScale * k,
+      preExposure: this._fogPreExposure * k,
+      apPreExposure: this._fogPreExposure * this._viewLutScale * k
     };
   }
   /** @internal */
-  renderFog(camera: Camera) {
+  renderFog(camera: Camera, bake = false) {
     const device = getDevice();
     const currentFramebuffer = device.getFramebuffer();
     const depthBuffer = currentFramebuffer?.getDepthAttachment() ?? null;
@@ -1705,7 +1714,7 @@ export class SkyRenderer extends Disposable {
     }
     const savedRenderStates = device.getRenderStates();
     this._prepareSkyBox(device);
-    this.renderUberFog(camera, depthBuffer);
+    this.renderUberFog(camera, depthBuffer, bake);
     /*
     if (this._skyType === 'scatter') {
       this.renderAtmosphericFog(ctx, depthBuffer);
