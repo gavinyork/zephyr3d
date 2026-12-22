@@ -63,6 +63,7 @@ import {
   probeLevelGrid,
   probeLevelOrigin,
   probePosition,
+  probeReadable,
   probeTexelFromIndex,
   probeTexelFromWorld,
   probeTileIndex,
@@ -141,17 +142,47 @@ const SKY_ESCAPE_DISTANCE = 16384;
 const FEEDBACK_MAX_UPDATES = 2;
 /**
  * A lighting change, in stops between the fast feedback irradiance and the irradiance a probe
- * holds, lowers the hysteresis of that update by {@link CHANGE_HYSTERESIS_DROP}. The change is
- * measured as a ratio, not as an absolute difference: this cache spans the ten stops from day to
- * night at one exposure, where an absolute threshold stops firing a few stops before night. It is
- * measured against the fast history, whose couple of updates' rays keep noise from firing it. A lower
- * threshold feeds on itself: a probe lit through a small bright opening fires on noise now and
- * then, the update it fires takes in that update's noise at 1 - 0.22, and the noisier held value
- * fires again. Both directions count.
+ * holds, lowers the hysteresis of that update by up to {@link CHANGE_HYSTERESIS_DROP}, in full
+ * from {@link CHANGE_RAMP_STOPS} stops above this. The change is measured as a ratio, not as an
+ * absolute difference: this cache spans the ten stops from day to night at one exposure, where an
+ * absolute threshold stops firing a few stops before night. It is measured against the fast
+ * history, whose couple of updates' rays keep noise from firing it. A lower threshold feeds on
+ * itself: a probe lit through a small bright opening fires on noise now and then, the update it
+ * fires takes in that update's noise at 1 - 0.22, and the noisier held value fires again. Both
+ * directions count. The drop ramps in rather than switching on: neighbouring probes whose changes
+ * straddle a hard threshold would split, those just above jumping most of the way and those just
+ * below creeping, which shows as patches. This test is for a change of some probes, such as a lamp
+ * switched; one of the whole scene is followed by the volume-wide change, see
+ * {@link GLOBAL_CHANGE_LOW}.
  */
 const CHANGE_THRESHOLD_STOPS = 2;
+/** Stops over which the drop of {@link CHANGE_THRESHOLD_STOPS} ramps in. */
+const CHANGE_RAMP_STOPS = 2;
 /** Hysteresis taken off an update that sees a lighting change (0.97 becomes 0.22). */
 const CHANGE_HYSTERESIS_DROP = 0.75;
+/**
+ * The volume-wide lighting change. A change of the whole scene, the sun or the sky dimming, reaches
+ * the probes in different measure, more where they see more sky, and a per probe test splits it into
+ * patches: the probes whose own change passes the test move most of the way at once while their
+ * neighbours creep. So each update also sums the fast feedback and held luminances of the mature
+ * probes surfaces read, and the next frame's updates all take one hysteresis from the ratio of the
+ * sums: every probe then closes the same share of its gap per update and the scene moves to its new
+ * state as one. Summed over thousands of probes the rays' noise cancels, which no per probe test can
+ * rely on, so it follows changes far smaller than that test's. In stops of the ratio, smoothed over
+ * frames: up to this the hysteresis is kept, from {@link GLOBAL_CHANGE_HIGH} it is at most
+ * {@link GLOBAL_CHANGE_HYSTERESIS}.
+ */
+const GLOBAL_CHANGE_LOW = 0.1;
+const GLOBAL_CHANGE_HIGH = 1;
+const GLOBAL_CHANGE_HYSTERESIS = 0.5;
+/** Share of the last frames' volume-wide change kept by its smoothing. */
+const GLOBAL_CHANGE_SMOOTHING = 0.5;
+/** Fewest probes a frame's sums must hold to measure a volume-wide change. */
+const GLOBAL_CHANGE_MIN_PROBES = 64;
+/** Threads of the volume-wide change's reduction. */
+const CHANGE_REDUCE_THREADS = 256;
+/** Frames between readbacks of the volume-wide change, for {@link ProbeVolume.getStats}. */
+const CHANGE_READ_EVERY = 10;
 /**
  * Illuminance under which differences are not taken for changes, in lux under physical lighting:
  * ten stops below a lantern-lit night, which auto exposure leaves black.
@@ -244,6 +275,11 @@ export interface ProbeVolumeStats {
    */
   wanted: number;
   updates: number;
+  /**
+   * The volume-wide lighting change as last read back, a few frames late: the change in stops
+   * (signed, smoothed), the hysteresis the updates take from it, and the probes it was summed over.
+   */
+  lightingChange: { stops: number; hysteresis: number; probes: number };
   /** Per level: probes per axis, spacing and the world index of the window's first probe. */
   levelInfo: { grid: [number, number, number]; spacing: number; origin: [number, number, number] }[];
 }
@@ -367,6 +403,26 @@ export class ProbeVolume {
   private _feedback: Nullable<GPUDataBuffer>;
   /** (floor of a lighting change in cache units, 0, 0, 0) of the irradiance blend. */
   private readonly _changeInfo: Vector4;
+  /**
+   * Per selection slot of an update, (fast feedback, held) luminance of a probe the volume-wide
+   * change counts, zero for one it does not; see {@link GLOBAL_CHANGE_LOW}.
+   */
+  private _changeSlots: Nullable<GPUDataBuffer>;
+  /**
+   * The volume-wide change, one vec4: (smoothed change in stops, share of the drop to
+   * {@link GLOBAL_CHANGE_HYSTERESIS} the next updates take, last frame's change, probes summed).
+   */
+  private _changeState: Nullable<GPUDataBuffer>;
+  /** (probes updated, 0, 0, 0) of the change reduction. */
+  private readonly _changeReduceInfo: Vector4;
+  private _changeProgram: Nullable<GPUProgram>;
+  private _changeBindGroup: Nullable<BindGroup>;
+  /** The last {@link ProbeVolume._changeState} read back, and the readback in flight. */
+  private readonly _changeRead: Float32Array<ArrayBuffer>;
+  private _changePending: boolean;
+  private _changeFrame: number;
+  /** Frame {@link ProbeVolume.getStats} was last called in: the change is read back only while it is. */
+  private _changeAsked: number;
   private _selected: Nullable<GPUDataBuffer>;
   private readonly _selection: Uint32Array<ArrayBuffer>;
   private readonly _dataReset: Float32Array<ArrayBuffer>;
@@ -481,6 +537,15 @@ export class ProbeVolume {
     this._readableUploaded = new Uint32Array(new ArrayBuffer(Math.ceil(this._count / 32) * 4));
     this._feedback = null;
     this._changeInfo = new Vector4(0, 0, 0, 0);
+    this._changeSlots = null;
+    this._changeState = null;
+    this._changeReduceInfo = new Vector4(0, 0, 0, 0);
+    this._changeProgram = null;
+    this._changeBindGroup = null;
+    this._changeRead = new Float32Array(new ArrayBuffer(16));
+    this._changePending = false;
+    this._changeFrame = -CHANGE_READ_EVERY;
+    this._changeAsked = -UNSETTLED;
     this._selected = null;
     this._selection = new Uint32Array(new ArrayBuffer(this._budget * 4));
     this._dataReset = new Float32Array(new ArrayBuffer(16));
@@ -547,6 +612,7 @@ export class ProbeVolume {
     return !!this._levels[0].origin && this._updates > 0;
   }
   getStats(): ProbeVolumeStats {
+    this._changeAsked = this._frame;
     let uninitialized = 0;
     let wanted = 0;
     for (const level of this._levels) {
@@ -562,6 +628,11 @@ export class ProbeVolume {
       lastUpdated: this._lastUpdated,
       wanted,
       updates: this._updates,
+      lightingChange: {
+        stops: this._changeRead[0],
+        hysteresis: this.globalHysteresis(this._changeRead[1]),
+        probes: this._changeRead[3]
+      },
       levelInfo: this._levels.map((level) => ({
         grid: [...level.grid] as [number, number, number],
         spacing: level.spacing,
@@ -640,11 +711,13 @@ export class ProbeVolume {
     RenderGraphExecutor.profileScope('ProbeGuide', () => this.runGuide(selected));
     RenderGraphExecutor.profileScope('ProbeTrace', () => this.runTrace(global, voxels, camera, selected));
     this.runBlend(selected);
+    RenderGraphExecutor.profileScope('ProbeChange', () => this.runChange(selected));
     RenderGraphExecutor.profileScope('ProbeCommit', () => this.runCommit(selected));
     this._updates++;
     this._lastUpdated = selected;
     // After this frame's updates, which the copy follows
     this.readHits();
+    this.readChange();
   }
   /**
    * Saves the volume: its maps, probe data and windows, to restore with
@@ -905,8 +978,13 @@ export class ProbeVolume {
     this._selected?.dispose();
     this._hits?.dispose();
     this._guide?.dispose();
+    this._changeSlots?.dispose();
+    this._changeState?.dispose();
     this._data = this._readable = this._feedback = this._selected = this._hits = this._guide = null;
+    this._changeSlots = this._changeState = null;
     this._hitsPending = false;
+    this._changePending = false;
+    this._changeRead.fill(0);
     this._listenedSDF?.off('dirty', this.onFieldDirty, this);
     this._listenedSDF = null;
     for (const buffer of this._scratch.values()) {
@@ -920,7 +998,8 @@ export class ProbeVolume {
       this._traceBindGroup,
       this._blendIrrBindGroup,
       this._blendVisBindGroup,
-      this._commitBindGroup
+      this._commitBindGroup,
+      this._changeBindGroup
     ]) {
       bg?.dispose();
     }
@@ -931,7 +1010,8 @@ export class ProbeVolume {
       this._traceProgram,
       this._blendIrrProgram,
       this._blendVisProgram,
-      this._commitProgram
+      this._commitProgram,
+      this._changeProgram
     ]) {
       prog?.dispose();
     }
@@ -940,6 +1020,7 @@ export class ProbeVolume {
     this._seedProgram = this._seedBindGroup = null;
     this._guideProgram = this._guideBindGroup = null;
     this._commitProgram = this._commitBindGroup = null;
+    this._changeProgram = this._changeBindGroup = null;
     for (const level of this._levels) {
       level.origin = null;
       level.marks.fill(0);
@@ -1009,6 +1090,12 @@ export class ProbeVolume {
     this._selected = device.createBuffer(this._budget * 4, { usage: 'uniform', storage: true })!;
     this._hits = device.createBuffer(this._count * 8, { usage: 'uniform', storage: true })!;
     this._hitsPending = false;
+    this._changeSlots = device.createBuffer(this._budget * 8, { usage: 'uniform', storage: true })!;
+    // No change measured yet: the updates keep the hysteresis
+    this._changeState = device.createBuffer(16, { usage: 'uniform', storage: true })!;
+    this._changeState.bufferSubData(0, new Float32Array(4));
+    this._changePending = false;
+    this._changeRead.fill(0);
     for (const level of this._levels) {
       level.state.fill(0);
     }
@@ -1529,6 +1616,44 @@ export class ProbeVolume {
           this._hitsPending = false;
         }
       });
+  }
+  /**
+   * Reads the volume-wide change back every {@link CHANGE_READ_EVERY} frames while
+   * {@link ProbeVolume.getStats} is being called, one read at a time.
+   * @internal
+   */
+  private readChange() {
+    const buffer = this._changeState;
+    if (
+      !buffer ||
+      this._changePending ||
+      this._frame - this._changeFrame < CHANGE_READ_EVERY ||
+      this._frame - this._changeAsked > 10 * CHANGE_READ_EVERY
+    ) {
+      return;
+    }
+    this._changePending = true;
+    this._changeFrame = this._frame;
+    const read = new Float32Array(new ArrayBuffer(16));
+    buffer
+      .getBufferSubData(new Uint8Array(read.buffer), 0, read.byteLength)
+      .then(() => {
+        if (buffer === this._changeState) {
+          this._changeRead.set(read);
+          this._changePending = false;
+        }
+      })
+      .catch((err) => {
+        // Left pending, so no further reads: the stats keep the last value
+        if (buffer === this._changeState) {
+          console.warn('ProbeVolume: lighting change readback failed', err);
+        }
+      });
+  }
+  /** The hysteresis of an update under a volume-wide change that takes `drop` of its drop. @internal */
+  private globalHysteresis(drop: number) {
+    const h = this._options.hysteresis;
+    return h + (Math.min(h, GLOBAL_CHANGE_HYSTERESIS) - h) * drop;
   }
   /**
    * Classifies the probes from a readback requested in frame `requested`: geometry within reach
@@ -2449,6 +2574,9 @@ export class ProbeVolume {
         const floorLux = mode === 'physical' ? CHANGE_FLOOR_LUX : CHANGE_FLOOR_LUX / LEGACY_LUX_PER_INTENSITY;
         this._changeInfo.x = ((6 * floorLux) / Math.PI) * getGICacheExposure(mode);
         bg.setValue('changeInfo', this._changeInfo);
+        bg.setBuffer('changeSlots', this._changeSlots!);
+        bg.setBuffer('changeState', this._changeState!);
+        bg.setBuffer(PROBE_READABLE, this._readable!);
       }
       bg.setTexture('rayDirs', this._rayDirs!, fetchSampler('clamp_nearest_nomip'));
       bg.setBuffer(PROBE_DATA, this._data!);
@@ -2466,6 +2594,83 @@ export class ProbeVolume {
         device.compute(selected, 1, 1);
       });
     }
+  }
+  /**
+   * Sums the probes this frame's irradiance blend counted into the volume-wide change, which the
+   * next frame's updates read; see {@link GLOBAL_CHANGE_LOW}. One workgroup.
+   * @internal
+   */
+  private runChange(selected: number) {
+    const device = getDevice();
+    if (!this._changeProgram) {
+      const rounds = Math.ceil(this._budget / CHANGE_REDUCE_THREADS);
+      this._changeProgram = buildSDFProgram({
+        label: 'ProbeChange',
+        workgroupSize: [CHANGE_REDUCE_THREADS, 1, 1],
+        compute(pb) {
+          // (probes updated, 0, 0, 0)
+          this.reduceInfo = pb.vec4().uniform(0);
+          this.changeSlots = pb.vec2[0]().storageBufferReadonly(0);
+          this.changeState = pb.vec4[0]().storageBuffer(0);
+          // Per thread (fast sum, held sum, probes)
+          this.partialSums = pb.vec3[CHANGE_REDUCE_THREADS]().workgroup();
+          pb.main(function () {
+            this.$l.thread = pb.int(this.$builtins.localInvocationId.x);
+            this.$l.updated = pb.int(this.reduceInfo.x);
+            this.$l.acc = pb.vec3(0);
+            this.$for(pb.int('reduceRound'), 0, rounds, function () {
+              this.$l.slotIndex = pb.add(this.thread, pb.mul(this.reduceRound, CHANGE_REDUCE_THREADS));
+              this.$if(pb.lessThan(this.slotIndex, this.updated), function () {
+                this.$l.pair = this.changeSlots.at(this.slotIndex);
+                this.$if(pb.greaterThan(this.pair.y, 0), function () {
+                  this.acc = pb.add(this.acc, pb.vec3(this.pair.x, this.pair.y, 1));
+                });
+              });
+            });
+            this.partialSums.setAt(this.thread, this.acc);
+            pb.workgroupBarrier();
+            for (let stride = CHANGE_REDUCE_THREADS >> 1; stride > 0; stride >>= 1) {
+              this.$if(pb.lessThan(this.thread, stride), function () {
+                this.partialSums.setAt(
+                  this.thread,
+                  pb.add(this.partialSums.at(this.thread), this.partialSums.at(pb.add(this.thread, stride)))
+                );
+              });
+              pb.workgroupBarrier();
+            }
+            this.$if(pb.equal(this.thread, 0), function () {
+              this.$l.sums = this.partialSums.at(0);
+              this.$l.prev = this.changeState.at(0);
+              // Too few probes to stand for the volume count as no change
+              this.$l.change = this.$choice(
+                pb.greaterThanEqual(this.sums.z, GLOBAL_CHANGE_MIN_PROBES),
+                pb.log2(pb.div(pb.max(this.sums.x, 1e-20), pb.max(this.sums.y, 1e-20))),
+                pb.float(0)
+              );
+              this.$l.smoothed = pb.mix(this.change, this.prev.x, GLOBAL_CHANGE_SMOOTHING);
+              this.changeState.setAt(
+                0,
+                pb.vec4(
+                  this.smoothed,
+                  pb.smoothStep(GLOBAL_CHANGE_LOW, GLOBAL_CHANGE_HIGH, pb.abs(this.smoothed)),
+                  this.change,
+                  this.sums.z
+                )
+              );
+            });
+          });
+        }
+      })!;
+      this._changeBindGroup = device.createBindGroup(this._changeProgram.bindGroupLayouts[0]);
+    }
+    const bg = this._changeBindGroup!;
+    this._changeReduceInfo.x = selected;
+    bg.setValue('reduceInfo', this._changeReduceInfo);
+    bg.setBuffer('changeSlots', this._changeSlots!);
+    bg.setBuffer('changeState', this._changeState!);
+    device.setProgram(this._changeProgram);
+    device.setBindGroup(0, bg);
+    device.compute(1, 1, 1);
   }
   /**
    * Copies the staged tiles of {@link ProbeVolume.runBlend} into the maps, one
@@ -2569,6 +2774,11 @@ export class ProbeVolume {
           // The fast feedback irradiance, see FEEDBACK_MAX_UPDATES, and (floor of a change, ...)
           this[PROBE_FEEDBACK] = pb.vec4[0]().storageBuffer(0);
           this.changeInfo = pb.vec4().uniform(0);
+          // The volume-wide change (see GLOBAL_CHANGE_LOW): what this update adds to it, by
+          // selection slot, and what the last frame's updates measured; and which probes surfaces read
+          this.changeSlots = pb.vec2[0]().storageBuffer(0);
+          this.changeState = pb.vec4[0]().storageBufferReadonly(0);
+          this[PROBE_READABLE] = pb.uint[0]().storageBufferReadonly(0);
           // Along each feedback axis: the new fast feedback irradiance and the irradiance held
           this.axisFast = pb.vec4[6]().workgroup();
           this.axisHeld = pb.vec4[6]().workgroup();
@@ -2795,9 +3005,14 @@ export class ProbeVolume {
               pb.dot(this.heldSum, pb.vec3(0.2126, 0.7152, 0.0722)),
               this.changeInfo.x
             );
-            this.$l.changed = pb.and(
-              pb.not(this.first),
-              pb.greaterThan(pb.abs(pb.log2(pb.div(this.lumFast, this.lumHeld))), CHANGE_THRESHOLD_STOPS)
+            this.$l.changeRamp = this.$choice(
+              this.first,
+              pb.float(0),
+              pb.smoothStep(
+                CHANGE_THRESHOLD_STOPS,
+                CHANGE_THRESHOLD_STOPS + CHANGE_RAMP_STOPS,
+                pb.abs(pb.log2(pb.div(this.lumFast, this.lumHeld)))
+              )
             );
           }
           this.$l.result = visibility
@@ -2840,10 +3055,25 @@ export class ProbeVolume {
               });
             });
             this.h = pb.min(this.rayInfo.w, pb.div(this.count, pb.add(this.count, 1)));
-            // A lighting change: this update counts for more, see CHANGE_THRESHOLD_STOPS
-            this.$if(this.changed, function () {
-              this.h = pb.min(this.h, pb.max(pb.sub(this.rayInfo.w, CHANGE_HYSTERESIS_DROP), 0));
-            });
+            // A change of this probe's lighting (see CHANGE_THRESHOLD_STOPS) and one of the whole
+            // volume's, as the last frame's updates measured it (see GLOBAL_CHANGE_LOW): this update
+            // counts for more
+            this.h = pb.min(
+              this.h,
+              pb.mix(
+                this.rayInfo.w,
+                pb.max(pb.sub(this.rayInfo.w, CHANGE_HYSTERESIS_DROP), 0),
+                this.changeRamp
+              )
+            );
+            this.h = pb.min(
+              this.h,
+              pb.mix(
+                this.rayInfo.w,
+                pb.min(this.rayInfo.w, GLOBAL_CHANGE_HYSTERESIS),
+                this.changeState.at(0).y
+              )
+            );
           }
           this.$l.value = pb.mix(this.result, this.old, this.h);
           // Staged by selection slot; runCommit copies the tile into the map
@@ -2903,6 +3133,16 @@ export class ProbeVolume {
             this.$if(pb.equal(this.thread, 0), function () {
               this.$l.data = this[PROBE_DATA].at(this.index);
               this.$l.inactive = pb.greaterThan(this.data.w, PROBE_STATE_INACTIVE - 0.5);
+              // The volume-wide change counts mature probes surfaces read, as they were before
+              // this update: a young one's held value is still its seed's
+              this.$l.counted = pb.and(
+                pb.and(pb.not(this.first), pb.not(this.young)),
+                pb.and(pb.not(this.inactive), probeReadable(this, this.index))
+              );
+              this.changeSlots.setAt(
+                this.slot,
+                this.$choice(this.counted, pb.vec2(this.lumFast, this.lumHeld), pb.vec2(0))
+              );
               this.$l.nextCount = pb.add(this.count, 1);
               this.$l.updated = this.$choice(
                 pb.greaterThanEqual(this.nextCount, PROBE_AGE_MAX),
