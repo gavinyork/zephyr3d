@@ -11,6 +11,12 @@ import { warnUnsupported } from '../utility/unsupported';
 import { DualDepthPeelingOIT } from './dualdepthpeeling_oit';
 import type { Camera } from '../camera';
 import { getActiveProbeVolume } from './gi/probe_volume';
+import { usesScreenGI } from './gi/gi_resolve';
+
+/** The probe reads of a light pass: walked (0), or resolved per pixel in full (1) or half (2). */
+function screenGIHash(ctx: DrawContext) {
+  return usesScreenGI(ctx) ? (ctx.screenGI!.half ? 2 : 1) : 0;
+}
 
 const SURFACE_MRT_FLAGS =
   MaterialVaryingFlags.SCENE_STORE_ROUGHNESS |
@@ -135,9 +141,11 @@ export class LightPass extends RenderPass {
       ctx
     )}:${ctx.materialFlags}:${ctx.linearDepthTexture?.uid ?? 0}:${ctx.sceneColorTexture?.uid ?? 0}:${
       ctx.HiZTexture?.uid ?? 0
-    }:${ctx.screenSpaceShadowMask ? 1 : 0}:${ctx.screenSpaceAO ? 1 : 0}:${ctx.scene.lightingMode}:${
-      ShaderHelper.usesWaterCaustics(ctx) ? 1 : 0
-    }:${ctx.transmissionThickness ? 1 : 0}:${ShaderHelper.getSceneSDF(ctx)?.levels ?? 0}:${
+    }:${ctx.screenSpaceShadowMask ? 1 : 0}:${ctx.screenSpaceAO ? 1 : 0}:${screenGIHash(ctx)}:${
+      ctx.scene.lightingMode
+    }:${ShaderHelper.usesWaterCaustics(ctx) ? 1 : 0}:${ctx.transmissionThickness ? 1 : 0}:${
+      ShaderHelper.getSceneSDF(ctx)?.levels ?? 0
+    }:${
       ShaderHelper.usesCloudShadow(ctx) ? 1 : 0
     }:${ctx.prevSceneColorTexture ? 1 : 0}:${ctx.lightTypeMask ?? -1}`;
   }
@@ -153,7 +161,7 @@ export class LightPass extends RenderPass {
       ctx.sceneColorTexture
     )}:${textureVariant(ctx.HiZTexture)}:${ctx.screenSpaceShadowMask ? 1 : 0}:${
       ctx.screenSpaceAO ? 1 : 0
-    }:${ctx.scene.lightingMode}:${
+    }:${screenGIHash(ctx)}:${ctx.scene.lightingMode}:${
       ShaderHelper.usesWaterCaustics(ctx) ? 1 : 0
     }:${ctx.transmissionThickness ? 1 : 0}:${textureVariant(ctx.transmissionThicknessTexture)}:${
       ShaderHelper.getSceneSDF(ctx)?.levels ?? 0
@@ -307,6 +315,8 @@ export class LightPass extends RenderPass {
         ctx.shadowMaskClusterSample = useShadowMaskQueue;
         // Same queue as the shadow mask: the occlusion was computed from the prepass depth
         ctx.screenAOSample = !!ctx.screenSpaceAO && !this._transmission && i === 0;
+        // Likewise the probes resolved per pixel, see SceneGI.screenResolve
+        ctx.screenGISample = !!ctx.screenGI && !this._transmission && i === 0;
         ctx.oit = i === 0 || !items ? null : oit;
         const isolateTransparentABufferLightPasses =
           !!ctx.oit && ctx.queue === QUEUE_TRANSPARENT && ctx.oit.getType() === 'ab';

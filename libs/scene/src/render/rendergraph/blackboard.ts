@@ -24,6 +24,7 @@ type FrameResourceMap = {
   readonly SSSProfileId: FrameResourceKey<RGTextureHandle>;
   readonly ShadowMask: FrameResourceKey<RGTextureHandle>;
   readonly ScreenAO: FrameResourceKey<RGTextureHandle>;
+  readonly ScreenGI: FrameResourceKey<RGTokenHandle>;
   readonly TransmissionThickness: FrameResourceKey<RGTextureHandle>;
   readonly WaterCaustics: FrameResourceKey<RGTextureHandle>;
   readonly VirtualTexture: FrameResourceKey<RGTokenHandle>;
@@ -70,6 +71,11 @@ export const FrameResources = {
    * which darkens the indirect light with it.
    */
   ScreenAO: 'screenAO',
+  /**
+   * Ordering token: the probe volume has been resolved per pixel of the opaque scene (see
+   * SceneGI.screenResolve) into DrawContext.screenGI. Passes shading the opaque queue read it.
+   */
+  ScreenGI: 'screenGI',
   /** Screen-space light-space thickness for subsurface transmission. */
   TransmissionThickness: 'transmissionThickness',
   /** Light-space caustic map projected onto whatever sits under the water. */

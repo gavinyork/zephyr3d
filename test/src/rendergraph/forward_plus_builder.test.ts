@@ -120,6 +120,7 @@ function createOptions(overrides: Partial<ForwardPlusOptions> = {}): ForwardPlus
     sceneRoughness: false,
     shadowMask: false,
     screenAO: false,
+    screenGI: 'off' as const,
     ssr: false,
     ssgi: false,
     ssrCalcThickness: false,
@@ -295,6 +296,7 @@ describe('Forward+ render graph builder', () => {
 
   test('derives SSR transmission depth prepass only when scene-color materials do not need depth', () => {
     const scene = {
+      gi: { screenResolve: 'off' },
       env: {
         light: {
           envLight: {
@@ -339,6 +341,7 @@ describe('Forward+ render graph builder', () => {
 
   test('does not enable SSS for non-opaque-only SSS materials', () => {
     const scene = {
+      gi: { screenResolve: 'off' },
       env: {
         light: {
           envLight: {
@@ -379,6 +382,7 @@ describe('Forward+ render graph builder', () => {
 
   test('derives PostSSS only from opaque skin materials', () => {
     const scene = {
+      gi: { screenResolve: 'off' },
       env: {
         light: {
           envLight: {
@@ -548,6 +552,7 @@ describe('Forward+ render graph builder', () => {
       hasIrradiance: () => true
     };
     const scene = {
+      gi: { screenResolve: 'off' },
       env: {
         light: {
           type: 'ibl',

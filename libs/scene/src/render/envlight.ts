@@ -14,6 +14,12 @@ import { fetchSampler, getSamplerOptions } from '../utility/misc';
 import { getDevice } from '../app/api';
 import type { DrawContext } from './drawable';
 import { getProbeVolumeForDraw } from './gi/probe_volume';
+import {
+  applyScreenGIBindGroup,
+  declareScreenGIUniforms,
+  sampleScreenGI,
+  usesScreenGI
+} from './gi/gi_resolve';
 import { declareProbeUniforms, sampleProbeIrradiance, sampleProbeIrradianceAndSky } from '../shaders/probes';
 
 /**
@@ -215,12 +221,21 @@ export abstract class EnvironmentLighting extends Disposable {
    */
   protected initProbeBindings(pb: ProgramBuilder, ctx?: DrawContext) {
     if (pb.shaderKind !== 'vertex' && getProbeVolumeForDraw(ctx)) {
-      declareProbeUniforms(pb.getGlobalScope(), 0);
+      // The opaque queue may read the probes resolved per pixel instead, see SceneGI.screenResolve
+      if (usesScreenGI(ctx)) {
+        declareScreenGIUniforms(pb.getGlobalScope(), ctx);
+      } else {
+        declareProbeUniforms(pb.getGlobalScope(), 0);
+      }
     }
   }
   /** Binds what {@link EnvironmentLighting.initProbeBindings} declared. @internal */
   protected updateProbeBindGroup(bg: BindGroup, ctx?: DrawContext) {
-    getProbeVolumeForDraw(ctx)?.applyBindGroup(bg);
+    if (usesScreenGI(ctx)) {
+      applyScreenGIBindGroup(bg, ctx);
+    } else {
+      getProbeVolumeForDraw(ctx)?.applyBindGroup(bg);
+    }
   }
   /**
    * Samples the probe volume once at the fragment, for both
@@ -246,6 +261,24 @@ export abstract class EnvironmentLighting extends Disposable {
     const pb = scope.$builder;
     if (!ctx || !getProbeVolumeForDraw(ctx)) {
       return null;
+    }
+    if (usesScreenGI(ctx)) {
+      // Resolved per pixel at the geometric normal, evaluated here at this one
+      scope.$l.zProbeSkyVisibility = pb.float(0);
+      scope.$l.zProbeBackIrradiance = pb.vec3(0);
+      scope.$l.zProbeIrradiance = sampleScreenGI(
+        scope,
+        ctx,
+        normal,
+        scope.zProbeSkyVisibility as PBShaderExp,
+        scope.zProbeBackIrradiance as PBShaderExp
+      );
+      const resolved = scope.zProbeIrradiance as PBShaderExp;
+      return {
+        irradiance: resolved,
+        skyVisibility: scope.zProbeSkyVisibility as PBShaderExp,
+        backIrradiance: back ? pb.vec4(scope.zProbeBackIrradiance as PBShaderExp, resolved.a) : undefined
+      };
     }
     const global = pb.getGlobalScope();
     const worldPos = global.$inputs.worldPos as PBShaderExp | undefined;
@@ -294,6 +327,16 @@ export abstract class EnvironmentLighting extends Disposable {
     if (!getProbeVolumeForDraw(ctx)) {
       return pb.float(1);
     }
+    if (usesScreenGI(ctx)) {
+      const funcName = 'Z_screenGISkySpecularOcclusion';
+      pb.func(funcName, [pb.vec3('n'), pb.float('NoV'), pb.float('roughness')], function () {
+        this.$l.sky = pb.float(0);
+        this.$l.back = pb.vec3(0);
+        this.$l.resolved = sampleScreenGI(this, ctx, this.n, this.sky, this.back);
+        this.$return(skySpecularOcclusion(this, this.sky, this.resolved.a, this.NoV, this.roughness));
+      });
+      return pb.getGlobalScope()[funcName](normal, NoV, roughness) as PBShaderExp;
+    }
     const global = pb.getGlobalScope();
     const worldPos = global.$inputs.worldPos as PBShaderExp | undefined;
     if (!worldPos) {
@@ -339,6 +382,19 @@ export abstract class EnvironmentLighting extends Disposable {
         this.$return(pb.mix(sky(this, this.n), this.probe.rgb, this.probe.a));
       });
       return global[funcName](normal, probeIrradiance) as PBShaderExp;
+    }
+    if (usesScreenGI(ctx)) {
+      const funcName = `Z_envIrradianceWithScreenGI_${this.getType()}`;
+      pb.func(funcName, [pb.vec3('n')], function () {
+        this.$l.skyVisibility = pb.float(0);
+        this.$l.back = pb.vec3(0);
+        this.$l.probe = sampleScreenGI(this, ctx, this.n, this.skyVisibility, this.back);
+        this.$if(pb.greaterThanEqual(this.probe.a, 1), function () {
+          this.$return(this.probe.rgb);
+        });
+        this.$return(pb.mix(sky(this, this.n), this.probe.rgb, this.probe.a));
+      });
+      return global[funcName](normal) as PBShaderExp;
     }
     const worldPos = global.$inputs.worldPos as PBShaderExp | undefined;
     if (!worldPos) {

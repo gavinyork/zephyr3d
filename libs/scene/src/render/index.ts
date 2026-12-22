@@ -42,5 +42,6 @@ export * from './gi/voxel_scene';
 export * from './gi/voxel_lighting';
 export * from './gi/probe_volume';
 export * from './gi/scene_gi';
+export type { ScreenGIResult } from './gi/gi_resolve';
 export * from './impostor/baker';
 export * from './volumetric_cloud/volumetric_cloud';

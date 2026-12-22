@@ -9,7 +9,7 @@ import type {
   Texture2D
 } from '@zephyr3d/device';
 import type { Nullable } from '@zephyr3d/base';
-import { half2float, PRNG, Vector3, Vector4 } from '@zephyr3d/base';
+import { float2half, half2float, PRNG, Vector3, Vector4 } from '@zephyr3d/base';
 import { getDevice } from '../../app/api';
 import type { Scene } from '../../scene/scene';
 import type { Camera } from '../../camera/camera';
@@ -56,6 +56,8 @@ import {
   PROBE_PARAM_VEC4S,
   PROBE_PARAMS,
   PROBE_READABLE,
+  PROBE_SH,
+  PROBE_SH_WORDS,
   PROBE_AGE_SCALE,
   PROBE_STATE_INACTIVE,
   PROBE_VISIBILITY,
@@ -401,6 +403,8 @@ export class ProbeVolume {
   private readonly _readableUploaded: Uint32Array<ArrayBuffer>;
   /** Per probe six vec4 along PROBE_FEEDBACK_AXES: the fast feedback irradiance, see {@link FEEDBACK_MAX_UPDATES}. */
   private _feedback: Nullable<GPUDataBuffer>;
+  /** Per probe the L1 spherical harmonics of its irradiance map, see PROBE_SH. */
+  private _sh: Nullable<GPUDataBuffer>;
   /** (floor of a lighting change in cache units, 0, 0, 0) of the irradiance blend. */
   private readonly _changeInfo: Vector4;
   /**
@@ -536,6 +540,7 @@ export class ProbeVolume {
     this._readableBits = new Uint32Array(new ArrayBuffer(Math.ceil(this._count / 32) * 4));
     this._readableUploaded = new Uint32Array(new ArrayBuffer(Math.ceil(this._count / 32) * 4));
     this._feedback = null;
+    this._sh = null;
     this._changeInfo = new Vector4(0, 0, 0, 0);
     this._changeSlots = null;
     this._changeState = null;
@@ -642,10 +647,11 @@ export class ProbeVolume {
   }
   /**
    * Binds the volume for {@link sampleProbeIrradiance} in a program that declared it, with the
-   * fast feedback irradiance when declared with `feedback`.
+   * fast feedback irradiance when declared with `feedback`, and the probes' spherical harmonics
+   * when declared with `sh`.
    */
-  applyBindGroup(bg: BindGroup, feedback = false) {
-    if (!this._irradiance || !this._visibility || !this._data || !this._feedback) {
+  applyBindGroup(bg: BindGroup, feedback = false, sh = false) {
+    if (!this._irradiance || !this._visibility || !this._data || !this._feedback || !this._sh) {
       return;
     }
     bg.setTexture(PROBE_IRRADIANCE, this._irradiance, fetchSampler('clamp_linear_nomip'));
@@ -655,6 +661,9 @@ export class ProbeVolume {
     bg.setValue(PROBE_PARAMS, this._params);
     if (feedback) {
       bg.setBuffer(PROBE_FEEDBACK, this._feedback);
+    }
+    if (sh) {
+      bg.setBuffer(PROBE_SH, this._sh);
     }
   }
   /**
@@ -936,6 +945,11 @@ export class ProbeVolume {
       }
     }
     this._feedback!.bufferSubData(0, feedback);
+    // Nor are the spherical harmonics, a fit of the maps
+    this._sh!.bufferSubData(
+      0,
+      projectProbeSH(irr, this._irradiance!.width, this._tileCols, data, this._count)
+    );
     this._levels.forEach((level, l) => {
       level.origin = header.origins[l];
       for (let i = 0; i < level.count; i++) {
@@ -975,12 +989,14 @@ export class ProbeVolume {
     this._data?.dispose();
     this._readable?.dispose();
     this._feedback?.dispose();
+    this._sh?.dispose();
     this._selected?.dispose();
     this._hits?.dispose();
     this._guide?.dispose();
     this._changeSlots?.dispose();
     this._changeState?.dispose();
     this._data = this._readable = this._feedback = this._selected = this._hits = this._guide = null;
+    this._sh = null;
     this._changeSlots = this._changeState = null;
     this._hitsPending = false;
     this._changePending = false;
@@ -1087,6 +1103,8 @@ export class ProbeVolume {
     // Written by each probe's first update, before any surface or bounce reads it
     this._feedback = device.createBuffer(this._count * 6 * 16, { usage: 'uniform', storage: true })!;
     this._feedback.bufferSubData(0, new Float32Array(new ArrayBuffer(this._count * 6 * 16)));
+    this._sh = device.createBuffer(this._count * PROBE_SH_WORDS * 4, { usage: 'uniform', storage: true })!;
+    this._sh.bufferSubData(0, new Uint32Array(new ArrayBuffer(this._count * PROBE_SH_WORDS * 4)));
     this._selected = device.createBuffer(this._budget * 4, { usage: 'uniform', storage: true })!;
     this._hits = device.createBuffer(this._count * 8, { usage: 'uniform', storage: true })!;
     this._hitsPending = false;
@@ -2569,6 +2587,7 @@ export class ProbeVolume {
         bg.setBuffer('guide', this._guide!);
         bg.setValue('guideInfo', this._guideInfo);
         bg.setBuffer(PROBE_FEEDBACK, this._feedback!);
+        bg.setBuffer(PROBE_SH, this._sh!);
         // The floor of a change, summed over the six axes as the blend compares them
         const mode = this._scene.lightingMode;
         const floorLux = mode === 'physical' ? CHANGE_FLOOR_LUX : CHANGE_FLOOR_LUX / LEGACY_LUX_PER_INTENSITY;
@@ -2787,6 +2806,11 @@ export class ProbeVolume {
           // The nearest hit of the probe's rays, as PROBE_FAR_BITS minus its bits: a non-negative
           // float's bits order as the float does, and the zero the memory starts at is PROBE_FAR
           this.nearestInv = pb.atomic_uint().workgroup();
+          // The probe's L1 spherical harmonics, written once its map is blended, and per interior
+          // texel its new value and (direction, solid angle) they are summed from
+          this[PROBE_SH] = pb.uvec4[0]().storageBuffer(0);
+          this.shValue = pb.vec4[interior]().workgroup();
+          this.shDir = pb.vec4[interior]().workgroup();
         }
         this.next =
           visibility && twoChannel
@@ -3076,6 +3100,60 @@ export class ProbeVolume {
             );
           }
           this.$l.value = pb.mix(this.result, this.old, this.h);
+          if (!visibility) {
+            // The probe's L1 spherical harmonics of the new map (see PROBE_SH): the least squares
+            // fit f(n) ≈ L0 + L1·n of its texels, each weighted by the solid angle it covers
+            this.$if(this.isTexel, function () {
+              this.$l.shOmega = octTexelSolidAngle(this, this.oct, 2 / n);
+              this.shValue.setAt(this.thread, pb.mul(this.value, this.shOmega));
+              this.shDir.setAt(this.thread, pb.vec4(this.dir, this.shOmega));
+            });
+            pb.workgroupBarrier();
+            this.$if(pb.equal(this.thread, 0), function () {
+              this.$l.shL0 = pb.vec4(0);
+              this.$l.shR = pb.vec3(0);
+              this.$l.shG = pb.vec3(0);
+              this.$l.shB = pb.vec3(0);
+              this.$l.shS = pb.vec3(0);
+              this.$l.shOmegaSum = pb.float(0);
+              this.$for(pb.int('k'), 0, interior, function () {
+                this.$l.kv = this.shValue.at(this.k);
+                this.$l.kd = this.shDir.at(this.k);
+                this.shL0 = pb.add(this.shL0, this.kv);
+                this.shR = pb.add(this.shR, pb.mul(this.kd.xyz, this.kv.x));
+                this.shG = pb.add(this.shG, pb.mul(this.kd.xyz, this.kv.y));
+                this.shB = pb.add(this.shB, pb.mul(this.kd.xyz, this.kv.z));
+                this.shS = pb.add(this.shS, pb.mul(this.kd.xyz, this.kv.w));
+                this.shOmegaSum = pb.add(this.shOmegaSum, this.kd.w);
+              });
+              this.$l.shInv = pb.div(1, pb.max(this.shOmegaSum, 1e-8));
+              this.shL0 = pb.mul(this.shL0, this.shInv);
+              this.$l.shInv3 = pb.mul(this.shInv, 3);
+              this.shR = pb.mul(this.shR, this.shInv3);
+              this.shG = pb.mul(this.shG, this.shInv3);
+              this.shB = pb.mul(this.shB, this.shInv3);
+              this.shS = pb.mul(this.shS, this.shInv3);
+              this.$l.shIndex = pb.mul(this.index, 2);
+              this[PROBE_SH].setAt(
+                this.shIndex,
+                pb.uvec4(
+                  pb.pack2x16float(this.shL0.xy),
+                  pb.pack2x16float(this.shL0.zw),
+                  pb.pack2x16float(this.shR.xy),
+                  pb.pack2x16float(pb.vec2(this.shR.z, this.shG.x))
+                )
+              );
+              this[PROBE_SH].setAt(
+                pb.add(this.shIndex, 1),
+                pb.uvec4(
+                  pb.pack2x16float(this.shG.yz),
+                  pb.pack2x16float(this.shB.xy),
+                  pb.pack2x16float(pb.vec2(this.shB.z, this.shS.x)),
+                  pb.pack2x16float(this.shS.yz)
+                )
+              );
+            });
+          }
           // Staged by selection slot; runCommit copies the tile into the map
           this.$if(this.isTexel, function () {
             this.$l.stageOrigin = stagingOrigin(this, this.slot, s);
@@ -3298,7 +3376,121 @@ function sampleTileBilinear(
   return out;
 }
 
-/** First texel of a selection slot's tile in a blend output, {@link STAGING_COLS} tiles a row. */
+/** |p|³ of the octahedron point a point of the octahedral square maps to, lower half folded. */
+function octPointLengthCubed(u: number, v: number) {
+  const a = Math.abs(u);
+  const b = Math.abs(v);
+  const z = 1 - a - b;
+  const r2 = z >= 0 ? a * a + b * b + z * z : (1 - b) * (1 - b) + (1 - a) * (1 - a) + z * z;
+  return r2 * Math.sqrt(r2);
+}
+
+/**
+ * Solid angle of the square of side `size` centred on `c` in the octahedral map: du dv / |p|³, p
+ * the octahedron point (the fold of the lower half preserves area), over 4×4 sub-samples.
+ */
+function octTexelSolidAngle(scope: PBInsideFunctionScope, c: PBShaderExp, size: number) {
+  const pb = scope.$builder;
+  const funcName = 'Z_octTexelSolidAngle';
+  pb.func(funcName, [pb.vec2('c')], function () {
+    this.$l.omega = pb.float(0);
+    this.$for(pb.int('k'), 0, 16, function () {
+      this.$l.sub = pb.vec2(pb.float(pb.compAnd(this.k, 3)), pb.float(pb.sar(this.k, 2)));
+      this.$l.a = pb.abs(
+        pb.add(this.c, pb.mul(pb.sub(pb.div(pb.add(this.sub, pb.vec2(0.5)), 4), pb.vec2(0.5)), size))
+      );
+      this.$l.z = pb.sub(pb.sub(1, this.a.x), this.a.y);
+      this.$l.q = this.$choice(
+        pb.greaterThanEqual(this.z, 0),
+        pb.vec3(this.a, this.z),
+        pb.vec3(pb.sub(1, this.a.y), pb.sub(1, this.a.x), this.z)
+      );
+      this.$l.r2 = pb.dot(this.q, this.q);
+      this.omega = pb.add(this.omega, pb.div(1, pb.mul(this.r2, pb.sqrt(this.r2))));
+    });
+    this.$return(pb.mul(this.omega, (size * size) / 16));
+  });
+  return scope[funcName](c) as PBShaderExp;
+}
+
+/**
+ * CPU copy of the blend's spherical harmonics (see PROBE_SH) of every probe in read back
+ * irradiance maps (half floats, 4 channels, `cols` tiles a row), for those `data` marks updated.
+ */
+function projectProbeSH(raw: Uint16Array, width: number, cols: number, data: Float32Array, count: number) {
+  const texels = IRRADIANCE_TEXELS;
+  const n = texels - 2;
+  const size = 2 / n;
+  // Per interior texel (direction, solid angle)
+  const texelDir: number[][] = [];
+  for (let y = 0; y < n; y++) {
+    for (let x = 0; x < n; x++) {
+      const cu = ((x + 0.5) / n) * 2 - 1;
+      const cv = ((y + 0.5) / n) * 2 - 1;
+      let omega = 0;
+      for (let k = 0; k < 16; k++) {
+        const u = cu + (((k & 3) + 0.5) / 4 - 0.5) * size;
+        const v = cv + (((k >> 2) + 0.5) / 4 - 0.5) * size;
+        omega += 1 / octPointLengthCubed(u, v);
+      }
+      let px = cu;
+      let py = cv;
+      const pz = 1 - Math.abs(cu) - Math.abs(cv);
+      if (pz < 0) {
+        [px, py] = [(1 - Math.abs(cv)) * (cu >= 0 ? 1 : -1), (1 - Math.abs(cu)) * (cv >= 0 ? 1 : -1)];
+      }
+      const l = Math.hypot(px, py, pz);
+      texelDir.push([px / l, py / l, pz / l, (omega * size * size) / 16]);
+    }
+  }
+  const out = new Uint32Array(new ArrayBuffer(count * PROBE_SH_WORDS * 4));
+  const l0 = [0, 0, 0, 0];
+  const l1 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+  const pack = (lo: number, hi: number) => (float2half(lo) | (float2half(hi) << 16)) >>> 0;
+  for (let i = 0; i < count; i++) {
+    if (data[i * 4 + 3] <= 0.5) {
+      continue;
+    }
+    l0.fill(0);
+    l1.fill(0);
+    let omegaSum = 0;
+    const ox = (i % cols) * texels;
+    const oy = Math.floor(i / cols) * texels;
+    for (let y = 0; y < n; y++) {
+      for (let x = 0; x < n; x++) {
+        const [dx, dy, dz, omega] = texelDir[y * n + x];
+        const o = ((oy + y + 1) * width + ox + x + 1) * 4;
+        for (let c = 0; c < 4; c++) {
+          const f = half2float(raw[o + c]) * omega;
+          l0[c] += f;
+          l1[c * 3] += f * dx;
+          l1[c * 3 + 1] += f * dy;
+          l1[c * 3 + 2] += f * dz;
+        }
+        omegaSum += omega;
+      }
+    }
+    const s0 = 1 / omegaSum;
+    const s1 = 3 / omegaSum;
+    const L = l0.map((v) => v * s0);
+    const H = l1.map((v) => v * s1);
+    // (L0 r, L0 g), (L0 b, L0 sky), then L1 xyz of r, g, b and sky
+    out.set(
+      [
+        pack(L[0], L[1]),
+        pack(L[2], L[3]),
+        pack(H[0], H[1]),
+        pack(H[2], H[3]),
+        pack(H[4], H[5]),
+        pack(H[6], H[7]),
+        pack(H[8], H[9]),
+        pack(H[10], H[11])
+      ],
+      i * PROBE_SH_WORDS
+    );
+  }
+  return out;
+}
 function stagingOrigin(scope: PBInsideFunctionScope, slot: PBShaderExp, texels: number) {
   const pb = scope.$builder;
   const s = pb.int(slot);

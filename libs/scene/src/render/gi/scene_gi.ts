@@ -18,6 +18,12 @@ import { RenderGraphExecutor } from '../rendergraph/executor';
 export type GIUpdateMode = 'continuous' | 'frozen';
 
 /**
+ * Where the probe volume is read for the opaque surfaces, see {@link SceneGI.screenResolve}.
+ * @public
+ */
+export type GIScreenResolve = 'off' | 'half' | 'full';
+
+/**
  * Counters of a {@link SceneGI}.
  * @public
  */
@@ -47,6 +53,7 @@ export class SceneGI {
   private readonly _probeOptions: ProbeVolumeOptions;
   private _probes: Nullable<ProbeVolume>;
   private _updateMode: GIUpdateMode;
+  private _screenResolve: GIScreenResolve;
   private _warned: boolean;
   constructor(scene: Scene) {
     this._scene = scene;
@@ -78,6 +85,7 @@ export class SceneGI {
     };
     this._probes = null;
     this._updateMode = 'continuous';
+    this._screenResolve = 'half';
     this._warned = false;
   }
   /** True on a device that can build it. */
@@ -151,6 +159,20 @@ export class SceneGI {
   }
   set updateMode(val: GIUpdateMode) {
     this._updateMode = val === 'frozen' ? 'frozen' : 'continuous';
+  }
+  /**
+   * Where the opaque surfaces read the probe volume. `off`: each surface walks the probes as it is
+   * shaded. `half` / `full`: the probes are walked once per pixel ahead of the light pass, at half
+   * or the full render resolution, at the geometric normal, into spherical harmonics the light pass
+   * evaluates at the shaded normal; cheaper where the surfaces are expensive to shade or overdrawn.
+   * Transparent surfaces always walk the probes themselves. Default `half`: `full` costs about what
+   * the walk in the light pass does.
+   */
+  get screenResolve() {
+    return this._screenResolve;
+  }
+  set screenResolve(val: GIScreenResolve) {
+    this._screenResolve = val === 'half' || val === 'full' ? val : 'off';
   }
   /** Saves the probe volume's state, see {@link ProbeVolume.exportState}. */
   exportProbeState() {

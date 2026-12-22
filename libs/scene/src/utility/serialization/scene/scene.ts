@@ -5,6 +5,7 @@ import type {
   EnvLightType,
   FogType,
   GIUpdateMode,
+  GIScreenResolve,
   SkyType,
   VolumetricCloudDebugView
 } from '../../../render';
@@ -341,6 +342,26 @@ export function getSceneClass(manager: ResourceManager): SerializableClass {
           },
           set(this: Scene, value) {
             this.gi.updateMode = value.str[0] as GIUpdateMode;
+          }
+        },
+        {
+          name: 'GIScreenResolve',
+          description:
+            'Where opaque surfaces read the bounced light. Off: each surface reads it as it is drawn. Half or Full: it is read once per pixel before the surfaces are lit, at half or the full resolution, and normal maps still shape it; cheaper where surfaces are expensive or drawn over each other.',
+          type: 'string',
+          default: 'half',
+          options: {
+            group: 'Global Illumination',
+            enum: { labels: ['Off', 'Half', 'Full'], values: ['off', 'half', 'full'] }
+          },
+          isHidden(this: Scene) {
+            return !this.gi.enabled;
+          },
+          get(this: Scene, value) {
+            value.str[0] = this.gi.screenResolve;
+          },
+          set(this: Scene, value) {
+            this.gi.screenResolve = value.str[0] as GIScreenResolve;
           }
         },
         {

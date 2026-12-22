@@ -27,6 +27,7 @@ import { drawShadowCacheDebug } from '../shadow_cache_debug';
 import { TransmissionThicknessRenderer } from '../transmission_thickness_pass';
 import { buildHiZ, getHiZFormat } from '../hzb';
 import { GTAORenderer } from '../gtao';
+import { GIResolveRenderer } from '../gi/gi_resolve';
 import { CopyBlitter } from '../../blitter';
 import { fetchSampler } from '../../utility/misc';
 import { MaterialVaryingFlags } from '../../values';
@@ -516,6 +517,11 @@ export interface ForwardPlusOptions {
    * indirect light with it. Implies {@link ForwardPlusOptions.hiZ}.
    */
   screenAO: boolean;
+  /**
+   * Resolve the probe volume per pixel of the opaque scene ahead of the light pass, at half or the
+   * full render resolution, see SceneGI.screenResolve.
+   */
+  screenGI: 'off' | 'half' | 'full';
   /** Enable screen-space reflections. */
   ssr: boolean;
   /** Enable screen-space diffuse global illumination. */
@@ -540,7 +546,7 @@ export interface ForwardPlusOptions {
 export function deriveForwardPlusOptions(
   scene: Scene,
   camera: Camera,
-  _deviceType: string,
+  deviceType: string,
   renderQueue: RenderQueue
 ): ForwardPlusOptions {
   // The camera switch caps it; the queue says whether any visible surface takes it
@@ -573,6 +579,7 @@ export function deriveForwardPlusOptions(
     sceneRoughness: false,
     shadowMask: false,
     screenAO: !!camera.SSAO,
+    screenGI: GIResolveRenderer.getMode(scene, deviceType),
     ssr: !!ssr,
     ssgi: !!ssgi,
     gpuPicking: camera.needsObjectColors(),
@@ -1164,6 +1171,11 @@ function readVirtualTextureToken(builder: RGPassBuilder, blackboard: RGBlackboar
   if (token) {
     builder.read(token);
   }
+  // And after the probes are resolved per pixel, which the opaque queue reads in their place
+  const screenGI = blackboard.get(FrameResources.ScreenGI);
+  if (screenGI) {
+    builder.read(screenGI);
+  }
 }
 
 /** Scene virtual texture clients active for this camera's frame. @internal */
@@ -1447,6 +1459,35 @@ const GTAOModule: RenderModule<FrameGraphContext> = {
       return outHandle;
     });
     blackboard.set(FrameResources.ScreenAO, aoHandle);
+  }
+};
+
+/**
+ * The probe volume resolved per pixel of the opaque scene (see SceneGI.screenResolve), from the
+ * depth prepass, ahead of every pass shading the opaque queue: they read it through the light
+ * bind group in place of walking the probes, see GIResolveRenderer.
+ * @internal
+ */
+const GIResolveModule: RenderModule<FrameGraphContext> = {
+  type: 'GIResolve',
+  reads: [{ resource: FrameResources.LinearDepth }],
+  writes: [FrameResources.ScreenGI],
+  prepare: ({ options }) => ({ enabled: options.screenGI !== 'off' }),
+  setup(fg: FrameGraphContext) {
+    const { graph, ctx, blackboard, options } = fg;
+    const half = options.screenGI === 'half';
+    const linearDepthHandle = blackboard.expect(FrameResources.LinearDepth);
+    const token = graph.addPass('GIResolve', (builder) => {
+      builder.read(linearDepthHandle);
+      // Writes the renderer's own storage textures, which the graph does not track
+      builder.sideEffect();
+      const done = builder.createToken('GIResolveDone');
+      builder.setExecute((rgCtx) => {
+        ctx.screenGI = GIResolveRenderer.render(ctx, half, rgCtx.getTexture<Texture2D>(linearDepthHandle));
+      });
+      return done;
+    });
+    blackboard.set(FrameResources.ScreenGI, token);
   }
 };
 
@@ -2297,6 +2338,7 @@ export const ForwardPlusModules = {
   TransmissionDepthForSSR: TransmissionDepthForSSRModule,
   HiZ: HiZModule,
   GTAO: GTAOModule,
+  GIResolve: GIResolveModule,
   SSSProfile: SSSProfileModule,
   SceneColorGrab: SceneColorGrabModule,
   LightPass: LightPassModule,
@@ -2319,6 +2361,7 @@ const DEFAULT_FORWARD_PLUS_MODULES: readonly RenderModule<FrameGraphContext>[] =
   TransmissionDepthForSSRModule,
   HiZModule,
   GTAOModule,
+  GIResolveModule,
   SSSProfileModule,
   SceneColorGrabModule,
   LightPassModule,
@@ -2378,6 +2421,8 @@ function buildForwardPlusGraphInternal(
   // ShadowMask sets this only when it produces a texture.
   ctx.shadowMaskTexture = null;
   ctx.screenAOTexture = null;
+  // GIResolve sets this when it resolves the probes
+  ctx.screenGI = null;
   ctx.transmissionThicknessTexture = null;
   // WaterCaustics turns these on together once it has produced a map; they are
   // read by every light pass, so they must start cleared each frame.
