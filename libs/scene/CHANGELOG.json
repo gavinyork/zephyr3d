@@ -2,6 +2,298 @@
   "name": "@zephyr3d/scene",
   "entries": [
     {
+      "version": "0.13.0",
+      "tag": "@zephyr3d/scene_v0.13.0",
+      "date": "Tue, 22 Dec 2026 17:25:49 GMT",
+      "comments": {
+        "minor": [
+          {
+            "comment": "Add AppOptions.deviceProfile, passed to the device so it stands in for another browser, for example to record the pipelines that browser uses."
+          },
+          {
+            "comment": "Add a description option to scriptProp, explaining what a runtime script parameter means; the editor shows it as a tooltip on the parameter name."
+          },
+          {
+            "comment": "Add FollowCameraOptions.chaseTurnFollow: in chase mode the camera turns along with the target's smoothed turn rate, so it stays behind a fast-turning vehicle instead of trailing it; 0 by default."
+          },
+          {
+            "comment": "Add Scene.terrains, the terrains attached under the root in the order they were attached, and Scene.getTerrain(x, z), the first attached terrain whose region holds a position, else the first one. Water and the scene distance field take their terrain from these instead of searching the scene; with several terrains the shore waves, the interaction depth and the global distance field follow the terrain under the camera, and water tiles are hidden by any terrain."
+          },
+          {
+            "comment": "Name the GPU commands of the render graph, its passes and subpasses, RenderGraphExecutor.profileScope and each directional shadow cascade with debug groups when the device's debugGroupsEnabled is set."
+          },
+          {
+            "comment": "Sample the probe volume once for both the irradiance and the sky specular occlusion of a PBR surface, rather than once for each: the two read the same probes with the same weights. EnvironmentLighting.getIrradiance() takes the probe irradiance a caller has sampled already as an optional last parameter."
+          },
+          {
+            "comment": "Add Camera.toneMapOperator ('aces', 'agx' or 'neutral', with Tonemap.operator and the ToneMapOperator type) and a white balance, Camera.whiteBalanceTemperature and Camera.whiteBalanceTint. The tone mapping curve is baked into a 32³ lookup table when the operator changes, so every operator costs the same per pixel; the white balance adapts the exposed scene from the white of a colour temperature and tint to daylight before the curve. Perceptual auto exposure aims through the chosen operator, so a view keeps about the same brightness across them."
+          },
+          {
+            "comment": "Add Camera.resolutionScale (0.25 to 1, default 1): the scene and the post effects ahead of TAA render at that fraction of the output resolution, and TAA reconstructs the full resolution from the jittered frames into a history at the output size, with a longer jitter cycle and thin features kept that the reduced samples miss in some frames; without TAA the image is scaled up bilinearly. The effects after TAA run at the output size, those depth testing against the scene through an upscaled copy of its depth. Adds DrawContext.outputWidth/outputHeight, PostEffectSetupContext.inputWidth/inputHeight and AbstractPostEffect.upscales()."
+          },
+          {
+            "comment": "With TAA and a Camera.resolutionScale below 1, material textures are sampled with a mip bias of log2(scale), in standard and blueprint materials, terrain detail maps and virtual textures, and impostors, so they keep the detail of the output resolution rather than of the rendered pixels. Adds ShaderHelper.getTextureMipBias, getMipBias and sampleMaterialTexture."
+          },
+          {
+            "comment": "Add Camera.measureVisibilityAsync and the ObjectVisibilityStats type, a diagnostic telling how much of what a camera draws is hidden behind other geometry from a full resolution object id pass, and RenderGraphExecutor.getDefaultProfilingOptions."
+          },
+          {
+            "comment": "Add SceneGI.diffuseColorBoost (1 to 4, default 1, the GIDiffuseColorBoost scene property in the editor): the surface colours used for bounced light have their luminance raised to the power 1 / boost with the hue kept and held under 1, so dark or saturated materials such as grass and soil throw more coloured light onto their surroundings. Direct lighting is unchanged, and the default leaves existing scenes as they were."
+          },
+          {
+            "comment": "Add River nodes: water whose surface is built along its RiverSpline children, each a smooth course through RiverControlPoints from the source downstream whose heights are the water level. Width, depth and speed follow from the flow: RiverSpline.sourceFlow (m³/s, default 0.5) adds up downstream where a course flows into another, the width is River.widthCoefficient (default 3) times the square root of the flow, and the depth and speed come from Manning's formula with River.roughness (default 0.04) and the slope; a point can set its own width, depth or speed. Tributaries end on their outlet's surface and join it without a seam. A flow map drawn from the courses carries the waves, the foam and its texture downstream, faster midstream than at the banks (River.flowEdgeSpeed, default 0.6, and River.flowPeriod, default 2 s). The river foams in drifting clumps where it runs rapid (whitewaterFoam) or meets a tributary (confluenceFoam), and steadily against rocks and other static geometry standing in it (obstacleFoam, found in the scene's distance field, WebGPU only). River.getFlowVelocity gives the current on the CPU. RiverProfile and fitRiverProfile are exported for tools that fit the water levels to the ground, with River.maxSlope (default 0.1) capping the fall."
+          },
+          {
+            "comment": "Water with a surfaceMesh can slope: set Water.restSurface (Rest Surface in the editor) to 'mesh' and the mesh's own heights become the still water, with the waves raised over it, for gentle slopes up to about 15%. The default 'level' keeps the mesh as a plane at the node's height, so existing water is unchanged. Shore waves, wall foam and caustics, which work from one level, are off on a sloped surface. Water gains getRestHeight, slopedSurface, getFlowVelocity and setSurfaceMesh, and containsXZ is now public."
+          },
+          {
+            "comment": "WaterDisturbers now displace the water surface instead of pushing it: something that comes to rest lets the water settle rather than sinking on, and something faster than the waves leaves a wake behind it rather than a trench or ridge that keeps growing. The interaction field also drifts downstream with a river's flow, so a stone holding still in the current trails a V-shaped wake. WaterDisturber.strength (Strength in the editor) is now how far the fully submerged shape presses the surface down and its default rises from 0.15 to 0.5; disturbers left at the default pick up the new one, but strengths set by hand need raising about threefold."
+          },
+          {
+            "comment": "FloatingBody can drift with a current and run aground: set waterVelocity each frame, for instance from WaterSurfaceSampler.sampleVelocity at the body's position, and the water drags the body towards it; give it ground, a GroundHeightFn such as (x, z) => terrain.getHeightAt(x, z), and the hull rests and slides on it with groundFriction (default 0.5), so a body touches bottom in shallow water and stops on a bank. Bodies that set neither behave as before."
+          },
+          {
+            "comment": "Add SceneGI.screenResolve ('off', 'half' or 'full', type GIScreenResolve, default 'half', the GIScreenResolve scene property in the editor). Opaque surfaces no longer walk the GI probes as they are shaded: the probes are resolved once per pixel of the depth prepass ahead of the light pass into L1 spherical harmonics, which the light pass evaluates at the shaded normal, so normal maps still shape the bounced light; 'half' resolves every other pixel in each direction and upsamples by depth. This saves the walk on every overdrawn fragment and pays off most where surfaces are expensive to shade. Transparent surfaces still walk the probes. Each camera holds about 10 MB of resolve targets at 1920×1080 at 'half' (41 MB at 'full'). Existing scenes with GI enabled take the 'half' default, which can change their bounced light slightly; set it to 'off' for the previous result. WebGPU only, like the probe GI. SSGI now takes its probe baseline from the resolve, so it matches the bounced light the light pass used."
+          },
+          {
+            "comment": "Probe GI follows a lighting change of the whole scene, such as the sun setting or the sky dimming, as one instead of converging in patches: while the brightness the probes hold lags what they recently traced by more than 0.1 stops, every probe update keeps less of its previous value, down to a hysteresis of 0.5 at 1 stop, returning to SceneGI.probeHysteresis as the scene settles. The faster update a single probe takes when its own light changes now ramps in between 2 and 4 stops rather than switching on at 2, so neighbouring probes no longer split into fast and slow ones. The measured change is reported as ProbeVolumeStats.lightingChange, in SceneGI.getStats() and the gi_stats editor tool."
+          },
+          {
+            "comment": "Add the 'none' cloud mode (CloudMode, SkyRenderer.cloudMode, None in the CloudMode scene property): the scatter sky is drawn clear, with no clouds in the sky or in the environment lighting baked from it, no cloud shadows and none of the clouds' cost. The default stays 'volumetric', so existing scenes are unchanged."
+          },
+          {
+            "comment": "Add an aerial perspective virtual distance to the scatter sky: SkyRenderer.aerialPerspectiveHorizontalScale (AerialPerspectiveHorizontalScale, default 1) hazes surfaces as if they were that many times farther away, so the hills of a small scene fade into the sky colour like distant mountains while the sky and clouds stay unchanged, and SkyRenderer.aerialPerspectiveStretchHeight (default 2000 atmosphere meters) is the altitude rising lines of sight level off towards. Existing scenes are unchanged."
+          },
+          {
+            "comment": "Screen-space reflections traced with the default fixed-step method (Camera.ssrTraceMethod 'march') no longer fade a hit by the step it is found at, nor test it against Camera.ssrThickness; together these turned down most hits on distant geometry, so existing scenes now show fuller reflections of distant objects and at grazing angles, on water too. ssrThickness is read only by the 'hierarchical' method, and the editor shows Thickness only for it."
+          },
+          {
+            "comment": "Add IMixinLight.receivesCloudShadow(), which a lit material short of texture units can override to leave out the volumetric cloud shadow, and ShaderHelper.getPrevSceneColorTexture() and getPrevSceneColorScale(), which give materials drawn over the scene color copy the last frame's TAA output (WebGPU, TAA on)."
+          },
+          {
+            "comment": "Add Camera.TAAMipBias (Mip Bias in the TAA group, -2 to 0, default 0), a mip bias added to material textures while TAA is on, on top of that of a reduced resolutionScale, so textures keep the detail the accumulation filters itself; lower values bring more shimmer for TAA to average out. Existing scenes are unchanged."
+          },
+          {
+            "comment": "ColorAdjust contrast (Camera.colorAdjustContrast) now pivots on sRGB-encoded 0.5, close to mid-grey, rather than on linear 0.5, so raising it no longer darkens nearly the whole frame or clips shadows and the sky to black. With tone mapping on, the colour adjustment runs in the tone mapping pass instead of a pass of its own (about 1.3 ms of GPU time saved in a large scene), and its sharpening (Camera.colorAdjustSharpen) works on the HDR colour before the curve, leaving edges against content much brighter than display white unsharpened instead of ringing around them. Scenes with a contrast other than 1 or with sharpening look somewhat different and may need retuning."
+          },
+          {
+            "comment": "Add MToonMaterial.distantDetailBoost and distantDetailStart (DistantDetailBoost and DistantDetailStart in the editor) to keep blended layers such as eyelines, irises and their highlights legible once they shrink to a few pixels on screen: past the pixel footprint distantDetailStart every doubling of the footprint makes the dark parts of the layer more opaque and fades its bright parts, by distantDetailBoost. distantDetailBoost is 0 by default, so existing materials are unchanged."
+          },
+          {
+            "comment": "Loading a model leaves out the joint dynamics springs whose motion changes nothing on screen, typically chains of bones no drawn vertex is weighted to, which only cost simulation time; ModelFetchOptions.skipUnusedJointDynamics and the new last parameter of SharedModel.createSceneNode keep them (both default true). Springs listing the same collider share one collider node, and a spring whose bones belong to several skins is simulated once rather than once per skin."
+          },
+          {
+            "comment": "Joint dynamics run the collision broad phase by default: ControllerConfig.enableBroadPhase (Broad Phase in the JointDynamics settings) now defaults to true for new systems and imported VRM springs; it only skips collider tests that cannot hit, so the motion is unchanged. Saved joint dynamics keep the value they were saved with."
+          },
+          {
+            "comment": "Spring bones (JointDynamics, VRM spring bones included) take about half the CPU time and allocate next to nothing per frame: colliders out of reach are passed over with one bounds test, world transforms are decomposed once per move however many springs read them, zero-strength constraints are skipped, and a bone's world pose is written with one change notification through the new optional TransformAccess.setWorldPose; the TransformAccess getters take an optional out object. In a meadow scene this took the simulation from 5.2 to 2.8 ms per frame. ColliderRW no longer has worldToLocal, localBoundsMin and localBoundsMax, which nothing read."
+          },
+          {
+            "comment": "Add Scene.whenAssetsLoaded(), which resolves once the assets nodes load for themselves after the scene file is read, such as the prefabs, models and impostors of foliage layers. ResourceManager.loadScene waits for it, so these assets are recorded in the preload lists of builds and foliage shows from the scene's first frame instead of popping in. Loading a scene also keeps the children of each node in their saved order, where a prefab instance that finished loading late used to end up after its siblings."
+          },
+          {
+            "comment": "Add SceneFileOptions.embeddedDir, taken by ResourceManager.saveScene and loadScene, which writes and reads the scene's embedded files (terrain maps, foliage instances, road terrain bases) in that directory so a snapshot can be kept without touching the live files, and ResourceManager.resolveEmbeddedPath and readEmbeddedFile for custom serializers. Add SceneNode.siblingIndex, the node's position among its parent's children, which moves the node within the same parent when set."
+          },
+          {
+            "comment": "RenderQueueItem.sortDistance is deprecated and always 0, since nothing read it and working it out cost every queued item a distance to the camera. Drawable.getSortDistance of graph nodes now returns the squared distance to the camera; it multiplied the vertical and depth terms together instead of adding them."
+          },
+          {
+            "comment": "Blade grass is lit by the GI probe volume once per blade, in a compute pass after the blades are placed, instead of each fragment walking the probes; the indirect light is taken at the middle of each blade, and blades no longer show water caustics. Add MeshMaterial.getProbeSample, through which a material hands the lighting a probe sample read ahead of its fragments, and make EnvProbeSample public."
+          },
+          {
+            "comment": "Add ShadowMapper.shadowCaching (ShadowCaching on directional lights): the cascades keep what static casters draw from frame to frame and redraw only the casters that move, bringing back the cached map only where those were drawn the frame before; SceneNode.shadowMobility (ShadowMobility: auto, static or movable) sets how each caster takes part. Off by default."
+          },
+          {
+            "comment": "Add ShadowMapper.depth16 (ShadowDepth16): the shadow map stores depth in 16 bits instead of 32, halving its memory and the bandwidth drawing and caching it use, at some cost in depth precision. Off by default."
+          },
+          {
+            "comment": "Shadow caching also works for directional lights with a single cascade and for shadows fitted to a shadow region, which are clamped as without caching. Add ShadowMapper.getCacheStats(camera), counting per cascade how it was drawn and why it was drawn whole, and Camera.shadowCacheView, a debug view tinting the screen by how the shadow was drawn this frame."
+          },
+          {
+            "comment": "Add ShadowMapper.cascadeTransition (0 to 0.3, default 0.1, the ShadowCascadeTransition light property in the editor): each cascade but the last reaches past its split into the next one and the two blend over that band, so the change in shadow resolution no longer shows as a line. It applies to existing scenes too; the PCSS mode does not blend."
+          },
+          {
+            "comment": "A directional light's shadow depthBias is now in shadow map texels, 2.5 by default and in both quality presets, so every cascade gets the same proportion of its own texel size and a bias free of stripes in one cascade is free of them in all. Values set for the old unit, a fraction of the depth range, give next to no bias now and need retuning, typically to 1 to 2.5. Other lights keep the old unit and defaults."
+          },
+          {
+            "comment": "Add grass interaction: characters and other GrassDisturbers push the blade grass aside as they move through it and leave a trail that stands back up behind them, smoothly or with a bounce. Set up with scene.env.grassInteraction (the Grass Interaction scene properties in the editor, with a list of disturbers following scene nodes); a script can add its own disturbers, switch one off while its node is in the air, and press a patch down once with addFootprint. WebGPU only, like the blade grass."
+          },
+          {
+            "comment": "Screen-space ambient occlusion (Camera.SSAO) is now GTAO instead of SAO. It is computed from the depth prepass ahead of the light pass and darkens only the indirect light (environment light, probe GI and lights casting no shadow); lights casting shadows are no longer darkened by it. It combines with a PBR material's occlusion map by taking the lower of the two and adds multiple-bounce and specular occlusion, which also applies to materials with an occlusion map when SSAO is off. New camera properties SSAOQuality (auto picks half resolution with temporal accumulation under TAA), SSAOThickness and SSAODebugView. SSAOIntensity is now an exponent on the visibility, so existing settings need retuning; SSAOBlurDepthCutoff is deprecated and has no effect; the SAO post effect class is removed."
+          },
+          {
+            "comment": "FoliageSystem.chunkSize now defaults to 256 m instead of 64 m: with the instances culled one by one on the GPU, smaller chunks only add batch groups for every view to cull and draw. A scene saved without its own chunk size now loads with 256 m chunks; on WebGL, where a whole chunk is culled and turns into impostors at once, set a smaller size where that matters."
+          },
+          {
+            "comment": "Let the scene's wind blow hair and cloth on spring bones (JointDynamics, including VRM spring bones): the new Wind Influence setting carries the bones along with the air through the same drag that settles their swing, and the wind's new eddies (Eddy Strength and Eddy Size in the Wind scene properties, WindField.sampleVelocity) buffet them so they flutter instead of leaning still. Wind Influence is 0 by default, so existing scenes are unchanged; the grass does not feel the eddies."
+          }
+        ],
+        "patch": [
+          {
+            "comment": "Water with shore waves and a foam field no longer evaluates the shore waves for fragments hidden behind the opaque scene, such as the sea under an island, which made up most of the cost of the water (about 2 ms at 1080p in a coastal scene)."
+          },
+          {
+            "comment": "Water clipmap tiles lying wholly under a terrain, such as the sea under an island, are no longer drawn while the camera is above the terrain; ClipmapTerrain gains occludesBox for the test, which keeps a min pyramid of the CPU heights."
+          },
+          {
+            "comment": "FFTWaveGenerator bounds the tiles of the surface by 8 standard deviations of the height and sideways displacement its spectrum gives, rather than eight times the wind speed, so far fewer tiles outside the view are drawn and bounded water gets a tight bounding box."
+          },
+          {
+            "comment": "Fix the SSR and SSS shaders failing to compile on WebGPU under Direct3D when shader symbols keep their names, as frame capture tools have them: a local shared its name with the function that set it."
+          },
+          {
+            "comment": "Leave the color-only varyings of the blade grass out of its depth and shadow passes."
+          },
+          {
+            "comment": "Find the closest depth and sample the Catmull-Rom history of the temporal AA in 5 taps rather than 9."
+          },
+          {
+            "comment": "Draw the water tiles beyond the reach of any waterline of the shore waves in a second pass writing no fragment depth, so that early depth testing drops the parts of the open water the scene hides."
+          },
+          {
+            "comment": "Trace each ray of the volumetric cloud sky cache in 4 parts side by side on the compute path, joined front to back in workgroup memory, for the few thousand rays of a frame to keep more of the GPU busy."
+          },
+          {
+            "comment": "Screen-space reflections take the sky specular occlusion of a receiving surface from the light pass, through the alpha of the scene normal, instead of sampling the probe volume again for their environment fallback in the resolve and in both combines."
+          },
+          {
+            "comment": "When the light pass writes surface targets (SSR, SSGI, SSS) and materials need the refraction background, the opaque scene is drawn once and the background copied off the light pass target, instead of drawn a second time ahead of it. The background no longer has the environment reflection of SSR receivers, and visible opaque surfaces get the height fog they lost in that case."
+          },
+          {
+            "comment": "An unconnected Color input of the blueprint vertex block passes the mesh's vertex color through instead of overriding it with white, and a blueprint graph with nothing connected now compiles as valid (MaterialBlueprintIR.ok)."
+          },
+          {
+            "comment": "Blueprint materials that displace vertices now output the motion vector of the displaced vertex: the vertex graph is evaluated a second time with the previous frame's elapsed time, world matrix and skinned position, so time-driven displacement such as wind sway no longer reads as static to TAA. The TAA motion vector debug view shows the velocity alone instead of every surface white."
+          },
+          {
+            "comment": "Give the serialized SSR max roughness, max distance, max steps and thickness the defaults a new camera has (0.55, 64, 96 and 0.9), so the editor's defaults and the code's agree."
+          },
+          {
+            "comment": "The GI probe trace and the voxel lighting run faster: the distance field levels, the voxel scene levels and the six voxel faces are looped at run time instead of unrolled, so the inlined shaders fit the instruction cache, and the probe blend works out what depends only on a ray once when staging it rather than in every texel."
+          },
+          {
+            "comment": "The GI probe blend runs faster: a thread per interior texel of a probe tile also writes the border texels mirroring it, instead of the border texels summing every ray again, and the ray loop is bounded at run time so that it is not unrolled beyond the instruction cache."
+          },
+          {
+            "comment": "The GI voxel lighting runs faster: a compute pass lists the voxels with material and only those are lit, in full warps, instead of a fragment pass over every voxel of the slab, most of them air. Environment lights now declare their bindings in compute shaders as well as fragment shaders."
+          },
+          {
+            "comment": "Lights giving off no light (no color or zero intensity) are no longer shaded, shadowed or lit into the voxel scene; each still cost every pixel within its range."
+          },
+          {
+            "comment": "Water no longer adds its refraction, the scene behind it and its reflection again in the additive light passes of the transparent queue, which brightened it whenever a local light was present."
+          },
+          {
+            "comment": "Reading the GI probe volume at a surface is about a fifth cheaper: the corners of a probe cell are addressed from the first one, the probe tiles are located by float rather than integer division, and the normal is encoded once per cell."
+          },
+          {
+            "comment": "Lit materials compile to fragment shaders about two fifths smaller: the lights reaching every fragment and the cluster's own are shaded in one loop rather than two, each inlining the light shading, and the point, spot and directional branch of the PBR models no longer carries the rect light code."
+          },
+          {
+            "comment": "Water no longer turns dark and red under auto exposure: the sky it mirrors follows the exposure of every frame, where it kept the exposure of the last frame the material changed in until the camera moved or a water setting changed."
+          },
+          {
+            "comment": "The colour modes of renderSceneSDFView (albedo, emissive, radiance, sky visibility and irradiance) are gamma-encoded when drawn to the screen, as the compositor does, so they no longer show far darker than the surfaces they read."
+          },
+          {
+            "comment": "Wake fronts and ripples of the water interaction field narrower than the water mesh's vertex spacing no longer show as steps along the triangle edges: the field is smoothed to the spacing before it moves the vertices, while the shading keeps its full detail."
+          },
+          {
+            "comment": "After a terrain height edit, such as a sculpt stroke or a road or river carved into the ground, a FoliageSystem moves only the instances standing where the heights changed onto the new ground, instead of rebuilding every chunk with all its meshes and colliders."
+          },
+          {
+            "comment": "Materials reading the probe irradiance along several directions (ParticleSpriteMaterial, MToonMaterial and the ground foam of WaterMaterial) walk the probes once for all of them instead of once per direction."
+          },
+          {
+            "comment": "With physical lighting and height fog, water no longer mirrors the fog of a night sky hundreds of times too bright: the fog composited into the baked sky that water reflects is stored at the bake exposure like the rest of that sky, and the bake takes the current fog parameters and sun direction rather than those of the previous frame."
+          },
+          {
+            "comment": "Water reflections are steadier and cheaper: they trace with the jittered projection the scene was drawn with and start each pixel's march at a per-frame offset, and on WebGPU with TAA they read the reflected scene from the last TAA output, so grass blades and other thin objects no longer flicker in and out of them; a hit on the bank right next to the ray start is kept, so the waterline no longer shows a bright line of sky; and the march takes 32 steps through the depth pyramid instead of 160, which saved about 14 ms of GPU time in a large outdoor scene."
+          },
+          {
+            "comment": "Water renders on WebGL2: its shader stays within WebGL2's 16 fragment texture units by reading the FFT wave data and the rect light LTC tables from array textures, and leaving out shore waves, the volumetric cloud shadow and the TAA history reflection there (WebGPU only). Hex tiled terrain detail layers no longer flicker in 2x2 pixel blocks on WebGL2."
+          },
+          {
+            "comment": "Transparent objects such as particles and glass are no longer blended twice in frames where the refraction background is rendered in a pass of its own ahead of the light pass; the background copy now holds the opaque scene, sky and fog only."
+          },
+          {
+            "comment": "AssetManager caches are kept per file system, so an asset fetched with options.overrideVFS no longer comes back for the same path from another VFS, and a load that fails is dropped from the cache so the next fetch retries it instead of failing for good. invalidateMaterial, invalidateBluePrint, getFontAsset and releaseFontAsset take an optional options naming the overrideVFS of the entry."
+          },
+          {
+            "comment": "Terrain virtual texture pages no longer show black for the first frames: the first update of a VirtualTexture fills every page of its pinned levels at once (WebGPU only)."
+          },
+          {
+            "comment": "Meshes honour Camera.commandBufferReuse: with it off a mesh is drawn directly instead of being recorded into a WebGPU render bundle."
+          },
+          {
+            "comment": "Culling and the other per-frame passes over the scene take less CPU time: SceneNode.hidden, the nearest batch group above a node and whether physics moves it are kept until a show state, parent or physics body changes; with shadow caching on, the uncached casters are found in one walk of the scene for all cascades; on WebGPU a batch group whose instances are all beyond their draw distances in a view, such as a far foliage chunk showing its impostors, is left out of that view; and submitting the draws of a pass applies each material only for the kinds of item it draws, reusing the render bundle hash and material state lookups across lists. In a meadow scene this took about 1.2 ms off culling and drawing the scene from 8.15 to 6.95 ms of CPU time per frame."
+          },
+          {
+            "comment": "The lit shaders of the light pass carry the code of only the light types the view's lights have, so a scene lit by a directional light and point lights no longer carries the spot and rect light code in every lit fragment (about 2.6 ms of GPU time saved in a meadow scene); the first light of a new type makes lit materials build new shaders. Surfaces reading the GI probe volume skip probe levels faded out and the sky irradiance where the probes cover in full, and read the probe corners in a loop with float ring buffer wrapping, which keeps their shaders within the GPU's instruction cache."
+          },
+          {
+            "comment": "Water costs less GPU time: the water interaction field is stepped only while something forces it and until it settles, the material skips reading a settled field, and the foam field's wall foam is read only with shore waves."
+          },
+          {
+            "comment": "On WebGPU, local exposure builds its bilateral grid and the input of its blur in one compute pass that also meters the scene for auto exposure, and auto exposure adds up its meter and adapts in a single dispatch; in a meadow scene the two went from about 2 ms to 0.6 ms of GPU time. WebGL2 keeps the fragment passes."
+          },
+          {
+            "comment": "With GPU debug groups on (?gpumarkers), each draw of a render pass is named in frame captures after its drawable class, node, material and asset, so PIX or RenderDoc show which object every draw belongs to."
+          },
+          {
+            "comment": "Shadow caching keeps working while the camera moves: a cascade's cached map slides with it, so only the strips a move uncovers are drawn, and a caster that changes redraws only the part of the cascade around it rather than the whole cascade."
+          },
+          {
+            "comment": "Fix foliage and other batch groups losing their shadows for good once shadow caching had been on, even after turning it off; a batch group takes part in caching as a whole, drawn every frame if one of its meshes moves by itself. The caches of lights that no longer render shadows are released after 2 seconds instead of holding memory other lights could cache in."
+          },
+          {
+            "comment": "Recognise humanoid finger joints numbered with a leading zero, such as index_01 (Unreal mannequin), f_index.01 (Rigify) and indexFinger01, so retargeted animations from these rigs now move the fingers too instead of leaving the hands in their rest pose."
+          },
+          {
+            "comment": "Cull the instances of all the batch groups a view draws in one dispatch per window of the shared culling pool, rather than one per group and block of instance data, each waiting for the last; the draws of a pass also read their arguments from a few buffers, which the browser checks once per buffer."
+          },
+          {
+            "comment": "Opaque batch groups (foliage chunks among them) are drawn nearest first, and on WebGPU the instances each batch keeps after GPU culling are sorted near to far, so the depth prepass rejects more hidden alpha-tested foliage before shading it."
+          },
+          {
+            "comment": "Particles carried by the scene's wind (forces.windInfluence) now also swirl in its eddies, sideways and up and down, the same way hair and cloth do, on both the GPU and CPU simulations; the wind's eddyStrength and eddyScale control how much and how large. Existing effects that use the wind will drift less evenly than before."
+          },
+          {
+            "comment": "TAAStrength now works on blended materials without motion vectors: the pixels they cover take at least the share of the current frame it leaves, so small moving particles such as drifting seeds or sparks are no longer faded into the background by TAA. Set it to around 0.5 or lower on such particle materials; the default leaves them as before."
+          },
+          {
+            "comment": "Keep the punctual lights attached to a scene in a list, Scene.lights, which the voxel lighting of the global illumination reads each frame instead of walking the whole scene graph."
+          },
+          {
+            "comment": "Mark the light probes around the objects a frame draws as the corners of boxes, applied once per probe update with running sums, so that each object costs the same whatever its size instead of a write per probe within its reach; in a meadow of large foliage chunks this took the marking from about 6 ms of the frame to under 1 ms."
+          },
+          {
+            "comment": "Humanoid animations copied from a rig whose root joint is turned differently, such as a Z-up rig from Blender, keep the hips rising and sinking instead of moving them sideways, so the feet stay on the ground."
+          },
+          {
+            "comment": "MToon surfaces in shadow show their shade colour again where shadows come from the screen-space shadow mask, instead of going dark with only the indirect light left."
+          },
+          {
+            "comment": "Spring bones (JointDynamics, including VRM hair and skirts) no longer stretch out across the scene and snap back when a character is loaded: the simulation now starts from where the model is once it is placed, instead of from where its prefab was built."
+          },
+          {
+            "comment": "On WebGPU the instances of transparent batches kept by GPU culling are now sorted far to near, with their coarsest level of detail drawn first, so overlapping instanced transparent objects blend in the right order from any viewpoint."
+          },
+          {
+            "comment": "Impostor trees behind buildings and other near geometry are no longer drawn over them: each impostor is pushed toward the camera only as far as its baked views actually reach, instead of by its whole radius. Impostors baked before this change keep working with the old conservative push until they are baked again (impostor asset version 2)."
+          }
+        ],
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@zephyr3d/base\" from `^0.2.12` to `0.2.13`"
+          },
+          {
+            "comment": "Updating dependency \"@zephyr3d/device\" from `^0.4.0` to `0.5.0`"
+          }
+        ]
+      }
+    },
+    {
       "version": "0.12.1",
       "tag": "@zephyr3d/scene_v0.12.1",
       "date": "Thu, 03 Dec 2026 16:52:40 GMT",

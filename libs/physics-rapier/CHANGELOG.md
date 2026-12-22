@@ -1,6 +1,13 @@
 # Change Log - @zephyr3d/physics-rapier
 
-This log was last generated on Thu, 03 Dec 2026 11:33:36 GMT and should not be manually modified.
+This log was last generated on Tue, 22 Dec 2026 17:25:49 GMT and should not be manually modified.
+
+## 0.1.4
+Tue, 22 Dec 2026 17:25:49 GMT
+
+### Patches
+
+- RapierWorld steps the physics pipeline directly, skipping the soft body and collider remapping that Rapier's World.step does after every step across the WebAssembly boundary, which took milliseconds per step in scenes with a few hundred colliders.
 
 ## 0.1.3
 Thu, 03 Dec 2026 11:33:36 GMT

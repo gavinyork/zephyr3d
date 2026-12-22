@@ -1,6 +1,6 @@
 {
   "name": "@zephyr3d/backend-webgl",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "WebGL2 backend for Zephyr3D, used as the fallback when WebGPU is unavailable",
   "homepage": "https://github.com/gavinyork/zephyr3d#readme",
   "type": "module",
@@ -76,7 +76,7 @@
   },
   "dependencies": {
     "@webgpu/types": "^0.1.65",
-    "@zephyr3d/base": "workspace:^0.2.12",
-    "@zephyr3d/device": "workspace:^0.4.0"
+    "@zephyr3d/base": "workspace:^0.2.13",
+    "@zephyr3d/device": "workspace:^0.5.0"
   }
 }

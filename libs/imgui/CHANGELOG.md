@@ -1,6 +1,11 @@
 # Change Log - @zephyr3d/imgui
 
-This log was last generated on Wed, 02 Dec 2026 17:36:49 GMT and should not be manually modified.
+This log was last generated on Tue, 22 Dec 2026 17:25:49 GMT and should not be manually modified.
+
+## 0.2.11
+Tue, 22 Dec 2026 17:25:49 GMT
+
+_Version update only_
 
 ## 0.2.10
 Wed, 02 Dec 2026 17:36:49 GMT

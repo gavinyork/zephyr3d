@@ -1,6 +1,34 @@
 # Change Log - @zephyr3d/editor
 
-This log was last generated on Thu, 03 Dec 2026 16:52:40 GMT and should not be manually modified.
+This log was last generated on Tue, 22 Dec 2026 17:25:49 GMT and should not be manually modified.
+
+## 0.7.0
+Tue, 22 Dec 2026 17:25:49 GMT
+
+### Minor changes
+
+- Record Pipelines can stand in for another browser: import that browser's WebGPU device profile (its features and limits, read by a script run in its console), and the preview takes that browser's paths and records its pipelines in the same cache as this browser's.
+- Build Project on the desktop opens the dist folder when done instead of downloading the build as a zip, which Build Options can turn off; builds kept in memory (read-only and remote projects, the browser editor) are still downloaded.
+- The property panel shows a property's description as a tooltip on object and object-array headers and on inline array element rows too, and on script parameters declared with a description; the new script template has examples.
+- Add the ?gpumarkers URL parameter to the editor, its previews and published pages, naming the GPU commands by render graph pass, profile scope and shadow cascade in frame captures (WebGPU only).
+- The editor_frame_timing MCP tool can time each render graph pass (passes: true), and the new scene_visibility_stats tool reports how many of the drawables and triangles the active camera draws show in the image.
+- Add rivers: Add > River places a River on the terrain, and the River panel adds tributaries and edits courses and points on the terrain (drag to move, Alt+drag to raise, Ctrl+click to insert). Trace adds a course running down the drainage from a click, and Sketch one along a stroke. Fit profile sets the water levels to the ground, and Fit terrain carves the channels into the terrain, keeping the original ground so Restore terrain can put it back and Commit terrain keeps the result.
+- Add MCP tools for rivers (river_create, river_update, river_get_info, river_fit_profile, river_apply_terrain, river_trace) and terrain_find_depressions, which lists where water would pool with the level it spills over at. MCP tool results return arrays of up to 10000 items instead of 1000.
+- Add MCP animation tools: node_animation_list, node_animation_set (creates or replaces a keyframe clip, optionally playing whenever the scene loads), node_animation_delete and node_animation_preview.
+- MCP property updates (node_set_properties, scene_set_properties, material_set_properties) can set fields of the elements an object array already holds, such as the JointDynamics of a character, and are checked in full before any is applied, with the values already set put back if one fails. Material edits over MCP reach the other loaded copies of the material asset the scene draws.
+- The model import dialog gains Skip Unweighted Spring Chains, on by default, which leaves out spring chains whose bones move no vertex; asset_import_model over MCP takes skip_unused_joint_dynamics likewise.
+- Scene Hierarchy rows gain buttons to cycle a node between visible, hidden and inherit, to delete it, and to start and stop editing terrains, foliage, roads and rivers. Undoing a deletion or a reparent puts the nodes back at their place among their siblings, and the desktop app proposes Documents/Zephyr3dProjects for new projects.
+- Add Debug overlay on key to the Build Options: pressing the chosen key (F2, F4, F8 or F9) in the built project shows and hides the debug overlay with the frame rate, CPU and GPU times and the slowest render passes. Off by default.
+- Add Shadow Cache to the View menu, tinting the view by how the shadow of a directional light caching it was drawn this frame, and the shadow_cache_stats MCP tool. ShadowCaching now also shows for lights with a single cascade.
+
+### Patches
+
+- Place the grid labels of the scene view by the output size, so they stay in place when the camera renders at a reduced resolution.
+- Opening or creating a scene with reset_view false, or restoring a scene checkpoint, over MCP no longer leaves the Scene Hierarchy empty and the Inspector on the previous scene; reset_view false now keeps the current camera pose.
+- MCP gives nodes inside prefab instances ids unique in the scene, so tools reach the node of every instance rather than only the first, and scene_checkpoint keeps its own copies of the scene's embedded files, so taking a checkpoint no longer overwrites the saved terrain and foliage with unsaved edits.
+- Rebaking an impostor of an asset that no longer lets light through deletes the subsurface atlas left by an earlier bake.
+- Selecting a node with a large hierarchy, such as a foliage system, no longer costs much CPU every frame: the selection box takes the bounds of batch groups as they are instead of walking their meshes, and is computed once a frame.
+- Impostor baking records how far forward each baked view reaches, so foliage impostors no longer show through buildings in front of them; existing impostors are baked again once.
 
 ## 0.6.2
 Thu, 03 Dec 2026 16:52:40 GMT

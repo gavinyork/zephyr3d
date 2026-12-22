@@ -2,6 +2,43 @@
   "name": "@zephyr3d/device",
   "entries": [
     {
+      "version": "0.5.0",
+      "tag": "@zephyr3d/device_v0.5.0",
+      "date": "Tue, 22 Dec 2026 17:25:49 GMT",
+      "comments": {
+        "minor": [
+          {
+            "comment": "Add DeviceProfile and DeviceOptions.profile, which restrict a device to the features and limits of another, less capable one, so it takes the paths that one takes and uses the pipelines it would use; pipeline cache data lists the profiles its pipelines were recorded under (PipelineCacheData.profiles)."
+          },
+          {
+            "comment": "Add MiscCaps.supportRenderBundleStencilReference, false where draws replayed from render bundles ignore the render pass's stencil reference (Firefox 161), which leaves screen-space reflections blank."
+          },
+          {
+            "comment": "Add AbstractDevice.debugGroupsEnabled, pushDebugGroup and popDebugGroup: named, nested groups around the GPU commands for frame capture tools such as PIX and RenderDoc. Off by default; only the WebGPU backend records them."
+          },
+          {
+            "comment": "ProgramBuilder.textureSampleBias accepts an explicit sampler as its second argument, like textureSample (WebGPU; WebGL2 ignores it)."
+          },
+          {
+            "comment": "Add AbstractDevice.debugDrawLabel, the name of the draws recorded from then on: while debugGroupsEnabled is set each such draw gets a debug group of its own, so frame capture tools can tell apart the draws of a render pass. Only the WebGPU backend records it."
+          }
+        ],
+        "patch": [
+          {
+            "comment": "The shader builder's select() takes a single bool condition for vector, integer and bool values on WebGL2 as it does on WebGPU."
+          },
+          {
+            "comment": "Document that BindGroup.setRawData() writes relative to the range of the buffer setBuffer() binds."
+          }
+        ],
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@zephyr3d/base\" from `^0.2.12` to `0.2.13`"
+          }
+        ]
+      }
+    },
+    {
       "version": "0.4.0",
       "tag": "@zephyr3d/device_v0.4.0",
       "date": "Wed, 02 Dec 2026 17:36:49 GMT",

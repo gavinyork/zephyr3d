@@ -1,6 +1,13 @@
 # Change Log - @zephyr3d/physics
 
-This log was last generated on Thu, 03 Dec 2026 11:33:36 GMT and should not be manually modified.
+This log was last generated on Tue, 22 Dec 2026 17:25:49 GMT and should not be manually modified.
+
+## 0.2.0
+Tue, 22 Dec 2026 17:25:49 GMT
+
+### Minor changes
+
+- A collider without a RigidBody whose node moves, such as an animated platform or door, now becomes a kinematic body that follows its node and pushes dynamic bodies as a kinematic RigidBody does, instead of having its shape rebuilt every frame it moves; a change of scale or a terrain collider still rebuilds it.
 
 ## 0.1.3
 Thu, 03 Dec 2026 11:33:36 GMT

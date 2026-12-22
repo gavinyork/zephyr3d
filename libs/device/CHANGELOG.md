@@ -1,6 +1,22 @@
 # Change Log - @zephyr3d/device
 
-This log was last generated on Wed, 02 Dec 2026 17:36:49 GMT and should not be manually modified.
+This log was last generated on Tue, 22 Dec 2026 17:25:49 GMT and should not be manually modified.
+
+## 0.5.0
+Tue, 22 Dec 2026 17:25:49 GMT
+
+### Minor changes
+
+- Add DeviceProfile and DeviceOptions.profile, which restrict a device to the features and limits of another, less capable one, so it takes the paths that one takes and uses the pipelines it would use; pipeline cache data lists the profiles its pipelines were recorded under (PipelineCacheData.profiles).
+- Add MiscCaps.supportRenderBundleStencilReference, false where draws replayed from render bundles ignore the render pass's stencil reference (Firefox 161), which leaves screen-space reflections blank.
+- Add AbstractDevice.debugGroupsEnabled, pushDebugGroup and popDebugGroup: named, nested groups around the GPU commands for frame capture tools such as PIX and RenderDoc. Off by default; only the WebGPU backend records them.
+- ProgramBuilder.textureSampleBias accepts an explicit sampler as its second argument, like textureSample (WebGPU; WebGL2 ignores it).
+- Add AbstractDevice.debugDrawLabel, the name of the draws recorded from then on: while debugGroupsEnabled is set each such draw gets a debug group of its own, so frame capture tools can tell apart the draws of a render pass. Only the WebGPU backend records it.
+
+### Patches
+
+- The shader builder's select() takes a single bool condition for vector, integer and bool values on WebGL2 as it does on WebGPU.
+- Document that BindGroup.setRawData() writes relative to the range of the buffer setBuffer() binds.
 
 ## 0.4.0
 Wed, 02 Dec 2026 17:36:49 GMT

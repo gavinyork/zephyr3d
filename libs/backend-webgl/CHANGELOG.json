@@ -2,6 +2,29 @@
   "name": "@zephyr3d/backend-webgl",
   "entries": [
     {
+      "version": "0.2.2",
+      "tag": "@zephyr3d/backend-webgl_v0.2.2",
+      "date": "Tue, 22 Dec 2026 17:25:49 GMT",
+      "comments": {
+        "patch": [
+          {
+            "comment": "Report miscCaps.supportRenderBundleStencilReference, always true."
+          },
+          {
+            "comment": "Shaders reading the vertex color of a mesh without one read white instead of black."
+          }
+        ],
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@zephyr3d/base\" from `^0.2.12` to `0.2.13`"
+          },
+          {
+            "comment": "Updating dependency \"@zephyr3d/device\" from `^0.4.0` to `0.5.0`"
+          }
+        ]
+      }
+    },
+    {
       "version": "0.2.1",
       "tag": "@zephyr3d/backend-webgl_v0.2.1",
       "date": "Wed, 02 Dec 2026 17:36:49 GMT",

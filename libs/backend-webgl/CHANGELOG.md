@@ -1,6 +1,14 @@
 # Change Log - @zephyr3d/backend-webgl
 
-This log was last generated on Wed, 02 Dec 2026 17:36:49 GMT and should not be manually modified.
+This log was last generated on Tue, 22 Dec 2026 17:25:49 GMT and should not be manually modified.
+
+## 0.2.2
+Tue, 22 Dec 2026 17:25:49 GMT
+
+### Patches
+
+- Report miscCaps.supportRenderBundleStencilReference, always true.
+- Shaders reading the vertex color of a mesh without one read white instead of black.
 
 ## 0.2.1
 Wed, 02 Dec 2026 17:36:49 GMT

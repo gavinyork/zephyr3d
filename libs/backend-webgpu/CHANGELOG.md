@@ -1,6 +1,25 @@
 # Change Log - @zephyr3d/backend-webgpu
 
-This log was last generated on Wed, 02 Dec 2026 17:36:49 GMT and should not be manually modified.
+This log was last generated on Tue, 22 Dec 2026 17:25:49 GMT and should not be manually modified.
+
+## 0.3.0
+Tue, 22 Dec 2026 17:25:49 GMT
+
+### Minor changes
+
+- Apply DeviceOptions.profile when requesting the device, record each pipeline under the profile of the device that used it, and compile the pipelines of the recorded profile closest to the device.
+- Check when the device is created whether render bundles use the render pass's stencil reference, reported as miscCaps.supportRenderBundleStencilReference, with a warning where they do not.
+- Record the debug groups of AbstractDevice.pushDebugGroup on the command encoder when debugGroupsEnabled is set. A group changing while a pass is open takes effect after the pass, which is not split for it.
+
+### Patches
+
+- Precompile only the recorded pipelines the device can create: those with storage texture formats, render targets or shader extensions it lacks are skipped instead of raising uncaught validation errors, and the errors of any that still fail go to the precompile failure log.
+- Generate the mipmaps of a render target once drawing to it is over, rather than each time its pass is split by a buffer upload, a dispatch or a clear, or the texture is drawn through another framebuffer, as fog does. A scene with refraction saved 4 to 8 full mip chains of the scene color copy a frame.
+- Fix every draw being drawn twice on the frames a render bundle is recorded: besides into the bundle, each was also drawn into the current render pass.
+- Shaders reading the vertex color of a mesh without one read white instead of zero, without a warning, and the buffer bound for a missing vertex attribute is no longer reused for meshes with more vertices than it holds.
+- Readback fixes: readPixels reads the color attachment index it is given rather than always the first, readPixels and readPixelsToBuffer read the attachment's own mip level and array layer or cube face, regions whose rows are not a multiple of four bytes no longer fail validation, and the staging buffer is released even when mapping fails.
+- Draws no longer set again the pipeline, bind groups, vertex and index buffers or stencil reference the render pass or render bundle encoder already holds, so draws in a row that share them make fewer calls into the browser's GPU process. Each draw named by AbstractDevice.debugDrawLabel is wrapped in a debug group of that name.
+- Write the raw data of a bind group relative to the range of its buffer it binds.
 
 ## 0.2.1
 Wed, 02 Dec 2026 17:36:49 GMT

@@ -1,6 +1,18 @@
 # Change Log - @zephyr3d/loaders
 
-This log was last generated on Thu, 03 Dec 2026 11:33:36 GMT and should not be manually modified.
+This log was last generated on Tue, 22 Dec 2026 17:25:49 GMT and should not be manually modified.
+
+## 0.3.0
+Tue, 22 Dec 2026 17:25:49 GMT
+
+### Minor changes
+
+- VRM import sets MToonMaterial.distantDetailBoost to 0.5 on blended MToon materials, an avatar's face layers, so eyelines, irises and highlights no longer fade into the face a few metres away; re-import models to pick this up.
+
+### Patches
+
+- VRM spring bones import without duplicates: a file carrying both VRM 1.0 and 0.x springs loads only the 1.0 ones instead of simulating every chain twice, colliders on the same node with the same shape become one, springs that move nothing drawn are marked unused (see ModelFetchOptions.skipUnusedJointDynamics), and the springs run the joint dynamics broad phase. glTF models without springs skip the skin weight scan this takes.
+- FBX import now honours the axis system the file declares, so models and animations saved Z-up (as Blender and 3ds Max write them) stand upright and face +Z instead of lying on their back, and their animations retarget correctly onto other humanoids. Y-up files import as before; re-import Z-up files to pick this up.
 
 ## 0.2.2
 Thu, 03 Dec 2026 11:33:36 GMT

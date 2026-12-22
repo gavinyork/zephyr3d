@@ -1,6 +1,13 @@
 # Change Log - @zephyr3d/base
 
-This log was last generated on Wed, 02 Dec 2026 17:36:49 GMT and should not be manually modified.
+This log was last generated on Tue, 22 Dec 2026 17:25:49 GMT and should not be manually modified.
+
+## 0.2.13
+Tue, 22 Dec 2026 17:25:49 GMT
+
+### Patches
+
+- Vector, quaternion and plane lengths, distances and normalization, and the rotation and scale matrices take apart, are computed as the square root of the sum of squares instead of with Math.hypot, which V8 runs about ten times slower; Matrix4x4.rotateLeft, rotateRight and decompose no longer allocate a temporary matrix for a Quaternion rotation.
 
 ## 0.2.12
 Wed, 02 Dec 2026 17:36:49 GMT

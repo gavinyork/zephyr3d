@@ -2,6 +2,29 @@
   "name": "@zephyr3d/physics-rapier",
   "entries": [
     {
+      "version": "0.1.4",
+      "tag": "@zephyr3d/physics-rapier_v0.1.4",
+      "date": "Tue, 22 Dec 2026 17:25:49 GMT",
+      "comments": {
+        "patch": [
+          {
+            "comment": "RapierWorld steps the physics pipeline directly, skipping the soft body and collider remapping that Rapier's World.step does after every step across the WebAssembly boundary, which took milliseconds per step in scenes with a few hundred colliders."
+          }
+        ],
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@zephyr3d/base\" from `^0.2.12` to `0.2.13`"
+          },
+          {
+            "comment": "Updating dependency \"@zephyr3d/scene\" from `^0.12.1` to `0.13.0`"
+          },
+          {
+            "comment": "Updating dependency \"@zephyr3d/physics\" from `^0.1.3` to `0.2.0`"
+          }
+        ]
+      }
+    },
+    {
       "version": "0.1.3",
       "tag": "@zephyr3d/physics-rapier_v0.1.3",
       "date": "Thu, 03 Dec 2026 11:33:36 GMT",

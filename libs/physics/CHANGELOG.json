@@ -2,6 +2,29 @@
   "name": "@zephyr3d/physics",
   "entries": [
     {
+      "version": "0.2.0",
+      "tag": "@zephyr3d/physics_v0.2.0",
+      "date": "Tue, 22 Dec 2026 17:25:49 GMT",
+      "comments": {
+        "minor": [
+          {
+            "comment": "A collider without a RigidBody whose node moves, such as an animated platform or door, now becomes a kinematic body that follows its node and pushes dynamic bodies as a kinematic RigidBody does, instead of having its shape rebuilt every frame it moves; a change of scale or a terrain collider still rebuilds it."
+          }
+        ],
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@zephyr3d/base\" from `^0.2.12` to `0.2.13`"
+          },
+          {
+            "comment": "Updating dependency \"@zephyr3d/device\" from `^0.4.0` to `0.5.0`"
+          },
+          {
+            "comment": "Updating dependency \"@zephyr3d/scene\" from `^0.12.1` to `0.13.0`"
+          }
+        ]
+      }
+    },
+    {
       "version": "0.1.3",
       "tag": "@zephyr3d/physics_v0.1.3",
       "date": "Thu, 03 Dec 2026 11:33:36 GMT",
