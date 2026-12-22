@@ -53,8 +53,10 @@ myApp.ready().then(function () {
   scene.mainCamera = new PerspectiveCamera(scene, Math.PI / 3, 1, 600);
   scene.mainCamera.lookAt(new Vector3(0, 22, 34), new Vector3(0, 3, -3), new Vector3(0, 1, 0));
   scene.mainCamera.controller = new OrbitCameraController();
+  scene.mainCamera.TAA = true;
   scene.mainCamera.SSAOOcclusionRadius = 2;
-  scene.mainCamera.SSAOIntensity = 2;
+  scene.mainCamera.SSAOIntensity = 1.5;
+  scene.mainCamera.SSAOQuality = 'high';
 
   getInput().use(scene.mainCamera.handleEvent, scene.mainCamera);
 

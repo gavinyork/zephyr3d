@@ -25,7 +25,7 @@
   - Environment
     - [Sky](en/sky.md)
     - [Water](en/water.md)
-    - [Runtime Terrain](en/terrain-runtime.md)
+    - [Terrain](en/terrain-runtime.md)
     - [Foliage](en/foliage.md)
   - Shadows
     - [Overview](en/shadow-intro.md)

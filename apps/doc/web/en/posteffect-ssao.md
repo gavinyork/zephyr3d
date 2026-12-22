@@ -13,20 +13,6 @@ In the creases between objects and where they touch the ground, fewer directions
 
 <<< @/../src/tut-29/main.js{69-70 js}
 
-## What it darkens
-
-The rules follow UE:
-
-- **Environment light**: the diffuse and specular of the sky, IBL and probe GI. Specular uses a specular occlusion derived from the view angle and roughness (UE's approximation).
-- **Lights casting no shadow**: also multiplied by the occlusion.
-- **Lights casting shadows are not affected**: their shadows take care of occluding the direct light.
-
-So where the sun shines directly, toggling SSAO changes almost nothing; the difference shows in the shadows and the creases. In outdoor scenes with a strong sun and weak ambient light the effect is subtle; indoors, under overcast skies or against the light it is clear.
-When tuning, look at the occlusion term alone with `SSAODebugView` rather than at the final image.
-
-A material's own occlusion map is combined with the screen-space occlusion by taking the lower of the two rather than multiplying them: both usually describe the same occlusion, and multiplying would darken it twice.
-For PBR materials the result then gets a multiple-bounce compensation based on the surface albedo, so the occlusion on light surfaces does not turn grey.
-
 ## Tuning and trade-offs
 
 - `SSAOOcclusionRadius` (default `0.25`, scene units): how far the occlusion reaches. Beyond about 40% of the radius, the contribution of farther occluders fades out to 0.
@@ -36,22 +22,11 @@ For PBR materials the result then gets a multiple-bounce compensation based on t
 - `SSAOThickness` (default `0`, 0 to 1): thin occluder compensation. Raising it darkens less behind thin occluders such as poles and foliage.
 - `SSAOQuality` (default `'auto'`):
 
-| Quality | Slices × steps per side | Resolution | Cost on the test machine (1920×967) |
+| Quality | Slices × steps per side | Resolution |
 | --- | --- | --- | --- |
-| `low` | 1 × 2 | Half, upsampled by depth | About 0.6 ms |
-| `medium` | 2 × 2 | Full | About 2.1 ms |
-| `high` | 3 × 3 | Full | More than `medium` |
+| `low` | 1 × 2 | Half, upsampled by depth |
+| `medium` | 2 × 2 | Full |
+| `high` | 3 × 3 | Full |
 
 `auto` picks `low` when TAA is on (the frame has motion vectors), letting SSAO's own temporal accumulation average out the sampling noise that changes every frame; without TAA it picks `medium`, denoised spatially only.
 
-## Limitations and pitfalls
-
-- **Inherent to screen space**: objects off screen or hidden behind the foreground cast no occlusion, and the occlusion changes slightly as the view turns.
-- **Half resolution loses detail**: `low` computes one sample per 2×2 pixels, so details one pixel wide (thin grass blades, thin railings) can be missed and their occlusion looks blurry. Use `medium` when such detail matters.
-- **Capability gate**: half resolution and temporal accumulation need half-float render targets (`device.getDeviceCaps().textureCaps.supportHalfFloatColorBuffer`). Without them `low` falls back to full resolution without temporal accumulation, and the noise is more visible.
-- **Opaque objects only**: transparent objects do not read the screen-space occlusion.
-- **Do not combine with SSGI's AO**: SSGI's own ambient occlusion (`camera.ssgiAOIntensity`) also darkens, so running both darkens twice.
-- **Ground under grass**: grass blades count as solid in the depth buffer, so the ground under them is darkened.
-
-> The SAO used before 1.0 (multiplied into the whole image, direct light included) has been replaced by GTAO, and its settings need retuning. `SSAOBlurDepthCutoff` is deprecated and has no effect.
-> The earlier `SSAOScale` (a multiple of the far plane) and `SSAORadius` are removed; `SSAOOcclusionRadius` replaces both.

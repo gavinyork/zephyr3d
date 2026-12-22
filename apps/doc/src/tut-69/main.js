@@ -175,7 +175,7 @@ myApp.ready().then(async function () {
   const center = new Vector3(TERRAIN_SIZE / 2, centerHeight, TERRAIN_SIZE / 2);
   scene.mainCamera = new PerspectiveCamera(scene, Math.PI / 3, 0.1, 1000);
   // Close to the ground, where the blades show; zoom out to see the meadows
-  scene.mainCamera.lookAt(new Vector3(center.x, centerHeight + 4, center.z + 12), center, Vector3.axisPY());
+  scene.mainCamera.lookAt(new Vector3(center.x, centerHeight + 7, center.z + 12), center, Vector3.axisPY());
   scene.mainCamera.controller = new OrbitCameraController({ center });
   scene.mainCamera.TAA = true;
 
