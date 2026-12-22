@@ -1,0 +1,15 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/backend-webgpu",
+      "comment": "Readback fixes: readPixels reads the color attachment index it is given rather than always the first, readPixels and readPixelsToBuffer read the attachment's own mip level and array layer or cube face, regions whose rows are not a multiple of four bytes no longer fail validation, and the staging buffer is released even when mapping fails.",
+      "type": "patch"
+    },
+    {
+      "packageName": "@zephyr3d/backend-webgpu",
+      "comment": "Draws no longer set again the pipeline, bind groups, vertex and index buffers or stencil reference the render pass or render bundle encoder already holds, so draws in a row that share them make fewer calls into the browser's GPU process. Each draw named by AbstractDevice.debugDrawLabel is wrapped in a debug group of that name.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/backend-webgpu"
+}

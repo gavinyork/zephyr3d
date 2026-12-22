@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/physics",
+      "comment": "A collider without a RigidBody whose node moves, such as an animated platform or door, now becomes a kinematic body that follows its node and pushes dynamic bodies as a kinematic RigidBody does, instead of having its shape rebuilt every frame it moves; a change of scale or a terrain collider still rebuilds it.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@zephyr3d/physics"
+}

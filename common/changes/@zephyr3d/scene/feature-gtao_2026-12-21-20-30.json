@@ -2,7 +2,7 @@
   "changes": [
     {
       "packageName": "@zephyr3d/scene",
-      "comment": "Screen-space ambient occlusion (Camera.SSAO) is now GTAO instead of SAO. It is computed from the depth prepass ahead of the light pass and darkens only the indirect light (environment light, probe GI and lights casting no shadow), as in UE; lights casting shadows are no longer darkened by it. It combines with a PBR material's occlusion map by taking the lower of the two and adds multiple-bounce and specular occlusion, which also applies to materials with an occlusion map when SSAO is off. New camera properties SSAOQuality (auto picks half resolution with temporal accumulation under TAA), SSAOThickness and SSAODebugView. SSAOIntensity is now an exponent on the visibility, so existing settings need retuning; SSAOBlurDepthCutoff is deprecated and has no effect; the SAO post effect class is removed.",
+      "comment": "Screen-space ambient occlusion (Camera.SSAO) is now GTAO instead of SAO. It is computed from the depth prepass ahead of the light pass and darkens only the indirect light (environment light, probe GI and lights casting no shadow); lights casting shadows are no longer darkened by it. It combines with a PBR material's occlusion map by taking the lower of the two and adds multiple-bounce and specular occlusion, which also applies to materials with an occlusion map when SSAO is off. New camera properties SSAOQuality (auto picks half resolution with temporal accumulation under TAA), SSAOThickness and SSAODebugView. SSAOIntensity is now an exponent on the visibility, so existing settings need retuning; SSAOBlurDepthCutoff is deprecated and has no effect; the SAO post effect class is removed.",
       "type": "minor"
     }
   ],

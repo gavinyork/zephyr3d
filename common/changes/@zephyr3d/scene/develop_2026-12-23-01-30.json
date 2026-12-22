@@ -1,0 +1,180 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Add River nodes: water whose surface is built along its RiverSpline children, each a smooth course through RiverControlPoints from the source downstream whose heights are the water level. Width, depth and speed follow from the flow: RiverSpline.sourceFlow (m³/s, default 0.5) adds up downstream where a course flows into another, the width is River.widthCoefficient (default 3) times the square root of the flow, and the depth and speed come from Manning's formula with River.roughness (default 0.04) and the slope; a point can set its own width, depth or speed. Tributaries end on their outlet's surface and join it without a seam. A flow map drawn from the courses carries the waves, the foam and its texture downstream, faster midstream than at the banks (River.flowEdgeSpeed, default 0.6, and River.flowPeriod, default 2 s). The river foams in drifting clumps where it runs rapid (whitewaterFoam) or meets a tributary (confluenceFoam), and steadily against rocks and other static geometry standing in it (obstacleFoam, found in the scene's distance field, WebGPU only). River.getFlowVelocity gives the current on the CPU. RiverProfile and fitRiverProfile are exported for tools that fit the water levels to the ground, with River.maxSlope (default 0.1) capping the fall.",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Water with a surfaceMesh can slope: set Water.restSurface (Rest Surface in the editor) to 'mesh' and the mesh's own heights become the still water, with the waves raised over it, for gentle slopes up to about 15%. The default 'level' keeps the mesh as a plane at the node's height, so existing water is unchanged. Shore waves, wall foam and caustics, which work from one level, are off on a sloped surface. Water gains getRestHeight, slopedSurface, getFlowVelocity and setSurfaceMesh, and containsXZ is now public.",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "WaterDisturbers now displace the water surface instead of pushing it: something that comes to rest lets the water settle rather than sinking on, and something faster than the waves leaves a wake behind it rather than a trench or ridge that keeps growing. The interaction field also drifts downstream with a river's flow, so a stone holding still in the current trails a V-shaped wake. WaterDisturber.strength (Strength in the editor) is now how far the fully submerged shape presses the surface down and its default rises from 0.15 to 0.5; disturbers left at the default pick up the new one, but strengths set by hand need raising about threefold.",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "FloatingBody can drift with a current and run aground: set waterVelocity each frame, for instance from WaterSurfaceSampler.sampleVelocity at the body's position, and the water drags the body towards it; give it ground, a GroundHeightFn such as (x, z) => terrain.getHeightAt(x, z), and the hull rests and slides on it with groundFriction (default 0.5), so a body touches bottom in shallow water and stops on a bank. Bodies that set neither behave as before.",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Wake fronts and ripples of the water interaction field narrower than the water mesh's vertex spacing no longer show as steps along the triangle edges: the field is smoothed to the spacing before it moves the vertices, while the shading keeps its full detail.",
+      "type": "patch"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "After a terrain height edit, such as a sculpt stroke or a road or river carved into the ground, a FoliageSystem moves only the instances standing where the heights changed onto the new ground, instead of rebuilding every chunk with all its meshes and colliders.",
+      "type": "patch"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Add SceneGI.screenResolve ('off', 'half' or 'full', type GIScreenResolve, default 'half', the GIScreenResolve scene property in the editor). Opaque surfaces no longer walk the GI probes as they are shaded: the probes are resolved once per pixel of the depth prepass ahead of the light pass into L1 spherical harmonics, which the light pass evaluates at the shaded normal, so normal maps still shape the bounced light; 'half' resolves every other pixel in each direction and upsamples by depth. This saves the walk on every overdrawn fragment and pays off most where surfaces are expensive to shade. Transparent surfaces still walk the probes. Each camera holds about 10 MB of resolve targets at 1920×1080 at 'half' (41 MB at 'full'). Existing scenes with GI enabled take the 'half' default, which can change their bounced light slightly; set it to 'off' for the previous result. WebGPU only, like the probe GI. SSGI now takes its probe baseline from the resolve, so it matches the bounced light the light pass used.",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Probe GI follows a lighting change of the whole scene, such as the sun setting or the sky dimming, as one instead of converging in patches: while the brightness the probes hold lags what they recently traced by more than 0.1 stops, every probe update keeps less of its previous value, down to a hysteresis of 0.5 at 1 stop, returning to SceneGI.probeHysteresis as the scene settles. The faster update a single probe takes when its own light changes now ramps in between 2 and 4 stops rather than switching on at 2, so neighbouring probes no longer split into fast and slow ones. The measured change is reported as ProbeVolumeStats.lightingChange, in SceneGI.getStats() and the gi_stats editor tool.",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Materials reading the probe irradiance along several directions (ParticleSpriteMaterial, MToonMaterial and the ground foam of WaterMaterial) walk the probes once for all of them instead of once per direction.",
+      "type": "patch"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Add the 'none' cloud mode (CloudMode, SkyRenderer.cloudMode, None in the CloudMode scene property): the scatter sky is drawn clear, with no clouds in the sky or in the environment lighting baked from it, no cloud shadows and none of the clouds' cost. The default stays 'volumetric', so existing scenes are unchanged.",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Add an aerial perspective virtual distance to the scatter sky: SkyRenderer.aerialPerspectiveHorizontalScale (AerialPerspectiveHorizontalScale, default 1) hazes surfaces as if they were that many times farther away, so the hills of a small scene fade into the sky colour like distant mountains while the sky and clouds stay unchanged, and SkyRenderer.aerialPerspectiveStretchHeight (default 2000 atmosphere meters) is the altitude rising lines of sight level off towards. Existing scenes are unchanged.",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "With physical lighting and height fog, water no longer mirrors the fog of a night sky hundreds of times too bright: the fog composited into the baked sky that water reflects is stored at the bake exposure like the rest of that sky, and the bake takes the current fog parameters and sun direction rather than those of the previous frame.",
+      "type": "patch"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Screen-space reflections traced with the default fixed-step method (Camera.ssrTraceMethod 'march') no longer fade a hit by the step it is found at, nor test it against Camera.ssrThickness; together these turned down most hits on distant geometry, so existing scenes now show fuller reflections of distant objects and at grazing angles, on water too. ssrThickness is read only by the 'hierarchical' method, and the editor shows Thickness only for it.",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Water reflections are steadier and cheaper: they trace with the jittered projection the scene was drawn with and start each pixel's march at a per-frame offset, and on WebGPU with TAA they read the reflected scene from the last TAA output, so grass blades and other thin objects no longer flicker in and out of them; a hit on the bank right next to the ray start is kept, so the waterline no longer shows a bright line of sky; and the march takes 32 steps through the depth pyramid instead of 160, which saved about 14 ms of GPU time in a large outdoor scene.",
+      "type": "patch"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Water renders on WebGL2: its shader stays within WebGL2's 16 fragment texture units by reading the FFT wave data and the rect light LTC tables from array textures, and leaving out shore waves, the volumetric cloud shadow and the TAA history reflection there (WebGPU only). Hex tiled terrain detail layers no longer flicker in 2x2 pixel blocks on WebGL2.",
+      "type": "patch"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Add IMixinLight.receivesCloudShadow(), which a lit material short of texture units can override to leave out the volumetric cloud shadow, and ShaderHelper.getPrevSceneColorTexture() and getPrevSceneColorScale(), which give materials drawn over the scene color copy the last frame's TAA output (WebGPU, TAA on).",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Add Camera.TAAMipBias (Mip Bias in the TAA group, -2 to 0, default 0), a mip bias added to material textures while TAA is on, on top of that of a reduced resolutionScale, so textures keep the detail the accumulation filters itself; lower values bring more shimmer for TAA to average out. Existing scenes are unchanged.",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "ColorAdjust contrast (Camera.colorAdjustContrast) now pivots on sRGB-encoded 0.5, close to mid-grey, rather than on linear 0.5, so raising it no longer darkens nearly the whole frame or clips shadows and the sky to black. With tone mapping on, the colour adjustment runs in the tone mapping pass instead of a pass of its own (about 1.3 ms of GPU time saved in a large scene), and its sharpening (Camera.colorAdjustSharpen) works on the HDR colour before the curve, leaving edges against content much brighter than display white unsharpened instead of ringing around them. Scenes with a contrast other than 1 or with sharpening look somewhat different and may need retuning.",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Transparent objects such as particles and glass are no longer blended twice in frames where the refraction background is rendered in a pass of its own ahead of the light pass; the background copy now holds the opaque scene, sky and fog only.",
+      "type": "patch"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Add MToonMaterial.distantDetailBoost and distantDetailStart (DistantDetailBoost and DistantDetailStart in the editor) to keep blended layers such as eyelines, irises and their highlights legible once they shrink to a few pixels on screen: past the pixel footprint distantDetailStart every doubling of the footprint makes the dark parts of the layer more opaque and fades its bright parts, by distantDetailBoost. distantDetailBoost is 0 by default, so existing materials are unchanged.",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Loading a model leaves out the joint dynamics springs whose motion changes nothing on screen, typically chains of bones no drawn vertex is weighted to, which only cost simulation time; ModelFetchOptions.skipUnusedJointDynamics and the new last parameter of SharedModel.createSceneNode keep them (both default true). Springs listing the same collider share one collider node, and a spring whose bones belong to several skins is simulated once rather than once per skin.",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Joint dynamics run the collision broad phase by default: ControllerConfig.enableBroadPhase (Broad Phase in the JointDynamics settings) now defaults to true for new systems and imported VRM springs; it only skips collider tests that cannot hit, so the motion is unchanged. Saved joint dynamics keep the value they were saved with.",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Spring bones (JointDynamics, VRM spring bones included) take about half the CPU time and allocate next to nothing per frame: colliders out of reach are passed over with one bounds test, world transforms are decomposed once per move however many springs read them, zero-strength constraints are skipped, and a bone's world pose is written with one change notification through the new optional TransformAccess.setWorldPose; the TransformAccess getters take an optional out object. In a meadow scene this took the simulation from 5.2 to 2.8 ms per frame. ColliderRW no longer has worldToLocal, localBoundsMin and localBoundsMax, which nothing read.",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Add Scene.whenAssetsLoaded(), which resolves once the assets nodes load for themselves after the scene file is read, such as the prefabs, models and impostors of foliage layers. ResourceManager.loadScene waits for it, so these assets are recorded in the preload lists of builds and foliage shows from the scene's first frame instead of popping in. Loading a scene also keeps the children of each node in their saved order, where a prefab instance that finished loading late used to end up after its siblings.",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Add SceneFileOptions.embeddedDir, taken by ResourceManager.saveScene and loadScene, which writes and reads the scene's embedded files (terrain maps, foliage instances, road terrain bases) in that directory so a snapshot can be kept without touching the live files, and ResourceManager.resolveEmbeddedPath and readEmbeddedFile for custom serializers. Add SceneNode.siblingIndex, the node's position among its parent's children, which moves the node within the same parent when set.",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "AssetManager caches are kept per file system, so an asset fetched with options.overrideVFS no longer comes back for the same path from another VFS, and a load that fails is dropped from the cache so the next fetch retries it instead of failing for good. invalidateMaterial, invalidateBluePrint, getFontAsset and releaseFontAsset take an optional options naming the overrideVFS of the entry.",
+      "type": "patch"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Terrain virtual texture pages no longer show black for the first frames: the first update of a VirtualTexture fills every page of its pinned levels at once (WebGPU only).",
+      "type": "patch"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Meshes honour Camera.commandBufferReuse: with it off a mesh is drawn directly instead of being recorded into a WebGPU render bundle.",
+      "type": "patch"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Culling and the other per-frame passes over the scene take less CPU time: SceneNode.hidden, the nearest batch group above a node and whether physics moves it are kept until a show state, parent or physics body changes; with shadow caching on, the uncached casters are found in one walk of the scene for all cascades; on WebGPU a batch group whose instances are all beyond their draw distances in a view, such as a far foliage chunk showing its impostors, is left out of that view; and submitting the draws of a pass applies each material only for the kinds of item it draws, reusing the render bundle hash and material state lookups across lists. In a meadow scene this took about 1.2 ms off culling and drawing the scene from 8.15 to 6.95 ms of CPU time per frame.",
+      "type": "patch"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "RenderQueueItem.sortDistance is deprecated and always 0, since nothing read it and working it out cost every queued item a distance to the camera. Drawable.getSortDistance of graph nodes now returns the squared distance to the camera; it multiplied the vertical and depth terms together instead of adding them.",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "The lit shaders of the light pass carry the code of only the light types the view's lights have, so a scene lit by a directional light and point lights no longer carries the spot and rect light code in every lit fragment (about 2.6 ms of GPU time saved in a meadow scene); the first light of a new type makes lit materials build new shaders. Surfaces reading the GI probe volume skip probe levels faded out and the sky irradiance where the probes cover in full, and read the probe corners in a loop with float ring buffer wrapping, which keeps their shaders within the GPU's instruction cache.",
+      "type": "patch"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Blade grass is lit by the GI probe volume once per blade, in a compute pass after the blades are placed, instead of each fragment walking the probes; the indirect light is taken at the middle of each blade, and blades no longer show water caustics. Add MeshMaterial.getProbeSample, through which a material hands the lighting a probe sample read ahead of its fragments, and make EnvProbeSample public.",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Water costs less GPU time: the water interaction field is stepped only while something forces it and until it settles, the material skips reading a settled field, and the foam field's wall foam is read only with shore waves.",
+      "type": "patch"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "On WebGPU, local exposure builds its bilateral grid and the input of its blur in one compute pass that also meters the scene for auto exposure, and auto exposure adds up its meter and adapts in a single dispatch; in a meadow scene the two went from about 2 ms to 0.6 ms of GPU time. WebGL2 keeps the fragment passes.",
+      "type": "patch"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "With GPU debug groups on (?gpumarkers), each draw of a render pass is named in frame captures after its drawable class, node, material and asset, so PIX or RenderDoc show which object every draw belongs to.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}

@@ -1,0 +1,15 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/loaders",
+      "comment": "VRM spring bones import without duplicates: a file carrying both VRM 1.0 and 0.x springs loads only the 1.0 ones instead of simulating every chain twice, colliders on the same node with the same shape become one, springs that move nothing drawn are marked unused (see ModelFetchOptions.skipUnusedJointDynamics), and the springs run the joint dynamics broad phase. glTF models without springs skip the skin weight scan this takes.",
+      "type": "patch"
+    },
+    {
+      "packageName": "@zephyr3d/loaders",
+      "comment": "VRM import sets MToonMaterial.distantDetailBoost to 0.5 on blended MToon materials, an avatar's face layers, so eyelines, irises and highlights no longer fade into the face a few metres away; re-import models to pick this up.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@zephyr3d/loaders"
+}
