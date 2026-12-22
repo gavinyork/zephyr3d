@@ -2795,7 +2795,10 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
                         pb.mod(pb.float(ShaderHelper.getFramestamp(this)), SSR_STEP_OFFSET_FRAMES)
                       ),
                       0.5
-                    )
+                    ),
+                    // The water is not in the depth it traces: a hit next to the start is the
+                    // bank it meets, not the surface itself
+                    true
                   )
                 : screenSpaceRayTracing_Linear2D(
                     this,
@@ -2810,7 +2813,11 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
                     this.ssrParams.z,
                     this.ssrParams.w,
                     pb.vec4(ShaderHelper.getRenderSize(this), ShaderHelper.getLinearDepthTextureSize(this)),
-                    ShaderHelper.getLinearDepthTexture(this)
+                    ShaderHelper.getLinearDepthTexture(this),
+                    undefined,
+                    undefined,
+                    undefined,
+                    true
                   );
             }
           );

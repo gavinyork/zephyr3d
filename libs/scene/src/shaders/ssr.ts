@@ -90,7 +90,14 @@ function invProjectPosition(scope: PBInsideFunctionScope, pos: PBShaderExp, mat:
   return scope.invProjectPosition(pos, mat);
 }
 
-/** @internal */
+/**
+ * @internal
+ *
+ * @param offSurface - The ray starts off every surface in the depth buffer, as one reflected by a
+ *   water surface drawn after it does. A hit within two pixels of the start is then real geometry,
+ *   not the ray's own surface, and is kept: rejected, the water's reflection of a bank fell back to
+ *   the sky along the waterline as a bright line.
+ */
 function validateHit(
   scope: PBInsideFunctionScope,
   hit2D: PBShaderExp,
@@ -103,10 +110,11 @@ function validateHit(
   invProjMatrix: PBShaderExp,
   textureSize: PBShaderExp,
   normalTexture?: PBShaderExp,
-  debugValidationOut?: PBShaderExp
+  debugValidationOut?: PBShaderExp,
+  offSurface = false
 ) {
   const pb = scope.$builder;
-  const funcName = hit3D ? 'SSR_validateHit_HiZ' : 'SSR_validateHit';
+  const funcName = (hit3D ? 'SSR_validateHit_HiZ' : 'SSR_validateHit') + (offSurface ? '_OffSurface' : '');
   pb.func(
     funcName,
     [
@@ -134,16 +142,18 @@ function validateHit(
           this.$return(pb.float(0));
         }
       );
-      this.$l.manhattanDist = pb.abs(pb.sub(this.hit2d, this.uv));
-      this.$if(
-        pb.all(pb.lessThan(this.manhattanDist, pb.vec2(pb.div(pb.vec2(2), this.textureSize.xy)))),
-        function () {
-          if (debugValidationOut) {
-            this.debugValidation.x = 0;
+      if (!offSurface) {
+        this.$l.manhattanDist = pb.abs(pb.sub(this.hit2d, this.uv));
+        this.$if(
+          pb.all(pb.lessThan(this.manhattanDist, pb.vec2(pb.div(pb.vec2(2), this.textureSize.xy)))),
+          function () {
+            if (debugValidationOut) {
+              this.debugValidation.x = 0;
+            }
+            this.$return(pb.float(0));
           }
-          this.$return(pb.float(0));
-        }
-      );
+        );
+      }
       if (normalTexture) {
         this.$l.hitNormalWS = pb.sub(
           pb.mul(pb.textureSampleLevel(normalTexture, this.hit2d, 0).rgb, 2),
@@ -229,6 +239,9 @@ function validateHit(
  *   excluded too, as it would make occlusion depend on camera distance.
  *
  * Callers that omit the parameter generate exactly the same shader as before.
+ *
+ * `offSurface`: the ray starts off every surface in the depth buffer, so a hit next to its start is
+ * kept rather than taken for its own surface (see validateHit).
  */
 export function screenSpaceRayTracing_Linear2D(
   scope: PBInsideFunctionScope,
@@ -246,9 +259,11 @@ export function screenSpaceRayTracing_Linear2D(
   linearDepthTex: PBShaderExp,
   normalTexture?: PBShaderExp,
   useBackfaceDepth?: boolean,
-  giTraceOut?: PBShaderExp
+  giTraceOut?: PBShaderExp,
+  offSurface = false
 ) {
   const pb = scope.$builder;
+  const linear2DName = (giTraceOut ? 'SSR_Linear2D_GI' : 'SSR_Linear2D') + (offSurface ? '_OffSurface' : '');
   pb.func('distanceSquared', [pb.vec2('a'), pb.vec2('b')], function () {
     this.$l.x = pb.sub(this.a, this.b);
     this.$return(pb.dot(this.x, this.x));
@@ -411,7 +426,7 @@ export function screenSpaceRayTracing_Linear2D(
     }
   );
   pb.func(
-    giTraceOut ? 'SSR_Linear2D_GI' : 'SSR_Linear2D',
+    linear2DName,
     [
       pb.vec3('rayOrigin'),
       pb.vec3('rayDirection'),
@@ -499,7 +514,9 @@ export function screenSpaceRayTracing_Linear2D(
         this.viewMatrix,
         this.invProjMatrix,
         this.textureSize,
-        normalTexture
+        normalTexture,
+        undefined,
+        offSurface
       );
       if (giTraceOut) {
         // rayIntersectDepth already enforced the thickness window, so an
@@ -516,34 +533,20 @@ export function screenSpaceRayTracing_Linear2D(
       this.$return(pb.vec4(this.hit2D.xy, this.hitDistance, this.confidence));
     }
   );
-  return giTraceOut
-    ? scope.SSR_Linear2D_GI(
-        viewPos,
-        traceRay,
-        viewMatrix,
-        projMatrix,
-        invProjMatrix,
-        stride,
-        maxDistance,
-        maxIterations,
-        thickness,
-        cameraNearFar,
-        textureSize,
-        giTraceOut
-      )
-    : scope.SSR_Linear2D(
-        viewPos,
-        traceRay,
-        viewMatrix,
-        projMatrix,
-        invProjMatrix,
-        stride,
-        maxDistance,
-        maxIterations,
-        thickness,
-        cameraNearFar,
-        textureSize
-      );
+  return scope[linear2DName](
+    viewPos,
+    traceRay,
+    viewMatrix,
+    projMatrix,
+    invProjMatrix,
+    stride,
+    maxDistance,
+    maxIterations,
+    thickness,
+    cameraNearFar,
+    textureSize,
+    ...(giTraceOut ? [giTraceOut] : [])
+  );
 }
 
 /**
@@ -578,6 +581,8 @@ export function SSR_interleavedGradientNoise(
  *   behind the surface.
  * @param stepOffset - Where along the first step the march starts, as a fraction of a step; varied
  *   per pixel and frame, it turns the steps' banding into noise that temporal accumulation removes.
+ * @param offSurface - The ray starts off every surface in the depth buffer, so a hit next to its
+ *   start is kept rather than taken for its own surface (see validateHit).
  */
 export function screenSpaceRayTracing_HiZ(
   scope: PBInsideFunctionScope,
@@ -595,9 +600,11 @@ export function screenSpaceRayTracing_HiZ(
   normalTexture?: PBShaderExp,
   giTrace?: { out: PBShaderExp; thickness: PBShaderExp | number },
   roughness?: PBShaderExp | number,
-  stepOffset?: PBShaderExp | number
+  stepOffset?: PBShaderExp | number,
+  offSurface = false
 ) {
   const pb = scope.$builder;
+  const hiZName = (giTrace ? 'SSR_HiZ_GI' : 'SSR_HiZ') + (offSurface ? '_OffSurface' : '');
   pb.func('SSR_loadDepth', [pb.vec2('uv'), pb.float('level')], function () {
     this.$return(pb.textureSampleLevel(HiZTexture, this.uv, this.level).r);
   });
@@ -785,7 +792,7 @@ export function screenSpaceRayTracing_HiZ(
     }
   );
   pb.func(
-    giTrace ? 'SSR_HiZ_GI' : 'SSR_HiZ',
+    hiZName,
     [
       pb.vec3('viewPos'),
       pb.vec3('traceRay'),
@@ -857,7 +864,9 @@ export function screenSpaceRayTracing_HiZ(
           this.viewMatrix,
           this.invProjMatrix,
           this.textureSize,
-          normalTexture
+          normalTexture,
+          undefined,
+          offSurface
         );
         if (giTrace) {
           this.$l.hit3D = invProjectPosition(this, this.hitUVz, this.invProjMatrix);
@@ -889,38 +898,20 @@ export function screenSpaceRayTracing_HiZ(
   );
   const roughnessArg = roughness ?? 0;
   const stepOffsetArg = stepOffset ?? 0.5;
-  return (
-    giTrace
-      ? scope.SSR_HiZ_GI(
-          viewPos,
-          traceRay,
-          viewMatrix,
-          projMatrix,
-          invProjMatrix,
-          cameraNearFar,
-          maxDistance,
-          textureSize,
-          pb.sub(maxMipLevel, 1),
-          maxIterations,
-          roughnessArg,
-          stepOffsetArg,
-          giTrace.thickness,
-          giTrace.out
-        )
-      : scope.SSR_HiZ(
-          viewPos,
-          traceRay,
-          viewMatrix,
-          projMatrix,
-          invProjMatrix,
-          cameraNearFar,
-          maxDistance,
-          textureSize,
-          pb.sub(maxMipLevel, 1),
-          maxIterations,
-          roughnessArg,
-          stepOffsetArg
-        )
+  return scope[hiZName](
+    viewPos,
+    traceRay,
+    viewMatrix,
+    projMatrix,
+    invProjMatrix,
+    cameraNearFar,
+    maxDistance,
+    textureSize,
+    pb.sub(maxMipLevel, 1),
+    maxIterations,
+    roughnessArg,
+    stepOffsetArg,
+    ...(giTrace ? [giTrace.thickness, giTrace.out] : [])
   ) as PBShaderExp;
 }
 
