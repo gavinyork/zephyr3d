@@ -3,13 +3,14 @@ import { Vector2, Vector3 } from '@zephyr3d/base';
 /**
  * How the clouds of a scatter sky are drawn.
  *
+ * - `none`: no clouds, a clear sky.
  * - `procedural`: the infinitely thin 2D cloud layer evaluated in the sky shader.
  * - `volumetric`: ray-marched volumetric clouds lit by the atmosphere, the default (a WebGL2
  *   device without half float render targets falls back to `procedural`).
  *
  * @public
  */
-export type CloudMode = 'procedural' | 'volumetric';
+export type CloudMode = 'none' | 'procedural' | 'volumetric';
 
 /**
  * Which coverage of the cloud map shapes the clouds (Nubis 2017, slides 57-58).

@@ -213,6 +213,8 @@ export class SkyRenderer extends Disposable {
   private _volumetricActive: boolean;
   private readonly _bindgroupSkyVolumetric: DRef<BindGroup>;
   private static _programSkyVolumetric: Nullable<GPUProgram> = null;
+  private readonly _bindgroupSkyNoCloud: DRef<BindGroup>;
+  private static _programSkyNoCloud: Nullable<GPUProgram> = null;
   private static _volumetricAltitudeWarned = false;
   private _cloudDebugView: VolumetricCloudDebugView;
   private _cloudDebugSlice: number;
@@ -304,6 +306,7 @@ export class SkyRenderer extends Disposable {
     this._cloudShadowSurfaceStrength = 0;
     this._volumetricActive = false;
     this._bindgroupSkyVolumetric = new DRef();
+    this._bindgroupSkyNoCloud = new DRef();
     this._cloudDebugView = 'none';
     this._cloudDebugSlice = 0;
     this._cloudDebugChannel = 0;
@@ -771,7 +774,7 @@ export class SkyRenderer extends Disposable {
     }
   }
   /**
-   * How the clouds of the scatter sky are drawn. Default `volumetric`.
+   * How the clouds of the scatter sky are drawn. Default `volumetric`; `none` draws a clear sky.
    *
    * @remarks
    * `volumetric` needs half float render targets on WebGL2 (`EXT_color_buffer_half_float` or
@@ -1174,6 +1177,7 @@ export class SkyRenderer extends Disposable {
     if (
       this._skyType === 'scatter' &&
       !this._volumetricActive &&
+      this._cloudMode !== 'none' &&
       (this._wind.x !== 0 || this._wind.y !== 0)
     ) {
       // The 2D clouds drift a little each frame: the environment follows them time-sliced
@@ -1793,6 +1797,7 @@ export class SkyRenderer extends Disposable {
     this._volumetricCloudCache.dispose();
     this._cloudShadowMap.dispose();
     this._bindgroupSkyVolumetric.dispose();
+    this._bindgroupSkyNoCloud.dispose();
     if (this._skyDistantLightLut.get()) {
       this._skyDistantLightLut.get()!.getColorAttachments()[0].dispose();
       this._skyDistantLightLut.dispose();
@@ -1972,7 +1977,7 @@ export class SkyRenderer extends Disposable {
    */
   cloudSunTransmittance(_sunDir: Immutable<Vector3>): Vector3 {
     // Volumetric clouds shade the sun per pixel through their shadow instead
-    if (this._skyType !== 'scatter' || this._volumetricActive) {
+    if (this._skyType !== 'scatter' || this._volumetricActive || this._cloudMode === 'none') {
       return Vector3.one();
     }
     const coverage = Math.min(1, Math.max(0, this._cloudy));
@@ -2074,8 +2079,18 @@ export class SkyRenderer extends Disposable {
     const skyLut = getSkyViewLut();
     //const apLut = ScatteringLut.getAerialPerspectiveLut(alpha, 8000);
     const volumetric = this._volumetricActive;
-    const program = volumetric ? SkyRenderer._programSkyVolumetric! : SkyRenderer._programSky.scatter!;
-    const bindgroup = volumetric ? this._bindgroupSkyVolumetric.get()! : this._bindgroupSky.scatter!.get()!;
+    // Volumetric mode above the cloud layer draws the procedural clouds, see _updateVolumetricClouds
+    const procedural = !volumetric && this._cloudMode !== 'none';
+    const program = volumetric
+      ? SkyRenderer._programSkyVolumetric!
+      : procedural
+        ? SkyRenderer._programSky.scatter!
+        : SkyRenderer._programSkyNoCloud!;
+    const bindgroup = volumetric
+      ? this._bindgroupSkyVolumetric.get()!
+      : procedural
+        ? this._bindgroupSky.scatter!.get()!
+        : this._bindgroupSkyNoCloud.get()!;
     if (volumetric) {
       const cache = this._volumetricCloudCache;
       bindgroup.setTexture('cloudFrom', cache.fromMap!, fetchSampler('clamp_linear_nomip'));
@@ -2099,7 +2114,7 @@ export class SkyRenderer extends Disposable {
     bindgroup.setTexture('tLut', tLut, fetchSampler('clamp_linear_nomip'));
     bindgroup.setTexture('skyLut', skyLut, fetchSampler('clamp_linear_nomip'));
     bindgroup.setTexture('msLut', getMultiScatteringLut(), fetchSampler('clamp_linear_nomip'));
-    if (!volumetric) {
+    if (procedural) {
       bindgroup.setValue('cloudy', this._cloudy);
       bindgroup.setValue('cloudIntensity', this._cloudIntensity);
       bindgroup.setValue('time', device.frameInfo.elapsedOverall * 0.001);
@@ -2222,6 +2237,14 @@ export class SkyRenderer extends Disposable {
     if (!this._bindgroupSkyVolumetric.get()) {
       this._bindgroupSkyVolumetric.set(
         device.createBindGroup(SkyRenderer._programSkyVolumetric.bindGroupLayouts[0])
+      );
+    }
+    if (!SkyRenderer._programSkyNoCloud) {
+      SkyRenderer._programSkyNoCloud = SkyRenderer._createScatterProgram(device, 'none');
+    }
+    if (!this._bindgroupSkyNoCloud.get()) {
+      this._bindgroupSkyNoCloud.set(
+        device.createBindGroup(SkyRenderer._programSkyNoCloud.bindGroupLayouts[0])
       );
     }
     if (!this._bindgroupSky.scatter) {

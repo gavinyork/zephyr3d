@@ -1113,7 +1113,7 @@ export function getSceneClass(manager: ResourceManager): SerializableClass {
             this.env.sky.cloudy = value.num[0];
           },
           isValid() {
-            return this.env.sky.skyType === 'scatter';
+            return this.env.sky.skyType === 'scatter' && this.env.sky.cloudMode !== 'none';
           }
         },
         {
@@ -1130,16 +1130,20 @@ export function getSceneClass(manager: ResourceManager): SerializableClass {
             this.env.sky.cloudIntensity = value.num[0];
           },
           isValid() {
-            return this.env.sky.skyType === 'scatter';
+            return this.env.sky.skyType === 'scatter' && this.env.sky.cloudMode !== 'none';
           }
         },
         {
           name: 'CloudMode',
-          description: 'Procedural draws a flat cloud layer; Volumetric draws lit 3D clouds',
+          description:
+            'None leaves the sky clear; Procedural draws a flat cloud layer; Volumetric draws lit 3D clouds',
           type: 'string',
           phase: 1,
           options: {
-            enum: { labels: ['Procedural', 'Volumetric'], values: ['procedural', 'volumetric'] }
+            enum: {
+              labels: ['None', 'Procedural', 'Volumetric'],
+              values: ['none', 'procedural', 'volumetric']
+            }
           },
           // Not the runtime default (volumetric): scenes saved while procedural was the default
           // left it out, and a missing value loads as this one
@@ -2126,7 +2130,7 @@ export function getSceneClass(manager: ResourceManager): SerializableClass {
             this.env.sky.wind.setXY(value.num[0], value.num[1]);
           },
           isValid() {
-            return this.env.sky.skyType === 'scatter';
+            return this.env.sky.skyType === 'scatter' && this.env.sky.cloudMode !== 'none';
           }
         },
         {
