@@ -58,7 +58,8 @@ export const PROBE_PARAM_VEC4S = 4 + 2 * PROBE_MAX_LEVELS;
  * - feedback, when `feedback`: storage buffer, six vec4 per probe along {@link PROBE_FEEDBACK_AXES},
  *   (E/π rgb at the cache exposure, updates accumulated): the irradiance of the last couple of
  *   updates the next voxel bounce reads, see ProbeVolume.
- * - sh, when `sh`: storage buffer, two uvec4 per probe by tile index: the probe's irradiance map
+ * - sh, when `sh`, in place of the irradiance atlas: storage buffer, two uvec4 per probe by tile
+ *   index: the probe's irradiance map
  *   (rgb, and the sky visibility in alpha) fitted with L1 spherical harmonics, f(n) ≈ L0 + L1·n
  *   with the basis constants folded in, as sixteen halves packed in pairs: (L0 r, L0 g),
  *   (L0 b, L0 sky), then L1 xyz of r, g, b and sky in turn. See {@link sampleProbeSH}.
@@ -83,8 +84,11 @@ export function declareProbeUniforms(
 ) {
   const pb = scope.$builder;
   // Static sampler so both share one sampler binding on WebGPU (texture-heavy materials
-  // such as water are near the 16-sampler limit)
-  scope[PROBE_IRRADIANCE] = pb.tex2D().uniform(group).withSampler(getSamplerOptions('clamp_linear_nomip'));
+  // such as water are near the 16-sampler limit). The spherical harmonics stand in for the
+  // irradiance maps where declared, see sampleProbeSH
+  if (!sh) {
+    scope[PROBE_IRRADIANCE] = pb.tex2D().uniform(group).withSampler(getSamplerOptions('clamp_linear_nomip'));
+  }
   scope[PROBE_VISIBILITY] = pb.tex2D().uniform(group).withSampler(getSamplerOptions('clamp_linear_nomip'));
   scope[PROBE_DATA] = writable
     ? pb.vec4[0]().storageBuffer(group)
@@ -813,6 +817,253 @@ function probeSample(
           : scope[funcName](worldPos, normal, toViewer, skyVisibility)
         : scope[funcName](worldPos, normal, toViewer)
   ) as PBShaderExp;
+}
+
+/**
+ * The irradiance of one volume level along each of `dirs`, from the eight surrounding probes
+ * weighted once, for `n`, exactly as {@link sampleProbeLevel} weights them: one more texel per probe
+ * for each direction, into the vec3 variables `outs`. Returns the probes' weighted mean maturity,
+ * 0 when outside the window or no probe is active.
+ * @internal
+ */
+function sampleProbeLevelAlong(
+  scope: PBInsideFunctionScope,
+  level: PBShaderExp,
+  p: PBShaderExp,
+  biased: PBShaderExp,
+  n: PBShaderExp,
+  dirs: PBShaderExp[],
+  outs: PBShaderExp[]
+) {
+  const pb = scope.$builder;
+  const count = dirs.length;
+  const funcName = `Z_sampleProbeLevelAlong${count}`;
+  const params = [pb.int('level'), pb.vec3('p'), pb.vec3('biased'), pb.vec3('n')];
+  for (let k = 0; k < count; k++) {
+    params.push(pb.vec3(`d${k}`));
+  }
+  for (let k = 0; k < count; k++) {
+    params.push(pb.vec3(`e${k}`).out());
+  }
+  pb.func(funcName, params, function () {
+    this.$l.p0 = this[PROBE_PARAMS].at(0);
+    this.$l.p1 = this[PROBE_PARAMS].at(1);
+    this.$l.lo = probeLevelOrigin(this, this.level);
+    this.$l.lg = probeLevelGrid(this, this.level);
+    this.$l.origin = pb.ivec3(this.lo.xyz);
+    this.$l.n3 = pb.ivec3(this.lg.xyz);
+    this.$l.g = pb.sub(pb.div(this.biased, this.lo.w), pb.vec3(this.origin));
+    for (let k = 0; k < count; k++) {
+      this.$l[`sum${k}`] = pb.vec3(0);
+    }
+    this.$l.wsum = pb.float(0);
+    this.$l.wfull = pb.float(0);
+    this.$l.inside = pb.and(
+      pb.all(pb.greaterThanEqual(this.g, pb.vec3(0))),
+      pb.all(pb.lessThanEqual(this.g, pb.sub(pb.vec3(this.n3), pb.vec3(1))))
+    );
+    this.$if(this.inside, function () {
+      this.$l.base = pb.ivec3(pb.clamp(pb.floor(this.g), pb.vec3(0), pb.sub(pb.vec3(this.n3), pb.vec3(2))));
+      this.$l.alpha = pb.clamp(pb.sub(this.g, pb.vec3(this.base)), pb.vec3(0), pb.vec3(1));
+      // Corner tile indices from the first, as sampleProbeLevel finds them
+      this.$l.cornerWorld = pb.add(this.origin, this.base);
+      this.$l.cornerTexel = probeTexelFromWorld(this, this.level, this.cornerWorld);
+      this.$l.strideZ = pb.mul(this.n3.x, this.n3.y);
+      this.$l.tileX0 = pb.add(pb.int(this.lg.w), this.cornerTexel.x);
+      this.$l.tileX1 = this.$choice(
+        pb.lessThan(pb.add(this.cornerTexel.x, 1), this.n3.x),
+        pb.add(this.tileX0, 1),
+        pb.int(this.lg.w)
+      );
+      this.$l.tileY0 = pb.mul(this.cornerTexel.y, this.n3.x);
+      this.$l.tileY1 = this.$choice(
+        pb.lessThan(pb.add(this.cornerTexel.y, 1), this.n3.y),
+        pb.add(this.tileY0, this.n3.x),
+        pb.int(0)
+      );
+      this.$l.tileZ0 = pb.mul(this.cornerTexel.z, this.strideZ);
+      this.$l.tileZ1 = this.$choice(
+        pb.lessThan(pb.add(this.cornerTexel.z, 1), this.n3.z),
+        pb.add(this.tileZ0, this.strideZ),
+        pb.int(0)
+      );
+      this.$l.invVisSize = pb.div(pb.vec2(1), this.p1.zw);
+      this.$l.invIrrSize = pb.div(pb.vec2(1), this.p1.xy);
+      // Each direction's position in the irradiance tiles, read along it for every corner
+      for (let k = 0; k < count; k++) {
+        this.$l[`oct${k}`] = probeTileOct(this, this[`d${k}`]);
+      }
+      this.$for(pb.int('corner'), 0, 8, function () {
+        this.$l.off = pb.ivec3(
+          pb.compAnd(this.corner, 1),
+          pb.compAnd(pb.sar(this.corner, 1), 1),
+          pb.sar(this.corner, 2)
+        );
+        this.$l.ci = pb.add(
+          this.$choice(pb.greaterThan(this.off.x, 0), this.tileX1, this.tileX0),
+          this.$choice(pb.greaterThan(this.off.y, 0), this.tileY1, this.tileY0),
+          this.$choice(pb.greaterThan(this.off.z, 0), this.tileZ1, this.tileZ0)
+        );
+        this.$l.cd = this[PROBE_DATA].at(this.ci);
+        this.$if(pb.and(probeActive(this, this.cd), probeReadable(this, this.ci)), function () {
+          this.$l.pp = probePosition(this, this.level, pb.add(this.cornerWorld, this.off), this.cd);
+          this.$l.tri3 = pb.mix(pb.sub(pb.vec3(1), this.alpha), this.alpha, pb.vec3(this.off));
+          this.$l.tri = pb.mul(this.tri3.x, this.tri3.y, this.tri3.z);
+          this.$l.dirToProbe = pb.normalize(pb.sub(this.pp, this.p));
+          this.$l.wrap = pb.mul(pb.add(pb.dot(this.dirToProbe, this.n), 1), 0.5);
+          this.$l.w = pb.add(pb.mul(this.wrap, this.wrap), 0.2);
+          this.$l.toBiased = pb.sub(this.biased, this.pp);
+          this.$l.dist = pb.length(this.toBiased);
+          this.$l.tile = probeTileCoord(this, this.ci);
+          this.$l.vis = pb.textureSampleLevel(
+            this[PROBE_VISIBILITY],
+            probeTileUV(
+              this,
+              this.tile,
+              probeTileOct(this, pb.div(this.toBiased, pb.max(this.dist, 1e-6))),
+              this.p0.w,
+              this.invVisSize
+            ),
+            0
+          );
+          this.$l.mean = this.vis.x;
+          this.$l.variance = pb.abs(pb.sub(pb.mul(this.mean, this.mean), this.vis.y));
+          this.$if(pb.greaterThan(this.dist, this.mean), function () {
+            this.$l.dd = pb.sub(this.dist, this.mean);
+            this.$l.cheb = pb.div(this.variance, pb.add(this.variance, pb.mul(this.dd, this.dd)));
+            this.w = pb.mul(this.w, pb.max(pb.mul(this.cheb, this.cheb, this.cheb), 0.05));
+          });
+          this.$if(pb.lessThan(this.w, 0.2), function () {
+            this.w = pb.mul(this.w, pb.div(pb.mul(this.w, this.w), 0.04));
+          });
+          this.w = pb.mul(this.w, this.tri);
+          this.wfull = pb.add(this.wfull, this.w);
+          this.w = pb.mul(this.w, probeMaturity(this, this.cd));
+          for (let k = 0; k < count; k++) {
+            this[`sum${k}`] = pb.add(
+              this[`sum${k}`],
+              pb.mul(
+                pb.textureSampleLevel(
+                  this[PROBE_IRRADIANCE],
+                  probeTileUV(this, this.tile, this[`oct${k}`], this.p0.z, this.invIrrSize),
+                  0
+                ).rgb,
+                this.w
+              )
+            );
+          }
+          this.wsum = pb.add(this.wsum, this.w);
+        });
+      });
+    });
+    this.$l.inv = pb.div(1, pb.max(this.wsum, 1e-5));
+    for (let k = 0; k < count; k++) {
+      this[`e${k}`] = pb.mul(this[`sum${k}`], this.inv);
+    }
+    this.$return(this.$choice(pb.greaterThan(this.wfull, 1e-5), pb.div(this.wsum, this.wfull), pb.float(0)));
+  });
+  return scope[funcName](level, p, biased, n, ...dirs, ...outs) as PBShaderExp;
+}
+
+/**
+ * Probe volume irradiance at a surface along each of `dirs` (vec3 expressions), from one walk over
+ * the probes weighted for `normal`: walks the levels as {@link sampleProbeIrradiance} does in
+ * `surface` mode, with the same weights and fades, and reads one more texel per probe for each
+ * direction, see {@link sampleProbeLevelAlong}. For materials whose irradiance is wanted along
+ * several directions, which would otherwise walk the volume once for each. Writes the irradiance
+ * (E/π, scaled as `surface` mode scales it) into the vec3 variables `outs`, one per direction, and
+ * returns the coverage.
+ * @internal
+ */
+export function sampleProbeIrradianceAlong(
+  scope: PBInsideFunctionScope,
+  worldPos: PBShaderExp,
+  normal: PBShaderExp,
+  toViewer: PBShaderExp,
+  dirs: PBShaderExp[],
+  outs: PBShaderExp[]
+) {
+  const pb = scope.$builder;
+  const count = dirs.length;
+  if (count === 0 || outs.length !== count) {
+    throw new Error('sampleProbeIrradianceAlong(): one output per direction, at least one');
+  }
+  const funcName = `Z_sampleProbeIrradianceAlong${count}`;
+  const params = [pb.vec3('p'), pb.vec3('n'), pb.vec3('toViewer')];
+  for (let k = 0; k < count; k++) {
+    params.push(pb.vec3(`d${k}`));
+  }
+  for (let k = 0; k < count; k++) {
+    params.push(pb.vec3(`e${k}`).out());
+  }
+  pb.func(funcName, params, function () {
+    this.$l.p0 = this[PROBE_PARAMS].at(0);
+    this.$l.p2 = this[PROBE_PARAMS].at(2);
+    this.$l.anchor = this[PROBE_PARAMS].at(3).xyz;
+    this.$l.levels = pb.int(this.p0.x);
+    this.$l.viewDist = pb.length(this.toViewer);
+    this.$l.v = pb.div(this.toViewer, pb.max(this.viewDist, 1e-6));
+    for (let k = 0; k < count; k++) {
+      this.$l[`acc${k}`] = pb.vec3(0);
+    }
+    this.$l.accW = pb.float(0);
+    this.$for(pb.int('l'), 0, pb.min(this.levels, PROBE_MAX_LEVELS), function () {
+      this.$if(pb.greaterThanEqual(this.accW, 0.999), function () {
+        this.$break();
+      });
+      this.$l.lo = probeLevelOrigin(this, this.l);
+      this.$l.viewFade = pb.clamp(pb.div(this.viewDist, this.lo.w), 0, 1);
+      this.$l.biased = pb.add(
+        this.p,
+        pb.mul(pb.add(pb.mul(this.n, this.p2.y), pb.mul(this.v, this.p2.z, this.viewFade)), this.lo.w)
+      );
+      this.$l.lg = probeLevelGrid(this, this.l);
+      this.$l.g = pb.sub(pb.div(this.biased, this.lo.w), this.lo.xyz);
+      this.$l.edge = pb.min(this.g, pb.sub(pb.sub(this.lg.xyz, pb.vec3(1)), this.g));
+      this.edge = pb.min(
+        this.edge,
+        pb.sub(
+          pb.sub(pb.mul(this.lg.xyz, 0.5), pb.vec3(1)),
+          pb.abs(pb.div(pb.sub(this.biased, this.anchor), this.lo.w))
+        )
+      );
+      this.$l.t = pb.smoothStep(0.5, 2.5, pb.min(pb.min(this.edge.x, this.edge.y), this.edge.z));
+      this.$if(pb.greaterThan(this.t, 0), function () {
+        const levelOuts: PBShaderExp[] = [];
+        for (let k = 0; k < count; k++) {
+          this.$l[`level${k}`] = pb.vec3(0);
+          levelOuts.push(this[`level${k}`]);
+        }
+        this.$l.levelMaturity = sampleProbeLevelAlong(
+          this,
+          this.l,
+          this.p,
+          this.biased,
+          this.n,
+          Array.from({ length: count }, (_, k) => this[`d${k}`] as PBShaderExp),
+          levelOuts
+        );
+        this.$if(pb.greaterThan(this.levelMaturity, 1e-5), function () {
+          this.$l.maturity = this.$choice(
+            pb.equal(this.l, pb.sub(this.levels, 1)),
+            pb.float(1),
+            this.levelMaturity
+          );
+          this.$l.share = pb.mul(this.t, this.maturity, pb.sub(1, this.accW));
+          for (let k = 0; k < count; k++) {
+            this[`acc${k}`] = pb.add(this[`acc${k}`], pb.mul(this[`level${k}`], this.share));
+          }
+          this.accW = pb.add(this.accW, this.share);
+        });
+      });
+    });
+    this.$l.scale = pb.div(this.p2.x, pb.max(this.accW, 1e-4));
+    for (let k = 0; k < count; k++) {
+      this[`e${k}`] = pb.mul(this[`acc${k}`], this.scale);
+    }
+    this.$return(this.accW);
+  });
+  return scope[funcName](worldPos, normal, toViewer, ...dirs, ...outs) as PBShaderExp;
 }
 
 /**

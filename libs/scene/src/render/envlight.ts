@@ -17,10 +17,15 @@ import { getProbeVolumeForDraw } from './gi/probe_volume';
 import {
   applyScreenGIBindGroup,
   declareScreenGIUniforms,
-  sampleScreenGI,
+  screenGIFragmentSH,
   usesScreenGI
 } from './gi/gi_resolve';
-import { declareProbeUniforms, sampleProbeIrradiance, sampleProbeIrradianceAndSky } from '../shaders/probes';
+import {
+  declareProbeUniforms,
+  sampleProbeIrradiance,
+  sampleProbeIrradianceAlong,
+  sampleProbeIrradianceAndSky
+} from '../shaders/probes';
 
 /**
  * Depth-proportional term of the SSGI history rejection tolerance. fp16 storage of
@@ -58,6 +63,85 @@ const SSGI_REPAIR_WIDE_CLAMP_TEXELS = 8;
  */
 const SSGI_REPAIR_MIN_RADIUS_TEXELS = 1;
 const SSGI_REPAIR_MAX_RADIUS_TEXELS = 16;
+
+/** Private globals of a fragment's read of the resolved probes, see {@link screenGIFill}. */
+const SCREEN_GI_GLOBALS = ['zScreenGISHR', 'zScreenGISHG', 'zScreenGISHB', 'zScreenGISHS'] as const;
+const SCREEN_GI_COVERAGE = 'zScreenGICoverage';
+
+/**
+ * Reads the probes resolved per pixel (see usesScreenGI) once per fragment, into the L1 spherical
+ * harmonics every read of the fragment then evaluates at its own normal (see
+ * {@link screenGIIrradiance}). Kept in private globals, so the reads of any function of the fragment
+ * share them, behind a test at run time (the coverage is negative until read), so whichever branch
+ * reads first fills them.
+ */
+function screenGIFill(scope: PBInsideFunctionScope, ctx: DrawContext) {
+  const pb = scope.$builder;
+  const global = pb.getGlobalScope();
+  if (!global[SCREEN_GI_COVERAGE]) {
+    // Global declarations precede every function in the generated source
+    global[SCREEN_GI_COVERAGE] = pb.float(-1);
+    for (const name of SCREEN_GI_GLOBALS) {
+      global[name] = pb.vec4(0);
+    }
+  }
+  const funcName = 'Z_screenGIFill';
+  pb.func(funcName, [], function () {
+    this.$if(pb.lessThan(this[SCREEN_GI_COVERAGE], 0), function () {
+      // Locals for the out parameters: a private global cannot be passed for one in WGSL
+      this.$l.fillR = pb.vec4(0);
+      this.$l.fillG = pb.vec4(0);
+      this.$l.fillB = pb.vec4(0);
+      this.$l.fillS = pb.vec4(0);
+      this[SCREEN_GI_COVERAGE] = screenGIFragmentSH(
+        this,
+        ctx,
+        this.fillR,
+        this.fillG,
+        this.fillB,
+        this.fillS
+      );
+      this[SCREEN_GI_GLOBALS[0]] = this.fillR;
+      this[SCREEN_GI_GLOBALS[1]] = this.fillG;
+      this[SCREEN_GI_GLOBALS[2]] = this.fillB;
+      this[SCREEN_GI_GLOBALS[3]] = this.fillS;
+    });
+  });
+  global[funcName]();
+}
+
+/**
+ * The irradiance (rgb, E/π, scaled as the probes read) at `normal` and the coverage (a) of the
+ * resolved probes {@link screenGIFill} read for the fragment.
+ */
+function screenGIIrradiance(scope: PBInsideFunctionScope, ctx: DrawContext, normal: PBShaderExp) {
+  const pb = scope.$builder;
+  screenGIFill(scope, ctx);
+  const funcName = 'Z_screenGIIrradiance';
+  pb.func(funcName, [pb.vec3('n')], function () {
+    this.$l.l1 = pb.vec3(
+      pb.dot(this[SCREEN_GI_GLOBALS[0]].yzw, this.n),
+      pb.dot(this[SCREEN_GI_GLOBALS[1]].yzw, this.n),
+      pb.dot(this[SCREEN_GI_GLOBALS[2]].yzw, this.n)
+    );
+    this.$l.l0 = pb.vec3(
+      this[SCREEN_GI_GLOBALS[0]].x,
+      this[SCREEN_GI_GLOBALS[1]].x,
+      this[SCREEN_GI_GLOBALS[2]].x
+    );
+    this.$return(pb.vec4(pb.max(pb.add(this.l0, this.l1), pb.vec3(0)), pb.max(this[SCREEN_GI_COVERAGE], 0)));
+  });
+  return pb.getGlobalScope()[funcName](normal) as PBShaderExp;
+}
+
+/**
+ * The sky visibility (0..1) at `normal` of the resolved probes {@link screenGIFill} read for the
+ * fragment. Resolved at the geometric normal, its gradient is zero: the same at any normal.
+ */
+function screenGISkyVisibility(scope: PBInsideFunctionScope, ctx: DrawContext) {
+  screenGIFill(scope, ctx);
+  return scope.$builder.clamp(scope.$builder.getGlobalScope()[SCREEN_GI_GLOBALS[3]].x, 0, 1) as PBShaderExp;
+}
 
 /**
  * Specular occlusion of the sky's reflection at a world position, from the probe
@@ -246,7 +330,9 @@ export abstract class EnvironmentLighting extends Disposable {
    *
    * With `back` the same walk also gives the irradiance at -normal, for surfaces lit through from
    * behind (see MeshMaterial.getSubsurfaceColor): one more texel per probe instead of walking the
-   * volume again from the other side, see {@link sampleProbeIrradianceAndSky}.
+   * volume again from the other side, see {@link sampleProbeIrradianceAndSky}. Where the probes are
+   * resolved per pixel (see SceneGI.screenResolve) each fragment reads them once, whatever it asks
+   * for, and evaluates them at each normal.
    *
    * @returns The sample, null where the volume does not cover the draw or without a `worldPos`
    *   varying, where the two need none
@@ -263,21 +349,15 @@ export abstract class EnvironmentLighting extends Disposable {
       return null;
     }
     if (usesScreenGI(ctx)) {
-      // Resolved per pixel at the geometric normal, evaluated here at this one
-      scope.$l.zProbeSkyVisibility = pb.float(0);
-      scope.$l.zProbeBackIrradiance = pb.vec3(0);
-      scope.$l.zProbeIrradiance = sampleScreenGI(
-        scope,
-        ctx,
-        normal,
-        scope.zProbeSkyVisibility as PBShaderExp,
-        scope.zProbeBackIrradiance as PBShaderExp
-      );
-      const resolved = scope.zProbeIrradiance as PBShaderExp;
+      scope.$l.zProbeIrradiance = screenGIIrradiance(scope, ctx, normal);
+      scope.$l.zProbeSkyVisibility = screenGISkyVisibility(scope, ctx);
+      if (back) {
+        scope.$l.zProbeBackIrradiance = screenGIIrradiance(scope, ctx, pb.neg(normal));
+      }
       return {
-        irradiance: resolved,
+        irradiance: scope.zProbeIrradiance as PBShaderExp,
         skyVisibility: scope.zProbeSkyVisibility as PBShaderExp,
-        backIrradiance: back ? pb.vec4(scope.zProbeBackIrradiance as PBShaderExp, resolved.a) : undefined
+        backIrradiance: back ? (scope.zProbeBackIrradiance as PBShaderExp) : undefined
       };
     }
     const global = pb.getGlobalScope();
@@ -305,6 +385,55 @@ export abstract class EnvironmentLighting extends Disposable {
     };
   }
   /**
+   * Samples the probe volume at the fragment along each of `dirs`, from one walk over the probes
+   * weighted for `normal`, for materials whose irradiance is wanted along several directions
+   * (particles' up and down, toon shading's normal and up and down, foam on the water's ground):
+   * the walk is most of the cost of reading the volume, and each further direction adds one texel
+   * per probe to it, see {@link sampleProbeIrradianceAlong}. Where the probes are resolved per pixel
+   * (see SceneGI.screenResolve) they are read once and evaluated along each direction.
+   * Declares the results in `scope`, so at most once there.
+   *
+   * @returns For each direction the probe irradiance (rgb) and coverage (a), as
+   *   {@link EnvironmentLighting.getIrradiance} takes them; null where the volume does not cover
+   *   the draw or without a `worldPos` varying
+   * @internal
+   */
+  sampleProbesAlong(
+    scope: PBInsideFunctionScope,
+    normal: PBShaderExp,
+    dirs: PBShaderExp[],
+    ctx?: DrawContext
+  ): Nullable<PBShaderExp[]> {
+    const pb = scope.$builder;
+    if (!ctx || !getProbeVolumeForDraw(ctx) || dirs.length === 0) {
+      return null;
+    }
+    if (usesScreenGI(ctx)) {
+      return dirs.map((dir, k) => {
+        scope.$l[`zProbeAlong${k}`] = screenGIIrradiance(scope, ctx, dir);
+        return scope[`zProbeAlong${k}`] as PBShaderExp;
+      });
+    }
+    const global = pb.getGlobalScope();
+    const worldPos = global.$inputs.worldPos as PBShaderExp | undefined;
+    if (!worldPos) {
+      return null;
+    }
+    const outs = dirs.map((_, k) => {
+      scope.$l[`zProbeAlongE${k}`] = pb.vec3(0);
+      return scope[`zProbeAlongE${k}`] as PBShaderExp;
+    });
+    scope.$l.zProbeAlongCoverage = sampleProbeIrradianceAlong(
+      scope,
+      worldPos,
+      normal,
+      pb.sub(global.camera.position.xyz, worldPos),
+      dirs,
+      outs
+    );
+    return outs.map((e) => pb.vec4(e, scope.zProbeAlongCoverage) as PBShaderExp);
+  }
+  /**
    * Specular occlusion from the probe volume's sky visibility. 1 where probes
    * do not cover the fragment or without a `worldPos` varying.
    *
@@ -324,18 +453,17 @@ export abstract class EnvironmentLighting extends Disposable {
     if (probes) {
       return skySpecularOcclusion(scope, probes.skyVisibility, probes.irradiance.a, NoV, roughness);
     }
-    if (!getProbeVolumeForDraw(ctx)) {
+    if (!ctx || !getProbeVolumeForDraw(ctx)) {
       return pb.float(1);
     }
     if (usesScreenGI(ctx)) {
-      const funcName = 'Z_screenGISkySpecularOcclusion';
-      pb.func(funcName, [pb.vec3('n'), pb.float('NoV'), pb.float('roughness')], function () {
-        this.$l.sky = pb.float(0);
-        this.$l.back = pb.vec3(0);
-        this.$l.resolved = sampleScreenGI(this, ctx, this.n, this.sky, this.back);
-        this.$return(skySpecularOcclusion(this, this.sky, this.resolved.a, this.NoV, this.roughness));
-      });
-      return pb.getGlobalScope()[funcName](normal, NoV, roughness) as PBShaderExp;
+      return skySpecularOcclusion(
+        scope,
+        screenGISkyVisibility(scope, ctx),
+        screenGIIrradiance(scope, ctx, normal).a,
+        NoV,
+        roughness
+      );
     }
     const global = pb.getGlobalScope();
     const worldPos = global.$inputs.worldPos as PBShaderExp | undefined;
@@ -347,8 +475,8 @@ export abstract class EnvironmentLighting extends Disposable {
   /**
    * Turns raw sky irradiance into material shading irradiance: scaled by the environment
    * strength, then replaced by probe GI where covered (probes are not scaled again).
-   * Needs the `worldPos` varying; returns the raw irradiance without a draw context.
-   * `probeIrradiance` is the probe irradiance and coverage, if sampled already, see
+   * Needs the `worldPos` varying where the probes are walked; returns the raw irradiance without a
+   * draw context. `probeIrradiance` is the probe irradiance and coverage, if sampled already, see
    * {@link EnvironmentLighting.getIrradiance}.
    * @param irradiance - Raw sky irradiance along a normal, in the scope it is evaluated in;
    *   evaluated only where the probes leave some of the sky showing
@@ -372,6 +500,9 @@ export abstract class EnvironmentLighting extends Disposable {
       return sky(scope, normal);
     }
     const global = pb.getGlobalScope();
+    if (!probeIrradiance && usesScreenGI(ctx)) {
+      probeIrradiance = screenGIIrradiance(scope, ctx, normal);
+    }
     if (probeIrradiance) {
       // Where the probes cover the fragment in full the sky has no part in it
       const funcName = `Z_envIrradianceOverProbes_${this.getType()}`;
@@ -382,19 +513,6 @@ export abstract class EnvironmentLighting extends Disposable {
         this.$return(pb.mix(sky(this, this.n), this.probe.rgb, this.probe.a));
       });
       return global[funcName](normal, probeIrradiance) as PBShaderExp;
-    }
-    if (usesScreenGI(ctx)) {
-      const funcName = `Z_envIrradianceWithScreenGI_${this.getType()}`;
-      pb.func(funcName, [pb.vec3('n')], function () {
-        this.$l.skyVisibility = pb.float(0);
-        this.$l.back = pb.vec3(0);
-        this.$l.probe = sampleScreenGI(this, ctx, this.n, this.skyVisibility, this.back);
-        this.$if(pb.greaterThanEqual(this.probe.a, 1), function () {
-          this.$return(this.probe.rgb);
-        });
-        this.$return(pb.mix(sky(this, this.n), this.probe.rgb, this.probe.a));
-      });
-      return global[funcName](normal) as PBShaderExp;
     }
     const worldPos = global.$inputs.worldPos as PBShaderExp | undefined;
     if (!worldPos) {

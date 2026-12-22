@@ -647,14 +647,16 @@ export class ProbeVolume {
   }
   /**
    * Binds the volume for {@link sampleProbeIrradiance} in a program that declared it, with the
-   * fast feedback irradiance when declared with `feedback`, and the probes' spherical harmonics
-   * when declared with `sh`.
+   * fast feedback irradiance when declared with `feedback`, and the probes' spherical harmonics in
+   * place of their irradiance maps when declared with `sh`.
    */
   applyBindGroup(bg: BindGroup, feedback = false, sh = false) {
     if (!this._irradiance || !this._visibility || !this._data || !this._feedback || !this._sh) {
       return;
     }
-    bg.setTexture(PROBE_IRRADIANCE, this._irradiance, fetchSampler('clamp_linear_nomip'));
+    if (!sh) {
+      bg.setTexture(PROBE_IRRADIANCE, this._irradiance, fetchSampler('clamp_linear_nomip'));
+    }
     bg.setTexture(PROBE_VISIBILITY, this._visibility, fetchSampler('clamp_linear_nomip'));
     bg.setBuffer(PROBE_DATA, this._data);
     bg.setBuffer(PROBE_READABLE, this._readable!);

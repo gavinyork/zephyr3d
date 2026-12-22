@@ -502,18 +502,25 @@ export class ParticleSpriteMaterial
     const that = this;
     const worldPos = scope.$inputs.worldPos;
     scope.$l.particleIrradiance = pb.vec3(0);
+    // The shadow lookup is offset toward the camera, the only side the quad has
+    scope.$l.particleViewVec = this.calculateViewVector(scope, worldPos);
     if (this.needCalculateEnvLight() && !this.drawContext.lightBlending) {
-      // Up and down, the two halves a probe or sky irradiance differs most between
+      // Up and down, the two halves a probe or sky irradiance differs most between, from one walk
+      // over the probes weighted for the side the quad shows
+      const envLight = this.drawContext.env!.light.envLight;
+      const up = pb.vec3(0, 1, 0);
+      const down = pb.vec3(0, -1, 0);
+      const probes = envLight.hasIrradiance()
+        ? envLight.sampleProbesAlong(scope, scope.particleViewVec, [up, down], this.drawContext)
+        : null;
       scope.particleIrradiance = pb.mul(
         pb.add(
-          this.getEnvLightIrradiance(scope, pb.vec3(0, 1, 0)),
-          this.getEnvLightIrradiance(scope, pb.vec3(0, -1, 0))
+          this.getEnvLightIrradiance(scope, up, probes?.[0]),
+          this.getEnvLightIrradiance(scope, down, probes?.[1])
         ),
         0.5
       );
     }
-    // The shadow lookup is offset toward the camera, the only side the quad has
-    scope.$l.particleViewVec = this.calculateViewVector(scope, worldPos);
     this.forEachLight(scope, function (type, posRange, dirCutoff, colorIntensity, extra, shadow) {
       this.$l.particleDiffuseScale = pb.float(1);
       this.$if(pb.equal(type, LIGHT_TYPE_POINT), function () {

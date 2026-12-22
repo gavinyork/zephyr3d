@@ -678,11 +678,18 @@ export class MToonMaterial extends ToonMaterialBase {
     if (!this.needCalculateEnvLight()) {
       return pb.vec3(0);
     }
-    scope.$l.rawGi = this.getEnvLightIrradiance(scope, normal);
+    // The three from one walk over the probes, weighted for the normal
+    const envLight = this.drawContext.env!.light.envLight;
+    const up = pb.vec3(0, 1, 0);
+    const down = pb.vec3(0, -1, 0);
+    const probes = envLight.hasIrradiance()
+      ? envLight.sampleProbesAlong(scope, normal, [normal, up, down], this.drawContext)
+      : null;
+    scope.$l.rawGi = this.getEnvLightIrradiance(scope, normal, probes?.[0]);
     scope.$l.uniformGi = pb.mul(
       pb.add(
-        this.getEnvLightIrradiance(scope, pb.vec3(0, 1, 0)),
-        this.getEnvLightIrradiance(scope, pb.vec3(0, -1, 0))
+        this.getEnvLightIrradiance(scope, up, probes?.[1]),
+        this.getEnvLightIrradiance(scope, down, probes?.[2])
       ),
       0.5
     );

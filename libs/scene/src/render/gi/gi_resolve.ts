@@ -278,7 +278,7 @@ export function usesScreenGI(ctx?: Nullable<DrawContext>): ctx is DrawContext {
   return !!ctx && !!ctx.screenGISample && !!ctx.screenGI && !!getProbeVolumeForDraw(ctx);
 }
 
-/** Declares what {@link sampleScreenGI} reads, in place of the probe volume. @internal */
+/** Declares what {@link screenGISH} reads, in place of the probe volume. @internal */
 export function declareScreenGIUniforms(scope: PBGlobalScope, ctx: DrawContext) {
   const pb = scope.$builder;
   // One static sampler for the four, shared with the other textures it suits: the light pass of a
@@ -303,92 +303,133 @@ export function applyScreenGIBindGroup(bg: BindGroup, ctx: DrawContext) {
 }
 
 /**
- * The resolved probe volume at the fragment, see {@link GIResolveRenderer}: the irradiance at
- * `normal` (rgb, scaled as the probes read, see sampleProbeIrradiance) and the coverage (a); in
- * `skyVisibility` (a float variable) the sky visibility, and in `backIrradiance` (a vec3 variable)
- * the irradiance at -normal. At half resolution the four texels around the fragment are weighted
- * bilinearly and down by how far the depth each was resolved at is from the fragment's.
+ * The resolved probe volume at a pixel, see {@link GIResolveRenderer}: L1 spherical harmonics of
+ * its irradiance into the vec4 (L0, L1 xyz) variables `shR`, `shG` and `shB`, scaled as the probes
+ * read (see sampleProbeSH), so that E(n)/π ≈ max(L0 + dot(L1, n), 0); the sky visibility in `shS`,
+ * resolved at the geometric normal, as (visibility, 0, 0, 0). Returns the coverage.
+ *
+ * `pixel` is the pixel of the render size (a vec2 of whole numbers) and `depth` its linear depth,
+ * which only the half resolution reads: there the four texels around the pixel are weighted
+ * bilinearly and down by how far the depth each was resolved at is from the pixel's.
  * @internal
  */
-export function sampleScreenGI(
+export function screenGISH(
   scope: PBInsideFunctionScope,
   ctx: DrawContext,
-  normal: PBShaderExp,
-  skyVisibility: PBShaderExp,
-  backIrradiance: PBShaderExp
+  pixel: PBShaderExp,
+  depth: PBShaderExp | number,
+  shR: PBShaderExp,
+  shG: PBShaderExp,
+  shB: PBShaderExp,
+  shS: PBShaderExp
 ) {
   const pb = scope.$builder;
   const half = ctx.screenGI!.half;
-  const funcName = half ? 'Z_sampleScreenGIHalf' : 'Z_sampleScreenGI';
-  pb.func(funcName, [pb.vec3('n'), pb.float('sky').out(), pb.vec3('back').out()], function () {
-    const maps = UNIFORM_SCREEN_GI.map((name) => this[name] as PBShaderExp);
-    if (!half) {
-      this.$l.pix = pb.ivec2(this.$builtins.fragCoord.xy);
-      this.$l.t0 = pb.textureLoad(maps[0], this.pix, 0);
-      this.$l.t1 = pb.textureLoad(maps[1], this.pix, 0);
-      this.$l.t2 = pb.textureLoad(maps[2], this.pix, 0);
-      this.$l.t3 = pb.textureLoad(maps[3], this.pix, 0);
-    } else {
-      const size = this[UNIFORM_SCREEN_GI_SIZE] as PBShaderExp;
-      this.$l.depth = ShaderHelper.nonLinearDepthToLinearNormalized(this, this.$builtins.fragCoord.z);
-      this.$l.invTolerance = pb.div(1, pb.max(pb.mul(this.depth, UPSAMPLE_DEPTH_TOLERANCE), 1e-8));
-      // Texel q was resolved at pixel 2q, so this pixel sits at q = pixel / 2 among them
-      this.$l.pos = pb.mul(pb.floor(this.$builtins.fragCoord.xy), 0.5);
-      this.$l.base = pb.floor(this.pos);
-      this.$l.f = pb.sub(this.pos, this.base);
-      this.$l.maxTexel = pb.sub(size.xy, pb.vec2(1));
-      this.$l.t0 = pb.vec4(0);
-      this.$l.wsum = pb.float(0);
-      this.$l.farthest = pb.float(0);
-      const taps: [number, number][] = [
-        [0, 0],
-        [1, 0],
-        [0, 1],
-        [1, 1]
-      ];
-      taps.forEach(([x, y], i) => {
-        this.$l[`tap${i}`] = pb.ivec2(pb.min(pb.add(this.base, pb.vec2(x, y)), this.maxTexel));
-        this.$l[`s${i}`] = pb.textureLoad(maps[0], this[`tap${i}`], 0);
-        this.$l[`rel${i}`] = pb.mul(pb.abs(pb.sub(this[`s${i}`].a, this.depth)), this.invTolerance);
-        this.farthest = pb.max(this.farthest, this[`rel${i}`]);
-        // Never quite zero: a pixel on no texel's surface takes the nearest one in depth
-        this.$l[`w${i}`] = pb.div(
-          pb.mul(x ? this.f.x : pb.sub(1, this.f.x), y ? this.f.y : pb.sub(1, this.f.y)),
-          pb.add(1, pb.mul(this[`rel${i}`], this[`rel${i}`]))
-        );
-        this.t0 = pb.add(this.t0, pb.mul(this[`s${i}`], this[`w${i}`]));
-        this.wsum = pb.add(this.wsum, this[`w${i}`]);
-      });
-      this.$l.invW = pb.div(1, pb.max(this.wsum, 1e-8));
-      this.t0 = pb.mul(this.t0, this.invW);
-      this.$l.t1 = pb.vec4(0);
-      this.$l.t2 = pb.vec4(0);
-      this.$l.t3 = pb.vec4(0);
-      // All four on the fragment's surface: the filtering samples them, at a quarter of the reads
-      this.$if(pb.lessThan(this.farthest, 1), function () {
-        this.$l.uv = pb.mul(pb.add(this.pos, pb.vec2(0.5)), size.zw);
-        this.t1 = pb.textureSampleLevel(maps[1], this.uv, 0);
-        this.t2 = pb.textureSampleLevel(maps[2], this.uv, 0);
-        this.t3 = pb.textureSampleLevel(maps[3], this.uv, 0);
-      }).$else(function () {
-        taps.forEach((_, i) => {
-          this.t1 = pb.add(this.t1, pb.mul(pb.textureLoad(maps[1], this[`tap${i}`], 0), this[`w${i}`]));
-          this.t2 = pb.add(this.t2, pb.mul(pb.textureLoad(maps[2], this[`tap${i}`], 0), this[`w${i}`]));
-          this.t3 = pb.add(this.t3, pb.mul(pb.textureLoad(maps[3], this[`tap${i}`], 0), this[`w${i}`]));
+  const funcName = half ? 'Z_screenGISHHalf' : 'Z_screenGISH';
+  pb.func(
+    funcName,
+    [
+      pb.vec2('pixel'),
+      pb.float('depth'),
+      pb.vec4('shR').out(),
+      pb.vec4('shG').out(),
+      pb.vec4('shB').out(),
+      pb.vec4('shS').out()
+    ],
+    function () {
+      const maps = UNIFORM_SCREEN_GI.map((name) => this[name] as PBShaderExp);
+      if (!half) {
+        this.$l.pix = pb.ivec2(this.pixel);
+        this.$l.t0 = pb.textureLoad(maps[0], this.pix, 0);
+        this.$l.t1 = pb.textureLoad(maps[1], this.pix, 0);
+        this.$l.t2 = pb.textureLoad(maps[2], this.pix, 0);
+        this.$l.t3 = pb.textureLoad(maps[3], this.pix, 0);
+      } else {
+        const size = this[UNIFORM_SCREEN_GI_SIZE] as PBShaderExp;
+        this.$l.invTolerance = pb.div(1, pb.max(pb.mul(this.depth, UPSAMPLE_DEPTH_TOLERANCE), 1e-8));
+        // Texel q was resolved at pixel 2q, so this pixel sits at q = pixel / 2 among them
+        this.$l.pos = pb.mul(this.pixel, 0.5);
+        this.$l.base = pb.floor(this.pos);
+        this.$l.f = pb.sub(this.pos, this.base);
+        this.$l.maxTexel = pb.sub(size.xy, pb.vec2(1));
+        this.$l.t0 = pb.vec4(0);
+        this.$l.wsum = pb.float(0);
+        this.$l.farthest = pb.float(0);
+        const taps: [number, number][] = [
+          [0, 0],
+          [1, 0],
+          [0, 1],
+          [1, 1]
+        ];
+        taps.forEach(([x, y], i) => {
+          this.$l[`tap${i}`] = pb.ivec2(pb.min(pb.add(this.base, pb.vec2(x, y)), this.maxTexel));
+          this.$l[`s${i}`] = pb.textureLoad(maps[0], this[`tap${i}`], 0);
+          this.$l[`rel${i}`] = pb.mul(pb.abs(pb.sub(this[`s${i}`].a, this.depth)), this.invTolerance);
+          this.farthest = pb.max(this.farthest, this[`rel${i}`]);
+          // Never quite zero: a pixel on no texel's surface takes the nearest one in depth
+          this.$l[`w${i}`] = pb.div(
+            pb.mul(x ? this.f.x : pb.sub(1, this.f.x), y ? this.f.y : pb.sub(1, this.f.y)),
+            pb.add(1, pb.mul(this[`rel${i}`], this[`rel${i}`]))
+          );
+          this.t0 = pb.add(this.t0, pb.mul(this[`s${i}`], this[`w${i}`]));
+          this.wsum = pb.add(this.wsum, this[`w${i}`]);
         });
-        this.t1 = pb.mul(this.t1, this.invW);
-        this.t2 = pb.mul(this.t2, this.invW);
-        this.t3 = pb.mul(this.t3, this.invW);
-      });
+        this.$l.invW = pb.div(1, pb.max(this.wsum, 1e-8));
+        this.t0 = pb.mul(this.t0, this.invW);
+        this.$l.t1 = pb.vec4(0);
+        this.$l.t2 = pb.vec4(0);
+        this.$l.t3 = pb.vec4(0);
+        // All four on the pixel's surface: the filtering samples them, at a quarter of the reads
+        this.$if(pb.lessThan(this.farthest, 1), function () {
+          this.$l.uv = pb.mul(pb.add(this.pos, pb.vec2(0.5)), size.zw);
+          this.t1 = pb.textureSampleLevel(maps[1], this.uv, 0);
+          this.t2 = pb.textureSampleLevel(maps[2], this.uv, 0);
+          this.t3 = pb.textureSampleLevel(maps[3], this.uv, 0);
+        }).$else(function () {
+          taps.forEach((_, i) => {
+            this.t1 = pb.add(this.t1, pb.mul(pb.textureLoad(maps[1], this[`tap${i}`], 0), this[`w${i}`]));
+            this.t2 = pb.add(this.t2, pb.mul(pb.textureLoad(maps[2], this[`tap${i}`], 0), this[`w${i}`]));
+            this.t3 = pb.add(this.t3, pb.mul(pb.textureLoad(maps[3], this[`tap${i}`], 0), this[`w${i}`]));
+          });
+          this.t1 = pb.mul(this.t1, this.invW);
+          this.t2 = pb.mul(this.t2, this.invW);
+          this.t3 = pb.mul(this.t3, this.invW);
+        });
+      }
+      // L1 = 2 L0 ratio, see the resolve
+      this.$l.twoL0 = pb.mul(this.t0.rgb, 2);
+      this.shR = pb.vec4(this.t0.r, pb.mul(this.t1.xyz, this.twoL0.r));
+      this.shG = pb.vec4(this.t0.g, pb.mul(this.t2.xyz, this.twoL0.g));
+      this.shB = pb.vec4(this.t0.b, pb.mul(this.t3.xyz, this.twoL0.b));
+      this.shS = pb.vec4(this.t1.w, 0, 0, 0);
+      this.$return(this.t2.w);
     }
-    // E(n) = L0 + L1·n = L0 (1 + 2 ratio·n), and at -n with the L1 term negated
-    this.$l.lobe = pb.mul(
-      pb.vec3(pb.dot(this.t1.xyz, this.n), pb.dot(this.t2.xyz, this.n), pb.dot(this.t3.xyz, this.n)),
-      2
-    );
-    this.sky = this.t1.w;
-    this.back = pb.mul(this.t0.rgb, pb.max(pb.sub(pb.vec3(1), this.lobe), pb.vec3(0)));
-    this.$return(pb.vec4(pb.mul(this.t0.rgb, pb.max(pb.add(pb.vec3(1), this.lobe), pb.vec3(0))), this.t2.w));
-  });
-  return scope[funcName](normal, skyVisibility, backIrradiance) as PBShaderExp;
+  );
+  return scope[funcName](pixel, depth, shR, shG, shB, shS) as PBShaderExp;
+}
+
+/**
+ * {@link screenGISH} at the fragment of a light pass: its pixel, and its linear depth from the
+ * fragment depth. @internal
+ */
+export function screenGIFragmentSH(
+  scope: PBInsideFunctionScope,
+  ctx: DrawContext,
+  shR: PBShaderExp,
+  shG: PBShaderExp,
+  shB: PBShaderExp,
+  shS: PBShaderExp
+) {
+  const pb = scope.$builder;
+  const fragCoord = scope.$builtins.fragCoord as PBShaderExp;
+  return screenGISH(
+    scope,
+    ctx,
+    pb.floor(fragCoord.xy),
+    ctx.screenGI!.half ? ShaderHelper.nonLinearDepthToLinearNormalized(scope, fragCoord.z) : 0,
+    shR,
+    shG,
+    shB,
+    shS
+  );
 }

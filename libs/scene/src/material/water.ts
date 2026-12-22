@@ -3348,7 +3348,18 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
           this.dbgSpecular = pb.add(this.dbgSpecular, pb.mul(this.specularTerm, this.shadow));
         });
         if (that.needCalculateEnvLight()) {
-          this.$l.irradiance = that.getEnvLightIrradiance(this, this.diffuseNormal);
+          // With foam on the ground both from one walk over the probes
+          const envLight = that.drawContext.env!.light.envLight;
+          const probes =
+            hasGroundFoam && envLight.hasIrradiance()
+              ? envLight.sampleProbesAlong(
+                  this,
+                  this.diffuseNormal,
+                  [this.diffuseNormal, this.groundNormal],
+                  that.drawContext
+                )
+              : null;
+          this.$l.irradiance = that.getEnvLightIrradiance(this, this.diffuseNormal, probes?.[0]);
           // On `mediumPath`, so zero from below. The foam term is unconditional.
           this.$l.sss = pb.mul(
             this.getScattering(this.mediumPath),
@@ -3364,7 +3375,7 @@ export class WaterMaterial extends applyMaterialMixins(MeshMaterial, mixinLight)
             this.groundFoamRadiance = pb.add(
               this.groundFoamRadiance,
               pb.mul(
-                that.getEnvLightIrradiance(this, this.groundNormal),
+                that.getEnvLightIrradiance(this, this.groundNormal, probes?.[1]),
                 this.foamColor,
                 this.groundFoamOpacity,
                 1 / Math.PI

@@ -10,6 +10,7 @@ import { linearToGamma } from '../shaders/misc';
 import { fetchSampler } from '../utility/misc';
 import { getActiveProbeVolume } from '../render/gi/probe_volume';
 import { declareProbeUniforms, sampleProbeIrradiance } from '../shaders/probes';
+import { applyScreenGIBindGroup, declareScreenGIUniforms, screenGISH } from '../render/gi/gi_resolve';
 import { AbstractPostEffect, PostEffectLayer } from './posteffect';
 import type { PostEffectSetupContext } from './posteffect';
 
@@ -480,14 +481,16 @@ export class SSGI extends AbstractPostEffect {
   ) {
     const sampleHistory = !!(previousColor && motion && previousSurface);
     const probes = getActiveProbeVolume(ctx.scene);
-    const envHash = `${ctx.env!.light.getHash()}:probes${probes ? 1 : 0}`;
+    // The probes resolved per pixel this frame, read in place of walking them, see SceneGI.screenResolve
+    const screenGI = probes ? (ctx.screenGI ?? null) : null;
+    const envHash = `${ctx.env!.light.getHash()}:probes${screenGI ? (screenGI.half ? 'h' : 'f') : probes ? 1 : 0}`;
     const historyHash = sampleHistory ? `${previousColor!.uid}:${motion!.uid}:${previousSurface!.uid}` : '';
     const hizHash = hiZ ? `${hiZ.uid}` : '';
     const programHash = `${sampleHistory ? '1' : '0'}:${hiZ ? '1' : '0'}:${ctx.camera.ssgiResolvedSettings.raysPerPixel}:${envHash}`;
     const bindGroupHash = `${currentColor.uid}:${depth.uid}:${normal.uid}:(${historyHash}):(${hizHash}):${ctx.camera.ssgiResolvedSettings.raysPerPixel}:${envHash}`;
     let program = SSGI._tracePrograms[programHash];
     if (!program) {
-      program = this.createTraceProgram(ctx, !!hiZ, sampleHistory, !!probes);
+      program = this.createTraceProgram(ctx, !!hiZ, sampleHistory, !!probes, !!screenGI);
       SSGI._tracePrograms[programHash] = program;
     }
     const colorSampler = fetchSampler('clamp_linear_nomip');
@@ -545,7 +548,11 @@ export class SSGI extends AbstractPostEffect {
     bindGroup.setValue('skyOcclusion', ctx.camera.ssgiSkyOcclusion);
     bindGroup.setValue('flip', this.needFlip(ctx.device) ? 1 : 0);
     ctx.env!.light.envLight.updateBindGroup(bindGroup);
-    probes?.applyBindGroup(bindGroup);
+    if (screenGI) {
+      applyScreenGIBindGroup(bindGroup, ctx);
+    } else {
+      probes?.applyBindGroup(bindGroup);
+    }
     ctx.device.setProgram(program);
     ctx.device.setBindGroup(0, bindGroup);
     this.drawFullscreenQuad(AbstractPostEffect.getDefaultRenderState(ctx, 'always'));
@@ -727,7 +734,13 @@ export class SSGI extends AbstractPostEffect {
   }
 
   /** @internal */
-  private createTraceProgram(ctx: DrawContext, useHiZ: boolean, sampleHistory: boolean, useProbes: boolean) {
+  private createTraceProgram(
+    ctx: DrawContext,
+    useHiZ: boolean,
+    sampleHistory: boolean,
+    useProbes: boolean,
+    useScreenGI: boolean
+  ) {
     const raysPerPixel = ctx.camera.ssgiResolvedSettings.raysPerPixel;
     const program = ctx.device.buildRenderProgram({
       vertex(pb) {
@@ -771,7 +784,9 @@ export class SSGI extends AbstractPostEffect {
         this.radianceParams = pb.vec4().uniform(0);
         this.skyOcclusion = pb.float().uniform(0);
         ctx.env!.light.envLight.initShaderBindings(pb);
-        if (useProbes) {
+        if (useScreenGI) {
+          declareScreenGIUniforms(this, ctx);
+        } else if (useProbes) {
           declareProbeUniforms(this, 0);
         }
         this.$outputs.outColor = pb.vec4();
@@ -839,7 +854,36 @@ export class SSGI extends AbstractPostEffect {
             // With probes the baseline is their irradiance, which already includes occlusion
             // and bounces; rays only add on-screen detail.
             this.$l.probeValid = pb.float(0);
-            if (useProbes) {
+            if (useScreenGI) {
+              // The render size pixel at this uv and its depth, as the resolve took them
+              this.$l.giR = pb.vec4(0);
+              this.$l.giG = pb.vec4(0);
+              this.$l.giB = pb.vec4(0);
+              this.$l.giS = pb.vec4(0);
+              this.$l.giCoverage = screenGISH(
+                this,
+                ctx,
+                pb.floor(pb.mul(this.uv, pb.vec2(pb.textureDimensions(this.depthTex, 0)))),
+                this.pos.w,
+                this.giR,
+                this.giG,
+                this.giB,
+                this.giS
+              );
+              this.$l.giIrradiance = pb.max(
+                pb.add(
+                  pb.vec3(this.giR.x, this.giG.x, this.giB.x),
+                  pb.vec3(
+                    pb.dot(this.giR.yzw, this.worldNormal),
+                    pb.dot(this.giG.yzw, this.worldNormal),
+                    pb.dot(this.giB.yzw, this.worldNormal)
+                  )
+                ),
+                pb.vec3(0)
+              );
+              this.iblIrradiance = pb.mix(this.iblIrradiance, this.giIrradiance, this.giCoverage);
+              this.probeValid = this.giCoverage;
+            } else if (useProbes) {
               this.$l.worldPos = pb.mul(this.invViewMatrix, pb.vec4(this.pos.xyz, 1)).xyz;
               this.$l.cameraPos = pb.mul(this.invViewMatrix, pb.vec4(0, 0, 0, 1)).xyz;
               this.$l.probe = sampleProbeIrradiance(

@@ -37,7 +37,11 @@ export type IMixinLight = {
   receivesCloudShadow(): boolean;
   needCalculateEnvLight(): boolean;
   getUniformNormalScale(scope: PBInsideFunctionScope): PBShaderExp;
-  getEnvLightIrradiance(scope: PBInsideFunctionScope, normal: PBShaderExp): PBShaderExp;
+  getEnvLightIrradiance(
+    scope: PBInsideFunctionScope,
+    normal: PBShaderExp,
+    probeIrradiance?: PBShaderExp
+  ): PBShaderExp;
   getEnvLightRadiance(
     scope: PBInsideFunctionScope,
     reflectVec: PBShaderExp,
@@ -567,10 +571,12 @@ export function mixinLight<T extends typeof MeshMaterial>(BaseCls: T) {
      *
      * @param scope - Shader scope
      * @param normal - Fragment normal vector
+     * @param probeIrradiance - The probe volume's irradiance and coverage along `normal`, if
+     *   sampled already, see EnvironmentLighting.sampleProbesAlong
      *
      * @returns Irradiance of current environment light of type vec3
      */
-    getEnvLightIrradiance(scope: PBInsideFunctionScope, normal: PBShaderExp) {
+    getEnvLightIrradiance(scope: PBInsideFunctionScope, normal: PBShaderExp, probeIrradiance?: PBShaderExp) {
       if (!this.needCalculateEnvLight()) {
         console.warn('getEnvLightIrradiance(): No need to calculate environment lighting');
         return scope.$builder.vec3(0);
@@ -579,8 +585,12 @@ export function mixinLight<T extends typeof MeshMaterial>(BaseCls: T) {
         return scope.$builder.vec3(0);
       }
       // Already scaled by the environment strength; see EnvironmentLighting.getIrradiance
-      const irradiance = this.drawContext.env!.light.envLight.getIrradiance(scope, normal, this.drawContext)
-        .rgb as PBShaderExp;
+      const irradiance = this.drawContext.env!.light.envLight.getIrradiance(
+        scope,
+        normal,
+        this.drawContext,
+        probeIrradiance
+      ).rgb as PBShaderExp;
       const ao = this.getScreenAmbientOcclusion(scope);
       return ao ? scope.$builder.mul(irradiance, ao) : irradiance;
     }
