@@ -72,9 +72,9 @@
     "@zephyr3d/backend-webgpu": "workspace:^0.3.0",
     "@zephyr3d/base": "workspace:^0.2.13",
     "@zephyr3d/device": "workspace:^0.5.0",
-    "@zephyr3d/loaders": "workspace:^0.3.0",
-    "@zephyr3d/physics": "workspace:^0.2.0",
-    "@zephyr3d/physics-rapier": "workspace:^0.1.4",
-    "@zephyr3d/scene": "workspace:^0.13.0"
+    "@zephyr3d/loaders": "workspace:^0.3.1",
+    "@zephyr3d/physics": "workspace:^0.2.1",
+    "@zephyr3d/physics-rapier": "workspace:^0.1.5",
+    "@zephyr3d/scene": "workspace:^0.14.0"
   }
 }

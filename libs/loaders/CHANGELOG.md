@@ -1,6 +1,11 @@
 # Change Log - @zephyr3d/loaders
 
-This log was last generated on Tue, 22 Dec 2026 17:25:49 GMT and should not be manually modified.
+This log was last generated on Wed, 23 Dec 2026 11:45:36 GMT and should not be manually modified.
+
+## 0.3.1
+Wed, 23 Dec 2026 11:45:36 GMT
+
+_Version update only_
 
 ## 0.3.0
 Tue, 22 Dec 2026 17:25:49 GMT

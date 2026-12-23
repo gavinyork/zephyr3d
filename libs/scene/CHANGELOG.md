@@ -1,6 +1,24 @@
 # Change Log - @zephyr3d/scene
 
-This log was last generated on Tue, 22 Dec 2026 17:25:49 GMT and should not be manually modified.
+This log was last generated on Wed, 23 Dec 2026 11:45:36 GMT and should not be manually modified.
+
+## 0.14.0
+Wed, 23 Dec 2026 11:45:36 GMT
+
+### Minor changes
+
+- New scene GI setting GIScreenResolve (SceneGI.screenResolve: off, half or full; default half) that lowers the cost of GI on opaque surfaces, most of all where they are expensive to shade or drawn over each other. Off keeps the previous behaviour.
+- The scatter sky has a new cloud mode, none, that draws a clear sky (SkyRenderer.cloudMode, CloudMode in the editor).
+- Auto exposure now uses centre-weighted histogram metering that leaves out the darkest and brightest parts of the view, set by the new camera properties autoExposureLowPercent and autoExposureHighPercent, so dark corners, lights and sky sway it less; some views may settle at a different exposure than before. In physical lighting the manual exposure can now be set as an EV100 value with Camera.exposureMode 'ev100' and Camera.exposureEV100, besides the default 'physicalCamera' mode with aperture, shutter time and ISO. New Camera.meterExposureAsync measures the luminance of the view to judge its exposure by, and tonemapDisplayGrey gives the display value of a grey through a tone mapping curve.
+
+### Patches
+
+- Fixed GI converging in patches after a lighting change of the whole scene, such as the sun setting or the sky dimming. The GI probe stats now report such changes (lightingChange).
+- Lower GI cost for SSGI when GIScreenResolve is on, and for particles, MToon and water with ground foam.
+- Fixed water reflecting the height fog of a night sky far too bright.
+- Fixed a bright line along the waterline in water reflections.
+- Fixed a dark ring with coloured fringes on walls around bright windows and openings when GIScreenResolve is half or full.
+- Fixed GI letting sunlight through thin roofs and walls, which lit interiors with a bright band along the ceiling and the top of the walls.
 
 ## 0.13.0
 Tue, 22 Dec 2026 17:25:49 GMT

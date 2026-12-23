@@ -2,6 +2,21 @@
   "name": "@zephyr3d/physics-rapier",
   "entries": [
     {
+      "version": "0.1.5",
+      "tag": "@zephyr3d/physics-rapier_v0.1.5",
+      "date": "Wed, 23 Dec 2026 11:45:36 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@zephyr3d/scene\" from `^0.13.0` to `0.14.0`"
+          },
+          {
+            "comment": "Updating dependency \"@zephyr3d/physics\" from `^0.2.0` to `0.2.1`"
+          }
+        ]
+      }
+    },
+    {
       "version": "0.1.4",
       "tag": "@zephyr3d/physics-rapier_v0.1.4",
       "date": "Tue, 22 Dec 2026 17:25:49 GMT",

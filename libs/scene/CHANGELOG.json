@@ -2,6 +2,44 @@
   "name": "@zephyr3d/scene",
   "entries": [
     {
+      "version": "0.14.0",
+      "tag": "@zephyr3d/scene_v0.14.0",
+      "date": "Wed, 23 Dec 2026 11:45:36 GMT",
+      "comments": {
+        "patch": [
+          {
+            "comment": "Fixed GI converging in patches after a lighting change of the whole scene, such as the sun setting or the sky dimming. The GI probe stats now report such changes (lightingChange)."
+          },
+          {
+            "comment": "Lower GI cost for SSGI when GIScreenResolve is on, and for particles, MToon and water with ground foam."
+          },
+          {
+            "comment": "Fixed water reflecting the height fog of a night sky far too bright."
+          },
+          {
+            "comment": "Fixed a bright line along the waterline in water reflections."
+          },
+          {
+            "comment": "Fixed a dark ring with coloured fringes on walls around bright windows and openings when GIScreenResolve is half or full."
+          },
+          {
+            "comment": "Fixed GI letting sunlight through thin roofs and walls, which lit interiors with a bright band along the ceiling and the top of the walls."
+          }
+        ],
+        "minor": [
+          {
+            "comment": "New scene GI setting GIScreenResolve (SceneGI.screenResolve: off, half or full; default half) that lowers the cost of GI on opaque surfaces, most of all where they are expensive to shade or drawn over each other. Off keeps the previous behaviour."
+          },
+          {
+            "comment": "The scatter sky has a new cloud mode, none, that draws a clear sky (SkyRenderer.cloudMode, CloudMode in the editor)."
+          },
+          {
+            "comment": "Auto exposure now uses centre-weighted histogram metering that leaves out the darkest and brightest parts of the view, set by the new camera properties autoExposureLowPercent and autoExposureHighPercent, so dark corners, lights and sky sway it less; some views may settle at a different exposure than before. In physical lighting the manual exposure can now be set as an EV100 value with Camera.exposureMode 'ev100' and Camera.exposureEV100, besides the default 'physicalCamera' mode with aperture, shutter time and ISO. New Camera.meterExposureAsync measures the luminance of the view to judge its exposure by, and tonemapDisplayGrey gives the display value of a grey through a tone mapping curve."
+          }
+        ]
+      }
+    },
+    {
       "version": "0.13.0",
       "tag": "@zephyr3d/scene_v0.13.0",
       "date": "Tue, 22 Dec 2026 17:25:49 GMT",

@@ -1,6 +1,13 @@
 # Change Log - @zephyr3d/editor
 
-This log was last generated on Tue, 22 Dec 2026 17:25:49 GMT and should not be manually modified.
+This log was last generated on Wed, 23 Dec 2026 11:45:36 GMT and should not be manually modified.
+
+## 0.8.0
+Wed, 23 Dec 2026 11:45:36 GMT
+
+### Minor changes
+
+- New Exposure Assistant in the View menu for setting the camera exposure by measurement instead of by eye: it meters the view or a grey ball placed in the scene, shows the luminance histogram with the clipped and crushed shares, and applies the result to the camera's EV100, ISO, shutter time or aperture. It can also fix the exposure auto exposure has settled at as a manual one. The same measurement is available over MCP as camera_exposure_meter.
 
 ## 0.7.0
 Tue, 22 Dec 2026 17:25:49 GMT

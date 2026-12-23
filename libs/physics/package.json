@@ -1,6 +1,6 @@
 {
   "name": "@zephyr3d/physics",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Rigid-body physics for zephyr3d, with replaceable physics engines",
   "homepage": "https://github.com/gavinyork/zephyr3d#readme",
   "type": "module",
@@ -72,6 +72,6 @@
   "dependencies": {
     "@zephyr3d/base": "workspace:^0.2.13",
     "@zephyr3d/device": "workspace:^0.5.0",
-    "@zephyr3d/scene": "workspace:^0.13.0"
+    "@zephyr3d/scene": "workspace:^0.14.0"
   }
 }
