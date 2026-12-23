@@ -740,6 +740,64 @@ export class VoxelLighting {
             this.$return(pb.mul(this.spot, this.falloff));
           }
         );
+        // 1 where the light gets from where a shadow ray of the voxel starts sampling, `firstSample`,
+        // back to the voxel faces open to it, else 0. The ray starts off the voxel corner toward the
+        // light and skips a voxel more to clear the surface the voxel holds, some 0.75 voxel in
+        // all, which steps over a wall or roof thinner than that: the faces under a sunlit roof,
+        // open to the room below, took the sun of its top. From the centre of those faces, by
+        // their cosines, to `firstSample`: a dip of the field along the way, a `stride` below both
+        // ends, is geometry in between, as the probes test their moves (ProbeVolume). Sphere traced, a
+        // `stride` at least
+        pb.func(
+          'Z_lightReachesFaces',
+          [
+            pb.vec3('p'),
+            pb.vec3('L'),
+            pb.vec3('firstSample'),
+            pb.float('half'),
+            pb.vec3('openPos'),
+            pb.vec3('openNeg'),
+            pb.float('stride'),
+            pb.int('minLevel')
+          ],
+          function () {
+            this.$l.wPos = pb.mul(this.openPos, pb.max(this.L, pb.vec3(0)));
+            this.$l.wNeg = pb.mul(this.openNeg, pb.max(pb.neg(this.L), pb.vec3(0)));
+            this.$l.wSum = pb.add(pb.dot(this.wPos, pb.vec3(1)), pb.dot(this.wNeg, pb.vec3(1)));
+            // No face open to the light: it lights none
+            this.$if(pb.lessThanEqual(this.wSum, 0), function () {
+              this.$return(pb.float(1));
+            });
+            this.$l.faceCentre = pb.add(
+              this.p,
+              pb.mul(pb.sub(this.wPos, this.wNeg), pb.div(this.half, this.wSum))
+            );
+            this.$l.seg = pb.sub(this.firstSample, this.faceCentre);
+            this.$l.len = pb.length(this.seg);
+            this.$l.d = sampleGlobalSDFWithVoxel(this, this.faceCentre, levels, this.minLevel).x;
+            this.$l.dipBelow = pb.sub(
+              pb.min(this.d, sampleGlobalSDFWithVoxel(this, this.firstSample, levels, this.minLevel).x),
+              this.stride
+            );
+            this.$l.t = pb.float(0);
+            this.$for(pb.int('i'), 0, 16, function () {
+              this.t = pb.add(this.t, pb.max(this.d, this.stride));
+              this.$if(pb.greaterThanEqual(this.t, this.len), function () {
+                this.$break();
+              });
+              this.d = sampleGlobalSDFWithVoxel(
+                this,
+                pb.add(this.faceCentre, pb.mul(this.seg, pb.div(this.t, this.len))),
+                levels,
+                this.minLevel
+              ).x;
+              this.$if(pb.lessThan(this.d, this.dipBelow), function () {
+                this.$return(pb.float(0));
+              });
+            });
+            this.$return(pb.float(1));
+          }
+        );
         pb.main(function () {
           this.$l.index = this.$builtins.globalInvocationId.x;
           this.$if(pb.greaterThanEqual(this.index, this.listArgs.at(3)), function () {
@@ -799,6 +857,13 @@ export class VoxelLighting {
               this[`open${j}`] = pb.or(this[`open${j}`], pb.and(this.isOpen, pb.equal(this.k, j)));
             }
           });
+          // The open faces as masks, (+x, +y, +z) and (-x, -y, -z), and a quarter field voxel, for
+          // Z_lightReachesFaces
+          const mask = (scope: PBInsideFunctionScope, k: number) =>
+            scope.$choice(scope[`open${k}`], pb.float(1), pb.float(0)) as PBShaderExp;
+          this.$l.openPos = pb.vec3(mask(this, 0), mask(this, 1), mask(this, 2));
+          this.$l.openNeg = pb.vec3(mask(this, 3), mask(this, 4), mask(this, 5));
+          this.$l.reachStep = pb.mul(this.info.w, 0.25);
           this.$l.albedo = this.a.rgb;
           // Diffuse colour boost: luminance to the power 1 / boost, hue kept, held under 1 so the
           // multi-bounce feedback cannot run away
@@ -819,18 +884,32 @@ export class VoxelLighting {
           this.$if(pb.greaterThan(this.sunDir.w, 0.5), function () {
             this.$l.L = pb.neg(this.sunDir.xyz);
             this.$l.ps = pb.add(this.p, pb.mul(pb.sign(this.L), this.vs, 0.48), pb.mul(this.L, this.vs, 0.4));
-            const coneShadow = (scope: PBInsideFunctionScope) =>
-              sdfConeShadow(
-                scope,
-                scope.ps,
+            const coneShadow = (scope: PBInsideFunctionScope) => {
+              scope.$l.sunShadow = scope.Z_lightReachesFaces(
+                scope.p,
                 scope.L,
-                scope.params.z,
-                scope.vs,
-                pb.mul(scope[GLOBAL_SDF_PARAMS].x, scope[GLOBAL_SDF_LEVELS].at(levels - 1).w, 0.5),
-                levels,
-                SHADOW_STEPS,
+                pb.add(scope.ps, pb.mul(scope.L, scope.vs)),
+                scope.half,
+                scope.openPos,
+                scope.openNeg,
+                scope.reachStep,
                 scope.level
               );
+              scope.$if(pb.greaterThan(scope.sunShadow, 0), function () {
+                this.sunShadow = sdfConeShadow(
+                  this,
+                  this.ps,
+                  this.L,
+                  this.params.z,
+                  this.vs,
+                  pb.mul(this[GLOBAL_SDF_PARAMS].x, this[GLOBAL_SDF_LEVELS].at(levels - 1).w, 0.5),
+                  levels,
+                  SHADOW_STEPS,
+                  this.level
+                );
+              });
+              return scope.sunShadow as PBShaderExp;
+            };
             if (sunShadowMap) {
               // The depth map along the sun; a voxel is lit as far as any of its open faces is,
               // so test from its centre pushed half a voxel towards the light, the PCF spanning
@@ -957,19 +1036,32 @@ export class VoxelLighting {
                   pb.mul(this.SL, this.vs, 0.4)
                 );
                 this.$l.slen = pb.sub(pb.dot(pb.sub(this.posRange.xyz, this.sps), this.SL), this.info.w);
-                this.$if(pb.greaterThan(this.slen, 0), function () {
-                  this.lightShadow = sdfConeShadow(
-                    this,
-                    this.sps,
-                    this.SL,
-                    pb.float(HARD_SHADOW_TAN),
-                    this.vs,
-                    this.slen,
-                    levels,
-                    SHADOW_STEPS,
-                    this.level
-                  );
-                });
+                this.lightShadow = this.Z_lightReachesFaces(
+                  this.p,
+                  this.SL,
+                  pb.add(this.sps, pb.mul(this.SL, pb.clamp(this.slen, 0, this.vs))),
+                  this.half,
+                  this.openPos,
+                  this.openNeg,
+                  this.reachStep,
+                  this.level
+                );
+                this.$if(
+                  pb.and(pb.greaterThan(this.slen, 0), pb.greaterThan(this.lightShadow, 0)),
+                  function () {
+                    this.lightShadow = sdfConeShadow(
+                      this,
+                      this.sps,
+                      this.SL,
+                      pb.float(HARD_SHADOW_TAN),
+                      this.vs,
+                      this.slen,
+                      levels,
+                      SHADOW_STEPS,
+                      this.level
+                    );
+                  }
+                );
               }
             );
             for (let k = 0; k < 6; k++) {

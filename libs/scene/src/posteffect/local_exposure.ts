@@ -5,7 +5,7 @@ import { fetchSampler } from '../utility/misc';
 
 /**
  * Range of log2 luminance, in the scene's units (cd/m² in physical lighting), spread over the
- * bins of the bilateral grid: the auto exposure meter's range.
+ * bins of the bilateral grid: the range of the auto exposure's histogram too.
  * @internal
  */
 export const LOCAL_EXPOSURE_LOG_MIN = -10;
@@ -52,18 +52,8 @@ const GRID_COPIES = 16;
 const GRID_FIXED_SCALE = 65536;
 /** Highest log2 luminance the fixed point sums take, 64 stops above the floor */
 const GRID_LOG_MAX = LOCAL_EXPOSURE_LOG_FLOOR + 64;
-
-/**
- * Range of the log2 luminance the auto exposure meters, for the meter the compute build gathers
- * on the side. At most 64 stops: the compute build sums it in fixed point.
- * @internal
- */
-export interface LocalExposureMeterRange {
-  /** log2 of the luminance floor */
-  floor: number;
-  min: number;
-  max: number;
-}
+/** Luminance texels along a side of a grid cell, for the auto exposure's histogram @internal */
+export const LOCAL_EXPOSURE_CELL_TEXELS = CELL_TEXELS;
 
 /**
  * Sizes of the textures the local exposure is built in, for an input of a given size.
@@ -147,8 +137,8 @@ export function getLocalExposureGridWidth(layout: LocalExposureLayout) {
  * each tap once: a workgroup per cell, whose lanes tap neighbouring texels together and add to sums
  * per bin in shared memory, in fixed point so that they can add atomically, in any order, to the
  * same result. The log luminance waits in shared memory, in half floats, for the means of the blur.
- * The same pass gathers the auto exposure's meter for every cell, see
- * {@link LocalExposureBuilder.meter}.
+ *
+ * The grid's bins, over the whole view, are also the auto exposure's histogram.
  * @internal
  */
 export class LocalExposureBuilder {
@@ -168,33 +158,19 @@ export class LocalExposureBuilder {
   private readonly _params: Vector4;
   private readonly _params2: Vector4;
   private readonly _params3: Vector4;
-  private readonly _params4: Vector4;
   /** Storage textures of the compute build: the grid, copied to the caller's, and the blur's input */
   private _gridStorage: Nullable<Texture2D>;
   private _blurSetupStorage: Nullable<Texture2D>;
-  private _meterStorage: Nullable<Texture2D>;
-  private _meterBuilt: boolean;
   constructor() {
     this._params = new Vector4();
     this._params2 = new Vector4();
     this._params3 = new Vector4();
-    this._params4 = new Vector4();
     this._gridStorage = null;
     this._blurSetupStorage = null;
-    this._meterStorage = null;
-    this._meterBuilt = false;
   }
   /** Whether the grid is built with compute shaders on the device */
   static usesCompute(device: AbstractDevice) {
     return device.type === 'webgpu';
-  }
-  /**
-   * The auto exposure's meter gathered by the last compute build, until {@link LocalExposureBuilder.build}
-   * runs without compute: per grid cell, rgba32f, the sum of the centre-weighted log2 luminance in
-   * red and the sum of the weights in green, over every luminance texel of the cell.
-   */
-  get meter(): Nullable<Texture2D> {
-    return this._meterBuilt ? this._meterStorage : null;
   }
   /** Releases the storage textures of the compute build */
   dispose() {
@@ -202,9 +178,6 @@ export class LocalExposureBuilder {
     this._gridStorage = null;
     this._blurSetupStorage?.dispose();
     this._blurSetupStorage = null;
-    this._meterStorage?.dispose();
-    this._meterStorage = null;
-    this._meterBuilt = false;
   }
   /**
    * Renders the grid into `grid` (see {@link getLocalExposureGridWidth}, height cellsY) and the
@@ -214,7 +187,6 @@ export class LocalExposureBuilder {
    * @param input - The scene, multiplied by `1 / sceneScale`
    * @param sceneScale - What the input is multiplied by to give the scene's luminance units
    * @param kernelSizePercent - Diameter of the blur, in percent of the view's width
-   * @param meterRange - Range of the auto exposure's meter, gathered by the compute build
    */
   build(
     device: AbstractDevice,
@@ -224,17 +196,15 @@ export class LocalExposureBuilder {
     blurred: Texture2D,
     layout: LocalExposureLayout,
     sceneScale: number,
-    kernelSizePercent: number,
-    meterRange: LocalExposureMeterRange
+    kernelSizePercent: number
   ) {
     LocalExposureBuilder._prepare(device);
     const pool = device.pool;
     const temps: Texture2D[] = [];
     let blurSetup: Texture2D;
     if (LocalExposureBuilder.usesCompute(device)) {
-      blurSetup = this._buildCompute(device, input, grid, layout, sceneScale, meterRange);
+      blurSetup = this._buildCompute(device, input, grid, layout, sceneScale);
     } else {
-      this._meterBuilt = false;
       blurSetup = this._buildFragment(device, draw, input, grid, layout, sceneScale, temps);
     }
     const blurMiddle = pool.fetchTemporalTexture2D(
@@ -277,8 +247,7 @@ export class LocalExposureBuilder {
     input: Texture2D,
     grid: Texture2D,
     layout: LocalExposureLayout,
-    sceneScale: number,
-    meterRange: LocalExposureMeterRange
+    sceneScale: number
   ): Texture2D {
     LocalExposureBuilder._prepareCompute(device);
     this._gridStorage = this._storage(device, this._gridStorage, 'rgba16f', grid.width, grid.height);
@@ -289,32 +258,27 @@ export class LocalExposureBuilder {
       layout.blurWidth,
       layout.blurHeight
     );
-    this._meterStorage = this._storage(device, this._meterStorage, 'rgba32f', layout.cellsX, layout.cellsY);
     this._params.setXYZW(1 / input.width, 1 / input.height, sceneScale, layout.downscale);
     this._params2.setXYZW(layout.lumWidth, layout.lumHeight, layout.cellsX, layout.blurTexels);
-    this._params3.setXYZW(layout.blurWidth, layout.blurHeight, input.width / Math.max(1, input.height), 0);
-    this._params4.setXYZW(meterRange.floor, meterRange.min, meterRange.max, 0);
+    this._params3.setXYZW(layout.blurWidth, layout.blurHeight, 0, 0);
     const bg = LocalExposureBuilder._bindgroupGrid!;
     bg.setTexture('tex', input, fetchSampler('clamp_linear_nomip'));
     bg.setValue('params', this._params);
     bg.setValue('params2', this._params2);
     bg.setValue('params3', this._params3);
-    bg.setValue('params4', this._params4);
     bg.setTexture('grid', this._gridStorage);
     bg.setTexture('blurSetup', this._blurSetupStorage);
-    bg.setTexture('meter', this._meterStorage);
     device.setProgram(LocalExposureBuilder._programGrid);
     device.setBindGroup(0, bg);
     device.compute(layout.cellsX, layout.cellsY, 1);
     device.copyTexture2D(this._gridStorage, 0, grid, 0);
-    this._meterBuilt = true;
     return this._blurSetupStorage;
   }
   /** A storage texture of the given size, `tex` itself while it fits */
   private _storage(
     device: AbstractDevice,
     tex: Nullable<Texture2D>,
-    format: 'rgba16f' | 'rgba32f',
+    format: 'rgba16f',
     width: number,
     height: number
   ): Texture2D {
@@ -634,20 +598,14 @@ export class LocalExposureBuilder {
         // x, y: size of the luminance, z: grid cells across, w: luminance texels along a side of
         // a texel of the blurred luminance
         this.params2 = pb.vec4().uniform(0);
-        // x, y: size of the blurred luminance, z: aspect ratio of the input
+        // x, y: size of the blurred luminance
         this.params3 = pb.vec4().uniform(0);
-        // x: log2 of the meter's luminance floor, y, z: range of its log2
-        this.params4 = pb.vec4().uniform(0);
         this.tex = pb.tex2D().uniform(0);
         this.grid = pb.texStorage2D.rgba16float().storage(0);
         this.blurSetup = pb.texStorage2D.rgba16float().storage(0);
-        this.meter = pb.texStorage2D.rgba32float().storage(0);
         // The sums per bin in fixed point, slot 2k the log luminance from its floor times weight
         // of bin k and slot 2k + 1 the weight, GRID_COPIES of each side by side
         this.hist = pb.atomic_uint[GRID_SLOTS * GRID_COPIES]().workgroup();
-        // The meter's sums in fixed point, the weighted log luminance from the range's minimum,
-        // then the weights
-        this.meterSums = pb.atomic_uint[2 * GRID_COPIES]().workgroup();
         // The cell's log luminance, two texels a word: GRID_LANES x GRID_LANES patches, a lane's
         // two neighbouring patches of a row in a word
         this.stage = pb.uint[(CELL_TEXELS * CELL_TEXELS) / 2]().workgroup();
@@ -663,12 +621,7 @@ export class LocalExposureBuilder {
           this.$for(pb.int('s'), 0, (GRID_SLOTS * GRID_COPIES) / GRID_THREADS, function () {
             pb.atomicStore(this.hist.at(pb.add(pb.mul(this.s, GRID_THREADS), this.t)), pb.uint(0));
           });
-          this.$if(pb.lessThan(this.t, 2 * GRID_COPIES), function () {
-            pb.atomicStore(this.meterSums.at(this.t), pb.uint(0));
-          });
           pb.workgroupBarrier();
-          this.$l.meterSum = pb.float(0);
-          this.$l.meterWeight = pb.float(0);
           // A row of patches at a time; each tap of the lanes reads one patch, texels side by side
           this.$for(pb.int('j'), 0, GRID_TAPS, function () {
             this.$l.row = pb.add(this.cellOrigin.y, pb.mul(this.j, GRID_LANES), this.lane.y);
@@ -716,21 +669,6 @@ export class LocalExposureBuilder {
                   this.hist.at(pb.add(this.a1, GRID_COPIES)),
                   pb.uint(pb.add(pb.mul(this.f, GRID_FIXED_SCALE), 0.5))
                 );
-                // The meter: centre-weighted, about three times as much in the middle of the view
-                // as at its sides
-                this.$l.d = pb.mul(pb.sub(this[`uv${i}`], pb.vec2(0.5)), pb.vec2(this.params3.z, 1));
-                this.$l.w = pb.exp(pb.neg(pb.dot(this.d, this.d)));
-                this.meterSum = pb.add(
-                  this.meterSum,
-                  pb.mul(
-                    pb.sub(
-                      pb.clamp(pb.max(this[`l${i}`], this.params4.x), this.params4.y, this.params4.z),
-                      this.params4.y
-                    ),
-                    this.w
-                  )
-                );
-                this.meterWeight = pb.add(this.meterWeight, this.w);
               });
             }
             for (let p = 0; p < GRID_TAPS / 2; p++) {
@@ -740,14 +678,6 @@ export class LocalExposureBuilder {
               );
             }
           });
-          pb.atomicAdd(
-            this.meterSums.at(this.histCopy),
-            pb.uint(pb.add(pb.mul(this.meterSum, GRID_FIXED_SCALE), 0.5))
-          );
-          pb.atomicAdd(
-            this.meterSums.at(pb.add(this.histCopy, GRID_COPIES)),
-            pb.uint(pb.add(pb.mul(this.meterWeight, GRID_FIXED_SCALE), 0.5))
-          );
           pb.workgroupBarrier();
           // The cell's texel of each pair of bins, divided by the texels of a cell
           this.$if(pb.lessThan(this.t, PAIRS), function () {
@@ -779,25 +709,6 @@ export class LocalExposureBuilder {
                 pb.uint(this.cell.y)
               ),
               pb.div(this.v, CELL_TEXELS * CELL_TEXELS)
-            );
-          });
-          this.$if(pb.equal(this.t, PAIRS), function () {
-            this.$l.sum = pb.float(0);
-            this.$l.weight = pb.float(0);
-            this.$for(pb.int('c'), 0, GRID_COPIES, function () {
-              this.sum = pb.add(this.sum, pb.float(pb.atomicLoad(this.meterSums.at(this.c))));
-              this.weight = pb.add(
-                this.weight,
-                pb.float(pb.atomicLoad(this.meterSums.at(pb.add(this.c, GRID_COPIES))))
-              );
-            });
-            // Out of fixed point, the log luminance back from the range's minimum
-            this.sum = pb.div(this.sum, GRID_FIXED_SCALE);
-            this.weight = pb.div(this.weight, GRID_FIXED_SCALE);
-            pb.textureStore(
-              this.meter,
-              pb.uvec2(this.cell),
-              pb.vec4(pb.add(this.sum, pb.mul(this.weight, this.params4.y)), this.weight, 0, 0)
             );
           });
           // The blur's input: the lanes on a texel of the blurred luminance take some of its rows

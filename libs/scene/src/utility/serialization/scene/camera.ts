@@ -15,7 +15,7 @@ import type { AutoExposureMode } from '../../../posteffect/tonemap';
 import type { ToneMapOperator } from '../../../posteffect/tonemap_lut';
 import type { LocalExposureResolution } from '../../../posteffect/local_exposure';
 import { SceneNode } from '../../../scene';
-import type { CameraProjectionMode, CameraSensorFit } from '../../physical';
+import type { CameraExposureMode, CameraProjectionMode, CameraSensorFit } from '../../physical';
 import {
   TAA_DEBUG_ALAPH,
   TAA_DEBUG_CURRENT_COLOR,
@@ -375,6 +375,55 @@ export function getCameraClass(): SerializableClass {
           }
         },
         {
+          name: 'ExposureMode',
+          description:
+            'Where the exposure comes from: EV100 sets it as one number (15 a sunny day, 12 overcast, 7 a lit room, -4 a moonlit night; one more is one stop darker); Physical Camera computes it from the aperture, shutter time and ISO, which change nothing else. The compensation is taken off either way',
+          type: 'string',
+          phase: 1,
+          default: 'physicalCamera',
+          options: {
+            label: 'Exposure Mode',
+            group: 'PostProcessing/ToneMap',
+            enum: {
+              labels: ['Physical Camera', 'EV100'],
+              values: ['physicalCamera', 'ev100']
+            }
+          },
+          get(this: Camera, value) {
+            value.str[0] = this.exposureMode;
+          },
+          set(this: Camera, value) {
+            this.exposureMode = value.str[0] as CameraExposureMode;
+          },
+          isHidden(this: Camera) {
+            return this.scene?.lightingMode !== 'physical';
+          }
+        },
+        {
+          name: 'ExposureEV100',
+          description:
+            'Exposure value at ISO 100 the view is exposed for: 15 a sunny day, 12 overcast, 7 a lit room, -4 a moonlit night. One more is one stop (half the light) darker',
+          type: 'float',
+          phase: 1,
+          default: 15,
+          options: {
+            label: 'EV100',
+            group: 'PostProcessing/ToneMap',
+            minValue: -10,
+            maxValue: 24,
+            animatable: true
+          },
+          get(this: Camera, value) {
+            value.num[0] = this.exposureEV100;
+          },
+          set(this: Camera, value) {
+            this.exposureEV100 = value.num[0];
+          },
+          isHidden(this: Camera) {
+            return this.scene?.lightingMode !== 'physical' || this.exposureMode !== 'ev100';
+          }
+        },
+        {
           name: 'Aperture',
           type: 'float',
           phase: 1,
@@ -393,7 +442,7 @@ export function getCameraClass(): SerializableClass {
             this.aperture = value.num[0];
           },
           isHidden(this: Camera) {
-            return this.scene?.lightingMode !== 'physical';
+            return this.scene?.lightingMode !== 'physical' || this.exposureMode === 'ev100';
           }
         },
         {
@@ -416,7 +465,7 @@ export function getCameraClass(): SerializableClass {
             this.shutterSpeed = value.num[0];
           },
           isHidden(this: Camera) {
-            return this.scene?.lightingMode !== 'physical';
+            return this.scene?.lightingMode !== 'physical' || this.exposureMode === 'ev100';
           }
         },
         {
@@ -437,7 +486,7 @@ export function getCameraClass(): SerializableClass {
             this.ISO = value.num[0];
           },
           isHidden(this: Camera) {
-            return this.scene?.lightingMode !== 'physical';
+            return this.scene?.lightingMode !== 'physical' || this.exposureMode === 'ev100';
           }
         },
         {
@@ -558,6 +607,42 @@ export function getCameraClass(): SerializableClass {
           },
           set(this: Camera, value) {
             this.autoExposureBias = value.num[0];
+          },
+          isHidden(this: Camera) {
+            return !this.autoExposure;
+          }
+        },
+        {
+          name: 'AutoExposureLowPercent',
+          description:
+            'The view is metered as a histogram of its brightness; this share of it, the darkest, is left out of the average the exposure adapts to, so that dark corners and shadows do not brighten the view',
+          type: 'float',
+          phase: 0,
+          default: 10,
+          options: { label: 'Low Percent', group: 'PostProcessing/ToneMap', minValue: 0, maxValue: 100 },
+          get(this: Camera, value) {
+            value.num[0] = this.autoExposureLowPercent;
+          },
+          set(this: Camera, value) {
+            this.autoExposureLowPercent = value.num[0];
+          },
+          isHidden(this: Camera) {
+            return !this.autoExposure;
+          }
+        },
+        {
+          name: 'AutoExposureHighPercent',
+          description:
+            'The view is metered as a histogram of its brightness; what lies above this percentile, the brightest, is left out of the average the exposure adapts to, so that lights, the sun and patches of sky do not darken the view',
+          type: 'float',
+          phase: 0,
+          default: 90,
+          options: { label: 'High Percent', group: 'PostProcessing/ToneMap', minValue: 0, maxValue: 100 },
+          get(this: Camera, value) {
+            value.num[0] = this.autoExposureHighPercent;
+          },
+          set(this: Camera, value) {
+            this.autoExposureHighPercent = value.num[0];
           },
           isHidden(this: Camera) {
             return !this.autoExposure;

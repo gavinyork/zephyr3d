@@ -18,6 +18,7 @@ import {
   applyScreenGIBindGroup,
   declareScreenGIUniforms,
   screenGIFragmentSH,
+  screenGIIrradianceAt,
   usesScreenGI
 } from './gi/gi_resolve';
 import {
@@ -69,11 +70,10 @@ const SCREEN_GI_GLOBALS = ['zScreenGISHR', 'zScreenGISHG', 'zScreenGISHB', 'zScr
 const SCREEN_GI_COVERAGE = 'zScreenGICoverage';
 
 /**
- * Reads the probes resolved per pixel (see usesScreenGI) once per fragment, into the L1 spherical
- * harmonics every read of the fragment then evaluates at its own normal (see
- * {@link screenGIIrradiance}). Kept in private globals, so the reads of any function of the fragment
- * share them, behind a test at run time (the coverage is negative until read), so whichever branch
- * reads first fills them.
+ * Reads the probes resolved per pixel (see usesScreenGI) once per fragment, into what every read
+ * of the fragment then evaluates at its own normal (see {@link screenGIIrradiance}). Kept in
+ * private globals, so the reads of any function of the fragment share them, behind a test at run
+ * time (the coverage is negative until read), so whichever branch reads first fills them.
  */
 function screenGIFill(scope: PBInsideFunctionScope, ctx: DrawContext) {
   const pb = scope.$builder;
@@ -119,17 +119,18 @@ function screenGIIrradiance(scope: PBInsideFunctionScope, ctx: DrawContext, norm
   screenGIFill(scope, ctx);
   const funcName = 'Z_screenGIIrradiance';
   pb.func(funcName, [pb.vec3('n')], function () {
-    this.$l.l1 = pb.vec3(
-      pb.dot(this[SCREEN_GI_GLOBALS[0]].yzw, this.n),
-      pb.dot(this[SCREEN_GI_GLOBALS[1]].yzw, this.n),
-      pb.dot(this[SCREEN_GI_GLOBALS[2]].yzw, this.n)
+    this.$return(
+      pb.vec4(
+        screenGIIrradianceAt(
+          this,
+          this[SCREEN_GI_GLOBALS[0]],
+          this[SCREEN_GI_GLOBALS[1]],
+          this[SCREEN_GI_GLOBALS[2]],
+          this.n
+        ),
+        pb.max(this[SCREEN_GI_COVERAGE], 0)
+      )
     );
-    this.$l.l0 = pb.vec3(
-      this[SCREEN_GI_GLOBALS[0]].x,
-      this[SCREEN_GI_GLOBALS[1]].x,
-      this[SCREEN_GI_GLOBALS[2]].x
-    );
-    this.$return(pb.vec4(pb.max(pb.add(this.l0, this.l1), pb.vec3(0)), pb.max(this[SCREEN_GI_COVERAGE], 0)));
   });
   return pb.getGlobalScope()[funcName](normal) as PBShaderExp;
 }

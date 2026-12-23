@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "New scene GI setting GIScreenResolve (SceneGI.screenResolve: off, half or full; default half) that lowers the cost of GI on opaque surfaces, most of all where they are expensive to shade or drawn over each other. Off keeps the previous behaviour.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}

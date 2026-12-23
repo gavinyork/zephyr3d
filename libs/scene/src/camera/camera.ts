@@ -33,6 +33,7 @@ import { SSS } from '../posteffect/sss';
 import { PostSSS, type SSSDebugOutput } from '../posteffect/postsss';
 import { Tonemap } from '../posteffect/tonemap';
 import type { AutoExposureMode } from '../posteffect/tonemap';
+import type { ExposureMeterOptions, ExposureMeterReading } from '../posteffect/exposure_meter';
 import type { ToneMapOperator } from '../posteffect/tonemap_lut';
 import type { LocalExposureResolution } from '../posteffect/local_exposure';
 import { FXAA } from '../posteffect/fxaa';
@@ -50,8 +51,8 @@ import { DualDepthPeelingOIT } from '../render/dualdepthpeeling_oit';
 import type { HistoryResourceManager } from '../render';
 import type { FrameGraphContext, RenderPipeline } from '../render';
 import { RGHistoryResources } from '../render/rendergraph/history_resources';
-import { calculateEV100, calculatePhysicalExposure } from '../utility/physical';
-import type { LightingMode } from '../utility/physical';
+import { calculateEV100, calculateExposureFromEV100 } from '../utility/physical';
+import type { CameraExposureMode, LightingMode } from '../utility/physical';
 import { checkDebugViews } from '../render/debug_views';
 
 /**
@@ -337,6 +338,10 @@ export class Camera extends SceneNode {
   protected _ISO: number;
   /** @internal Exposure compensation in stops. */
   protected _exposureCompensation: number;
+  /** @internal Where the manual exposure comes from in physical lighting. */
+  protected _exposureMode: CameraExposureMode;
+  /** @internal EV100 of the manual exposure in ev100 mode. */
+  protected _exposureEV100: number;
   /** @internal Tone mapping curve and white balance, synced to the tonemap effect every frame. */
   protected _toneMapOperator: ToneMapOperator;
   protected _whiteBalanceTemperature: number;
@@ -347,6 +352,8 @@ export class Camera extends SceneNode {
   protected _autoExposureMinEV100: number;
   protected _autoExposureMaxEV100: number;
   protected _autoExposureBias: number;
+  protected _autoExposureLowPercent: number;
+  protected _autoExposureHighPercent: number;
   protected _autoExposureCurve: Nullable<Interpolator>;
   protected _autoExposureSpeedUp: number;
   protected _autoExposureSpeedDown: number;
@@ -547,6 +554,8 @@ export class Camera extends SceneNode {
   protected _pickResult: Nullable<PickResult>;
   /** @internal Pending visibility measurement, see measureVisibilityAsync */
   protected _visibilityPromise: Nullable<Promise<Nullable<ObjectVisibilityStats>>>;
+  /** @internal Pending exposure measurement, see meterExposureAsync */
+  protected _exposureMeterPromise: Nullable<Promise<Nullable<ExposureMeterReading>>>;
   /** @internal Resolver of the pending visibility measurement */
   protected _visibilityResolve: Nullable<(result: Nullable<ObjectVisibilityStats>) => void>;
   /** Whether the pending visibility measurement was drawn, its readback still running @internal */
@@ -622,6 +631,9 @@ export class Camera extends SceneNode {
     this._shutterSpeed = 1 / 125;
     this._ISO = 100;
     this._exposureCompensation = 0;
+    this._exposureMode = 'physicalCamera';
+    // Sunny 16, as the default aperture, shutter time and ISO
+    this._exposureEV100 = 15;
     this._toneMapOperator = 'aces';
     this._whiteBalanceTemperature = 6500;
     this._whiteBalanceTint = 0;
@@ -630,6 +642,8 @@ export class Camera extends SceneNode {
     this._autoExposureMinEV100 = -10;
     this._autoExposureMaxEV100 = 20;
     this._autoExposureBias = 0;
+    this._autoExposureLowPercent = 10;
+    this._autoExposureHighPercent = 90;
     this._autoExposureCurve = Tonemap.createDefaultAutoExposureCurve();
     this._autoExposureSpeedUp = 3;
     this._autoExposureSpeedDown = 1;
@@ -757,6 +771,7 @@ export class Camera extends SceneNode {
     this._pickResultResolve = null;
     this._pickIssued = false;
     this._visibilityPromise = null;
+    this._exposureMeterPromise = null;
     this._visibilityResolve = null;
     this._visibilityIssued = false;
     this._pickPosX = 0;
@@ -1166,7 +1181,33 @@ export class Camera extends SceneNode {
   set whiteBalanceTint(val: number) {
     this._whiteBalanceTint = Math.min(Math.max(Number(val) || 0, -1), 1);
   }
-  /** Lens aperture as an f-number. */
+  /**
+   * Where the manual exposure comes from in physical lighting, see {@link CameraExposureMode}.
+   * Default `'physicalCamera'`
+   */
+  get exposureMode(): CameraExposureMode {
+    return this._exposureMode;
+  }
+  set exposureMode(val: CameraExposureMode) {
+    this._exposureMode = val === 'ev100' ? 'ev100' : 'physicalCamera';
+  }
+  /**
+   * EV100 of the manual exposure in the `'ev100'` {@link Camera.exposureMode}: the higher, the
+   * darker the image, one stop per unit; 15 suits a sunny day, 7 a lit room, -4 a moonlit night.
+   * Default 15
+   */
+  get exposureEV100() {
+    return this._exposureEV100;
+  }
+  set exposureEV100(val: number) {
+    if (Number.isFinite(val)) {
+      this._exposureEV100 = val;
+    }
+  }
+  /**
+   * Lens aperture as an f-number. With the shutter time and ISO it sets the exposure in the
+   * `'physicalCamera'` {@link Camera.exposureMode}; nothing else reads it.
+   */
   get aperture() {
     return this._aperture;
   }
@@ -1198,7 +1239,8 @@ export class Camera extends SceneNode {
    * Whether the exposure adapts to the brightness of the view, like an eye or a camera.
    *
    * @remarks
-   * Meters the view every frame (centre-weighted average of the log luminance) and moves the
+   * Meters the view every frame (centre-weighted histogram of the log luminance, averaged between
+   * {@link Camera.autoExposureLowPercent} and {@link Camera.autoExposureHighPercent}) and moves the
    * exposure towards the one {@link Camera.autoExposureMode} picks for that luminance, clamped to
    * {@link Camera.autoExposureMinEV100} and {@link Camera.autoExposureMaxEV100}, then offset by
    * {@link Camera.autoExposureBias}. The camera's own exposure (aperture, shutter, ISO and
@@ -1247,6 +1289,28 @@ export class Camera extends SceneNode {
   }
   set autoExposureBias(val: number) {
     this._autoExposureBias = val;
+  }
+  /**
+   * Percentile of the view's metered brightness below which its darkest part is left out of the
+   * average auto exposure adapts to, so that dark corners and shadows do not brighten the view.
+   * 0 to 100, default 10
+   */
+  get autoExposureLowPercent() {
+    return this._autoExposureLowPercent;
+  }
+  set autoExposureLowPercent(val: number) {
+    this._autoExposureLowPercent = Math.min(Math.max(Number(val) || 0, 0), 100);
+  }
+  /**
+   * Percentile of the view's metered brightness above which its brightest part is left out of the
+   * average auto exposure adapts to, so that lights, the sun and patches of sky do not darken the
+   * view. 0 to 100, default 90
+   */
+  get autoExposureHighPercent() {
+    return this._autoExposureHighPercent;
+  }
+  set autoExposureHighPercent(val: number) {
+    this._autoExposureHighPercent = Math.min(Math.max(Number(val) || 0, 0), 100);
   }
   /**
    * Stops added to the exposure for the brightness of the view, in both
@@ -1411,18 +1475,19 @@ export class Camera extends SceneNode {
       ? this._historyPreExposureCorrection
       : 1;
   }
-  /** Photographic EV100 calculated from aperture, shutter time and ISO. */
+  /**
+   * EV100 of the manual exposure before {@link Camera.exposureCompensation}: {@link Camera.exposureEV100}
+   * in the `'ev100'` {@link Camera.exposureMode}, otherwise the photographic EV100 of the aperture,
+   * shutter time and ISO.
+   */
   get EV100() {
-    return calculateEV100(this._aperture, this._shutterSpeed, this._ISO);
+    return this._exposureMode === 'ev100'
+      ? this._exposureEV100
+      : calculateEV100(this._aperture, this._shutterSpeed, this._ISO);
   }
   /** Scene-linear physical exposure multiplier, including exposure compensation. */
   get exposure() {
-    return calculatePhysicalExposure(
-      this._aperture,
-      this._shutterSpeed,
-      this._ISO,
-      this._exposureCompensation
-    );
+    return calculateExposureFromEV100(this.EV100, this._exposureCompensation);
   }
   /**
    * Gets whether TAA is enabled.
@@ -2721,6 +2786,8 @@ export class Camera extends SceneNode {
     tonemap.autoExposureMinEV100 = this._autoExposureMinEV100;
     tonemap.autoExposureMaxEV100 = this._autoExposureMaxEV100;
     tonemap.autoExposureBias = this._autoExposureBias;
+    tonemap.autoExposureLowPercent = this._autoExposureLowPercent;
+    tonemap.autoExposureHighPercent = this._autoExposureHighPercent;
     tonemap.autoExposureCurve = this._autoExposureCurve;
     tonemap.autoExposureSpeedUp = this._autoExposureSpeedUp;
     tonemap.autoExposureSpeedDown = this._autoExposureSpeedDown;
@@ -2932,6 +2999,42 @@ export class Camera extends SceneNode {
       });
     }
     return this._visibilityPromise;
+  }
+  /**
+   * Measures the luminance across the view in the next frame this camera renders, as it reaches
+   * the tone mapping, to judge the exposure by: a grid of single pixel samples evenly spread over
+   * the view, and optionally the luminance at a world position.
+   *
+   * @remarks
+   * Costs a small draw and its readback, once. The luminance is in the scene's units, cd/m² in
+   * physical lighting, whatever the exposure. Needs tone mapping and half float render targets;
+   * resolves to null without them. A call while a measurement is pending returns that one.
+   *
+   * @param options - What to measure besides the grid
+   * @returns The measurement, see {@link ExposureMeterReading}
+   */
+  meterExposureAsync(options?: ExposureMeterOptions): Promise<Nullable<ExposureMeterReading>> {
+    if (this._exposureMeterPromise) {
+      return this._exposureMeterPromise;
+    }
+    const tonemap = this._postEffectTonemap.get();
+    if (!tonemap?.enabled) {
+      return Promise.resolve(null);
+    }
+    const spot = options?.spot ?? null;
+    const promise = new Promise<Nullable<ExposureMeterReading>>((resolve) => {
+      tonemap.requestExposureMeter({
+        options: { spot: spot ? { x: spot.x, y: spot.y, z: spot.z } : null },
+        resolve: (reading) => {
+          if (this._exposureMeterPromise === promise) {
+            this._exposureMeterPromise = null;
+          }
+          resolve(reading);
+        }
+      });
+    });
+    this._exposureMeterPromise = promise;
+    return promise;
   }
   /** The function resolving the pending visibility measurement while it is yet to be drawn @internal */
   getVisibilityResolveFunc() {

@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Fixed GI converging in patches after a lighting change of the whole scene, such as the sun setting or the sky dimming. The GI probe stats now report such changes (lightingChange).",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}

@@ -10,7 +10,12 @@ import { linearToGamma } from '../shaders/misc';
 import { fetchSampler } from '../utility/misc';
 import { getActiveProbeVolume } from '../render/gi/probe_volume';
 import { declareProbeUniforms, sampleProbeIrradiance } from '../shaders/probes';
-import { applyScreenGIBindGroup, declareScreenGIUniforms, screenGISH } from '../render/gi/gi_resolve';
+import {
+  applyScreenGIBindGroup,
+  declareScreenGIUniforms,
+  screenGIIrradianceAt,
+  screenGISH
+} from '../render/gi/gi_resolve';
 import { AbstractPostEffect, PostEffectLayer } from './posteffect';
 import type { PostEffectSetupContext } from './posteffect';
 
@@ -870,16 +875,12 @@ export class SSGI extends AbstractPostEffect {
                 this.giB,
                 this.giS
               );
-              this.$l.giIrradiance = pb.max(
-                pb.add(
-                  pb.vec3(this.giR.x, this.giG.x, this.giB.x),
-                  pb.vec3(
-                    pb.dot(this.giR.yzw, this.worldNormal),
-                    pb.dot(this.giG.yzw, this.worldNormal),
-                    pb.dot(this.giB.yzw, this.worldNormal)
-                  )
-                ),
-                pb.vec3(0)
+              this.$l.giIrradiance = screenGIIrradianceAt(
+                this,
+                this.giR,
+                this.giG,
+                this.giB,
+                this.worldNormal
               );
               this.iblIrradiance = pb.mix(this.iblIrradiance, this.giIrradiance, this.giCoverage);
               this.probeValid = this.giCoverage;

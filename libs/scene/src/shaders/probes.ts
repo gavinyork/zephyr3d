@@ -58,7 +58,7 @@ export const PROBE_PARAM_VEC4S = 4 + 2 * PROBE_MAX_LEVELS;
  * - feedback, when `feedback`: storage buffer, six vec4 per probe along {@link PROBE_FEEDBACK_AXES},
  *   (E/π rgb at the cache exposure, updates accumulated): the irradiance of the last couple of
  *   updates the next voxel bounce reads, see ProbeVolume.
- * - sh, when `sh`, in place of the irradiance atlas: storage buffer, two uvec4 per probe by tile
+ * - sh, when `sh`, besides the irradiance atlas: storage buffer, two uvec4 per probe by tile
  *   index: the probe's irradiance map
  *   (rgb, and the sky visibility in alpha) fitted with L1 spherical harmonics, f(n) ≈ L0 + L1·n
  *   with the basis constants folded in, as sixteen halves packed in pairs: (L0 r, L0 g),
@@ -84,11 +84,8 @@ export function declareProbeUniforms(
 ) {
   const pb = scope.$builder;
   // Static sampler so both share one sampler binding on WebGPU (texture-heavy materials
-  // such as water are near the 16-sampler limit). The spherical harmonics stand in for the
-  // irradiance maps where declared, see sampleProbeSH
-  if (!sh) {
-    scope[PROBE_IRRADIANCE] = pb.tex2D().uniform(group).withSampler(getSamplerOptions('clamp_linear_nomip'));
-  }
+  // such as water are near the 16-sampler limit)
+  scope[PROBE_IRRADIANCE] = pb.tex2D().uniform(group).withSampler(getSamplerOptions('clamp_linear_nomip'));
   scope[PROBE_VISIBILITY] = pb.tex2D().uniform(group).withSampler(getSamplerOptions('clamp_linear_nomip'));
   scope[PROBE_DATA] = writable
     ? pb.vec4[0]().storageBuffer(group)
@@ -1069,8 +1066,10 @@ export function sampleProbeIrradianceAlong(
 /**
  * The L1 spherical harmonics of one volume level's irradiance at a point: those of the eight
  * surrounding probes (see {@link PROBE_SH}) weighted exactly as {@link sampleProbeLevel} weights
- * their maps, into the four vec4 (L0, L1 xyz) `shR`, `shG`, `shB` and `shS` (sky visibility).
- * Returns the probes' weighted mean maturity, 0 when outside the window or no probe is active.
+ * their maps, into the four vec4 (L0, L1 xyz) `shR`, `shG`, `shB` and `shS` (sky visibility);
+ * and in `exact` their maps read along `n` with the same weights, the irradiance (rgb) and sky
+ * visibility (a) {@link sampleProbeLevel} gives there. Returns the probes' weighted mean maturity, 0
+ * when outside the window or no probe is active.
  * @internal
  */
 function sampleProbeLevelSH(
@@ -1082,7 +1081,8 @@ function sampleProbeLevelSH(
   shR: PBShaderExp,
   shG: PBShaderExp,
   shB: PBShaderExp,
-  shS: PBShaderExp
+  shS: PBShaderExp,
+  exact: PBShaderExp
 ) {
   const pb = scope.$builder;
   const funcName = 'Z_sampleProbeLevelSH';
@@ -1096,7 +1096,8 @@ function sampleProbeLevelSH(
       pb.vec4('shR').out(),
       pb.vec4('shG').out(),
       pb.vec4('shB').out(),
-      pb.vec4('shS').out()
+      pb.vec4('shS').out(),
+      pb.vec4('exact').out()
     ],
     function () {
       this.$l.p0 = this[PROBE_PARAMS].at(0);
@@ -1110,6 +1111,7 @@ function sampleProbeLevelSH(
       this.$l.sumG = pb.vec4(0);
       this.$l.sumB = pb.vec4(0);
       this.$l.sumS = pb.vec4(0);
+      this.$l.sumExact = pb.vec4(0);
       this.$l.wsum = pb.float(0);
       this.$l.wfull = pb.float(0);
       this.$l.inside = pb.and(
@@ -1142,6 +1144,8 @@ function sampleProbeLevelSH(
           pb.int(0)
         );
         this.$l.invVisSize = pb.div(pb.vec2(1), this.p1.zw);
+        this.$l.invIrrSize = pb.div(pb.vec2(1), this.p1.xy);
+        this.$l.normalOct = probeTileOct(this, this.n);
         this.$for(pb.int('corner'), 0, 8, function () {
           this.$l.off = pb.ivec3(
             pb.compAnd(this.corner, 1),
@@ -1188,6 +1192,18 @@ function sampleProbeLevelSH(
             this.w = pb.mul(this.w, this.tri);
             this.wfull = pb.add(this.wfull, this.w);
             this.w = pb.mul(this.w, probeMaturity(this, this.cd));
+            // The map along the normal, as sampleProbeLevel reads it
+            this.sumExact = pb.add(
+              this.sumExact,
+              pb.mul(
+                pb.textureSampleLevel(
+                  this[PROBE_IRRADIANCE],
+                  probeTileUV(this, this.tile, this.normalOct, this.p0.z, this.invIrrSize),
+                  0
+                ),
+                this.w
+              )
+            );
             // The probe's sixteen halves, see declareProbeUniforms
             this.$l.shIndex = pb.mul(this.ci, 2);
             this.$l.u0 = this[PROBE_SH].at(this.shIndex);
@@ -1225,22 +1241,27 @@ function sampleProbeLevelSH(
       this.shG = pb.mul(this.sumG, this.inv);
       this.shB = pb.mul(this.sumB, this.inv);
       this.shS = pb.mul(this.sumS, this.inv);
+      this.exact = pb.mul(this.sumExact, this.inv);
       this.$return(
         this.$choice(pb.greaterThan(this.wfull, 1e-5), pb.div(this.wsum, this.wfull), pb.float(0))
       );
     }
   );
-  return scope[funcName](level, p, biased, n, shR, shG, shB, shS) as PBShaderExp;
+  return scope[funcName](level, p, biased, n, shR, shG, shB, shS, exact) as PBShaderExp;
 }
 
 /**
  * The probe volume's irradiance at a surface as L1 spherical harmonics, for evaluating at a normal
  * other than the one the probes were weighted by: walks the levels as
  * {@link sampleProbeIrradiance} does in `surface` mode, with the same weights and fades, and
- * interpolates the probes' harmonics (see {@link PROBE_SH}) instead of reading their maps along
- * `normal`. Writes four vec4 (L0, L1 xyz), E(n)/π ≈ max(L0 + dot(L1, n), 0): `shR`, `shG`, `shB`
- * with the read scale applied, and `shS` the sky visibility. Returns the coverage, as the alpha
- * of {@link sampleProbeIrradiance}. Needs {@link declareProbeUniforms} with `sh`.
+ * interpolates the probes' harmonics (see {@link PROBE_SH}) along with reading their maps along
+ * `normal`. Writes four vec4 (L0, L1 xyz), E(n)/π ≈ L0 + dot(L1, n): `shR`, `shG`, `shB` with
+ * the read scale applied, and `shS` the sky visibility; and into `exact` the irradiance (rgb, read
+ * scale applied) and sky visibility (a) at `normal` itself, as {@link sampleProbeIrradiance} and
+ * its `sky` mode give them. The harmonics only shape the irradiance around `normal`: an L1 fit
+ * of a map lit from one side, by a bright window, goes negative well before the back of it, where
+ * the map holds what the rest of the scene bounces. Returns the coverage, as the alpha of
+ * {@link sampleProbeIrradiance}. Needs {@link declareProbeUniforms} with `sh`.
  * @internal
  */
 export function sampleProbeSH(
@@ -1251,7 +1272,8 @@ export function sampleProbeSH(
   shR: PBShaderExp,
   shG: PBShaderExp,
   shB: PBShaderExp,
-  shS: PBShaderExp
+  shS: PBShaderExp,
+  exact: PBShaderExp
 ) {
   const pb = scope.$builder;
   const funcName = 'Z_sampleProbeSH';
@@ -1264,7 +1286,8 @@ export function sampleProbeSH(
       pb.vec4('shR').out(),
       pb.vec4('shG').out(),
       pb.vec4('shB').out(),
-      pb.vec4('shS').out()
+      pb.vec4('shS').out(),
+      pb.vec4('exact').out()
     ],
     function () {
       this.$l.p0 = this[PROBE_PARAMS].at(0);
@@ -1277,6 +1300,7 @@ export function sampleProbeSH(
       this.$l.accG = pb.vec4(0);
       this.$l.accB = pb.vec4(0);
       this.$l.accS = pb.vec4(0);
+      this.$l.accExact = pb.vec4(0);
       this.$l.accW = pb.float(0);
       this.$for(pb.int('l'), 0, pb.min(this.levels, PROBE_MAX_LEVELS), function () {
         this.$if(pb.greaterThanEqual(this.accW, 0.999), function () {
@@ -1304,6 +1328,7 @@ export function sampleProbeSH(
           this.$l.levelG = pb.vec4(0);
           this.$l.levelB = pb.vec4(0);
           this.$l.levelS = pb.vec4(0);
+          this.$l.levelExact = pb.vec4(0);
           this.$l.levelMaturity = sampleProbeLevelSH(
             this,
             this.l,
@@ -1313,7 +1338,8 @@ export function sampleProbeSH(
             this.levelR,
             this.levelG,
             this.levelB,
-            this.levelS
+            this.levelS,
+            this.levelExact
           );
           this.$if(pb.greaterThan(this.levelMaturity, 1e-5), function () {
             this.$l.maturity = this.$choice(
@@ -1326,6 +1352,7 @@ export function sampleProbeSH(
             this.accG = pb.add(this.accG, pb.mul(this.levelG, this.share));
             this.accB = pb.add(this.accB, pb.mul(this.levelB, this.share));
             this.accS = pb.add(this.accS, pb.mul(this.levelS, this.share));
+            this.accExact = pb.add(this.accExact, pb.mul(this.levelExact, this.share));
             this.accW = pb.add(this.accW, this.share);
           });
         });
@@ -1336,8 +1363,9 @@ export function sampleProbeSH(
       this.shG = pb.mul(this.accG, this.scale);
       this.shB = pb.mul(this.accB, this.scale);
       this.shS = pb.mul(this.accS, this.inv);
+      this.exact = pb.vec4(pb.mul(this.accExact.rgb, this.scale), pb.mul(this.accExact.a, this.inv));
       this.$return(this.accW);
     }
   );
-  return scope[funcName](worldPos, normal, toViewer, shR, shG, shB, shS) as PBShaderExp;
+  return scope[funcName](worldPos, normal, toViewer, shR, shG, shB, shS, exact) as PBShaderExp;
 }

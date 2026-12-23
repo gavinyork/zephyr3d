@@ -3668,6 +3668,24 @@ const BASE_TOOLS = [
     }
   },
   {
+    name: 'camera_exposure_meter',
+    description:
+      'Measure the active camera view to judge its exposure, as View > Exposure Assistant does. The luminance reaching the tone mapping is sampled at 256 columns across the view, in the scene units (cd/m2 in physical lighting). scene_average is the mean log luminance as auto exposure meters it: centre-weighted (the middle counts about twice as much as the sides), between the percentiles AutoExposureLowPercent and AutoExposureHighPercent of the camera (default 10 and 90); grey_ball reads an 18% grey diffuse ball facing the camera at its middle, like an incident light meter turned to the camera. For each, ev100 (physical lighting) and exposure are what bring it to middle grey (0.18 at the tone mapping input, exposure = 1 / (1.2 * 2^EV100)), over_stops how much brighter the view shows than that (negative: darker). grey_ball [x, y, z] places the ball resting on that world point (sized to about 6% of the view height there; not saved, not pickable, casts no shadow, not in the SDF), remove removes it. clipped / crushed are the shares of samples at display white (any channel) and black; white_stops / black_stops where those start, and histogram [stops, share] bins of a quarter stop, all in stops from middle grey at the exposure in use. camera has exposure_mode (physicalCamera or ev100), ev100 (before compensation), compensation, aperture, shutter_speed, iso in physical lighting, tone_map_exposure in legacy. Returns { lighting, auto_exposure, local_exposure, operator, camera, ev100_in_use, exposure_in_use, grey_ball, scene_average, clipped, crushed, white_stops, black_stops, histogram, err }.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        grey_ball: {
+          description: 'World point [x, y, z] to rest the grey ball on, or remove. Omit to keep it as it is.',
+          oneOf: [
+            { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 },
+            { type: 'string', enum: ['remove'] }
+          ]
+        },
+        timeout_ms: { type: 'number', default: 30000 }
+      }
+    }
+  },
+  {
     name: 'shadow_cache_stats',
     description:
       'How the cascades of each directional light are drawn for the active camera over the next frames frames while its shadow map is cached (ShadowCaching). Per cascade, frames counts the frames by mode: kept (only the shadows of moving objects drawn), scrolled (the cascade followed the view, drawing only where it moved to), updated (drawn only around cached objects that changed), rebuilt (drawn whole); rebuilds counts the rebuilt frames by reason: new (nothing cached yet), projection (the light turned or the cascade changed size, e.g. the camera field of view changed), depth (the view moved far toward or away from the light), move (the view jumped or turned too far at once), changes (cached objects changed over most of the cascade), history (the cascade went undrawn too long). A light without a cache for the camera has cascades null and why_uncached saying why. Use it to tell why caching does not save time, e.g. rebuilds every frame. Returns { frames, lights: [{ node_id, name, shadow_type, cascades: [{ last_mode, last_rebuild_reason, frames, rebuilds }] | null, why_uncached }], err }.',
@@ -5196,6 +5214,9 @@ const handlers = {
   },
   async scene_visibility_stats(args) {
     return bridge.send('scene_visibility_stats', {}, Number(args.timeout_ms ?? 30000));
+  },
+  async camera_exposure_meter(args) {
+    return bridge.send('camera_exposure_meter', { grey_ball: args.grey_ball }, Number(args.timeout_ms ?? 30000));
   },
   async shadow_cache_stats(args) {
     return bridge.send('shadow_cache_stats', { frames: args.frames }, Number(args.timeout_ms ?? 60000));

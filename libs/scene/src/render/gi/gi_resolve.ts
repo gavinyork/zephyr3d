@@ -28,8 +28,11 @@ export interface ScreenGIResult {
   half: boolean;
   /**
    * The four maps at the resolve size:
-   * - 0, rgba16f: L0 of the red, green and blue irradiance, and the linear depth resolved at;
-   * - 1, rgba8snorm: L1 of the red over twice its L0, and the sky visibility at the geometric normal;
+   * - 0, rgba16f: the scale of the red, green and blue irradiance, and the linear depth resolved
+   *   at: the irradiance at a normal is the scale times {@link screenGIShape} there, the scale
+   *   such that it is the probes' own irradiance at the geometric normal;
+   * - 1, rgba8snorm: the L1 ratio of the red (its L1 over twice its L0), and the sky visibility at
+   *   the geometric normal;
    * - 2, rgba8snorm: the same of the green, and the coverage;
    * - 3, rgba8snorm: the same of the blue.
    */
@@ -44,16 +47,76 @@ const SCREEN_GI_FORMATS = ['rgba16f', 'rgba8snorm', 'rgba8snorm', 'rgba8snorm'] 
 const UPSAMPLE_DEPTH_TOLERANCE = 0.03;
 /** Threads of a resolve workgroup along each axis. */
 const RESOLVE_GROUP = 8;
+/**
+ * Longest an L1 ratio is kept, see {@link screenGIShape}: the back of the shape is
+ * (1 - r) / (1 + r) of its mean, which the eight bits of a stored ratio resolve less and less
+ * finely as r nears 1.
+ */
+const SH_RATIO_MAX = 0.95;
 
 const UNIFORM_SCREEN_GI = ['Z_ScreenGI0', 'Z_ScreenGI1', 'Z_ScreenGI2', 'Z_ScreenGI3'];
 const UNIFORM_SCREEN_GI_SIZE = 'Z_ScreenGISize';
 
 /**
- * Resolves the probe volume once per pixel of the opaque scene, from the depth prepass, into the
- * L1 spherical harmonics of its irradiance there (see sampleProbeSH): the probes walked at the
- * geometric normal recovered from the depth, the harmonics evaluated by the light pass at the
- * shaded normal. Replaces the walk every opaque fragment otherwise makes (EnvironmentLighting.
- * sampleProbes), which the light pass pays per fragment, quad overshading included.
+ * The shape of the irradiance about its mean at a normal, for an L1 ratio (L1 over twice L0, see
+ * {@link ScreenGIResult.maps}): Geomerics' non-linear reconstruction of L1 spherical harmonics
+ * (Sloan 2008, "Stupid Spherical Harmonics Tricks", addendum). It averages 1 over the sphere, is
+ * 1 + 2 dot(ratio, n) while the ratio is short, light from all round, and never negative: as one
+ * direction dominates it narrows to a lobe towards it with a floor of (1 - r) / (1 + r) behind,
+ * where the linear 1 + 2 dot(ratio, n) goes negative over a third of the sphere.
+ * @internal
+ */
+export function screenGIShape(scope: PBInsideFunctionScope, ratio: PBShaderExp, n: PBShaderExp) {
+  const pb = scope.$builder;
+  const funcName = 'Z_screenGIShape';
+  pb.func(funcName, [pb.vec3('ratio'), pb.vec3('n')], function () {
+    this.$l.len = pb.length(this.ratio);
+    this.$if(pb.lessThan(this.len, 1e-4), function () {
+      this.$return(pb.float(1));
+    });
+    this.$l.r = pb.min(this.len, SH_RATIO_MAX);
+    this.$l.q = pb.clamp(pb.mul(pb.add(pb.div(pb.dot(this.ratio, this.n), this.len), 1), 0.5), 1e-6, 1);
+    this.$l.p = pb.add(1, pb.mul(this.r, 2));
+    this.$l.a = pb.div(pb.sub(1, this.r), pb.add(1, this.r));
+    this.$return(pb.add(this.a, pb.mul(pb.sub(1, this.a), pb.add(this.p, 1), pb.pow(this.q, this.p))));
+  });
+  return pb.getGlobalScope()[funcName](ratio, n) as PBShaderExp;
+}
+
+/**
+ * The irradiance (E/π, rgb, scaled as the probes read) at a normal of the resolved probes
+ * {@link screenGISH} read into `shR`, `shG` and `shB`.
+ * @internal
+ */
+export function screenGIIrradianceAt(
+  scope: PBInsideFunctionScope,
+  shR: PBShaderExp,
+  shG: PBShaderExp,
+  shB: PBShaderExp,
+  n: PBShaderExp
+) {
+  const pb = scope.$builder;
+  const funcName = 'Z_screenGIIrradianceAt';
+  pb.func(funcName, [pb.vec4('shR'), pb.vec4('shG'), pb.vec4('shB'), pb.vec3('n')], function () {
+    this.$return(
+      pb.vec3(
+        pb.mul(this.shR.x, screenGIShape(this, this.shR.yzw, this.n)),
+        pb.mul(this.shG.x, screenGIShape(this, this.shG.yzw, this.n)),
+        pb.mul(this.shB.x, screenGIShape(this, this.shB.yzw, this.n))
+      )
+    );
+  });
+  return pb.getGlobalScope()[funcName](shR, shG, shB, n) as PBShaderExp;
+}
+
+/**
+ * Resolves the probe volume once per pixel of the opaque scene, from the depth prepass: the
+ * probes walked at the geometric normal recovered from the depth, read as their maps give the
+ * irradiance there (sampleProbeIrradiance) and as L1 spherical harmonics (see sampleProbeSH),
+ * which only shape it about that normal for the light pass to evaluate at the shaded normal (see
+ * {@link ScreenGIResult.maps}). Replaces the walk every opaque fragment otherwise makes
+ * (EnvironmentLighting.sampleProbes), which the light pass pays per fragment, quad overshading
+ * included.
  * @internal
  */
 export class GIResolveRenderer {
@@ -179,12 +242,18 @@ export class GIResolveRenderer {
           this.$l.wp = pb.mul(this.invVP, this.clip);
           this.$return(pb.vec4(pb.div(this.wp.xyz, this.wp.w), this.linear));
         });
-        // Ratio of an L1 to twice its L0, within [-1, 1] for any irradiance
+        // Ratio of an L1 to twice its L0, at most SH_RATIO_MAX long, and as it is stored: the
+        // resolve scales the irradiance by the shape of the ratio the light pass reads
         pb.func('shRatio', [pb.vec4('c')], function () {
           this.$if(pb.lessThanEqual(this.c.x, 1e-8), function () {
             this.$return(pb.vec3(0));
           });
-          this.$return(pb.clamp(pb.div(this.c.yzw, pb.mul(this.c.x, 2)), pb.vec3(-1), pb.vec3(1)));
+          this.$l.ratio = pb.div(this.c.yzw, pb.mul(this.c.x, 2));
+          this.$l.len = pb.length(this.ratio);
+          this.$if(pb.greaterThan(this.len, SH_RATIO_MAX), function () {
+            this.ratio = pb.mul(this.ratio, pb.div(SH_RATIO_MAX, this.len));
+          });
+          this.$return(pb.div(pb.round(pb.mul(this.ratio, 127)), 127));
         });
         pb.main(function () {
           this.$l.q = pb.ivec2(this.$builtins.globalInvocationId.xy);
@@ -244,6 +313,7 @@ export class GIResolveRenderer {
           this.$l.shG = pb.vec4(0);
           this.$l.shB = pb.vec4(0);
           this.$l.shS = pb.vec4(0);
+          this.$l.exact = pb.vec4(0);
           this.$l.coverage = sampleProbeSH(
             this,
             this.center.xyz,
@@ -252,17 +322,25 @@ export class GIResolveRenderer {
             this.shR,
             this.shG,
             this.shB,
-            this.shS
+            this.shS,
+            this.exact
           );
-          this.$l.sky = pb.clamp(pb.add(this.shS.x, pb.dot(this.shS.yzw, this.n)), 0, 1);
-          pb.textureStore(
-            this.out0,
-            this.dst,
-            pb.vec4(pb.max(pb.vec3(this.shR.x, this.shG.x, this.shB.x), pb.vec3(0)), this.center.w)
+          this.$l.ratioR = this.shRatio(this.shR);
+          this.$l.ratioG = this.shRatio(this.shG);
+          this.$l.ratioB = this.shRatio(this.shB);
+          // The scale that makes the shape at the geometric normal the maps' irradiance there
+          this.$l.scale = pb.div(
+            pb.max(this.exact.rgb, pb.vec3(0)),
+            pb.vec3(
+              screenGIShape(this, this.ratioR, this.n),
+              screenGIShape(this, this.ratioG, this.n),
+              screenGIShape(this, this.ratioB, this.n)
+            )
           );
-          pb.textureStore(this.out1, this.dst, pb.vec4(this.shRatio(this.shR), this.sky));
-          pb.textureStore(this.out2, this.dst, pb.vec4(this.shRatio(this.shG), this.coverage));
-          pb.textureStore(this.out3, this.dst, pb.vec4(this.shRatio(this.shB), 0));
+          pb.textureStore(this.out0, this.dst, pb.vec4(this.scale, this.center.w));
+          pb.textureStore(this.out1, this.dst, pb.vec4(this.ratioR, pb.clamp(this.exact.a, 0, 1)));
+          pb.textureStore(this.out2, this.dst, pb.vec4(this.ratioG, this.coverage));
+          pb.textureStore(this.out3, this.dst, pb.vec4(this.ratioB, 0));
         });
       }
     });
@@ -303,10 +381,10 @@ export function applyScreenGIBindGroup(bg: BindGroup, ctx: DrawContext) {
 }
 
 /**
- * The resolved probe volume at a pixel, see {@link GIResolveRenderer}: L1 spherical harmonics of
- * its irradiance into the vec4 (L0, L1 xyz) variables `shR`, `shG` and `shB`, scaled as the probes
- * read (see sampleProbeSH), so that E(n)/π ≈ max(L0 + dot(L1, n), 0); the sky visibility in `shS`,
- * resolved at the geometric normal, as (visibility, 0, 0, 0). Returns the coverage.
+ * The resolved probe volume at a pixel, see {@link GIResolveRenderer}: its irradiance into the
+ * vec4 (scale, L1 ratio xyz) variables `shR`, `shG` and `shB` (see {@link ScreenGIResult.maps}),
+ * which {@link screenGIIrradianceAt} evaluates at a normal; the sky visibility in `shS`, resolved
+ * at the geometric normal, as (visibility, 0, 0, 0). Returns the coverage.
  *
  * `pixel` is the pixel of the render size (a vec2 of whole numbers) and `depth` its linear depth,
  * which only the half resolution reads: there the four texels around the pixel are weighted
@@ -396,11 +474,9 @@ export function screenGISH(
           this.t3 = pb.mul(this.t3, this.invW);
         });
       }
-      // L1 = 2 L0 ratio, see the resolve
-      this.$l.twoL0 = pb.mul(this.t0.rgb, 2);
-      this.shR = pb.vec4(this.t0.r, pb.mul(this.t1.xyz, this.twoL0.r));
-      this.shG = pb.vec4(this.t0.g, pb.mul(this.t2.xyz, this.twoL0.g));
-      this.shB = pb.vec4(this.t0.b, pb.mul(this.t3.xyz, this.twoL0.b));
+      this.shR = pb.vec4(this.t0.r, this.t1.xyz);
+      this.shG = pb.vec4(this.t0.g, this.t2.xyz);
+      this.shB = pb.vec4(this.t0.b, this.t3.xyz);
       this.shS = pb.vec4(this.t1.w, 0, 0, 0);
       this.$return(this.t2.w);
     }

@@ -4,6 +4,8 @@ export * from './coloradjust';
 export * from './tonemap';
 export type { LocalExposureResolution } from './local_exposure';
 export type { ToneMapOperator } from './tonemap_lut';
+export { tonemapDisplayGrey } from './tonemap_lut';
+export type { ExposureMeterOptions, ExposureMeterReading } from './exposure_meter';
 export * from './bloom';
 export * from './sss';
 export * from './postsss';
