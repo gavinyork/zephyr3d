@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "With the GI screen resolve on (GIScreenResolve half or full), walls facing away from a bright window or opening no longer show a black ring with orange fringes around it. The resolve now keeps the probe irradiance read exactly at each pixel's geometric normal, as the off setting reads it, and uses the spherical harmonics only to shape it about that normal for normal maps, with a non-linear L1 reconstruction that never goes negative.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}

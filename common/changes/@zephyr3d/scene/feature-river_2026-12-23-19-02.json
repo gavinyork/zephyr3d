@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Auto exposure now meters the view with a centre-weighted histogram of its log luminance and adapts to the average between two percentiles, as in UE: new camera properties autoExposureLowPercent (default 10) and autoExposureHighPercent (default 90) leave the darkest and brightest parts of the view out, so dark corners, lights and patches of sky sway it less; views with large dark or bright areas may settle at a different exposure than before. In physical lighting the manual exposure can now be set by EV100 directly: Camera.exposureMode 'ev100' with Camera.exposureEV100, besides the default 'physicalCamera' mode that takes it from aperture, shutter time and ISO. New Camera.meterExposureAsync measures the luminance across the view (and optionally at a world position) as it reaches the tone mapping, to judge the exposure by, and tonemapDisplayGrey gives the display value a grey shows at through a tone mapping curve.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}

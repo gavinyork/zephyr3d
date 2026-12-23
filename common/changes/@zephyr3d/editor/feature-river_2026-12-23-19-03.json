@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/editor",
+      "comment": "New Exposure Assistant (View menu) to set the camera exposure by measurement rather than by eye: it meters the view or an 18% grey ball placed in the scene, shows the luminance histogram with the clipped and crushed shares, and applies the metered exposure to the camera's EV100 in the ev100 exposure mode, or in thirds of a stop to its ISO, shutter time or aperture in the physical camera mode. With auto exposure on it can fix the exposure auto exposure has settled at as a manual EV100. The same measurement is available over MCP as camera_exposure_meter.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@zephyr3d/editor"
+}
