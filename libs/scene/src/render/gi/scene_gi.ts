@@ -163,8 +163,9 @@ export class SceneGI {
   /**
    * Where the opaque surfaces read the probe volume. `off`: each surface walks the probes as it is
    * shaded. `half` / `full`: the probes are walked once per pixel ahead of the light pass, at half
-   * or the full render resolution, at the geometric normal, into spherical harmonics the light pass
-   * evaluates at the shaded normal; cheaper where the surfaces are expensive to shade or overdrawn.
+   * or the full render resolution, at the geometric normal: the irradiance there as `off` reads it,
+   * and L1 spherical harmonics that shape it about that normal for the light pass to evaluate at the
+   * shaded normal; cheaper where the surfaces are expensive to shade or overdrawn.
    * Transparent surfaces always walk the probes themselves. Default `half`: `full` costs about what
    * the walk in the light pass does.
    */
