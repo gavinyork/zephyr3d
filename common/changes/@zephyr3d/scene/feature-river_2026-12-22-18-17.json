@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "New scene GI setting GIScreenResolve (SceneGI.screenResolve: off, half or full, default half). With half or full the GI probes are read once per pixel of the opaque scene ahead of the light pass, at half or the full render resolution, instead of by every surface as it is shaded; normal maps still shape the result. This is cheaper where surfaces are expensive to shade or drawn over each other (1.4 ms less per frame in a GI-lit interior test scene); off keeps the previous behaviour. Transparent surfaces always read the probes themselves.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}
