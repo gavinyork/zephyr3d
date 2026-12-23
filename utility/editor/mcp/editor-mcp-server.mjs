@@ -1679,11 +1679,11 @@ const PROPERTY_LIST_FILTER_PROPERTIES = {
     type: 'boolean',
     default: false,
     description:
-      'Name, type, default, limits, enum, group and object_types only, without descriptions and the fields of embedded object types. Long lists: read them compact, then the few properties you need in full by names.'
+      'Name, type, value, inactive, limits, enum, group and object_types only, without descriptions, the fields of embedded object types and the values of embedded objects. Long lists: read them compact, then the few properties you need in full by names.'
   }
 };
 const PROPERTY_LIST_RESULT =
-  'Returns { property_list, total, groups, unknown_names?, err }: total counts the properties before filtering.';
+  'Each entry has name, type, value (the current value, as the matching *_get_properties reads it) or inactive: true when the property does not apply as things are now (shadow settings of a light that casts no shadow, the sampler of an empty texture slot), plus description, limits, enum and group. Returns { property_list, total, groups, unknown_names?, err }: total counts the properties before filtering.';
 
 const BASE_TOOLS = [
   {

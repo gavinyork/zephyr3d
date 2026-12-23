@@ -253,7 +253,19 @@ function setEmbeddedObjectProperty(
   if (properties === undefined) {
     return null;
   }
-  return setEmbeddedObjectFields(edits, obj!, properties, path, String(wanted));
+  const err = setEmbeddedObjectFields(edits, obj!, properties, path, String(wanted));
+  if (err) {
+    return err;
+  }
+  // An object created in this batch is assigned after its fields are set, as loading a scene
+  // does: a setter can keep a copy of it (a shadow region does), which later edits would miss
+  const assign = edits.findIndex(
+    (edit) => edit.target === target && edit.prop === prop && edit.value.object[0] === obj
+  );
+  if (assign >= 0) {
+    edits.push(edits.splice(assign, 1)[0]);
+  }
+  return null;
 }
 
 /**

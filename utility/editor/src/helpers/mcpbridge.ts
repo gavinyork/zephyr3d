@@ -248,18 +248,31 @@ function formatValue(value: any): string {
 
 /**
  * Compact property metadata for the *_get_property_list tools: what a caller needs to read and set
- * a property, without class references or editor-only flags.
+ * a property, without class references or editor-only flags, and its value on `target` when given.
+ * The declared defaults are left out: they are what a saved file assumes for a missing field, which
+ * is often not what a new object starts with (a new directional light is brighter than that).
  */
-function describeEditableProperties(props: any[]) {
+function describeEditableProperties(props: any[], target: Nullable<object>) {
   return props.map((prop) => {
     const info: Record<string, unknown> = { name: prop.name, type: prop.type };
     if (prop.description) {
       info.description = prop.description;
     }
-    if (prop.default !== undefined && typeof prop.default !== 'object') {
-      info.default = prop.default;
-    } else if (Array.isArray(prop.default)) {
-      info.default = prop.default;
+    if (target) {
+      try {
+        // Not applicable as the object is (the shadow settings of a light that casts none, the
+        // sampler of an empty texture slot), and the getter may have nothing to read
+        if (prop.isValid && !prop.isValid.call(target)) {
+          info.inactive = true;
+        } else {
+          const current = serializeEditablePropertyValue(prop, target);
+          if (!current.err) {
+            info.value = current.value;
+          }
+        }
+      } catch {
+        // Unreadable in the object's current state; leave it out
+      }
     }
     if (prop.readonly) {
       info.readonly = true;
@@ -319,11 +332,15 @@ function describeEditableProperties(props: any[]) {
   });
 }
 
-/** Fields a compact property list keeps: enough to set a property, without its documentation */
+/**
+ * Fields a compact property list keeps: enough to set a property, without its documentation. The
+ * value of an embedded object or array is left out as well, it can be large
+ */
 const COMPACT_PROPERTY_FIELDS = [
   'name',
   'type',
-  'default',
+  'value',
+  'inactive',
   'readonly',
   'enum',
   'min',
@@ -335,10 +352,11 @@ const COMPACT_PROPERTY_FIELDS = [
 /**
  * A *_get_property_list result: the properties the filters in `params` select (`names`, a `group`
  * with its subgroups, `query` keywords that must all appear in the name, label, group or
- * description), described in full or, with `compact`, by name, type and limits only. Lists the
- * groups and the unfiltered count so that a caller can narrow a long list step by step.
+ * description), described in full or, with `compact`, by name, type, value and limits only, with
+ * their values on `target` when given. Lists the groups and the unfiltered count so that a caller
+ * can narrow a long list step by step.
  */
-function listEditableProperties(props: any[], params: any) {
+function listEditableProperties(props: any[], params: any, target: Nullable<object>) {
   const groups = [...new Set(props.map((prop) => prop.options?.group).filter((group) => !!group))];
   let selected = props;
   const result: Record<string, unknown> = {};
@@ -379,12 +397,12 @@ function listEditableProperties(props: any[], params: any) {
       return words.every((word: string) => text.includes(word));
     });
   }
-  let list: Record<string, unknown>[] = describeEditableProperties(selected);
+  let list: Record<string, unknown>[] = describeEditableProperties(selected, target);
   if (params?.compact === true) {
     list = list.map((info) => {
       const compact: Record<string, unknown> = {};
       for (const key of COMPACT_PROPERTY_FIELDS) {
-        if (info[key] !== undefined) {
+        if (info[key] !== undefined && !(key === 'value' && info.object_types)) {
           compact[key] = info[key];
         }
       }
@@ -414,9 +432,6 @@ function describeEmbeddedClassProperties(props: any[], ancestors: Set<unknown>) 
       const info: Record<string, unknown> = { name: prop.name, type: prop.type };
       if (prop.description) {
         info.description = prop.description;
-      }
-      if (prop.default !== undefined && (typeof prop.default !== 'object' || Array.isArray(prop.default))) {
-        info.default = prop.default;
       }
       const options = prop.options ?? {};
       if (Array.isArray(options.enum?.values)) {
@@ -491,7 +506,7 @@ function toSnakeCase(value: string): string {
  * values, physics data - whose keys are names the caller sends back (script
  * property names, serialized fields), so they pass through unchanged.
  */
-const VERBATIM_RESULT_KEYS = new Set(['config', 'values', 'data']);
+const VERBATIM_RESULT_KEYS = new Set(['config', 'values', 'value', 'data']);
 
 export function normalizeResultKeysToSnakeCase(value: any): any {
   if (Array.isArray(value)) {
@@ -3367,7 +3382,7 @@ ${err.stack}`
         const props = getEngine().resourceManager.getAllPropertiesByClass(
           getEngine().resourceManager.getClassByConstructor(Scene)
         );
-        return listEditableProperties(props, params);
+        return listEditableProperties(props, params, getScene(editor));
       } catch (err) {
         return {
           propertyList: null,
@@ -3451,6 +3466,7 @@ ${err.stack}`
       }
     }
     case 'getMaterialPropertyList': {
+      const materialRef = new DRef<Material>();
       let path = params.path as string;
       if (typeof path !== 'string' || !path.trim()) {
         return {
@@ -3485,12 +3501,23 @@ ${err.stack}`
             err: `Invalid material asset file: expected json.data.ClassName to name a registered material class, got ${String(classname)} at ${path}; root keys: ${Object.keys(json ?? {}).join(', ')}`
           };
         }
-        return listEditableProperties(getEngine().resourceManager.getAllPropertiesByClass(cls), params);
+        try {
+          materialRef.set(await getEngine().resourceManager.fetchMaterial(path));
+        } catch {
+          // Listed without values
+        }
+        return listEditableProperties(
+          getEngine().resourceManager.getAllPropertiesByClass(cls),
+          params,
+          materialRef.get()
+        );
       } catch (err) {
         return {
           propertyList: null,
           err: `${err}`
         };
+      } finally {
+        materialRef.dispose();
       }
     }
     case 'getNodePropertyList': {
@@ -3515,7 +3542,11 @@ ${err.stack}`
           err: null
         };
       }
-      return listEditableProperties(getEngine().resourceManager.getAllPropertiesByClass(cls), params);
+      return listEditableProperties(
+        getEngine().resourceManager.getAllPropertiesByClass(cls),
+        params,
+        node.node
+      );
     }
     case 'node_get_properties': {
       try {

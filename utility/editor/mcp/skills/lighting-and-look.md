@@ -19,8 +19,8 @@ Tools are in the `node`, `scene`, `camera`, `material`, `mesh`, `gi` and `editor
   - Camera: `group: "PostProcessing"` (subgroups `PostProcessing/ToneMap`, `/LocalExposure`, `/Bloom`, `/TAA`, `/SSAO`, `/SSR`, `/SSGI`, ...).
   - Scene: groups `Global Illumination`, `SDF`, `HeightFog`, `VolumetricClouds`, `Rendering`. Sky, environment and cloud basics have no group: `query: "sky"`, `"env"`, `"cloud"`, `"fog"`.
   - Light shadow settings have no group: `query: "shadow"`.
-- A list's `default` is what a scene file assumes when the field is missing, not what a new node has. A new DirectionalLight has `Intensity` 10, `ShadowType` `pcf`, `ShadowDepthBias` 2.5 and `ShadowNormalBias` 1.5; a new PointLight has `Range` 0 (automatic). Read current values with `*_get_properties`.
-- Lists hold the properties of both lighting modes and of switched-off features. Setting one that does not apply is accepted and does nothing. Updates run in array order: put switches (`CastShadow`, `...Enabled`, `SkyType`, `FogType`, `ExposureMode`) before what depends on them.
+- Each list entry carries the current `value`. A new DirectionalLight has `Intensity` 10, and once `CastShadow` is on, `ShadowType` `pcf`, `ShadowDepthBias` 2.5 and `ShadowNormalBias` 1.5; a new PointLight has `Range` 0 (automatic).
+- Lists hold the properties of both lighting modes and of switched-off features; those of switched-off features show `inactive: true` instead of a value (the shadow settings while `CastShadow` is off). Setting one that does not apply is accepted and does nothing. Updates run in array order: put switches (`CastShadow`, `...Enabled`, `SkyType`, `FogType`, `ExposureMode`) before what depends on them.
 
 ## Lights
 - `node_create { class, name?, position? }` with `DirectionalLight`, `PointLight`, `SpotLight` or `RectLight`; position matters for point, spot and rect lights only.
@@ -38,7 +38,7 @@ Tools are in the `node`, `scene`, `camera`, `material`, `mesh`, `gi` and `editor
 - Set `CastShadow: true` first: shadow settings of a light that casts no shadow are not saved with the scene.
 - Then `ShadowType` (`hard`, `pcf`, `pcss`, `vsm`, `esm`), `ShadowMapSize` (128-4096), `ShadowCascades` (1-4, directional), `ShadowDistance`, `ShadowStrength` (0-1), `ShadowDepthBias`, `ShadowNormalBias`.
 - Shadows end at the smaller of `ShadowDistance` (default 2000) and the camera's `Far`.
-- While `ShadowRegion` is null, directional shadows are fitted to the bounds of the whole scene. Leave it null: a region you set takes the place of those bounds, so it must enclose everything that should cast or receive shadows.
+- While `ShadowRegion` is null, directional shadows are fitted to the bounds of the whole scene. A region set as `{ class: "AABB", properties: { Min: [x, y, z], Max: [x, y, z] } }` (world space) takes the place of those bounds, which sharpens shadows when the scene is much larger than the area that needs them; it must enclose everything that should cast or receive shadows. Set it back to null to use the scene bounds again.
 - Blurry shadows over a large area (a big ground or terrain widens the scene bounds the shadow map is spread over): `ShadowCascades` 3-4, `ShadowMapSize` 2048, and a `ShadowDistance` no longer than the view needs. Striped self-shadowing: raise `ShadowDepthBias` / `ShadowNormalBias`. Shadows floating off their contact points: lower them.
 - `ContactShadowLength` (0-0.1, a fraction of the screen height) adds short contact shadows.
 - A mesh casts only while its own `CastShadow` is on (on for new meshes).
@@ -72,7 +72,7 @@ Tools are in the `node`, `scene`, `camera`, `material`, `mesh`, `gi` and `editor
   - `SSGIEnabled`, `MotionBlurEnabled`, `ColorAdjustEnabled`.
 
 ## Materials that look wrong
-- `PBRMetallicRoughnessMaterial` starts at `Metallic` 1 and `Roughness` 1; the property list shows no default for them. A metal has no diffuse colour, so it looks dark grey and only reflects its surroundings: set `Metallic` 0 for anything that is not bare metal.
+- `PBRMetallicRoughnessMaterial` starts at `Metallic` 1 and `Roughness` 1. A metal has no diffuse colour, so it looks dark grey and only reflects its surroundings: set `Metallic` 0 for anything that is not bare metal.
 - Mirror or chrome look: `Metallic` 1 with low `Roughness`. Nearly black: metal under `EnvLightType: none` or a dark environment.
 - `AlbedoColor` is RGBA 0-1. `EmissiveColor` defaults to black, so a strength alone glows nothing: set the colour, then `EmissiveStrength` (legacy) or `EmissiveLuminance` (physical).
 - `shape_create_node` meshes share the read-only `/assets/@builtins/materials/pbr_metallic_roughness.zmtl`. Make a material with `asset_create_material` (or `asset_clone_material`), edit it with `material_set_properties` and assign it with `mesh_set_material`. Editing a material changes every mesh that uses it.

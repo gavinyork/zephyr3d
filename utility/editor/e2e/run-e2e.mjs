@@ -476,6 +476,45 @@ async function agentToolChecks(lightId) {
     named?.property_list?.length === 1 && named.unknown_names?.[0] === 'NoSuchProperty',
     JSON.stringify(named).slice(0, 300)
   );
+  const sun = structured(await callTool('node_create', { class: 'DirectionalLight', name: 'E2ESun' }));
+  if (sun?.node_id) {
+    const sunList = structured(
+      await callTool('node_get_property_list', { id: sun.node_id, names: ['Intensity', 'ShadowType'], compact: true })
+    );
+    const sunProps = Object.fromEntries((sunList?.property_list ?? []).map((prop) => [prop.name, prop]));
+    check(
+      'A: property list shows current values and marks inactive properties',
+      sunProps.Intensity?.value === 10 && sunProps.ShadowType?.inactive === true && !('default' in sunProps.Intensity),
+      JSON.stringify(sunList).slice(0, 300)
+    );
+    const regions = [
+      { Min: [-3, -1, -3], Max: [3, 2, 3] },
+      { Min: [-5, 0, -5], Max: [5, 4, 5] }
+    ];
+    const regionReads = [];
+    for (const region of regions) {
+      // The first sets a region where there was none, the second edits it
+      const set = structured(
+        await callTool('node_set_properties', {
+          id: sun.node_id,
+          properties: [
+            { property_name: 'CastShadow', value: true },
+            { property_name: 'ShadowRegion', value: { class: 'AABB', properties: region } }
+          ]
+        })
+      );
+      const read = structured(await callTool('node_get_properties', { id: sun.node_id, properties: ['ShadowRegion'] }));
+      regionReads.push({ set: set?.err ?? null, read: read?.values?.[0]?.properties ?? null });
+    }
+    check(
+      'A: ShadowRegion set through MCP keeps the given bounds',
+      regionReads.every((item, i) => !item.set && JSON.stringify(item.read) === JSON.stringify(regions[i])),
+      JSON.stringify(regionReads)
+    );
+    await callTool('node_remove', { id: sun.node_id });
+  } else {
+    check('A: property list shows current values and marks inactive properties', false, JSON.stringify(sun));
+  }
   const capture = await callTool('scene_capture_view', { width: 320, height: 180, warmup_frames: 2 });
   const captureImages = (capture.content ?? []).filter((block) => block.type === 'image');
   check(

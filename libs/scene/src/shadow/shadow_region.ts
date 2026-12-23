@@ -53,24 +53,29 @@ export class ShadowRegion extends Disposable {
     this._region = new AABB().beginExtend();
     this._staticCasters = [];
     this._dynamicCasters = [];
-    this.updateRegion();
   }
 
   /**
    * Final world-space shadow region.
+   *
+   * @remarks
+   * Computed when read, so changes made in place to {@link ShadowRegion.manualRegion} or
+   * {@link ShadowRegion.limit} take effect.
    *
    * @returns The union of the manual, static caster, and dynamic caster regions clipped to
    *   {@link ShadowRegion.limit}, or `null` if no valid region exists or the union lies
    *   entirely outside the limit.
    */
   get region(): Nullable<AABB> {
+    this.updateRegion();
     return this._region.isValid() ? this._region : null;
   }
 
   /**
    * Region contributed by manually assigned AABB.
    *
-   * @returns The manually assigned region, or `null` if no manual region is set.
+   * @returns The manually assigned region, or `null` if no manual region is set. It is the
+   *   region itself, not a copy: changing it in place changes the shadow region.
    */
   get manualRegion(): Nullable<AABB> {
     return this._manualRegion;
@@ -79,7 +84,8 @@ export class ShadowRegion extends Disposable {
   /**
    * World-space AABB the final region is clipped to.
    *
-   * @returns The limit, or `null` if the region is not limited.
+   * @returns The limit, or `null` if the region is not limited. It is the limit itself, not a
+   *   copy: changing it in place changes the shadow region.
    */
   get limit(): Nullable<AABB> {
     return this._limit;
@@ -93,7 +99,6 @@ export class ShadowRegion extends Disposable {
    */
   setLimit(limit: Nullable<AABB>): this {
     this._limit = limit?.isValid() ? new AABB(limit) : null;
-    this.updateRegion();
     return this;
   }
 
@@ -122,7 +127,6 @@ export class ShadowRegion extends Disposable {
    */
   setRegion(region: Nullable<AABB>) {
     this._manualRegion = region ? new AABB(region) : null;
-    this.updateRegion();
   }
 
   /**
@@ -144,7 +148,6 @@ export class ShadowRegion extends Disposable {
       aabb
     });
     this.extendRegion(this._staticRegion, aabb);
-    this.updateRegion();
     return this;
   }
 
@@ -169,7 +172,6 @@ export class ShadowRegion extends Disposable {
     const aabb = this.getCasterAABB(caster);
     if (aabb) {
       this.extendRegion(this._dynamicRegion, aabb);
-      this.updateRegion();
     }
     return this;
   }
@@ -226,7 +228,6 @@ export class ShadowRegion extends Disposable {
     this._dynamicCasters.length = 0;
     this._staticRegion.beginExtend();
     this._dynamicRegion.beginExtend();
-    this.updateRegion();
   }
 
   /**
@@ -276,7 +277,6 @@ export class ShadowRegion extends Disposable {
         this.extendRegion(this._staticRegion, entry.aabb);
       }
     }
-    this.updateRegion();
   }
 
   /** @internal */
@@ -296,7 +296,6 @@ export class ShadowRegion extends Disposable {
         this.extendRegion(this._dynamicRegion, aabb);
       }
     }
-    this.updateRegion();
   }
 
   /** @internal */
