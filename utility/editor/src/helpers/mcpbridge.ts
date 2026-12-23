@@ -104,7 +104,7 @@ import { applyRiverTerrain } from './riverterrain';
 import { applyRoadTerrain } from './roadterrain';
 import { findMcpNode, mcpNodeId, mcpNodeIdOrNull } from './mcpnodeid';
 
-type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
+export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 type TreeData = { files: { name: string; size: number }[]; subDirs: { [name: string]: TreeData } };
 type ScriptToolTarget = 'selected' | 'scene' | 'node';
 type ScriptAttachMode = 'replace_same_path' | 'append' | 'replace_all';
@@ -415,7 +415,7 @@ function toSnakeCase(value: string): string {
  */
 const VERBATIM_RESULT_KEYS = new Set(['config', 'values', 'data']);
 
-function normalizeResultKeysToSnakeCase(value: any): any {
+export function normalizeResultKeysToSnakeCase(value: any): any {
   if (Array.isArray(value)) {
     return value.map((item) => normalizeResultKeysToSnakeCase(item));
   }
@@ -830,7 +830,7 @@ function notifyScriptPropertiesChanged(sceneChanged: boolean) {
   }
 }
 
-function serializeEditablePropertyValue(prop: any, target: object, depth = 0) {
+export function serializeEditablePropertyValue(prop: any, target: object, depth = 0) {
   if (!prop.get) {
     return {
       value: null,
@@ -920,7 +920,15 @@ function buildScriptContextPayload(
     host: host && hostType ? serializeScriptHost(editor, hostType, host) : null,
     attachments: host ? serializeScriptAttachments(host) : null,
     recommended_script_directory: '/assets/scripts',
-    lifecycle: ['onCreated', 'onAttached', 'onUpdate', 'onDetached', 'onDestroy'],
+    lifecycle: [
+      'onCreated',
+      'onAttached',
+      'onUpdate',
+      'onFixedUpdate',
+      'onLateUpdate',
+      'onDetached',
+      'onDestroy'
+    ],
     script_base_class: 'RuntimeScript',
     script_prop_decorator: 'scriptProp',
     script_template_source: templateScript,
@@ -928,7 +936,7 @@ function buildScriptContextPayload(
   };
 }
 
-function getNodeClassName(node: SceneNode): NodeClass {
+export function getNodeClassName(node: SceneNode): NodeClass {
   return node.isMesh()
     ? 'Mesh'
     : node.isBatchGroup()
@@ -1232,6 +1240,79 @@ async function saveCurrentScene(editor: Editor): Promise<any> {
   }
   await sceneController.saveScene();
   return getStatus(editor);
+}
+
+/**
+ * Opens the play window for the play_start tool: saves the scene to play when it has unsaved
+ * changes (the preview loads it from disk), then has the desktop host open a preview page in play
+ * mode that connects back to the bridge with the given session token.
+ */
+async function openPlayWindow(editor: Editor, params: any): Promise<any> {
+  const play = window.zephyrEditorDesktop?.play;
+  if (!play) {
+    return { err: 'Play sessions need the desktop editor' };
+  }
+  const project = editor.currentProject;
+  if (!project?.uuid) {
+    return { err: 'No project is open; open or create a project first' };
+  }
+  const controller = getSceneController(editor);
+  const currentPath = controller?.scenePath ?? '';
+  let scene = typeof params.scene === 'string' ? params.scene.trim() : '';
+  if (!scene) {
+    scene = currentPath || ((await ProjectService.getCurrentProjectSettings())?.startupScene ?? '');
+  }
+  if (!scene) {
+    return {
+      err: 'No scene to play: the current scene has no path and the project has no startup scene. Save the scene with a path first.'
+    };
+  }
+  let saved = false;
+  if (scene === currentPath && editor.sceneChanged) {
+    const status = await saveCurrentScene(editor);
+    if (status?.err) {
+      return { err: `Saving the scene before playing failed: ${status.err}` };
+    }
+    saved = true;
+  }
+  if (!(await ProjectService.VFS.exists(scene))) {
+    return { err: `Scene file not found: ${scene}` };
+  }
+  const mode = params.mode === 'realtime' ? 'realtime' : 'step';
+  const fixedDt = Number(params.fixed_dt_ms) > 0 ? Number(params.fixed_dt_ms) : 1000 / 60;
+  const width = Math.round(Math.min(2560, Math.max(320, Number(params.width) || 960)));
+  const height = Math.round(Math.min(1600, Math.max(240, Number(params.height) || 540)));
+  const current = new URL(window.location.href);
+  const url = new URL(window.location.href);
+  url.search = '';
+  url.searchParams.set('desktop', 'electron');
+  url.searchParams.set('project', project.uuid);
+  url.searchParams.set('scene', scene);
+  url.searchParams.set('play', mode);
+  url.searchParams.set('playPort', String(params.play_port ?? ''));
+  url.searchParams.set('playToken', String(params.play_token ?? ''));
+  url.searchParams.set('fixedDt', String(fixedDt));
+  url.searchParams.set('dpr', '1');
+  url.searchParams.set(
+    'device',
+    params.device === 'webgl2' || params.device === 'webgpu' ? params.device : getDevice().type
+  );
+  for (const flag of ['standardZ', 'reverseZ']) {
+    const value = current.searchParams.get(flag);
+    if (value !== null) {
+      url.searchParams.set(flag, value);
+    }
+  }
+  const hidden = current.searchParams.has('headless');
+  if (hidden) {
+    // A window that is never shown gets rAF about once a second
+    url.searchParams.set('timers', '1');
+  }
+  const opened = await play.open({ url: url.toString(), width, height, show: !hidden });
+  if (!opened.ok) {
+    return { err: opened.err ?? 'The play window could not be opened' };
+  }
+  return { scene, mode, savedScene: saved, width, height, err: null };
 }
 
 const MAX_SCENE_CHECKPOINTS = 3;
@@ -1600,6 +1681,11 @@ export function installEditorMCPBridge(editor: Editor): void {
   connect();
 }
 
+/** A tool result as it goes over the bridge: snake_case keys, JSON-safe values */
+export function encodeBridgeResult(result: unknown): JsonValue {
+  return toJson(normalizeResultKeysToSnakeCase(result), MAX_SERIALIZE_DEPTH, new WeakSet(), MAX_RESULT_ARRAY);
+}
+
 async function handleMessage(editor: Editor, ws: WebSocket, data: any): Promise<void> {
   let req: BridgeRequest;
   try {
@@ -1610,17 +1696,7 @@ async function handleMessage(editor: Editor, ws: WebSocket, data: any): Promise<
   }
   try {
     const result = await dispatch(editor, req.method, req.params ?? {});
-    ws.send(
-      JSON.stringify({
-        id: req.id,
-        result: toJson(
-          normalizeResultKeysToSnakeCase(result),
-          MAX_SERIALIZE_DEPTH,
-          new WeakSet(),
-          MAX_RESULT_ARRAY
-        )
-      })
-    );
+    ws.send(JSON.stringify({ id: req.id, result: encodeBridgeResult(result) }));
   } catch (err) {
     ws.send(
       JSON.stringify({
@@ -3423,7 +3499,15 @@ ${err.stack}`
           host: null,
           attachments: null,
           recommended_script_directory: '/assets/scripts',
-          lifecycle: ['onCreated', 'onAttached', 'onUpdate', 'onDetached', 'onDestroy'],
+          lifecycle: [
+            'onCreated',
+            'onAttached',
+            'onUpdate',
+            'onFixedUpdate',
+            'onLateUpdate',
+            'onDetached',
+            'onDestroy'
+          ],
           script_base_class: 'RuntimeScript',
           script_prop_decorator: 'scriptProp',
           preferred_imports: ['@zephyr3d/scene', '@zephyr3d/base'],
@@ -3443,7 +3527,15 @@ ${err.stack}`
           host: null,
           attachments: null,
           recommended_script_directory: '/assets/scripts',
-          lifecycle: ['onCreated', 'onAttached', 'onUpdate', 'onDetached', 'onDestroy'],
+          lifecycle: [
+            'onCreated',
+            'onAttached',
+            'onUpdate',
+            'onFixedUpdate',
+            'onLateUpdate',
+            'onDetached',
+            'onDestroy'
+          ],
           script_base_class: 'RuntimeScript',
           script_prop_decorator: 'scriptProp',
           preferred_imports: ['@zephyr3d/scene', '@zephyr3d/base'],
@@ -4530,6 +4622,15 @@ ${err.stack}`
     }
     case 'saveScene':
       return await saveCurrentScene(editor);
+    case 'play_open':
+      return await openPlayWindow(editor, params);
+    case 'play_close': {
+      const play = window.zephyrEditorDesktop?.play;
+      if (!play) {
+        return { closed: false, err: 'Play sessions need the desktop editor' };
+      }
+      return { closed: (await play.close()).closed, err: null };
+    }
     case 'nodeGetWorldBounds': {
       const id = typeof params?.id === 'string' ? params.id.trim() : '';
       if (!id) {
@@ -4594,7 +4695,8 @@ ${err.stack}`
       // matrices) is non-idempotent, so never inject an extra render here;
       // capture rides the next real frame instead (flushed from the tick
       // listener in the same JS task as the frame's final draw).
-      return await captureOnNextFrame(params?.mime_type ?? 'image/png', params?.quality);
+      // The read waits for the GPU, which can be seconds behind right after a scene loads
+      return await captureOnNextFrame(params?.mime_type ?? 'image/png', params?.quality, 20000);
     case 'consoleLogs': {
       const limit = Math.max(1, Math.min(Number(params?.limit ?? 100), MAX_LOGS));
       return consoleEntries.slice(-limit);

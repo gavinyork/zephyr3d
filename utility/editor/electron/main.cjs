@@ -38,6 +38,7 @@ function notifyPreviewState() {
 }
 const HEADLESS_CHANNEL = 'zephyr-editor:headless';
 const PUBLISH_CHANNEL = 'zephyr-editor:publish';
+const PLAY_CHANNEL = 'zephyr-editor:play';
 const PUBLISH_EVENT_CHANNEL = 'zephyr-editor:publish-event';
 const EDITOR_PROTOCOL = 'zephyr-editor';
 const MCP_HTTP_PATH = '/mcp';
@@ -3564,6 +3565,115 @@ function createPreviewWindow(url) {
     previewWindow.webContents.openDevTools({ mode: 'detach' });
   }
 }
+
+/** The window of the MCP play session, at most one */
+let playWindow = null;
+
+function closePlayWindow() {
+  const win = playWindow;
+  playWindow = null;
+  if (!win || win.isDestroyed()) {
+    return false;
+  }
+  // destroy, not close: a page stuck in a script loop never answers beforeunload
+  win.destroy();
+  return true;
+}
+
+/**
+ * Opens the play window of an MCP play session on a preview page URL of this editor. The page
+ * connects back to the MCP bridge with its session token; the editor's own token is stripped.
+ */
+function createPlayWindow({ url, width, height, show }) {
+  closePlayWindow();
+  const webPreferences = editorWebPreferences();
+  // The session paces frames with tasks that a background window would throttle
+  webPreferences.backgroundThrottling = false;
+  const win = new BrowserWindow({
+    width,
+    height,
+    useContentSize: true,
+    resizable: false,
+    show: false,
+    backgroundColor: '#1f1f1f',
+    icon: editorIconPath(),
+    webPreferences
+  });
+  playWindow = win;
+  // Both windows drawing would share the GPU: the editor stops drawing its viewport meanwhile
+  previewWindows.add(win);
+  notifyPreviewState();
+  const owner = mainWindowRef;
+  const onOwnerClosed = () => {
+    if (playWindow === win) {
+      closePlayWindow();
+    }
+  };
+  owner?.once('closed', onOwnerClosed);
+  win.on('closed', () => {
+    previewWindows.delete(win);
+    notifyPreviewState();
+    if (playWindow === win) {
+      playWindow = null;
+    }
+    if (owner && !owner.isDestroyed()) {
+      owner.removeListener('closed', onOwnerClosed);
+    }
+  });
+  win.webContents.on('render-process-gone', (_event, details) => {
+    writeStderrLine(`[play:render-process-gone] ${details?.reason ?? 'unknown'}`);
+    if (playWindow === win) {
+      closePlayWindow();
+    }
+  });
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.on('before-input-event', (event, input) => {
+    const key = String(input.key || '').toLowerCase();
+    if (
+      input.type === 'keyDown' &&
+      (key === 'f12' || (key === 'i' && input.shift && (input.control || input.meta)))
+    ) {
+      event.preventDefault();
+      win.webContents.toggleDevTools();
+    }
+  });
+  if (show) {
+    // Shown without taking focus from the editor
+    win.once('ready-to-show', () => {
+      if (!win.isDestroyed()) {
+        win.showInactive();
+      }
+    });
+  }
+  void win.loadURL(stripMcpQueryParams(url));
+}
+
+ipcMain.handle(PLAY_CHANNEL, async (event, payload) => {
+  if (event.sender !== mainWindowRef?.webContents) {
+    return { ok: false, err: 'Only the editor window controls play sessions' };
+  }
+  const args = payload?.args ?? {};
+  switch (payload?.operation) {
+    case 'open': {
+      if (typeof args.url !== 'string' || !isInternalEditorUrl(args.url)) {
+        return { ok: false, err: 'The play window URL is not an editor page' };
+      }
+      const size = (value, fallback, min, max) =>
+        Math.round(Math.min(max, Math.max(min, Number(value) || fallback)));
+      createPlayWindow({
+        url: args.url,
+        width: size(args.width, 960, 320, 2560),
+        height: size(args.height, 540, 240, 1600),
+        show: args.show !== false
+      });
+      return { ok: true };
+    }
+    case 'close':
+      return { closed: closePlayWindow() };
+    default:
+      return { ok: false, err: `Unknown play operation ${payload?.operation}` };
+  }
+});
 
 app.on('second-instance', () => {
   writeStderrLine(`[app:second-instance] pid=${process.pid}`);

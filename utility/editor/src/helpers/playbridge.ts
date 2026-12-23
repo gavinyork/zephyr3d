@@ -1,0 +1,751 @@
+/**
+ * Play session: a preview page run under the control of MCP tools.
+ *
+ * The page is a regular preview (same bundle, `?project=&scene=`) started with `play=<mode>`. It
+ * connects to the MCP worker's bridge in the `play` role with a token issued for this session, and
+ * serves the play_* tools: frame stepping on a fixed clock, synthetic input, queries of the running
+ * scene, screenshots and the page's log. It only answers requests, it cannot issue editor calls.
+ *
+ * In `step` mode the run loop never starts: every frame is rendered by a step request, so a run is
+ * reproducible. In `realtime` mode the loop runs on its own, for a person to watch.
+ */
+import type { Nullable } from '@zephyr3d/base';
+import { Quaternion, Vector3 } from '@zephyr3d/base';
+import type { Application, SceneNode } from '@zephyr3d/scene';
+import { getDevice, getEngine, Scene } from '@zephyr3d/scene';
+import { canvasToDataUrl, captureOnNextFrame, flushPendingCaptures } from './capture';
+import { encodeBridgeResult, getNodeClassName, serializeEditablePropertyValue } from './mcpbridge';
+import { findMcpNode, mcpNodeId } from './mcpnodeid';
+import { getObjectEditableProperties } from './mcppropertyupdates';
+
+export type PlayMode = 'step' | 'realtime';
+
+export interface PlaySessionOptions {
+  mode: PlayMode;
+  /** Bridge port of the MCP worker */
+  port: string;
+  /** Token of this play session */
+  token: string;
+  /** Frame time of step mode, in milliseconds */
+  fixedDt: number;
+  /** Pace the realtime loop with timers: rAF barely runs in a window that is never shown */
+  timers: boolean;
+}
+
+const MAX_LOG_ENTRIES = 1000;
+const MAX_STACK_LINES = 12;
+const MAX_STEP_FRAMES = 3600;
+const MAX_QUERY_NODES = 200;
+const MAX_INPUT_EVENTS = 200;
+/** Longest wait for the GPU to take another frame, or to finish the frame to capture */
+const MAX_STALL_MS = 30000;
+
+/** Reads the play options from the page URL, or null when the page is not a play session */
+export function readPlaySessionOptions(searchParams: URLSearchParams): Nullable<PlaySessionOptions> {
+  const mode = searchParams.get('play');
+  if (mode !== 'step' && mode !== 'realtime') {
+    return null;
+  }
+  const port = searchParams.get('playPort');
+  const token = searchParams.get('playToken');
+  if (!port || !token) {
+    return null;
+  }
+  const fixedDt = Number(searchParams.get('fixedDt'));
+  return {
+    mode,
+    port,
+    token,
+    fixedDt: Number.isFinite(fixedDt) && fixedDt > 0 ? fixedDt : 1000 / 60,
+    timers: searchParams.get('timers') === '1'
+  };
+}
+
+interface PlayLogEntry {
+  seq: number;
+  level: string;
+  message: string;
+  stack: Nullable<string>;
+  /** Times the same message was logged in a row */
+  count: number;
+  /** Play frame of the last occurrence */
+  frame: number;
+}
+
+interface BridgeRequest {
+  id: number | string;
+  method: string;
+  params?: any;
+}
+
+/** Waits for one macrotask, posted through a message channel, which background throttling spares */
+function yieldTask() {
+  return new Promise<void>((resolve) => {
+    const channel = new MessageChannel();
+    channel.port1.onmessage = () => {
+      channel.port1.close();
+      resolve();
+    };
+    channel.port2.postMessage(null);
+  });
+}
+
+/** Keyboard `key` values for the `code` values that have a fixed one */
+function keyForCode(code: string): string {
+  if (/^Key[A-Z]$/.test(code)) {
+    return code.slice(3).toLowerCase();
+  }
+  if (/^Digit[0-9]$/.test(code)) {
+    return code.slice(5);
+  }
+  if (/^Numpad[0-9]$/.test(code)) {
+    return code.slice(6);
+  }
+  const named: Record<string, string> = {
+    Space: ' ',
+    ShiftLeft: 'Shift',
+    ShiftRight: 'Shift',
+    ControlLeft: 'Control',
+    ControlRight: 'Control',
+    AltLeft: 'Alt',
+    AltRight: 'Alt',
+    MetaLeft: 'Meta',
+    MetaRight: 'Meta',
+    Minus: '-',
+    Equal: '=',
+    Comma: ',',
+    Period: '.',
+    Slash: '/',
+    Semicolon: ';',
+    Quote: "'",
+    BracketLeft: '[',
+    BracketRight: ']',
+    Backslash: '\\',
+    Backquote: '`'
+  };
+  return named[code] ?? code;
+}
+
+/** Keyboard `code` for a `key` value, for callers that name keys by what they type */
+function codeForKey(key: string): string {
+  if (/^[a-z]$/i.test(key)) {
+    return `Key${key.toUpperCase()}`;
+  }
+  if (/^[0-9]$/.test(key)) {
+    return `Digit${key}`;
+  }
+  const named: Record<string, string> = {
+    ' ': 'Space',
+    Spacebar: 'Space',
+    Shift: 'ShiftLeft',
+    Control: 'ControlLeft',
+    Ctrl: 'ControlLeft',
+    Alt: 'AltLeft',
+    Meta: 'MetaLeft',
+    Esc: 'Escape',
+    Up: 'ArrowUp',
+    Down: 'ArrowDown',
+    Left: 'ArrowLeft',
+    Right: 'ArrowRight'
+  };
+  return named[key] ?? key;
+}
+
+class PlaySession {
+  private readonly _app: Application;
+  private readonly _options: PlaySessionOptions;
+  private readonly _scene: string;
+  private readonly _startupScript: string;
+  private readonly _logs: PlayLogEntry[] = [];
+  private _logSeq = 0;
+  private _errorCount = 0;
+  private _warningCount = 0;
+  private _frame = 0;
+  private _time = 0;
+  private _started: Promise<void>;
+  private _startupError: Nullable<string> = null;
+  private _startupDone = false;
+  private _busy = false;
+  private readonly _heldKeys = new Map<string, string>();
+  private readonly _heldButtons = new Set<number>();
+  private _pointer = { x: 0, y: 0 };
+
+  constructor(app: Application, options: PlaySessionOptions, scene: string, startupScript: string) {
+    this._app = app;
+    this._options = options;
+    this._scene = scene;
+    this._startupScript = startupScript;
+    this.installLogCapture();
+    this.installPointerCaptureGuard();
+    this._started = this.start();
+  }
+
+  private installLogCapture() {
+    for (const level of ['log', 'info', 'warn', 'error'] as const) {
+      const original = console[level].bind(console);
+      console[level] = (...args: unknown[]) => {
+        this.pushLog(level, args);
+        original(...args);
+      };
+    }
+    window.addEventListener('error', (ev) => {
+      this.pushLog('error', [ev.error ?? ev.message]);
+    });
+    window.addEventListener('unhandledrejection', (ev) => {
+      this.pushLog('error', ['Unhandled promise rejection:', ev.reason]);
+    });
+  }
+
+  /**
+   * Synthetic pointers are not tracked by the browser, so capturing one throws; the input
+   * manager captures the mouse on every press.
+   */
+  private installPointerCaptureGuard() {
+    const canvas = this._app.options.canvas;
+    const setCapture = canvas.setPointerCapture.bind(canvas);
+    const releaseCapture = canvas.releasePointerCapture.bind(canvas);
+    canvas.setPointerCapture = (pointerId: number) => {
+      try {
+        setCapture(pointerId);
+      } catch {
+        /* synthetic pointer */
+      }
+    };
+    canvas.releasePointerCapture = (pointerId: number) => {
+      try {
+        releaseCapture(pointerId);
+      } catch {
+        /* synthetic pointer */
+      }
+    };
+  }
+
+  private pushLog(level: string, args: unknown[]) {
+    let stack: Nullable<string> = null;
+    const parts: string[] = [];
+    for (const arg of args) {
+      if (arg instanceof Error) {
+        parts.push(`${arg.name}: ${arg.message}`);
+        stack ??= arg.stack
+          ? arg.stack
+              .split('\n')
+              .slice(1, MAX_STACK_LINES + 1)
+              .join('\n')
+          : null;
+      } else if (typeof arg === 'string') {
+        parts.push(arg);
+      } else {
+        try {
+          parts.push(JSON.stringify(arg));
+        } catch {
+          parts.push(String(arg));
+        }
+      }
+    }
+    const message = parts.join(' ');
+    if (level === 'error') {
+      this._errorCount++;
+    } else if (level === 'warn') {
+      this._warningCount++;
+    }
+    const last = this._logs[this._logs.length - 1];
+    if (last && last.level === level && last.message === message) {
+      last.count++;
+      last.frame = this._frame;
+      return;
+    }
+    this._logs.push({ seq: ++this._logSeq, level, message, stack, count: 1, frame: this._frame });
+    if (this._logs.length > MAX_LOG_ENTRIES) {
+      this._logs.splice(0, this._logs.length - MAX_LOG_ENTRIES);
+    }
+  }
+
+  private async start() {
+    const device = getDevice();
+    // Frames are submitted as fast as they are stepped: without a bound they queue up on the GPU,
+    // and a screenshot waits for all of them. A frame over the bound is skipped and stepped again.
+    if (device.maxFramesInFlight === 0) {
+      device.maxFramesInFlight = 2;
+    }
+    if (this._options.mode === 'step') {
+      device.setFixedFrameTime(this._options.fixedDt);
+    }
+    try {
+      await getEngine().startup(this._scene || null, this._startupScript || null);
+    } catch (err) {
+      this._startupError = err instanceof Error ? (err.stack ?? err.message) : String(err);
+      this.pushLog('error', ['Startup failed:', err]);
+    }
+    if (this._options.mode === 'step') {
+      // The first frame shows the scene as it starts
+      await this.stepFrames(1, this._options.fixedDt, false);
+    } else {
+      this._app.on('tick', () => {
+        this._frame++;
+        this._time += device.frameInfo.elapsedFrame / 1000;
+        flushPendingCaptures(device.canvas as HTMLCanvasElement);
+      });
+      if (this._options.timers) {
+        const loop = () => {
+          this._app.stepFrame();
+          window.setTimeout(loop, 1000 / 60);
+        };
+        loop();
+      } else {
+        this._app.run();
+      }
+      await this._app.nextFrame();
+    }
+    this._startupDone = true;
+  }
+
+  /** Renders frames on the fixed clock; with `capture`, reads the canvas of the last one */
+  private async stepFrames(frames: number, dt: number, capture: boolean) {
+    const device = getDevice();
+    if (device.fixedFrameTime !== dt) {
+      device.setFixedFrameTime(dt);
+    }
+    let stalledSince = 0;
+    let rendered = 0;
+    let image: Nullable<Promise<{ width: number; height: number; dataUrl: string }>> = null;
+    while (rendered < frames) {
+      // A macrotask between frames lets asset loads and promise chains settle. Not rAF: the
+      // window may never be shown; not a timer: timers of a background window are throttled
+      await yieldTask();
+      if (!this._app.stepFrame()) {
+        // Skipped while the GPU finishes earlier frames, or refused for good (context lost)
+        const now = performance.now();
+        stalledSince ||= now;
+        if (now - stalledSince > MAX_STALL_MS) {
+          throw new Error(
+            `No frame could be rendered for ${MAX_STALL_MS / 1000} s (GPU hung or rendering context lost)`
+          );
+        }
+        await new Promise<void>((resolve) => setTimeout(resolve, 1));
+        continue;
+      }
+      stalledSince = 0;
+      rendered++;
+      this._frame++;
+      this._time += dt / 1000;
+      if (capture && rendered === frames) {
+        // Read in the same task as the draw: a WebGPU canvas is not readable afterwards
+        const canvas = device.canvas as HTMLCanvasElement;
+        image = canvasToDataUrl(canvas, 'image/png', undefined, MAX_STALL_MS).then((dataUrl) => ({
+          width: canvas.width,
+          height: canvas.height,
+          dataUrl
+        }));
+      }
+    }
+    return image ? await image : null;
+  }
+
+  status() {
+    const canvas = getDevice().canvas as HTMLCanvasElement;
+    const heldKeys = [...this._heldKeys.keys()];
+    return {
+      mode: this._options.mode,
+      scene: this._scene || null,
+      started: this._startupDone,
+      startupError: this._startupError,
+      frame: this._frame,
+      time: Number(this._time.toFixed(6)),
+      fixedDtMs: this._options.mode === 'step' ? this._options.fixedDt : null,
+      canvas: { width: canvas.width, height: canvas.height },
+      errorCount: this._errorCount,
+      warningCount: this._warningCount,
+      heldKeys,
+      heldPointerButtons: [...this._heldButtons]
+    };
+  }
+
+  private errorsSince(seq: number) {
+    return this._logs
+      .filter((entry) => entry.seq > seq && entry.level === 'error')
+      .slice(0, 5)
+      .map((entry) => ({ message: entry.message, count: entry.count, stack: entry.stack }));
+  }
+
+  /** Requests are served one at a time: a step must not interleave with another step or input */
+  async handle(method: string, params: any): Promise<unknown> {
+    if (method === 'play_status') {
+      return this.status();
+    }
+    if (method === 'play_logs') {
+      return this.logs(params);
+    }
+    if (this._busy) {
+      return { err: `Another play request is still running; wait for it before calling ${method}` };
+    }
+    this._busy = true;
+    try {
+      switch (method) {
+        case 'play_wait_started':
+          await this._started;
+          return { ...this.status(), errors: this.errorsSince(0), err: null };
+        case 'play_step':
+          return await this.step(params);
+        case 'play_screenshot':
+          return await this.screenshot();
+        case 'play_input':
+          return this.input(params);
+        case 'play_query':
+          return this.query(params);
+        default:
+          return { err: `Unknown play request ${method}` };
+      }
+    } finally {
+      this._busy = false;
+    }
+  }
+
+  private async step(params: any) {
+    await this._started;
+    if (this._options.mode !== 'step') {
+      return { err: 'This session runs in realtime mode; start one with mode "step" to step frames' };
+    }
+    const dt = Number(params.dt_ms) > 0 ? Number(params.dt_ms) : this._options.fixedDt;
+    let frames = Number(params.frames);
+    if (!(frames > 0) && Number(params.seconds) > 0) {
+      frames = Math.round((Number(params.seconds) * 1000) / dt);
+    }
+    frames = Math.floor(frames > 0 ? frames : 1);
+    if (frames > MAX_STEP_FRAMES) {
+      return { err: `At most ${MAX_STEP_FRAMES} frames per step; split longer runs into several steps` };
+    }
+    const seq = this._logSeq;
+    const image = await this.stepFrames(frames, dt, !!params.screenshot);
+    return {
+      ...this.status(),
+      steppedFrames: frames,
+      newErrors: this.errorsSince(seq),
+      ...(image ? { width: image.width, height: image.height, dataUrl: image.dataUrl } : {}),
+      err: null
+    };
+  }
+
+  private async screenshot() {
+    await this._started;
+    if (this._options.mode === 'step') {
+      // A canvas is readable only in the task that drew it: draw one more frame
+      const image = await this.stepFrames(1, this._options.fixedDt, true);
+      return { ...this.status(), advancedFrames: 1, ...image, err: null };
+    }
+    const image = await captureOnNextFrame('image/png', undefined, MAX_STALL_MS);
+    return { ...this.status(), advancedFrames: 0, ...image, err: null };
+  }
+
+  private logs(params: any) {
+    const since = Number(params.since) || 0;
+    const level = typeof params.level === 'string' ? params.level : 'all';
+    const limit = Math.max(1, Math.min(500, Number(params.limit) || 100));
+    const accepted =
+      level === 'error'
+        ? ['error']
+        : level === 'warning'
+          ? ['error', 'warn']
+          : ['log', 'info', 'warn', 'error'];
+    const entries = this._logs.filter((entry) => entry.seq > since && accepted.includes(entry.level));
+    return {
+      entries: entries.slice(-limit),
+      truncated: entries.length > limit,
+      lastSeq: this._logSeq,
+      errorCount: this._errorCount,
+      warningCount: this._warningCount,
+      err: null
+    };
+  }
+
+  private input(params: any) {
+    const events = Array.isArray(params.events) ? params.events : [];
+    if (events.length === 0) {
+      return { err: 'play_input requires `events`, a non-empty array of input events' };
+    }
+    if (events.length > MAX_INPUT_EVENTS) {
+      return { err: `At most ${MAX_INPUT_EVENTS} input events per call` };
+    }
+    const canvas = this._app.options.canvas;
+    const rect = canvas.getBoundingClientRect();
+    for (let i = 0; i < events.length; i++) {
+      const ev = events[i] ?? {};
+      const type = String(ev.type ?? '');
+      if (type === 'key_down' || type === 'key_up' || type === 'key_tap') {
+        const code =
+          typeof ev.code === 'string' && ev.code
+            ? ev.code
+            : typeof ev.key === 'string'
+              ? codeForKey(ev.key)
+              : '';
+        if (!code) {
+          return {
+            err: `events[${i}]: a key event needs \`code\` (such as KeyW, Space, ArrowUp) or \`key\``
+          };
+        }
+        const key = typeof ev.key === 'string' && ev.key ? ev.key : keyForCode(code);
+        if (type !== 'key_up') {
+          this._heldKeys.set(code, key);
+          this.dispatchKey(canvas, 'keydown', code, key);
+        }
+        if (type !== 'key_down') {
+          this._heldKeys.delete(code);
+          this.dispatchKey(canvas, 'keyup', code, key);
+        }
+        continue;
+      }
+      if (type === 'pointer_down' || type === 'pointer_up' || type === 'pointer_move' || type === 'click') {
+        const x = Number.isFinite(Number(ev.x)) ? Number(ev.x) : this._pointer.x;
+        const y = Number.isFinite(Number(ev.y)) ? Number(ev.y) : this._pointer.y;
+        const button = Number.isInteger(ev.button) ? Number(ev.button) : 0;
+        const movement = { x: x - this._pointer.x, y: y - this._pointer.y };
+        this._pointer = { x, y };
+        const point = { clientX: rect.left + x, clientY: rect.top + y };
+        if (type === 'pointer_move') {
+          this.dispatchPointer(canvas, 'pointermove', point, -1, movement);
+          continue;
+        }
+        if (type !== 'pointer_up') {
+          this._heldButtons.add(button);
+          this.dispatchPointer(canvas, 'pointerdown', point, button, movement);
+        }
+        if (type !== 'pointer_down') {
+          this._heldButtons.delete(button);
+          this.dispatchPointer(canvas, 'pointerup', point, button, { x: 0, y: 0 });
+        }
+        continue;
+      }
+      if (type === 'wheel') {
+        const x = Number.isFinite(Number(ev.x)) ? Number(ev.x) : this._pointer.x;
+        const y = Number.isFinite(Number(ev.y)) ? Number(ev.y) : this._pointer.y;
+        canvas.dispatchEvent(
+          new WheelEvent('wheel', {
+            clientX: rect.left + x,
+            clientY: rect.top + y,
+            deltaX: Number(ev.delta_x) || 0,
+            deltaY: Number(ev.delta_y) || 0,
+            deltaMode: WheelEvent.DOM_DELTA_PIXEL,
+            bubbles: true,
+            cancelable: true
+          })
+        );
+        continue;
+      }
+      return {
+        err: `events[${i}]: unknown type "${type}"; use key_down, key_up, key_tap, pointer_down, pointer_up, pointer_move, click or wheel`
+      };
+    }
+    return {
+      heldKeys: [...this._heldKeys.keys()],
+      heldPointerButtons: [...this._heldButtons],
+      pointer: this._pointer,
+      frame: this._frame,
+      err: null
+    };
+  }
+
+  private modifiers() {
+    const held = (prefix: string) =>
+      this._heldKeys.has(`${prefix}Left`) || this._heldKeys.has(`${prefix}Right`);
+    return { shiftKey: held('Shift'), ctrlKey: held('Control'), altKey: held('Alt'), metaKey: held('Meta') };
+  }
+
+  private dispatchKey(target: HTMLElement, type: 'keydown' | 'keyup', code: string, key: string) {
+    target.dispatchEvent(
+      new KeyboardEvent(type, { code, key, bubbles: true, cancelable: true, ...this.modifiers() })
+    );
+  }
+
+  private dispatchPointer(
+    target: HTMLElement,
+    type: 'pointerdown' | 'pointerup' | 'pointermove',
+    point: { clientX: number; clientY: number },
+    button: number,
+    movement: { x: number; y: number }
+  ) {
+    let buttons = 0;
+    for (const held of this._heldButtons) {
+      // MouseEvent.buttons bits: primary 1, secondary 2, auxiliary (middle) 4
+      buttons |= held === 0 ? 1 : held === 1 ? 4 : held === 2 ? 2 : 1 << held;
+    }
+    target.dispatchEvent(
+      new PointerEvent(type, {
+        ...point,
+        button,
+        buttons,
+        movementX: movement.x,
+        movementY: movement.y,
+        // The mouse is pointer 1 in Chromium
+        pointerId: 1,
+        pointerType: 'mouse',
+        isPrimary: true,
+        bubbles: true,
+        cancelable: true,
+        ...this.modifiers()
+      })
+    );
+  }
+
+  private scenes(): Scene[] {
+    const engine = getEngine();
+    const scenes: Scene[] = [];
+    for (const layer of engine.renderLayers) {
+      const renderable = engine.getRenderable(layer);
+      if (renderable instanceof Scene && !scenes.includes(renderable)) {
+        scenes.push(renderable);
+      }
+    }
+    return scenes;
+  }
+
+  private describeNode(node: SceneNode, propertyNames: string[]) {
+    const world = node.worldMatrix;
+    const worldScale = new Vector3();
+    const worldRotation = new Quaternion();
+    const worldPosition = new Vector3();
+    world.decompose(worldScale, worldRotation, worldPosition);
+    // Nodes face -Z
+    const forward = worldRotation.transform(new Vector3(0, 0, -1));
+    const round = (v: number) => Number(v.toFixed(5));
+    const info: Record<string, unknown> = {
+      id: mcpNodeId(node),
+      name: node.name,
+      nodeClass: getNodeClassName(node),
+      position: [node.position.x, node.position.y, node.position.z].map(round),
+      rotation: [node.rotation.x, node.rotation.y, node.rotation.z, node.rotation.w].map(round),
+      scale: [node.scale.x, node.scale.y, node.scale.z].map(round),
+      worldPosition: [worldPosition.x, worldPosition.y, worldPosition.z].map(round),
+      worldRotation: [worldRotation.x, worldRotation.y, worldRotation.z, worldRotation.w].map(round),
+      worldForward: [forward.x, forward.y, forward.z].map(round),
+      hidden: node.hidden,
+      parentId: node.parent && node.parent.parent ? mcpNodeId(node.parent) : null
+    };
+    if (propertyNames.length > 0) {
+      const props = getObjectEditableProperties(node);
+      const values: Record<string, unknown> = {};
+      for (const name of propertyNames) {
+        const prop = props.find((item: any) => item.name === name);
+        if (!prop) {
+          values[name] = { err: `Unknown property "${name}"; node_get_property_list lists them` };
+          continue;
+        }
+        const serialized = serializeEditablePropertyValue(prop, node);
+        values[name] = serialized.err ? { err: serialized.err } : serialized.value;
+      }
+      info.properties = values;
+    }
+    return info;
+  }
+
+  private query(params: any) {
+    const scenes = this.scenes();
+    if (scenes.length === 0) {
+      return { nodes: [], frame: this._frame, err: 'No scene is running' };
+    }
+    const propertyNames: string[] = Array.isArray(params.properties)
+      ? params.properties.filter((name: unknown) => typeof name === 'string')
+      : [];
+    const wanted: string[] = Array.isArray(params.nodes)
+      ? params.nodes.filter((item: unknown) => typeof item === 'string' && item)
+      : [];
+    const nodes: Record<string, unknown>[] = [];
+    const missing: string[] = [];
+    let truncated = false;
+    if (wanted.length === 0) {
+      // Every named node, as an overview of what runs
+      for (const scene of scenes) {
+        scene.rootNode.iterate((node) => {
+          if (node !== scene.rootNode && node.name) {
+            if (nodes.length >= MAX_QUERY_NODES) {
+              truncated = true;
+              return true;
+            }
+            nodes.push(this.describeNode(node, propertyNames));
+          }
+          return false;
+        });
+      }
+    } else {
+      for (const item of wanted) {
+        const found: SceneNode[] = [];
+        for (const scene of scenes) {
+          const byId = findMcpNode(scene, item);
+          if (byId) {
+            found.push(byId);
+            continue;
+          }
+          scene.rootNode.iterate((node) => {
+            if (node.name === item) {
+              found.push(node);
+            }
+            return false;
+          });
+        }
+        if (found.length === 0) {
+          missing.push(item);
+        }
+        for (const node of found) {
+          if (nodes.length >= MAX_QUERY_NODES) {
+            truncated = true;
+            break;
+          }
+          nodes.push({ query: item, ...this.describeNode(node, propertyNames) });
+        }
+      }
+    }
+    return { frame: this._frame, time: Number(this._time.toFixed(6)), nodes, missing, truncated, err: null };
+  }
+}
+
+/**
+ * Starts the play session of this page: runs the startup scene and serves the play tools over the
+ * bridge until the window closes.
+ */
+export function runPlaySession(
+  app: Application,
+  options: PlaySessionOptions,
+  scene: string,
+  startupScript: string
+) {
+  const session = new PlaySession(app, options, scene, startupScript);
+  let ws: Nullable<WebSocket> = null;
+  let closed = false;
+  const connect = () => {
+    if (closed) {
+      return;
+    }
+    ws = new WebSocket(`ws://127.0.0.1:${options.port}/editor-mcp`);
+    ws.addEventListener('open', () => {
+      ws?.send(
+        JSON.stringify({ type: 'hello', role: 'play', token: options.token, href: window.location.href })
+      );
+    });
+    ws.addEventListener('message', (event) => {
+      const socket = ws;
+      let req: BridgeRequest;
+      try {
+        req = JSON.parse(String(event.data));
+      } catch {
+        return;
+      }
+      session.handle(req.method, req.params ?? {}).then(
+        (result) => socket?.send(JSON.stringify({ id: req.id, result: encodeBridgeResult(result) })),
+        (err) =>
+          socket?.send(
+            JSON.stringify({
+              id: req.id,
+              error: { message: err instanceof Error ? err.message : String(err) }
+            })
+          )
+      );
+    });
+    ws.addEventListener('close', () => {
+      ws = null;
+      window.setTimeout(connect, 1000);
+    });
+  };
+  window.addEventListener('beforeunload', () => {
+    closed = true;
+    ws?.close();
+  });
+  connect();
+}

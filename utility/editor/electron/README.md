@@ -88,6 +88,12 @@ token for automation (headless/CI agent workflows).
 The raw-bridge escape hatches `editor_call` and `editor_eval` are rejected by
 `tools/call` and `call_tool` unless the editor is started with `EDITOR_MCP_ENABLE_UNSAFE_TOOLS=1`.
 
+The `play` toolset (`play_start`, `play_step`, `play_input`, `play_query`, `play_logs`,
+`play_screenshot`, `play_status`, `play_stop`) runs a saved scene in a separate play window that
+the main process opens and destroys on request of the editor page. The play page connects to the
+MCP bridge in the `play` role with a token issued per session, never with the editor's token, and
+only answers play requests. Play windows of a headless editor stay hidden.
+
 MCP enablement, port, and token changes persist under Electron `app.getPath('userData')`.
 
 ## Claude Desktop Example

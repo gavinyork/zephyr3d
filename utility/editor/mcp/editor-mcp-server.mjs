@@ -188,6 +188,14 @@ class EditorBridgeServer {
     this.server = net.createServer((socket) => this.handleSocket(socket));
     this.client = null;
     this.clientInfo = null;
+    // The play window of a play session: it answers play requests only, and
+    // connects with a token issued for that session instead of the editor's.
+    this.playClient = null;
+    this.playInfo = null;
+    this.playToken = null;
+    this.playStopping = false;
+    this.playEndReason = null;
+    this.playWaiters = [];
     this.nextId = 1;
     this.pending = new Map();
     this.waiters = [];
@@ -255,11 +263,15 @@ class EditorBridgeServer {
       if (this.client === socket) {
         this.client = null;
         this.clientInfo = null;
-        for (const pending of this.pending.values()) {
-          clearTimeout(pending.timer);
-          pending.reject(new Error('Editor bridge disconnected'));
+        this.rejectPending(socket, 'Editor bridge disconnected');
+      }
+      if (this.playClient === socket) {
+        this.playClient = null;
+        this.playInfo = null;
+        if (!this.playStopping) {
+          this.playEndReason = 'The play window closed or its page crashed';
         }
-        this.pending.clear();
+        this.rejectPending(socket, this.playEndReason ?? 'The play session stopped');
       }
     });
   }
@@ -378,6 +390,22 @@ class EditorBridgeServer {
       log(`Invalid editor bridge JSON: ${err instanceof Error ? err.message : String(err)}`);
       return;
     }
+    if (msg.type === 'hello' && msg.role === 'play') {
+      if (!this.playToken || !tokenMatches(this.playToken, msg.token)) {
+        log('Rejecting play bridge connection with an invalid token.');
+        socket.end();
+        return;
+      }
+      if (this.playClient && this.playClient !== socket) {
+        this.playClient.end();
+      }
+      this.playClient = socket;
+      this.playInfo = { href: msg.href ?? null, connectedAt: new Date().toISOString() };
+      for (const waiter of this.playWaiters.splice(0)) {
+        waiter();
+      }
+      return;
+    }
     if (msg.type === 'hello') {
       if (!tokenMatches(this.token, msg.token)) {
         log('Rejecting editor bridge connection with an invalid token.');
@@ -400,7 +428,8 @@ class EditorBridgeServer {
     }
     if (Object.prototype.hasOwnProperty.call(msg, 'id')) {
       const pending = this.pending.get(msg.id);
-      if (pending) {
+      // Only the socket a request went to may answer it
+      if (pending && pending.socket === socket) {
         clearTimeout(pending.timer);
         this.pending.delete(msg.id);
         if (msg.error) {
@@ -412,21 +441,79 @@ class EditorBridgeServer {
     }
   }
 
-  send(method, params, timeoutMs = 30000) {
-    if (!this.client) {
+  send(method, params, timeoutMs = 30000, role = 'editor') {
+    const socket = role === 'play' ? this.playClient : this.client;
+    if (!socket) {
       throw new Error(
-        'No editor window is connected. Launch the Electron editor and wait for editor_wait_ready.'
+        role === 'play'
+          ? this.playEndReason
+            ? `${this.playEndReason}; start a new session with play_start`
+            : 'No play session is running; start one with play_start'
+          : 'No editor window is connected. Launch the Electron editor and wait for editor_wait_ready.'
       );
     }
     const id = this.nextId++;
     const payload = JSON.stringify({ id, method, params: params ?? {} });
-    this.client.write(encodeWebSocketFrame(Buffer.from(payload, 'utf8'), 0x1));
+    socket.write(encodeWebSocketFrame(Buffer.from(payload, 'utf8'), 0x1));
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
-        reject(new Error(`Editor bridge call timed out: ${method}`));
+        reject(
+          new Error(
+            role === 'play'
+              ? `The play session did not answer ${method} within ${timeoutMs} ms (a script may be stuck in a loop); call play_stop to end it`
+              : `Editor bridge call timed out: ${method}`
+          )
+        );
       }, timeoutMs);
-      this.pending.set(id, { resolve, reject, timer });
+      this.pending.set(id, { resolve, reject, timer, socket });
+    });
+  }
+
+  rejectPending(socket, message) {
+    for (const [id, pending] of this.pending) {
+      if (pending.socket === socket) {
+        clearTimeout(pending.timer);
+        this.pending.delete(id);
+        pending.reject(new Error(message));
+      }
+    }
+  }
+
+  // Accepts a play window that connects with this token, replacing any session before.
+  beginPlaySession(token) {
+    this.endPlaySession();
+    this.playToken = token;
+    this.playStopping = false;
+    this.playEndReason = null;
+  }
+
+  endPlaySession() {
+    this.playToken = null;
+    if (this.playClient) {
+      this.playStopping = true;
+      this.playEndReason = null;
+      this.playClient.end();
+    }
+  }
+
+  async waitForPlayClient(timeoutMs) {
+    if (this.playClient) {
+      return;
+    }
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        const index = this.playWaiters.indexOf(onReady);
+        if (index >= 0) {
+          this.playWaiters.splice(index, 1);
+        }
+        reject(new Error('The play window did not connect in time'));
+      }, timeoutMs);
+      const onReady = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      this.playWaiters.push(onReady);
     });
   }
 
@@ -2395,7 +2482,7 @@ const BASE_TOOLS = [
   },
   {
     name: 'node_get_children',
-    description: 'Get direct child nodes of a scene node. Returns { subNodes: [{ id, name }], err }.',
+    description: 'Get direct child nodes of a scene node. Returns { sub_nodes: [{ id, name }], err }.',
     inputSchema: {
       type: 'object',
       required: ['parent'],
@@ -2624,6 +2711,123 @@ const BASE_TOOLS = [
       type: 'object',
       properties: {
         limit: { type: 'number', default: 100 }
+      }
+    }
+  },
+  {
+    name: 'play_start',
+    description:
+      'Run a scene in play mode, the way Live Preview runs it (scripts, physics, animation), in a play window that the play tools control. The scene is loaded from its file: when it is the current scene and has unsaved changes it is saved first. mode step (default) renders frames only when play_step asks, on a fixed clock, so a run is reproducible and keys held with play_input stay down across steps; mode realtime runs on its own for a person to watch. A session already running is stopped first. Returns the session status after the first frame, with startup errors, or err.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        scene: {
+          type: 'string',
+          description: 'Scene VFS path to play. Defaults to the current scene, else the project startup scene.'
+        },
+        mode: { type: 'string', enum: ['step', 'realtime'], default: 'step' },
+        fixed_dt_ms: {
+          type: 'number',
+          description: 'Frame time of step mode in milliseconds. Defaults to 16.667 (60 fps).'
+        },
+        width: { type: 'number', default: 960, description: 'Canvas width in pixels.' },
+        height: { type: 'number', default: 540, description: 'Canvas height in pixels.' },
+        timeout_ms: { type: 'number', default: 60000 }
+      }
+    }
+  },
+  {
+    name: 'play_stop',
+    description: 'Stop the play session and close its window. Returns { stopped, err }.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        timeout_ms: { type: 'number', default: 10000 }
+      }
+    }
+  },
+  {
+    name: 'play_status',
+    description:
+      'Status of the play session: running, mode, scene, frame, simulated time in seconds, error and warning counts, held keys and pointer buttons.',
+    inputSchema: { type: 'object', properties: {} }
+  },
+  {
+    name: 'play_step',
+    description:
+      'Advance a step-mode play session by a number of frames on the fixed clock; scripts (onUpdate, onFixedUpdate, onLateUpdate), physics and animation run as they would at that frame rate. Give frames or seconds. dt_ms overrides the frame time for this call, such as 33.33 to check a script at 30 fps. screenshot: true returns the last frame as an image. Returns frame, time, the errors logged during the step with their stacks, and err.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        frames: { type: 'integer', minimum: 1, maximum: 3600 },
+        seconds: { type: 'number', description: 'Simulated seconds to advance, instead of frames.' },
+        dt_ms: { type: 'number', description: 'Frame time for this step in milliseconds.' },
+        screenshot: { type: 'boolean', default: false },
+        timeout_ms: { type: 'number', default: 120000 }
+      }
+    }
+  },
+  {
+    name: 'play_input',
+    description:
+      'Send keyboard and pointer input to the running game, as events on its canvas that scripts read through getInput(). Events apply in order before the next frame. key_down holds a key across play_step calls until key_up; key_tap presses and releases it so isKeyPressed sees it on the next frame. Keys are KeyboardEvent.code values (KeyW, Space, ArrowUp, ShiftLeft); key values (w, Shift) are accepted too. Pointer x and y are canvas pixels from the top left; click is pointer_down plus pointer_up. Returns the held keys and buttons.',
+    inputSchema: {
+      type: 'object',
+      required: ['events'],
+      properties: {
+        events: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 200,
+          items: {
+            type: 'object',
+            required: ['type'],
+            properties: {
+              type: {
+                type: 'string',
+                enum: ['key_down', 'key_up', 'key_tap', 'pointer_down', 'pointer_up', 'pointer_move', 'click', 'wheel']
+              },
+              code: { type: 'string' },
+              key: { type: 'string' },
+              x: { type: 'number' },
+              y: { type: 'number' },
+              button: { type: 'integer', description: '0 primary, 1 middle, 2 secondary.' },
+              delta_x: { type: 'number' },
+              delta_y: { type: 'number' }
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    name: 'play_query',
+    description:
+      'Read nodes of the running scene: id, name, class, local position, rotation (quaternion x, y, z, w) and scale, world position, world rotation and world forward (the -Z axis), and visibility. nodes takes persistent ids or names (a name matches every node with it); without nodes every named node is listed, up to 200. properties reads node properties by their node_get_property_list names. Returns { frame, time, nodes, missing, err }.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        nodes: { type: 'array', items: { type: 'string' } },
+        properties: { type: 'array', items: { type: 'string' } }
+      }
+    }
+  },
+  {
+    name: 'play_screenshot',
+    description:
+      'Capture the canvas of the play window. In step mode this renders one more frame; play_step with screenshot: true captures without that.',
+    inputSchema: { type: 'object', properties: {} }
+  },
+  {
+    name: 'play_logs',
+    description:
+      'Console output and uncaught errors of the running game; errors carry a stack naming the script and line. A message repeated in a row is counted, not repeated. since returns the entries after that seq. Returns { entries: [{ seq, level, message, stack, count, frame }], last_seq, error_count, warning_count, err }.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        since: { type: 'integer', default: 0 },
+        level: { type: 'string', enum: ['all', 'warning', 'error'], default: 'all' },
+        limit: { type: 'integer', default: 100 }
       }
     }
   },
@@ -3938,6 +4142,13 @@ const UNSAFE_TOOLS_ENABLED =
 // clients through the MCP-standard annotations.readOnlyHint on tools/list;
 // the embedded assistant derives its auto-approval whitelist from it.
 const READONLY_TOOL_NAMES = new Set([
+  // A play session is a throwaway copy of the saved scene: driving it changes no project data
+  'play_status',
+  'play_step',
+  'play_input',
+  'play_query',
+  'play_screenshot',
+  'play_logs',
   'terrain_get_info',
   'physics_list_presets',
   'node_get_physics',
@@ -4305,6 +4516,21 @@ const TOOLSETS = [
     ]
   },
   {
+    name: 'play',
+    description:
+      'Play mode: run the saved scene with its scripts, physics and animation in a play window, step frames on a fixed clock, send keyboard and pointer input, read the running nodes, take screenshots and read the game log to verify game logic.',
+    tools: [
+      'play_start',
+      'play_stop',
+      'play_status',
+      'play_step',
+      'play_input',
+      'play_query',
+      'play_screenshot',
+      'play_logs'
+    ]
+  },
+  {
     name: 'performance',
     description:
       'Performance diagnostics: GPU and CPU frame timing, occlusion and visibility stats, shadow cascade cache stats, pipeline recorder and pipeline cache.',
@@ -4367,6 +4593,19 @@ function buildToolsetIndex() {
 
 const TOOLSET_BY_TOOL = buildToolsetIndex();
 const TOOLSET_BY_NAME = new Map(TOOLSETS.map((toolset) => [toolset.name, toolset]));
+
+// Toolsets kept out of the agent's reach (EDITOR_MCP_HIDDEN_TOOLSETS=play,gi): absent from the
+// tool-search tools and call_tool. tools/call still runs them by name, so a benchmark harness can
+// compare agents with and without a toolset and still use it to check their work.
+const HIDDEN_TOOLSETS = new Set(
+  String(process.env.EDITOR_MCP_HIDDEN_TOOLSETS ?? '')
+    .split(',')
+    .map((name) => name.trim())
+    .filter((name) => TOOLSET_BY_NAME.has(name))
+);
+const AGENT_TOOLSETS = TOOLSETS.filter((toolset) => !HIDDEN_TOOLSETS.has(toolset.name));
+const AGENT_TOOLS = TOOLS.filter((tool) => !HIDDEN_TOOLSETS.has(TOOLSET_BY_TOOL.get(tool.name)));
+const AGENT_TOOL_NAMES = new Set(AGENT_TOOLS.map((tool) => tool.name));
 
 const META_TOOLS = [
   {
@@ -4431,12 +4670,12 @@ const META_TOOLS = [
 const META_TOOL_NAMES = new Set(META_TOOLS.map((tool) => tool.name));
 
 const PUBLISHED_TOOLS = TOOL_SEARCH_ENABLED
-  ? [...META_TOOLS, ...TOOLS.filter((tool) => CORE_TOOL_NAMES.has(tool.name))]
-  : TOOLS;
+  ? [...META_TOOLS, ...AGENT_TOOLS.filter((tool) => CORE_TOOL_NAMES.has(tool.name))]
+  : AGENT_TOOLS;
 
 const SERVER_INSTRUCTIONS = TOOL_SEARCH_ENABLED
   ? [
-      `Zephyr3D editor. tools/list publishes only ${[...CORE_TOOL_NAMES].join(', ')} and four tool-search tools; the other ${TOOLS.length - CORE_TOOL_NAMES.size} editor tools are grouped into ${TOOLSETS.length} toolsets.`,
+      `Zephyr3D editor. tools/list publishes only ${[...CORE_TOOL_NAMES].join(', ')} and four tool-search tools; the other ${AGENT_TOOLS.length - CORE_TOOL_NAMES.size} editor tools are grouped into ${AGENT_TOOLSETS.length} toolsets.`,
       'Find a tool with search_tools (keywords) or list_toolsets, read its input schema with describe_toolset, then run it with call_tool(tool_name, arguments). Tools already known by name can be run with call_tool directly.',
       'Tools change between editor versions without a reconnect: search again rather than assuming a tool exists.',
       'Call editor_wait_ready before the first editor call.'
@@ -4536,7 +4775,7 @@ let toolSearchIndex = null;
 
 function getToolSearchIndex() {
   if (!toolSearchIndex) {
-    const entries = TOOLS.map((tool) => {
+    const entries = AGENT_TOOLS.map((tool) => {
       const toolset = TOOLSET_BY_NAME.get(TOOLSET_BY_TOOL.get(tool.name));
       return {
         tool,
@@ -4653,7 +4892,7 @@ function levenshteinDistance(a, b) {
 function suggestToolNames(name, count = 5) {
   const normalized = String(name).trim().toLowerCase();
   const maxDistance = Math.max(2, Math.floor(normalized.length / 4));
-  const close = TOOLS.map((tool) => ({ name: tool.name, distance: levenshteinDistance(normalized, tool.name) }))
+  const close = AGENT_TOOLS.map((tool) => ({ name: tool.name, distance: levenshteinDistance(normalized, tool.name) }))
     .filter((item) => item.distance <= maxDistance)
     .sort((a, b) => a.distance - b.distance || a.name.localeCompare(b.name))
     .map((item) => item.name);
@@ -4680,9 +4919,9 @@ function describeToolEntry(tool) {
 const metaHandlers = {
   async list_toolsets() {
     const lines = [
-      `${TOOLSETS.length} toolsets, ${TOOLS.length} tools. Find a tool here or with search_tools, read its input schema with describe_toolset, then run it with call_tool.`
+      `${AGENT_TOOLSETS.length} toolsets, ${AGENT_TOOLS.length} tools. Find a tool here or with search_tools, read its input schema with describe_toolset, then run it with call_tool.`
     ];
-    for (const toolset of TOOLSETS) {
+    for (const toolset of AGENT_TOOLSETS) {
       lines.push(`- ${toolset.name}: ${toolset.description}`, `  tools: ${toolset.tools.join(', ')}`);
     }
     return new ToolTextResult(lines.join('\n'));
@@ -4696,7 +4935,7 @@ const metaHandlers = {
     const matches = searchTools(query, limit);
     if (!matches.length) {
       return new ToolTextResult(
-        `No tools match "${query}". Use English keywords, or browse with list_toolsets. Toolsets: ${TOOLSETS.map((toolset) => toolset.name).join(', ')}.`
+        `No tools match "${query}". Use English keywords, or browse with list_toolsets. Toolsets: ${AGENT_TOOLSETS.map((toolset) => toolset.name).join(', ')}.`
       );
     }
     return new ToolTextResult(
@@ -4714,10 +4953,10 @@ const metaHandlers = {
       : [];
     let toolset = null;
     if (toolsetName) {
-      toolset = TOOLSET_BY_NAME.get(toolsetName) ?? null;
+      toolset = HIDDEN_TOOLSETS.has(toolsetName) ? null : (TOOLSET_BY_NAME.get(toolsetName) ?? null);
       if (!toolset) {
         return new ToolTextResult(
-          `Toolset '${toolsetName}' not found. Available toolsets: ${TOOLSETS.map((item) => item.name).join(', ')}`,
+          `Toolset '${toolsetName}' not found. Available toolsets: ${AGENT_TOOLSETS.map((item) => item.name).join(', ')}`,
           true
         );
       }
@@ -4726,10 +4965,10 @@ const metaHandlers = {
     }
     let tools;
     if (toolNames.length) {
-      const unknown = toolNames.filter((name) => !TOOL_BY_NAME.has(name) || (toolset && !toolset.tools.includes(name)));
+      const unknown = toolNames.filter((name) => !AGENT_TOOL_NAMES.has(name) || (toolset && !toolset.tools.includes(name)));
       if (unknown.length) {
         const hints = unknown.map((name) => {
-          const owner = TOOLSET_BY_TOOL.get(name);
+          const owner = AGENT_TOOL_NAMES.has(name) ? TOOLSET_BY_TOOL.get(name) : null;
           if (owner) {
             return `${name} is in toolset ${owner}`;
           }
@@ -4769,7 +5008,7 @@ const metaHandlers = {
     if (!toolArgs || typeof toolArgs !== 'object' || Array.isArray(toolArgs)) {
       return new ToolTextResult(`call_tool arguments for ${toolName} must be an object`, true);
     }
-    if (!findToolHandler(toolName)) {
+    if (!findToolHandler(toolName) || (TOOL_BY_NAME.has(toolName) && !AGENT_TOOL_NAMES.has(toolName))) {
       const suggestions = suggestToolNames(toolName);
       return new ToolTextResult(
         `Unknown tool: ${toolName}.${suggestions.length ? ` Closest matches: ${suggestions.join(', ')}.` : ''} Find tools with search_tools or list_toolsets.`,
@@ -6086,6 +6325,74 @@ const handlers = {
   async editor_screenshot(args) {
     return bridge.send('screenshot', { mime_type: args.mime_type ?? 'image/png' }, 30000);
   },
+  async play_start(args) {
+    const timeoutMs = Number(args.timeout_ms ?? 60000);
+    const token = crypto.randomBytes(16).toString('hex');
+    bridge.beginPlaySession(token);
+    const opened = await bridge.send(
+      'play_open',
+      {
+        scene: args.scene,
+        mode: args.mode,
+        fixed_dt_ms: args.fixed_dt_ms,
+        width: args.width,
+        height: args.height,
+        play_token: token,
+        play_port: bridge.port
+      },
+      30000
+    );
+    if (opened?.err) {
+      bridge.endPlaySession();
+      return opened;
+    }
+    try {
+      await bridge.waitForPlayClient(timeoutMs);
+    } catch (err) {
+      bridge.endPlaySession();
+      await bridge.send('play_close', {}, 10000).catch(() => {});
+      return { err: `${err instanceof Error ? err.message : String(err)}` };
+    }
+    const status = await bridge.send('play_wait_started', {}, timeoutMs, 'play');
+    return {
+      running: true,
+      ...status,
+      saved_scene: !!opened.saved_scene,
+      err: status?.startup_error ? `The scene failed to start: ${status.startup_error}` : null
+    };
+  },
+  async play_stop(args) {
+    const running = !!bridge.playClient;
+    bridge.endPlaySession();
+    const closed = await bridge.send('play_close', {}, Number(args.timeout_ms ?? 10000));
+    return { stopped: running || !!closed?.closed, err: closed?.err ?? null };
+  },
+  async play_status() {
+    if (!bridge.playClient) {
+      return { running: false, ended: bridge.playEndReason, err: null };
+    }
+    return { running: true, ...(await bridge.send('play_status', {}, 10000, 'play')), err: null };
+  },
+  async play_step(args) {
+    return bridge.send(
+      'play_step',
+      { frames: args.frames, seconds: args.seconds, dt_ms: args.dt_ms, screenshot: !!args.screenshot },
+      Number(args.timeout_ms ?? 120000),
+      'play'
+    );
+  },
+  async play_input(args) {
+    return bridge.send('play_input', { events: args.events }, 10000, 'play');
+  },
+  async play_query(args) {
+    return bridge.send('play_query', { nodes: args.nodes, properties: args.properties }, 10000, 'play');
+  },
+  async play_screenshot() {
+    return bridge.send('play_screenshot', {}, 30000, 'play');
+  },
+  async play_logs(args) {
+    return bridge.send('play_logs', { since: args.since, level: args.level, limit: args.limit }, 10000, 'play');
+  },
   async editor_console_logs(args) {
     return bridge.send('consoleLogs', { limit: Number(args.limit ?? 100) }, 10000);
   }
@@ -6110,6 +6417,9 @@ function formatToolResultText(result) {
   return JSON.stringify(result, null, 2);
 }
 
+// Tools whose result can carry a canvas capture as data_url, returned as an image
+const IMAGE_RESULT_TOOLS = new Set(['editor_screenshot', 'play_step', 'play_screenshot']);
+
 function buildToolResultEnvelope(name, result) {
   if (result instanceof ToolEnvelopeResult) {
     return result.envelope;
@@ -6122,31 +6432,19 @@ function buildToolResultEnvelope(name, result) {
   }
   // The renderer bridge snake-cases result keys, so the wire key is data_url.
   const screenshotDataUrl = result?.data_url ?? result?.dataUrl;
-  if (name === 'editor_screenshot' && typeof screenshotDataUrl === 'string') {
+  if (IMAGE_RESULT_TOOLS.has(name) && typeof screenshotDataUrl === 'string') {
     const comma = screenshotDataUrl.indexOf(',');
     const mime = /^data:([^;]+);base64,/.exec(screenshotDataUrl)?.[1] || 'image/png';
     const data = comma >= 0 ? screenshotDataUrl.slice(comma + 1) : screenshotDataUrl;
+    const { data_url: _dataUrl, dataUrl: _legacyDataUrl, ...fields } = result;
+    const structured = { ...fields, mimeType: mime };
     return {
-      structuredContent: {
-        width: result.width,
-        height: result.height,
-        mimeType: mime
-      },
+      structuredContent: structured,
       content: [
-        {
-          type: 'text',
-          text: JSON.stringify(
-            {
-              width: result.width,
-              height: result.height,
-              mimeType: mime
-            },
-            null,
-            2
-          )
-        },
+        { type: 'text', text: JSON.stringify(structured, null, 2) },
         { type: 'image', data, mimeType: mime }
-      ]
+      ],
+      ...(isToolErrorResult(result) ? { isError: true } : {})
     };
   }
   const envelope = {
@@ -6309,7 +6607,8 @@ async function dispatchRpc(method, params) {
         tools: [...META_TOOLS, ...TOOLS].map((tool) => ({
           name: tool.name,
           toolset: TOOLSET_BY_TOOL.get(tool.name) ?? null,
-          readOnly: !!tool.annotations?.readOnlyHint
+          readOnly: !!tool.annotations?.readOnlyHint,
+          ...(HIDDEN_TOOLSETS.has(TOOLSET_BY_TOOL.get(tool.name)) ? { hidden: true } : {})
         }))
       };
     case 'resources/list':

@@ -174,7 +174,7 @@ export class ScriptingSystem {
       }
       mod = await import(url + (this._importComment ?? ''));
     } catch (e) {
-      console.error(`Load module '${moduleName}' failed: ${e}`);
+      console.error(`Load module '${moduleName}' failed:`, e);
     }
     if (mod && typeof mod.default === 'function') {
       return { url, id: module, cls: mod.default as GenericConstructor<RuntimeScript<T>> };
@@ -262,7 +262,7 @@ export class ScriptingSystem {
       return attached.instance;
     } catch (e) {
       const moduleName = classInfo.id ? String(classInfo.id).slice(0, 64) : '';
-      console.error(`Load module '${moduleName}' failed: ${e}`);
+      console.error(`Load module '${moduleName}' failed:`, e);
       this._onLoadError?.(e, classInfo.id);
       return null;
     }
@@ -406,7 +406,7 @@ export class ScriptingSystem {
         try {
           it.instance.onDetached(host as T);
         } catch (err) {
-          console.error(`Error occured at onDetach() of module '${it.id}': ${err}`);
+          console.error(`Error occured at onDetach() of module '${it.id}':`, err);
         }
 
         const hostList = this._scriptHosts.get(it.instance);
@@ -420,7 +420,7 @@ export class ScriptingSystem {
           try {
             it.instance.onDestroy();
           } catch (err) {
-            console.error(`Error occured at onDestroy() of module '${it.id}': ${err}`);
+            console.error(`Error occured at onDestroy() of module '${it.id}':`, err);
           } finally {
             this._scriptHosts.delete(it.instance);
           }
@@ -474,7 +474,7 @@ export class ScriptingSystem {
         try {
           s.instance.onUpdate(deltaTime, elapsedTime);
         } catch (err) {
-          console.error(`Error occured at onUpdate() of module '${s.id}': ${err}`);
+          console.error(`Error occured at onUpdate() of module '${s.id}':`, err);
         }
       }
     }
@@ -503,7 +503,7 @@ export class ScriptingSystem {
         try {
           s.instance.onFixedUpdate?.(fixedDeltaTime);
         } catch (err) {
-          console.error(`Error occured at onFixedUpdate() of module '${s.id}': ${err}`);
+          console.error(`Error occured at onFixedUpdate() of module '${s.id}':`, err);
         }
       }
     }
@@ -532,7 +532,7 @@ export class ScriptingSystem {
         try {
           s.instance.onLateUpdate?.(deltaTime);
         } catch (err) {
-          console.error(`Error occured at onLateUpdate() of module '${s.id}': ${err}`);
+          console.error(`Error occured at onLateUpdate() of module '${s.id}':`, err);
         }
       }
     }

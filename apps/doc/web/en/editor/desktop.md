@@ -80,6 +80,18 @@ The raw-bridge tools `editor_call` and `editor_eval` are disabled, through `tool
 
 If a client calls editor tools before the editor window has connected to the MCP bridge, early calls may fail. Automation clients should wait for `editor_wait_ready` first.
 
+### Running the Game from MCP
+
+The `play` toolset runs a scene the way [Live Preview](./preview.md) does, in a play window that the agent controls, so it can check what its scripts actually do:
+
+- `play_start` opens the play window on a scene: the current scene by default, saved first when it has unsaved changes. In `step` mode, the default, nothing moves until `play_step` advances frames on a fixed clock, so a run is reproducible. `realtime` mode runs on its own, for a person to watch.
+- `play_step` advances a number of frames or seconds and can return the last frame as an image. `dt_ms` runs a step at another frame rate, to check that a script does not depend on it.
+- `play_input` sends keyboard and pointer events to the game's canvas, where scripts read them through `getInput()`. A key pressed with `key_down` stays down across steps until `key_up`.
+- `play_query` reads the transforms and properties of the running nodes, `play_logs` the game's console output and errors with their stacks, `play_screenshot` the canvas, and `play_status` the state of the session.
+- `play_stop` closes the window.
+
+The play window connects to the MCP service with a token issued for its session and can only answer play requests: the editor's own token is never given to a page that runs project scripts. In a headless editor the play window stays hidden.
+
 ### Codex Example
 
 ```toml

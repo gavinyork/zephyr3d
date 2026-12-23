@@ -19,6 +19,10 @@ export interface CaptureResult {
 interface PendingCapture {
   mimeType: string;
   quality?: number;
+  /** How long the canvas read may take once the frame is rendered */
+  readTimeoutMs: number;
+  /** Stops waiting for a frame: called when the frame is rendered */
+  frameRendered: () => void;
   resolve: (value: CaptureResult) => void;
   reject: (err: Error) => void;
 }
@@ -27,7 +31,9 @@ const pendingCaptures: PendingCapture[] = [];
 
 /**
  * Resolves with a capture of the next fully rendered frame. Rejects after
- * timeoutMs if no frame is rendered (e.g. the render loop is not ticking).
+ * timeoutMs if no frame is rendered (e.g. the render loop is not ticking), or
+ * if reading the rendered frame back takes longer than timeoutMs: the read
+ * waits for the GPU to finish every frame submitted before it.
  */
 export function captureOnNextFrame(
   mimeType = 'image/png',
@@ -35,7 +41,14 @@ export function captureOnNextFrame(
   timeoutMs = SCREENSHOT_TIMEOUT_MS
 ): Promise<CaptureResult> {
   return new Promise<CaptureResult>((resolve, reject) => {
-    const entry: PendingCapture = { mimeType, quality, resolve: null!, reject: null! };
+    const entry: PendingCapture = {
+      mimeType,
+      quality,
+      readTimeoutMs: timeoutMs,
+      frameRendered: null!,
+      resolve: null!,
+      reject: null!
+    };
     const timer = window.setTimeout(() => {
       const index = pendingCaptures.indexOf(entry);
       if (index >= 0) {
@@ -47,6 +60,7 @@ export function captureOnNextFrame(
         )
       );
     }, timeoutMs);
+    entry.frameRendered = () => window.clearTimeout(timer);
     entry.resolve = (value) => {
       window.clearTimeout(timer);
       resolve(value);
@@ -75,9 +89,12 @@ export function flushPendingCaptures(canvas: HTMLCanvasElement): void {
     return;
   }
   const requests = pendingCaptures.splice(0);
+  for (const request of requests) {
+    request.frameRendered();
+  }
   queueMicrotask(() => {
     for (const request of requests) {
-      canvasToDataUrl(canvas, request.mimeType, request.quality).then(
+      canvasToDataUrl(canvas, request.mimeType, request.quality, request.readTimeoutMs).then(
         (dataUrl) => request.resolve({ width: canvas.width, height: canvas.height, dataUrl }),
         request.reject
       );
@@ -88,12 +105,18 @@ export function flushPendingCaptures(canvas: HTMLCanvasElement): void {
 export async function canvasToDataUrl(
   canvas: HTMLCanvasElement,
   mimeType: string,
-  quality?: number
+  quality?: number,
+  timeoutMs = SCREENSHOT_TIMEOUT_MS
 ): Promise<string> {
   const blob = await new Promise<Blob>((resolve, reject) => {
     const timer = window.setTimeout(
-      () => reject(new Error('Canvas screenshot timed out')),
-      SCREENSHOT_TIMEOUT_MS
+      () =>
+        reject(
+          new Error(
+            `Canvas screenshot timed out after ${timeoutMs}ms: the frame was rendered, but the GPU did not finish the frames queued before it in time`
+          )
+        ),
+      timeoutMs
     );
     canvas.toBlob(
       (value) => {

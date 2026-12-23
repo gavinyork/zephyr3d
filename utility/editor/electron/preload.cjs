@@ -10,6 +10,7 @@ const PREVIEW_LOG_CHANNEL = 'zephyr-editor:preview-log';
 const PREVIEW_STATE_CHANNEL = 'zephyr-editor:preview-state';
 const PUBLISH_CHANNEL = 'zephyr-editor:publish';
 const PUBLISH_EVENT_CHANNEL = 'zephyr-editor:publish-event';
+const PLAY_CHANNEL = 'zephyr-editor:play';
 
 function invokeFS(operation, args) {
   return ipcRenderer.invoke(FS_CHANNEL, { operation, args });
@@ -117,6 +118,10 @@ contextBridge.exposeInMainWorld('zephyrEditorDesktop', {
         ipcRenderer.removeListener(PREVIEW_STATE_CHANNEL, handler);
       };
     }
+  },
+  play: {
+    open: (options) => ipcRenderer.invoke(PLAY_CHANNEL, { operation: 'open', args: options }),
+    close: () => ipcRenderer.invoke(PLAY_CHANNEL, { operation: 'close' })
   },
   publish: {
     uploadToR2: (jobId, options, onProgress) => {

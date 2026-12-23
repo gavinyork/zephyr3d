@@ -379,9 +379,102 @@ async function phaseA() {
       scriptJobStatus?.status === 'completed',
       JSON.stringify(scriptJobStatus)
     );
+
+    await playSessionChecks();
   } finally {
     await stopEditor(instance);
   }
+}
+
+// Turns its host 90 degrees per second about +Y, lifts it while W is held and
+// throws while E is held.
+const PLAY_SPIN_SCRIPT = `import { Quaternion, Vector3 } from '@zephyr3d/base';
+import type { SceneNode } from '@zephyr3d/scene';
+import { getInput, RuntimeScript } from '@zephyr3d/scene';
+
+export default class extends RuntimeScript<SceneNode> {
+  private host: SceneNode | null = null;
+  private angle = 0;
+  onAttached(host: SceneNode | null) {
+    this.host = host;
+  }
+  onUpdate(dt: number) {
+    if (!this.host) {
+      return;
+    }
+    this.angle += (Math.PI / 2) * dt;
+    this.host.rotation = Quaternion.fromAxisAngle(new Vector3(0, 1, 0), this.angle);
+    if (getInput().isKeyDown('KeyW')) {
+      const p = this.host.position;
+      this.host.position = new Vector3(p.x, p.y + dt, p.z);
+    }
+    if (getInput().isKeyDown('KeyE')) {
+      throw new Error('e2e boom');
+    }
+  }
+}
+`;
+
+function yawDegrees(q) {
+  return (2 * Math.atan2(q[1], q[3]) * 180) / Math.PI;
+}
+
+async function playSessionChecks() {
+  await callTool('editor_create_scene', { path: '/assets/play_e2e.zscn' });
+  const spinner = structured(await callTool('shape_create_node', { shape: 'box', name: 'Spinner' }));
+  const spinnerId = spinner?.node?.id;
+  await callTool('script_write_source', { path: '/assets/scripts/e2e_spin.ts', content: PLAY_SPIN_SCRIPT });
+  const attached = structured(
+    await callTool('node_attach_script', { node_id: spinnerId, script_path: '/assets/scripts/e2e_spin.ts' })
+  );
+  check('A: play test script attached', !attached?.err, JSON.stringify(attached));
+
+  const started = structured(await callTool('play_start', { mode: 'step', timeout_ms: 90000 }));
+  check(
+    'A: play_start saves and runs the scene',
+    started?.running === true && started?.frame === 1 && started?.saved_scene === true && !started?.err,
+    JSON.stringify(started)
+  );
+  const query = async () => structured(await callTool('play_query', { nodes: ['Spinner'] }))?.nodes?.[0] ?? null;
+  const before = await query();
+  const stepped = await callTool('play_step', { seconds: 1, screenshot: true });
+  const steppedData = structured(stepped);
+  check(
+    'A: play_step advances 60 frames and returns the last one as an image',
+    steppedData?.stepped_frames === 60 && (stepped?.content ?? []).some((block) => block.type === 'image'),
+    JSON.stringify(steppedData)
+  );
+  const after = await query();
+  const turned = before && after ? yawDegrees(after.world_rotation) - yawDegrees(before.world_rotation) : null;
+  check(
+    'A: the script runs in play (Spinner turns ~90 degrees in 1 s)',
+    turned !== null && Math.abs(turned - 90) < 2,
+    `turned=${turned}`
+  );
+
+  await callTool('play_input', { events: [{ type: 'key_down', code: 'KeyW' }] });
+  const status = structured(await callTool('play_status', {}));
+  check('A: play_status lists the held key', (status?.held_keys ?? []).includes('KeyW'), JSON.stringify(status));
+  await callTool('play_step', { seconds: 0.5 });
+  await callTool('play_input', { events: [{ type: 'key_up', code: 'KeyW' }] });
+  const lifted = await query();
+  const rise = lifted && after ? lifted.world_position[1] - after.world_position[1] : null;
+  check('A: play_input reaches the script (W lifts Spinner 0.5 m)', rise !== null && Math.abs(rise - 0.5) < 0.02, `rise=${rise}`);
+
+  await callTool('play_input', { events: [{ type: 'key_down', code: 'KeyE' }] });
+  const failing = structured(await callTool('play_step', { frames: 3 }));
+  await callTool('play_input', { events: [{ type: 'key_up', code: 'KeyE' }] });
+  const logs = structured(await callTool('play_logs', { level: 'error' }));
+  const boom = (logs?.entries ?? []).find((entry) => entry.message.includes('e2e boom'));
+  check(
+    'A: script errors reach play_step and play_logs with a stack',
+    (failing?.new_errors ?? []).length > 0 && boom?.count === 3 && /e2e_spin/.test(boom?.stack ?? ''),
+    JSON.stringify(boom ?? logs).slice(0, 600)
+  );
+
+  const stopped = structured(await callTool('play_stop', {}));
+  const afterStop = structured(await callTool('play_status', {}));
+  check('A: play_stop ends the session', stopped?.stopped === true && afterStop?.running === false, JSON.stringify(afterStop));
 }
 
 async function phaseB() {
@@ -462,8 +555,8 @@ async function phaseB() {
       check('B: tool results persisted with toolCallId', toolResults.length >= 2, `count=${toolResults.length}`);
       check(
         'B: call_tool resolved to the tool it runs',
-        toolResults.some((message) => message.toolName === 'shape_create_node'),
-        `toolNames=${toolResults.map((message) => message.toolName).join(',')}`
+        toolResults.some((message) => (message.toolName ?? message.tool_name) === 'shape_create_node'),
+        `toolNames=${toolResults.map((message) => message.toolName ?? message.tool_name).join(',')}`
       );
       check('B: synthetic screenshot message persisted', syntheticScreens.length >= 1, `count=${syntheticScreens.length}`);
       check(

@@ -80,6 +80,18 @@ MCP 服务只绑定到 `127.0.0.1`，并且要求一个**访问令牌**：每次
 
 如果客户端在编辑器窗口尚未连接 MCP bridge 时就调用编辑器工具，早期调用可能失败。因此自动化客户端应先等待 `editor_wait_ready`。
 
+### 通过 MCP 运行游戏
+
+`play` 工具集以 [Live Preview](./preview.md) 的方式运行场景，运行在一个由 Agent 控制的 play 窗口中，让 Agent 能检查脚本实际的运行效果：
+
+- `play_start` 在 play 窗口中打开场景，默认打开当前场景；当前场景有未保存的改动时先保存。默认的 `step` 模式下画面不会自己推进，只有 `play_step` 按固定时钟推进帧，因此每次运行结果可复现。`realtime` 模式自行运行，供人观看。
+- `play_step` 推进若干帧或若干秒，可以返回最后一帧的截图。`dt_ms` 可以让单次推进使用另一个帧率，用来检查脚本是否依赖帧率。
+- `play_input` 向游戏的 canvas 发送键盘和指针事件，脚本通过 `getInput()` 读取。用 `key_down` 按下的键会在多次推进之间一直保持按下，直到 `key_up`。
+- `play_query` 读取运行中节点的变换和属性，`play_logs` 读取游戏的控制台输出以及带堆栈的错误，`play_screenshot` 截取 canvas，`play_status` 返回会话状态。
+- `play_stop` 关闭窗口。
+
+play 窗口使用为本次会话签发的令牌连接 MCP 服务，只能应答 play 请求：运行项目脚本的页面永远拿不到编辑器自己的令牌。无头模式下 play 窗口不显示。
+
 ### Codex 配置示例
 
 ```toml

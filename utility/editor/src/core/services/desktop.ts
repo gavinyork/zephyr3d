@@ -299,6 +299,21 @@ export type ZephyrEditorDesktopAPI = {
     /** Number of preview windows open, whenever one opens or closes. */
     onStateChanged?(listener: (state: { open: number }) => void): () => void;
   };
+  /** The play window of the MCP play tools; absent from desktop builds older than it */
+  play?: {
+    /**
+     * Opens the play window on a preview page URL of this editor, closing the one open before.
+     * @param options - Content size of the window; `show: false` keeps it hidden (headless editor)
+     */
+    open(options: {
+      url: string;
+      width: number;
+      height: number;
+      show: boolean;
+    }): Promise<{ ok: boolean; err?: string }>;
+    /** Closes the play window; `closed` is false when none was open */
+    close(): Promise<{ closed: boolean }>;
+  };
   /** Publishing a build or a folder; absent from desktop builds older than it */
   publish?: {
     /**

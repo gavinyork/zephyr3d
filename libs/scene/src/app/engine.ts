@@ -458,6 +458,29 @@ export class Engine {
     }
   }
   /**
+   * Gets the renderable of a render layer.
+   *
+   * @param layer - Render layer index. Defaults to `0`.
+   * @returns The object or render function set with {@link Engine.setRenderable}, or `null` when the
+   * layer is empty.
+   */
+  getRenderable(layer = 0): Nullable<IRenderable | RenderFunc> {
+    const renderable = this._activeRenderables[layer]?.renderable ?? null;
+    return renderable instanceof DRef ? renderable.get() : renderable;
+  }
+  /**
+   * Indices of the render layers that hold a renderable, in rendering order.
+   */
+  get renderLayers(): number[] {
+    const layers: number[] = [];
+    this._activeRenderables.forEach((info, layer) => {
+      if (info?.renderable) {
+        layers.push(layer);
+      }
+    });
+    return layers;
+  }
+  /**
    * Reads a file from the current VFS.
    *
    * @typeParam T - Requested read encoding.

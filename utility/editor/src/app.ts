@@ -7,6 +7,7 @@ import { initEmojiMapping } from './helpers/emoji';
 import { installEditorMCPBridge } from './helpers/mcpbridge';
 import { flushPendingCaptures } from './helpers/capture';
 import { runHeadlessCapture } from './helpers/headless';
+import { readPlaySessionOptions, runPlaySession } from './helpers/playbridge';
 import type { ProjectSettings } from './core/services/project';
 import { ProjectService } from './core/services/project';
 import { isDesktopApp } from './core/services/desktop';
@@ -48,6 +49,8 @@ const headlessFixedDt =
       ? Number(headlessFixedDtParam)
       : null;
 const headlessDpr = Number(searchParams.get('dpr')) > 0 ? Number(searchParams.get('dpr')) : 1;
+// A preview run by the MCP play tools
+const playOptions = project && !open && !headless ? readPlaySessionOptions(searchParams) : null;
 // Fail fast on uncaught headless boot errors; controlled capture handles later errors.
 let headlessBootFailed = false;
 const reportHeadlessBootFailure = (err: unknown) => {
@@ -100,7 +103,7 @@ if (project && !open) {
   }
   ProjectService.applyRuntimeSettings(settings);
   rhiList = settings.preferredRHI?.map((val) => val.toLowerCase()) ?? [];
-  if (headless) {
+  if (headless || playOptions) {
     const deviceType = searchParams.get('device');
     if (deviceType) {
       rhiList = [deviceType.toLowerCase()];
@@ -153,9 +156,9 @@ const editorApp = new Application({
   backend,
   canvas: document.querySelector('#canvas')!,
   enableMSAA: !!settings?.enableMSAA,
-  // In headless mode the pixel ratio is pinned (default 1) so the canvas
-  // backing store exactly matches the requested window content size.
-  pixelRatio: headless ? headlessDpr : renderScale <= 0 ? undefined : renderScale,
+  // In headless mode and play sessions the pixel ratio is pinned (default 1) so
+  // the canvas backing store exactly matches the requested window content size.
+  pixelRatio: headless || playOptions ? headlessDpr : renderScale <= 0 ? undefined : renderScale,
   deviceProfile: project ? recordProfile : null,
   runtimeOptions: {
     VFS: ProjectService.VFS,
@@ -330,6 +333,16 @@ editorApp.ready().then(async () => {
     if (!headless) {
       return;
     }
+  } else if (playOptions) {
+    // The play session renders the frames itself: in step mode only when asked to
+    document.getElementById('zephyr-loading')?.remove();
+    runPlaySession(
+      editorApp,
+      playOptions,
+      previewScene ?? settings!.startupScene ?? '',
+      settings!.startupScript ?? ''
+    );
+    return;
   } else if (headless) {
     // One-shot headless capture: await startup (scene graph + attached runtime
     // scripts ready), render exactly N deterministic frames via stepFrame(),
@@ -366,6 +379,11 @@ editorApp.ready().then(async () => {
     // in hidden windows, and stepFrame() preserves the exact
     // beginFrame/frame/endFrame sequence of the regular run loop.
     const stepMs = 1000 / 60;
+    // Nothing paces a hidden window to the GPU: without a bound, frames queue up
+    // whenever the GPU falls behind, and a screenshot waits for all of them
+    if (getDevice().maxFramesInFlight === 0) {
+      getDevice().maxFramesInFlight = 2;
+    }
     const loop = () => {
       editorApp.stepFrame();
       window.setTimeout(loop, stepMs);
