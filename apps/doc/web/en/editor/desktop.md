@@ -80,6 +80,16 @@ The raw-bridge tools `editor_call` and `editor_eval` are disabled, through `tool
 
 If a client calls editor tools before the editor window has connected to the MCP bridge, early calls may fail. Automation clients should wait for `editor_wait_ready` first.
 
+### Guides, Skills and Scene Overview
+
+An agent connected over MCP has neither the engine source nor the project files, so the editor brings what it needs to work without them:
+
+- **Guides**: `docs_list_guides`, `docs_search_guides` and `docs_read_guide` search and read the English guides of this site, editor and engine alike, bundled with the editor. `docs_search_types` and the other declaration tools look up the API itself.
+- **Skills**: Markdown instructions for kinds of tasks, which an agent reads before starting one. `skills_list` lists them and `skills_get` reads them. The editor ships skills for writing and play testing runtime scripts, assembling scenes, lighting and the look of a scene, outdoor worlds, physics, and models and animation. `skills_save` adds a skill to the project, with its conventions or the assets to use, kept in the project's `/skills` folder, which is not built into the game; a project skill with the name of a shipped one takes its place for that project. Agents are told to save skills only when the user asks.
+- **Scene overview**: `scene_outline` returns the whole node tree in one call, one line per node with its class, local transform, world bounds, material and attached scripts, and `node_find` finds nodes by name, class, script or material. Large scenes are capped by depth and node count; a subtree can be outlined on its own.
+- **Property lists**: the `node_`, `scene_` and `material_get_property_list` tools take a group, names or keywords to return only part of a long list, and `compact` drops the descriptions; every result lists the property groups there are.
+- **Scene renders**: `scene_capture_view` renders the scene alone, without panels, gizmos, the grid or the light and camera helpers, from the editor view or from given positions and targets, several views per call, without moving the editor camera. `editor_screenshot` still captures the whole editor window.
+
 ### Running the Game from MCP
 
 The `play` toolset runs a scene the way [Live Preview](./preview.md) does, in a play window that the agent controls, so it can check what its scripts actually do:
@@ -89,6 +99,8 @@ The `play` toolset runs a scene the way [Live Preview](./preview.md) does, in a 
 - `play_input` sends keyboard and pointer events to the game's canvas, where scripts read them through `getInput()`. A key pressed with `key_down` stays down across steps until `key_up`.
 - `play_query` reads the transforms and properties of the running nodes, `play_logs` the game's console output and errors with their stacks, `play_screenshot` the canvas, and `play_status` the state of the session.
 - `play_stop` closes the window.
+
+The `runtime-scripts` skill walks an agent through writing a script and checking it this way.
 
 The play window connects to the MCP service with a token issued for its session and can only answer play requests: the editor's own token is never given to a page that runs project scripts. In a headless editor the play window stays hidden.
 

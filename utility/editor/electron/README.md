@@ -94,6 +94,12 @@ the main process opens and destroys on request of the editor page. The play page
 MCP bridge in the `play` role with a token issued per session, never with the editor's token, and
 only answers play requests. Play windows of a headless editor stay hidden.
 
+The worker serves the English guides (`docs_list_guides`, `docs_search_guides`, `docs_read_guide`)
+from `apps/doc/web/en` when it runs from a checkout, else from `dist/assistant/zephyr-guides.json`,
+which `npm run build` writes (`build:assistant-guides`). Builtin skills are the Markdown files in
+`mcp/skills`; project skills live in the project VFS under `/skills` and are read and written
+through the editor page (`skills_project_*` bridge methods).
+
 MCP enablement, port, and token changes persist under Electron `app.getPath('userData')`.
 
 ## Claude Desktop Example

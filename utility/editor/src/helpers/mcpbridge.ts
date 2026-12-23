@@ -103,6 +103,9 @@ import { findTerrainDepressions, traceRiver } from './riverdrainage';
 import { applyRiverTerrain } from './riverterrain';
 import { applyRoadTerrain } from './roadterrain';
 import { findMcpNode, mcpNodeId, mcpNodeIdOrNull } from './mcpnodeid';
+import { findNodes, sceneChildren, sceneOutline } from './mcpoutline';
+import { captureSceneViews } from './mcpcapture';
+import { deleteProjectSkill, readProjectSkills, writeProjectSkill } from './mcpskills';
 
 export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 type TreeData = { files: { name: string; size: number }[]; subDirs: { [name: string]: TreeData } };
@@ -314,6 +317,81 @@ function describeEditableProperties(props: any[]) {
     }
     return info;
   });
+}
+
+/** Fields a compact property list keeps: enough to set a property, without its documentation */
+const COMPACT_PROPERTY_FIELDS = [
+  'name',
+  'type',
+  'default',
+  'readonly',
+  'enum',
+  'min',
+  'max',
+  'group',
+  'object_types'
+];
+
+/**
+ * A *_get_property_list result: the properties the filters in `params` select (`names`, a `group`
+ * with its subgroups, `query` keywords that must all appear in the name, label, group or
+ * description), described in full or, with `compact`, by name, type and limits only. Lists the
+ * groups and the unfiltered count so that a caller can narrow a long list step by step.
+ */
+function listEditableProperties(props: any[], params: any) {
+  const groups = [...new Set(props.map((prop) => prop.options?.group).filter((group) => !!group))];
+  let selected = props;
+  const result: Record<string, unknown> = {};
+  const names: string[] = Array.isArray(params?.names)
+    ? params.names
+        .filter((name: unknown) => typeof name === 'string' && name.trim())
+        .map((name: string) => name.trim())
+    : [];
+  if (names.length > 0) {
+    const wanted = new Set(names.map((name) => name.toLowerCase()));
+    selected = selected.filter((prop) => wanted.has(String(prop.name).toLowerCase()));
+    const known = new Set(props.map((prop) => String(prop.name).toLowerCase()));
+    const unknown = names.filter((name) => !known.has(name.toLowerCase()));
+    if (unknown.length > 0) {
+      result.unknownNames = unknown;
+    }
+  }
+  const group = typeof params?.group === 'string' ? params.group.trim().toLowerCase() : '';
+  if (group) {
+    selected = selected.filter((prop) => {
+      const value = String(prop.options?.group ?? '').toLowerCase();
+      return value === group || value.startsWith(`${group}/`);
+    });
+  }
+  const words =
+    typeof params?.query === 'string'
+      ? params.query
+          .toLowerCase()
+          .split(/\s+/)
+          .filter((word: string) => word)
+      : [];
+  if (words.length > 0) {
+    selected = selected.filter((prop) => {
+      const text = [prop.name, prop.options?.label, prop.options?.group, prop.description]
+        .filter((value) => typeof value === 'string')
+        .join(' ')
+        .toLowerCase();
+      return words.every((word: string) => text.includes(word));
+    });
+  }
+  let list: Record<string, unknown>[] = describeEditableProperties(selected);
+  if (params?.compact === true) {
+    list = list.map((info) => {
+      const compact: Record<string, unknown> = {};
+      for (const key of COMPACT_PROPERTY_FIELDS) {
+        if (info[key] !== undefined) {
+          compact[key] = info[key];
+        }
+      }
+      return compact;
+    });
+  }
+  return { propertyList: list, total: props.length, groups, ...result, err: null };
 }
 
 /** How an object_array of embedded objects is read and set, for the property lists */
@@ -1686,6 +1764,50 @@ export function encodeBridgeResult(result: unknown): JsonValue {
   return toJson(normalizeResultKeysToSnakeCase(result), MAX_SERIALIZE_DEPTH, new WeakSet(), MAX_RESULT_ARRAY);
 }
 
+/**
+ * Bridge methods that edit the open scene. Whether the scene has unsaved changes decides whether
+ * play sessions save it before loading it and whether closing the project asks about it, so a
+ * successful call of one marks the scene changed, as the edits made in the editor UI do.
+ */
+const SCENE_EDIT_METHODS = new Set([
+  'setNodeLocalTransform',
+  'removeNode',
+  'setParentNode',
+  'mesh_create',
+  'mesh_load_from_asset',
+  'mesh_set_material',
+  'mesh_set_primitive',
+  'attachScriptToNode',
+  'attachScriptToScene',
+  'detachScriptAttachment',
+  'node_set_physics',
+  'node_remove_physics',
+  'node_animation_set',
+  'node_animation_delete',
+  'road_create',
+  'road_update',
+  'road_fit_profile',
+  'road_apply_terrain',
+  'river_create',
+  'river_update',
+  'river_fit_profile',
+  'river_apply_terrain',
+  'river_trace',
+  'foliage_set_layers',
+  'foliage_scatter',
+  'foliage_erase',
+  'foliage_paint',
+  'foliage_regenerate',
+  'terrain_generate',
+  'terrain_set_detail_layers',
+  'terrain_set_grass_layers',
+  'water_interaction'
+]);
+
+function isFailedResult(result: unknown) {
+  return !!result && typeof result === 'object' && !!(result as { err?: unknown }).err;
+}
+
 async function handleMessage(editor: Editor, ws: WebSocket, data: any): Promise<void> {
   let req: BridgeRequest;
   try {
@@ -1696,6 +1818,9 @@ async function handleMessage(editor: Editor, ws: WebSocket, data: any): Promise<
   }
   try {
     const result = await dispatch(editor, req.method, req.params ?? {});
+    if (SCENE_EDIT_METHODS.has(req.method) && !isFailedResult(result) && getScene(editor)) {
+      eventBus.dispatchEvent('scene_changed');
+    }
     ws.send(JSON.stringify({ id: req.id, result: encodeBridgeResult(result) }));
   } catch (err) {
     ws.send(
@@ -3242,10 +3367,7 @@ ${err.stack}`
         const props = getEngine().resourceManager.getAllPropertiesByClass(
           getEngine().resourceManager.getClassByConstructor(Scene)
         );
-        return {
-          propertyList: describeEditableProperties(props),
-          err: null
-        };
+        return listEditableProperties(props, params);
       } catch (err) {
         return {
           propertyList: null,
@@ -3363,10 +3485,7 @@ ${err.stack}`
             err: `Invalid material asset file: expected json.data.ClassName to name a registered material class, got ${String(classname)} at ${path}; root keys: ${Object.keys(json ?? {}).join(', ')}`
           };
         }
-        return {
-          propertyList: describeEditableProperties(getEngine().resourceManager.getAllPropertiesByClass(cls)),
-          err: null
-        };
+        return listEditableProperties(getEngine().resourceManager.getAllPropertiesByClass(cls), params);
       } catch (err) {
         return {
           propertyList: null,
@@ -3396,10 +3515,7 @@ ${err.stack}`
           err: null
         };
       }
-      return {
-        propertyList: describeEditableProperties(getEngine().resourceManager.getAllPropertiesByClass(cls)),
-        err: null
-      };
+      return listEditableProperties(getEngine().resourceManager.getAllPropertiesByClass(cls), params);
     }
     case 'node_get_properties': {
       try {
@@ -4558,7 +4674,7 @@ ${err.stack}`
         };
       }
       return {
-        subNodes: node.node.children.map((child) => ({ id: mcpNodeId(child), name: child.name })),
+        subNodes: sceneChildren(node.node).map((child) => ({ id: mcpNodeId(child), name: child.name })),
         err: null
       };
     }
@@ -4630,6 +4746,26 @@ ${err.stack}`
         return { closed: false, err: 'Play sessions need the desktop editor' };
       }
       return { closed: (await play.close()).closed, err: null };
+    }
+    case 'scene_outline':
+      return sceneOutline(getScene(editor), getSceneController(editor)?.scenePath ?? null, params);
+    case 'node_find':
+      return findNodes(getScene(editor), params);
+    case 'skills_project_read':
+      return await readProjectSkills();
+    case 'skills_project_write':
+      return await writeProjectSkill(params);
+    case 'skills_project_delete':
+      return await deleteProjectSkill(params);
+    case 'scene_capture_view': {
+      const view =
+        editor.moduleManager.currentModule?.name === 'Scene' ? getSceneController(editor)?.getView() : null;
+      return await captureSceneViews(
+        getScene(editor),
+        getScene(editor)?.mainCamera ?? null,
+        view ? (hook) => view.addFrameRenderHook(hook) : null,
+        params
+      );
     }
     case 'nodeGetWorldBounds': {
       const id = typeof params?.id === 'string' ? params.id.trim() : '';

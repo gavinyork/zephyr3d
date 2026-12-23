@@ -106,6 +106,301 @@ function summarizeTypeEntry(entry, score = undefined) {
   };
 }
 
+// The English guides: read from the documentation sources when the editor runs from a checkout,
+// so edits show without a rebuild, else from the copy the build bundles
+const ASSISTANT_GUIDES_PATH = path.resolve(__dirname, '..', 'dist', 'assistant', 'zephyr-guides.json');
+const ASSISTANT_GUIDES_SOURCE_DIR = path.resolve(__dirname, '..', '..', '..', 'apps', 'doc', 'web', 'en');
+const DEFAULT_GUIDE_LINES = 300;
+const MAX_GUIDE_LINES = 1000;
+let guideIndexPromise = null;
+
+async function readGuideSources(dir, root, guides) {
+  const entries = await fs.readdir(dir, { withFileTypes: true });
+  entries.sort((a, b) => a.name.localeCompare(b.name));
+  for (const entry of entries) {
+    if (entry.name.startsWith('.') || entry.name.startsWith('_')) {
+      continue;
+    }
+    const fullPath = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      await readGuideSources(fullPath, root, guides);
+    } else if (entry.isFile() && entry.name.toLowerCase().endsWith('.md')) {
+      guides.push({
+        path: path.relative(root, fullPath).replace(/\\/g, '/'),
+        content: (await fs.readFile(fullPath, 'utf8')).replace(/\r\n/g, '\n')
+      });
+    }
+  }
+  return guides;
+}
+
+// Plural, -ing and -ed endings off, so that shadows finds shadow and lighting finds light
+function stemGuideWord(word) {
+  if (word.length > 5 && word.endsWith('ing')) {
+    return word.slice(0, -3);
+  }
+  if (word.length > 4 && word.endsWith('ies')) {
+    return `${word.slice(0, -3)}y`;
+  }
+  if (word.length > 4 && /(ss|x|ch|sh)es$/.test(word)) {
+    return word.slice(0, -2);
+  }
+  if (word.length > 3 && word.endsWith('s') && !word.endsWith('ss')) {
+    return word.slice(0, -1);
+  }
+  if (word.length > 4 && word.endsWith('ed')) {
+    return word.slice(0, -2);
+  }
+  return word;
+}
+
+function guideTerms(text) {
+  return tokenizeSearchText(text)
+    .filter((token) => !SEARCH_STOP_WORDS.has(token))
+    .map(stemGuideWord);
+}
+
+// A guide split at its headings (#..####, not inside code fences) into sections, each indexed
+// with its term counts: the heading path counts three times over the body
+function parseGuide(guidePath, content) {
+  const lines = content.split('\n');
+  const sections = [];
+  const stack = [];
+  let title = '';
+  let fence = false;
+  let current = { heading: '', level: 0, startLine: 1 };
+  const close = (endLine) => {
+    if (endLine >= current.startLine) {
+      sections.push({ ...current, endLine });
+    }
+  };
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (/^\s*(```|~~~)/.test(line)) {
+      fence = !fence;
+      continue;
+    }
+    const match = fence ? null : /^(#{1,4})\s+(.+?)\s*#*\s*$/.exec(line);
+    if (match) {
+      close(i);
+      const level = match[1].length;
+      const text = match[2].replace(/`/g, '');
+      if (level === 1 && !title) {
+        title = text;
+      }
+      while (stack.length && stack[stack.length - 1].level >= level) {
+        stack.pop();
+      }
+      stack.push({ level, text });
+      current = { heading: stack.map((item) => item.text).join(' > '), level, startLine: i + 1 };
+    }
+  }
+  close(lines.length);
+  const guide = { path: guidePath, title: title || guidePath, lines, sections: [] };
+  for (const section of sections) {
+    const body = lines.slice(section.startLine - 1, section.endLine).join('\n');
+    const terms = new Map();
+    for (const term of guideTerms(body)) {
+      terms.set(term, (terms.get(term) ?? 0) + 1);
+    }
+    for (const term of guideTerms(`${guide.title} ${section.heading}`)) {
+      terms.set(term, (terms.get(term) ?? 0) + 3);
+    }
+    let length = 0;
+    for (const count of terms.values()) {
+      length += count;
+    }
+    if (length > 0) {
+      guide.sections.push({ ...section, guide, terms, length });
+    }
+  }
+  return guide;
+}
+
+async function loadGuideIndex() {
+  if (!guideIndexPromise) {
+    guideIndexPromise = (async () => {
+      let rawGuides = null;
+      let source = ASSISTANT_GUIDES_SOURCE_DIR;
+      try {
+        if ((await fs.stat(ASSISTANT_GUIDES_SOURCE_DIR)).isDirectory()) {
+          rawGuides = await readGuideSources(ASSISTANT_GUIDES_SOURCE_DIR, ASSISTANT_GUIDES_SOURCE_DIR, []);
+        }
+      } catch {
+        rawGuides = null;
+      }
+      if (!rawGuides?.length) {
+        source = ASSISTANT_GUIDES_PATH;
+        rawGuides = JSON.parse(await fs.readFile(ASSISTANT_GUIDES_PATH, 'utf8')).guides;
+      }
+      const guides = rawGuides.map((guide) => parseGuide(guide.path, guide.content));
+      const sections = guides.flatMap((guide) => guide.sections);
+      const documentFrequency = new Map();
+      let totalLength = 0;
+      for (const section of sections) {
+        totalLength += section.length;
+        for (const term of section.terms.keys()) {
+          documentFrequency.set(term, (documentFrequency.get(term) ?? 0) + 1);
+        }
+      }
+      return {
+        source,
+        guides,
+        byPath: new Map(guides.map((guide) => [guide.path.toLowerCase(), guide])),
+        sections,
+        documentFrequency,
+        averageLength: sections.length ? totalLength / sections.length : 1
+      };
+    })().catch((err) => {
+      guideIndexPromise = null;
+      throw new Error(
+        `The bundled guides are unavailable (${ASSISTANT_GUIDES_PATH}): ${err instanceof Error ? err.message : String(err)}`
+      );
+    });
+  }
+  return await guideIndexPromise;
+}
+
+// Okapi BM25 over the sections, times the share of the keywords a section holds so that sections
+// with every keyword come first
+function searchGuides(index, query, limit) {
+  const terms = [...new Set(guideTerms(query))];
+  if (!terms.length) {
+    return [];
+  }
+  const k1 = 1.2;
+  const b = 0.75;
+  const count = index.sections.length;
+  const hits = [];
+  for (const section of index.sections) {
+    let score = 0;
+    let matched = 0;
+    for (const term of terms) {
+      const tf = section.terms.get(term);
+      if (!tf) {
+        continue;
+      }
+      matched++;
+      const n = index.documentFrequency.get(term) ?? 0;
+      const idf = Math.log(1 + (count - n + 0.5) / (n + 0.5));
+      score += (idf * tf * (k1 + 1)) / (tf + k1 * (1 - b + (b * section.length) / index.averageLength));
+    }
+    if (matched) {
+      hits.push({ section, score: score * (matched / terms.length) });
+    }
+  }
+  hits.sort((x, y) => y.score - x.score);
+  return hits.slice(0, limit).map((hit) => ({ ...hit, terms }));
+}
+
+// The first body line of a section that holds a keyword, for the search results
+function guideSnippet(section, terms) {
+  const lines = section.guide.lines.slice(section.startLine, section.endLine);
+  let fence = false;
+  let fallback = '';
+  for (const line of lines) {
+    if (/^\s*(```|~~~)/.test(line)) {
+      fence = !fence;
+      continue;
+    }
+    const text = line.trim();
+    if (!text || fence) {
+      continue;
+    }
+    fallback ||= text;
+    const words = new Set(guideTerms(text));
+    if (terms.some((term) => words.has(term))) {
+      return text.length > 220 ? `${text.slice(0, 219)}…` : text;
+    }
+  }
+  return fallback.length > 220 ? `${fallback.slice(0, 219)}…` : fallback;
+}
+
+function findGuide(index, rawPath) {
+  let key = String(rawPath || '')
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/^\/+/, '')
+    .replace(/^en\//i, '')
+    .toLowerCase();
+  if (key && !key.endsWith('.md')) {
+    key = `${key}.md`;
+  }
+  return index.byPath.get(key) ?? null;
+}
+
+// Skills: Markdown instructions for kinds of tasks, with a front matter of name and description.
+// The editor ships some next to this file; a project keeps its own in /skills, which take the
+// place of a shipped skill of the same name.
+const BUILTIN_SKILLS_DIR = path.resolve(__dirname, 'skills');
+let builtinSkillsPromise = null;
+
+function parseSkill(text, fallbackName) {
+  const content = String(text ?? '').replace(/\r\n/g, '\n');
+  const match = /^---\n([\s\S]*?)\n---\n?/.exec(content);
+  const fields = {};
+  if (match) {
+    for (const line of match[1].split('\n')) {
+      const field = /^([A-Za-z_-]+)\s*:\s*(.*)$/.exec(line);
+      if (field) {
+        fields[field[1].toLowerCase()] = field[2].trim().replace(/^(['"])(.*)\1$/, '$2');
+      }
+    }
+  }
+  return {
+    name: fields.name || fallbackName,
+    description: fields.description || '',
+    body: match ? content.slice(match[0].length).trim() : content.trim()
+  };
+}
+
+async function loadBuiltinSkills() {
+  if (!builtinSkillsPromise) {
+    builtinSkillsPromise = (async () => {
+      let names = [];
+      try {
+        names = (await fs.readdir(BUILTIN_SKILLS_DIR)).filter((name) => name.toLowerCase().endsWith('.md')).sort();
+      } catch {
+        return [];
+      }
+      const skills = [];
+      for (const file of names) {
+        const skill = parseSkill(await fs.readFile(path.join(BUILTIN_SKILLS_DIR, file), 'utf8'), file.slice(0, -3));
+        skills.push({ ...skill, name: file.slice(0, -3), source: 'builtin' });
+      }
+      return skills;
+    })();
+  }
+  return await builtinSkillsPromise;
+}
+
+// The shipped skills and those of the open project, a project skill replacing a shipped one of
+// the same name; the project ones are left out, with a note why, when no project is open
+async function loadSkills() {
+  const builtin = await loadBuiltinSkills();
+  let project = [];
+  let projectNote = null;
+  try {
+    const result = await bridge.send('skills_project_read', {}, 10000);
+    if (result?.err) {
+      projectNote = result.err;
+    } else {
+      project = (result?.skills ?? []).map((skill) => ({
+        ...parseSkill(skill.content, skill.name),
+        name: skill.name,
+        source: 'project'
+      }));
+    }
+  } catch (err) {
+    projectNote = `Project skills are unavailable: ${err instanceof Error ? err.message : String(err)}`;
+  }
+  const byName = new Map(builtin.map((skill) => [skill.name, skill]));
+  for (const skill of project) {
+    byName.set(skill.name, skill);
+  }
+  return { skills: [...byName.values()].sort((a, b) => a.name.localeCompare(b.name)), projectNote };
+}
+
 async function loadAssistantTypeIndex() {
   if (!assistantTypeIndexPromise) {
     assistantTypeIndexPromise = fs
@@ -1364,6 +1659,32 @@ const GENERATED_MODEL_SPEC_SCHEMA = {
   required: ['nodes']
 };
 
+// Filters shared by the *_get_property_list tools
+const PROPERTY_LIST_FILTER_PROPERTIES = {
+  names: {
+    type: 'array',
+    items: { type: 'string' },
+    description: 'Only these properties (case-insensitive). Names that do not exist come back in unknown_names.'
+  },
+  group: {
+    type: 'string',
+    description:
+      'Only the properties of this group and its subgroups, e.g. "PostProcessing" or "PostProcessing/ToneMap". Every result lists the groups there are.'
+  },
+  query: {
+    type: 'string',
+    description: 'Keywords that must all appear in the property name, label, group or description, e.g. "shadow bias".'
+  },
+  compact: {
+    type: 'boolean',
+    default: false,
+    description:
+      'Name, type, default, limits, enum, group and object_types only, without descriptions and the fields of embedded object types. Long lists: read them compact, then the few properties you need in full by names.'
+  }
+};
+const PROPERTY_LIST_RESULT =
+  'Returns { property_list, total, groups, unknown_names?, err }: total counts the properties before filtering.';
+
 const BASE_TOOLS = [
   {
     name: 'editor_connect_info',
@@ -1475,6 +1796,84 @@ const BASE_TOOLS = [
           type: 'number',
           description: `1-based end line. Excerpts are capped to ${MAX_TYPE_FILE_LINES} lines.`
         }
+      }
+    }
+  },
+  {
+    name: 'docs_list_guides',
+    description:
+      'List the Zephyr3D guides bundled with the editor (English Markdown): the editor (scene editing, terrain, foliage, roads, materials, scripting, physics, animation, building and deploying) and the engine features scripts use (lighting, shadows, post effects, water, sky, particles, animation, physics). Returns the path and title of each guide as text.',
+    inputSchema: { type: 'object', properties: {} }
+  },
+  {
+    name: 'docs_search_guides',
+    description:
+      'Search the bundled Zephyr3D guides by keywords, e.g. "terrain foliage brush", "runtime script lifecycle", "exposure night". Returns the best matching sections as text: guide path, section heading, line range and a matching line. Read a section with docs_read_guide.',
+    inputSchema: {
+      type: 'object',
+      required: ['query'],
+      properties: {
+        query: { type: 'string', description: 'Keywords to look for.' },
+        limit: { type: 'number', default: 8, description: 'Sections to return at most.' }
+      }
+    }
+  },
+  {
+    name: 'docs_read_guide',
+    description: `Read a bundled Zephyr3D guide, whole or one section, as Markdown text with its line range. Long guides come in pieces of max_lines lines (${DEFAULT_GUIDE_LINES} by default); the text ends with the start_line to read on from.`,
+    inputSchema: {
+      type: 'object',
+      required: ['path'],
+      properties: {
+        path: { type: 'string', description: 'Guide path from docs_list_guides or docs_search_guides, e.g. editor/scripting.md.' },
+        section: {
+          type: 'string',
+          description: 'Part of a section heading: reads the first section whose heading path holds it, with its subsections.'
+        },
+        start_line: { type: 'number', description: '1-based line to start at.' },
+        max_lines: { type: 'number', default: DEFAULT_GUIDE_LINES, description: `Lines to return at most, up to ${MAX_GUIDE_LINES}.` }
+      }
+    }
+  },
+  {
+    name: 'skills_list',
+    description:
+      'List the skills: working instructions for kinds of tasks (runtime scripts and play testing, assembling scenes, lighting and the look, outdoor worlds, physics, models and animation, and those the project adds). Read the skill for a task with skills_get before starting it. Returns the name, source (builtin or project) and description of each skill as text.',
+    inputSchema: { type: 'object', properties: {} }
+  },
+  {
+    name: 'skills_get',
+    description: 'Read skills in full by name. Returns their Markdown instructions as text.',
+    inputSchema: {
+      type: 'object',
+      required: ['names'],
+      properties: {
+        names: { type: 'array', items: { type: 'string' }, description: 'Skill names from skills_list.' }
+      }
+    }
+  },
+  {
+    name: 'skills_save',
+    description:
+      'Create or replace a skill of the open project (stored in its /skills folder, kept with the project and not shipped with the game): instructions for future agents about this project, such as its conventions, the assets to use, or how its systems fit together. A project skill with the name of a builtin one replaces it for this project. Only save a skill when the user asks for it or agrees. Returns { path, created, err }.',
+    inputSchema: {
+      type: 'object',
+      required: ['name', 'description', 'instructions'],
+      properties: {
+        name: { type: 'string', description: 'Lowercase letters, digits and hyphens, e.g. level-layout.' },
+        description: { type: 'string', description: 'One sentence: what the skill covers and when to read it.' },
+        instructions: { type: 'string', description: 'The instructions, in Markdown.' }
+      }
+    }
+  },
+  {
+    name: 'skills_delete',
+    description: 'Delete a skill of the open project. Only when the user asks for it. Returns { deleted, err }.',
+    inputSchema: {
+      type: 'object',
+      required: ['name'],
+      properties: {
+        name: { type: 'string', description: 'Name of the project skill.' }
       }
     }
   },
@@ -1914,12 +2313,13 @@ const BASE_TOOLS = [
   {
     name: 'material_get_property_list',
     description:
-      'Get the editable property metadata list for a material asset path. Returns { propertyList, err }.',
+      `Get the editable property metadata list for a material asset path, optionally filtered by names, group or keywords. ${PROPERTY_LIST_RESULT}`,
     inputSchema: {
       type: 'object',
       required: ['path'],
       properties: {
         path: { type: 'string', description: 'Material asset VFS path.' },
+        ...PROPERTY_LIST_FILTER_PROPERTIES,
         timeout_ms: { type: 'number', default: 10000 }
       }
     }
@@ -2088,10 +2488,11 @@ const BASE_TOOLS = [
   {
     name: 'scene_get_property_list',
     description:
-      'Get the editable property metadata list for the current scene. Scene properties cover the environment light, sky, clouds, height fog, aerial perspective, wind, grass interaction, GI and SDF settings and physics settings. Returns { propertyList, err }.',
+      `Get the editable property metadata list for the current scene, optionally filtered by names, group or keywords. Scene properties cover the environment light, sky, clouds, height fog, aerial perspective, wind, grass interaction, GI and SDF settings and physics settings. ${PROPERTY_LIST_RESULT}`,
     inputSchema: {
       type: 'object',
       properties: {
+        ...PROPERTY_LIST_FILTER_PROPERTIES,
         timeout_ms: { type: 'number', default: 10000 }
       }
     }
@@ -2175,12 +2576,13 @@ const BASE_TOOLS = [
   {
     name: 'node_get_property_list',
     description:
-      'Get the editable property metadata list for a scene node by persistent node id. Properties that embed an object (a Water WaveGenerator or Interaction, for example) list object_types and the fields of each type in object_type_properties. Returns { propertyList, err }.',
+      `Get the editable property metadata list for a scene node by persistent node id, optionally filtered by names, group or keywords. Properties that embed an object (a Water WaveGenerator or Interaction, for example) list object_types and the fields of each type in object_type_properties. ${PROPERTY_LIST_RESULT}`,
     inputSchema: {
       type: 'object',
       required: ['id'],
       properties: {
         id: { type: 'string', description: 'Persistent id of the scene node.' },
+        ...PROPERTY_LIST_FILTER_PROPERTIES,
         timeout_ms: { type: 'number', default: 10000 }
       }
     }
@@ -2696,11 +3098,68 @@ const BASE_TOOLS = [
   },
   {
     name: 'editor_screenshot',
-    description: 'Capture the editor canvas and return image content plus screenshot metadata.',
+    description:
+      'Capture the editor canvas, panels and gizmos included, and return image content plus screenshot metadata. To look at the scene alone, from the editor view or other poses, use scene_capture_view.',
     inputSchema: {
       type: 'object',
       properties: {
         mime_type: { type: 'string', default: 'image/png' }
+      }
+    }
+  },
+  {
+    name: 'scene_capture_view',
+    description:
+      'Render the current scene into images without the editor panels, gizmos, grid or the helpers drawn for lights and cameras, and without moving the editor camera. Each view renders with the settings of the editor camera (projection, exposure, post effects) from its pose, or from position and target when given (fov in degrees overrides the vertical field of view); pass views for several poses in one call. Each view renders for warmup_frames frames before it is captured, so temporal effects settle; auto exposure starts fully adapted. Caches that follow the camera (GI probes, terrain detail, cloud and sky lighting) stay centred on the editor camera, so a pose far from it can look less refined than the editor view would there. The size defaults to the viewport size, at most 2048 a side. Returns one image per view and { views: [{ position, forward, fov, width, height }], err }.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        position: {
+          type: 'array',
+          items: { type: 'number' },
+          minItems: 3,
+          maxItems: 3,
+          description: 'World position of the view; the editor camera position by default.'
+        },
+        target: {
+          type: 'array',
+          items: { type: 'number' },
+          minItems: 3,
+          maxItems: 3,
+          description: 'World point the view looks at; the editor camera facing by default.'
+        },
+        up: {
+          type: 'array',
+          items: { type: 'number' },
+          minItems: 3,
+          maxItems: 3,
+          description: 'Up direction with target; [0, 1, 0] by default.'
+        },
+        fov: { type: 'number', description: 'Vertical field of view in degrees; the editor camera fov by default.' },
+        views: {
+          type: 'array',
+          maxItems: 8,
+          description: 'Several views, each with position, target, up and fov as above; replaces the single view arguments.',
+          items: {
+            type: 'object',
+            properties: {
+              position: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 },
+              target: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 },
+              up: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 },
+              fov: { type: 'number' }
+            }
+          }
+        },
+        width: { type: 'number', description: 'Image width in pixels; with only width or height the other follows the viewport aspect.' },
+        height: { type: 'number', description: 'Image height in pixels.' },
+        warmup_frames: {
+          type: 'number',
+          default: 8,
+          description: 'Frames each view renders before the captured one, so that temporal anti-aliasing and other accumulated effects settle.'
+        },
+        mime_type: { type: 'string', enum: ['image/png', 'image/jpeg'], default: 'image/png' },
+        quality: { type: 'number', description: 'JPEG quality from 0 to 1.' },
+        timeout_ms: { type: 'number', default: 60000 }
       }
     }
   },
@@ -2770,7 +3229,7 @@ const BASE_TOOLS = [
   {
     name: 'play_input',
     description:
-      'Send keyboard and pointer input to the running game, as events on its canvas that scripts read through getInput(). Events apply in order before the next frame. key_down holds a key across play_step calls until key_up; key_tap presses and releases it so isKeyPressed sees it on the next frame. Keys are KeyboardEvent.code values (KeyW, Space, ArrowUp, ShiftLeft); key values (w, Shift) are accepted too. Pointer x and y are canvas pixels from the top left; click is pointer_down plus pointer_up. Returns the held keys and buttons.',
+      'Send keyboard and pointer input to the running game, as events on its canvas that scripts read through getInput(). Events apply in order before the next frame. key_down holds a key across play_step calls until key_up; key_tap presses and releases it so getInput().keyPressed sees it on the next frame (isKeyDown does not). Keys are KeyboardEvent.code values (KeyW, Space, ArrowUp, ShiftLeft); key values (w, Shift) are accepted too. Pointer x and y are canvas pixels from the top left; click is pointer_down plus pointer_up. Returns the held keys and buttons.',
     inputSchema: {
       type: 'object',
       required: ['events'],
@@ -2828,6 +3287,50 @@ const BASE_TOOLS = [
         since: { type: 'integer', default: 0 },
         level: { type: 'string', enum: ['all', 'warning', 'error'], default: 'all' },
         limit: { type: 'integer', default: 100 }
+      }
+    }
+  },
+  {
+    name: 'scene_outline',
+    description:
+      'The node tree of the current scene in one call, one line per node indented by depth: name, class, id, local position/rotation/scale where not at their defaults (rotation in Euler degrees as the Rotation property), the world bounding box of the node and its subtree, the facing of lights and cameras, material and primitive of meshes, prefab source, attached scripts, hidden. Start here to see what a scene holds instead of walking it node by node. Large scenes are capped by depth, max_nodes and max_children (truncated is true and the children not shown are counted); outline a part of the scene by passing its id as root. Editor gizmo nodes are left out. format json returns a nested tree instead. Returns the outline text, or { scene_path, scene_scripts, nodes, node_count, truncated, err } as json.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        root: { type: 'string', description: 'Persistent id of the node to start from; the scene root by default.' },
+        depth: { type: 'number', default: 32, description: 'Levels below root to list.' },
+        detail: {
+          type: 'string',
+          enum: ['compact', 'standard', 'full'],
+          default: 'standard',
+          description:
+            'compact: name, class and id only; standard: plus transform, bounds, material, primitive, prefab, scripts; full: plus world position and every transform component even at its default.'
+        },
+        format: { type: 'string', enum: ['text', 'json'], default: 'text' },
+        max_nodes: { type: 'number', default: 300, description: 'Nodes to list at most, upper levels first.' },
+        max_children: {
+          type: 'number',
+          default: 50,
+          description: 'Children to list per node; the others are counted.'
+        },
+        timeout_ms: { type: 'number', default: 20000 }
+      }
+    }
+  },
+  {
+    name: 'node_find',
+    description:
+      'Find scene nodes that match every given criterion: name (a plain name matches any part of the name, case-insensitive; with * or ? it matches the whole name), class (node classes such as Mesh, PointLight, Water, or Light / Camera for any light or camera; matches any of the list), an attached script path or a mesh material path (any part of the path). Searches the whole scene or the subtree under a node; editor gizmo nodes are left out. Returns { nodes: [{ id, name, class, path, parent_id }], total, truncated, err }, path being the node names from the scene root.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'Part of the node name, or a pattern with * and ?.' },
+        class: { type: 'array', items: { type: 'string' }, description: 'Node classes to match, e.g. ["Mesh"] or ["Light"].' },
+        script: { type: 'string', description: 'Part of the path of a script attached to the node.' },
+        material: { type: 'string', description: 'Part of the material asset path of a mesh.' },
+        under: { type: 'string', description: 'Persistent id of the node to search below; the whole scene by default.' },
+        limit: { type: 'number', default: 50, description: 'Nodes to return at most; total counts all matches.' },
+        timeout_ms: { type: 'number', default: 10000 }
       }
     }
   },
@@ -4191,6 +4694,9 @@ const READONLY_TOOL_NAMES = new Set([
   'node_get_world_bounds',
   'node_get_parent',
   'node_get_children',
+  'scene_outline',
+  'node_find',
+  'scene_capture_view',
   'scene_get_property_list',
   'scene_get_properties',
   'scene_get_root_node',
@@ -4200,6 +4706,11 @@ const READONLY_TOOL_NAMES = new Set([
   'docs_search_types',
   'docs_get_type_symbol',
   'docs_read_type_file',
+  'docs_list_guides',
+  'docs_search_guides',
+  'docs_read_guide',
+  'skills_list',
+  'skills_get',
   'script_get_context',
   'script_list_attachments',
   'script_read_source',
@@ -4320,8 +4831,8 @@ const TOOLSETS = [
   {
     name: 'editor',
     description:
-      'Editor connection and observation: wait for the editor window, editor status, viewport screenshot, browser console logs.',
-    tools: ['editor_wait_ready', 'editor_status', 'editor_screenshot', 'editor_console_logs']
+      'Editor connection and observation: wait for the editor window, editor status, screenshot of the editor, renders of the scene alone from the editor view or any pose, browser console logs.',
+    tools: ['editor_wait_ready', 'editor_status', 'editor_screenshot', 'scene_capture_view', 'editor_console_logs']
   },
   {
     name: 'project',
@@ -4382,7 +4893,7 @@ const TOOLSETS = [
   {
     name: 'scene',
     description:
-      'The current scene: create, open and save scene files, scene-level properties (environment light, sky, clouds, fog, atmosphere, wind, GI and SDF settings, physics settings), root node and selection, checkpoints to roll edits back.',
+      'The current scene: create, open and save scene files, an outline of the whole node tree, scene-level properties (environment light, sky, clouds, fog, atmosphere, wind, GI and SDF settings, physics settings), root node and selection, checkpoints to roll edits back.',
     tools: [
       'editor_create_scene',
       'editor_open_scene',
@@ -4391,6 +4902,7 @@ const TOOLSETS = [
       'scene_get_properties',
       'scene_set_properties',
       'scene_get_root_node',
+      'scene_outline',
       'scene_get_selected_nodes',
       'scene_checkpoint',
       'scene_restore'
@@ -4399,7 +4911,7 @@ const TOOLSETS = [
   {
     name: 'node',
     description:
-      'Scene nodes: node classes, create (lights, groups and other classes) and remove nodes, properties, local transform, world bounds, parent and children, save as prefab.',
+      'Scene nodes: node classes, create (lights, groups and other classes) and remove nodes, find nodes by name or class, properties, local transform, world bounds, parent and children, save as prefab.',
     tools: [
       'node_get_classes',
       'node_get_class',
@@ -4414,6 +4926,7 @@ const TOOLSETS = [
       'node_get_parent',
       'node_set_parent',
       'node_get_children',
+      'node_find',
       'node_save_prefab'
     ]
   },
@@ -4545,8 +5058,21 @@ const TOOLSETS = [
   {
     name: 'docs',
     description:
-      'Zephyr3D API declarations bundled with the editor: search types, get symbol details, read declaration files.',
-    tools: ['docs_search_types', 'docs_get_type_symbol', 'docs_read_type_file']
+      'Zephyr3D documentation bundled with the editor: guides to the editor and the engine features (list, keyword search, read), and the API declarations (search types, get symbol details, read declaration files).',
+    tools: [
+      'docs_list_guides',
+      'docs_search_guides',
+      'docs_read_guide',
+      'docs_search_types',
+      'docs_get_type_symbol',
+      'docs_read_type_file'
+    ]
+  },
+  {
+    name: 'skills',
+    description:
+      'Skills: working instructions for kinds of tasks, shipped with the editor or added by the project. List them, read them before a task, save or delete project skills.',
+    tools: ['skills_list', 'skills_get', 'skills_save', 'skills_delete']
   }
 ];
 
@@ -4678,7 +5204,8 @@ const SERVER_INSTRUCTIONS = TOOL_SEARCH_ENABLED
       `Zephyr3D editor. tools/list publishes only ${[...CORE_TOOL_NAMES].join(', ')} and four tool-search tools; the other ${AGENT_TOOLS.length - CORE_TOOL_NAMES.size} editor tools are grouped into ${AGENT_TOOLSETS.length} toolsets.`,
       'Find a tool with search_tools (keywords) or list_toolsets, read its input schema with describe_toolset, then run it with call_tool(tool_name, arguments). Tools already known by name can be run with call_tool directly.',
       'Tools change between editor versions without a reconnect: search again rather than assuming a tool exists.',
-      'Call editor_wait_ready before the first editor call.'
+      'Call editor_wait_ready before the first editor call.',
+      'Before a task, read the skill that covers it (skills_list, skills_get); the guides to the editor and engine are searchable with docs_search_guides.'
     ].join('\n')
   : 'Zephyr3D editor. Call editor_wait_ready before the first editor call.';
 
@@ -5147,6 +5674,162 @@ const handlers = {
       };
     }
   },
+  async docs_list_guides() {
+    try {
+      const index = await loadGuideIndex();
+      const lines = [
+        `${index.guides.length} guides. Search them with docs_search_guides, read one with docs_read_guide.`
+      ];
+      // The editor guides first, then the engine ones, which scripts work with
+      const groups = [
+        ['Editor:', index.guides.filter((guide) => guide.path.startsWith('editor/'))],
+        ['Engine (the API runtime scripts use):', index.guides.filter((guide) => !guide.path.startsWith('editor/'))]
+      ];
+      for (const [label, guides] of groups) {
+        if (guides.length) {
+          lines.push('', label, ...guides.map((guide) => `- ${guide.path}: ${guide.title}`));
+        }
+      }
+      return new ToolTextResult(lines.join('\n'));
+    } catch (err) {
+      return new ToolTextResult(err instanceof Error ? err.message : String(err), true);
+    }
+  },
+  async docs_search_guides(args) {
+    const query = typeof args.query === 'string' ? args.query.trim() : '';
+    if (!query) {
+      return new ToolTextResult('docs_search_guides requires query', true);
+    }
+    const limit = Math.max(1, Math.min(30, Math.floor(Number(args.limit ?? 8)) || 8));
+    try {
+      const index = await loadGuideIndex();
+      const hits = searchGuides(index, query, limit);
+      if (!hits.length) {
+        return new ToolTextResult(`No guide sections match "${query}". Try other keywords, or list the guides with docs_list_guides.`);
+      }
+      const lines = [`Guide sections for "${query}" (read one with docs_read_guide path and section):`];
+      for (const { section, terms } of hits) {
+        lines.push(
+          `- ${section.guide.path} lines ${section.startLine}-${section.endLine}: ${section.heading || section.guide.title}`,
+          `  ${guideSnippet(section, terms)}`
+        );
+      }
+      return new ToolTextResult(lines.join('\n'));
+    } catch (err) {
+      return new ToolTextResult(err instanceof Error ? err.message : String(err), true);
+    }
+  },
+  async docs_read_guide(args) {
+    try {
+      const index = await loadGuideIndex();
+      const guide = findGuide(index, args.path);
+      if (!guide) {
+        const wanted = String(args.path ?? '').toLowerCase();
+        const close = index.guides
+          .filter((item) => wanted && item.path.toLowerCase().includes(path.basename(wanted, '.md')))
+          .slice(0, 5)
+          .map((item) => item.path);
+        return new ToolTextResult(
+          `Guide not found: ${args.path}.${close.length ? ` Did you mean: ${close.join(', ')}?` : ''} List the guides with docs_list_guides.`,
+          true
+        );
+      }
+      let start = 1;
+      let end = guide.lines.length;
+      const sectionQuery = typeof args.section === 'string' ? args.section.trim().toLowerCase() : '';
+      if (sectionQuery) {
+        const section = guide.sections.find((item) => item.heading.toLowerCase().includes(sectionQuery));
+        if (!section) {
+          const headings = guide.sections.filter((item) => item.heading).map((item) => `  ${item.heading}`);
+          return new ToolTextResult(
+            `No section of ${guide.path} has "${args.section}" in its heading. Its sections:\n${headings.join('\n')}`,
+            true
+          );
+        }
+        start = section.startLine;
+        // With its subsections: up to the next heading of the same or a higher level
+        const next = guide.sections.find((item) => item.startLine > section.startLine && item.level > 0 && item.level <= section.level);
+        end = next ? next.startLine - 1 : guide.lines.length;
+      }
+      if (args.start_line !== undefined && args.start_line !== null) {
+        start = Math.max(start, Math.floor(Number(args.start_line)) || 1);
+      }
+      const maxLines = Math.max(1, Math.min(MAX_GUIDE_LINES, Math.floor(Number(args.max_lines ?? DEFAULT_GUIDE_LINES)) || DEFAULT_GUIDE_LINES));
+      const last = Math.min(end, start + maxLines - 1);
+      if (start > end) {
+        return new ToolTextResult(`${guide.path} has ${guide.lines.length} lines; start_line ${start} is past the end of what was asked`, true);
+      }
+      const header = `${guide.path} (${guide.title}), lines ${start}-${last} of ${guide.lines.length}`;
+      const body = guide.lines.slice(start - 1, last).join('\n');
+      const more = last < end ? `\n\n[${end - last} more lines: call docs_read_guide with start_line ${last + 1}]` : '';
+      return new ToolTextResult(`${header}\n\n${body}${more}`);
+    } catch (err) {
+      return new ToolTextResult(err instanceof Error ? err.message : String(err), true);
+    }
+  },
+  async skills_list() {
+    try {
+      const { skills, projectNote } = await loadSkills();
+      const lines = [
+        skills.length
+          ? 'Skills (read one with skills_get before a task it covers):'
+          : 'No skills are available.',
+        ...skills.map((skill) => `- ${skill.name} [${skill.source}]: ${skill.description || '(no description)'}`)
+      ];
+      if (projectNote) {
+        lines.push('', `Project skills not listed: ${projectNote}`);
+      }
+      return new ToolTextResult(lines.join('\n'));
+    } catch (err) {
+      return new ToolTextResult(err instanceof Error ? err.message : String(err), true);
+    }
+  },
+  async skills_get(args) {
+    const names = Array.isArray(args.names)
+      ? args.names.filter((name) => typeof name === 'string' && name.trim()).map((name) => name.trim())
+      : typeof args.names === 'string' && args.names.trim()
+        ? [args.names.trim()]
+        : [];
+    if (!names.length) {
+      return new ToolTextResult('skills_get requires names, a list of skill names from skills_list', true);
+    }
+    try {
+      const { skills } = await loadSkills();
+      const parts = [];
+      const missing = [];
+      for (const name of names) {
+        const skill = skills.find((item) => item.name === name.toLowerCase());
+        if (skill) {
+          parts.push(`# Skill: ${skill.name} [${skill.source}]\n${skill.description}\n\n${skill.body}`);
+        } else {
+          missing.push(name);
+        }
+      }
+      if (missing.length) {
+        parts.push(`Unknown skills: ${missing.join(', ')}. Available: ${skills.map((skill) => skill.name).join(', ')}`);
+      }
+      return new ToolTextResult(parts.join('\n\n---\n\n'), parts.length === 1 && missing.length > 0);
+    } catch (err) {
+      return new ToolTextResult(err instanceof Error ? err.message : String(err), true);
+    }
+  },
+  async skills_save(args) {
+    const name = typeof args.name === 'string' ? args.name.trim() : '';
+    const description = typeof args.description === 'string' ? args.description.trim().replace(/\s+/g, ' ') : '';
+    const instructions = typeof args.instructions === 'string' ? args.instructions.trim() : '';
+    if (!name || !description || !instructions) {
+      return { path: null, created: false, err: 'skills_save requires name, description and instructions' };
+    }
+    const content = `---\nname: ${name}\ndescription: ${description}\n---\n\n${instructions}\n`;
+    return bridge.send('skills_project_write', { name, content }, 10000);
+  },
+  async skills_delete(args) {
+    const name = typeof args.name === 'string' ? args.name.trim() : '';
+    if (!name) {
+      return { deleted: false, err: 'skills_delete requires name' };
+    }
+    return bridge.send('skills_project_delete', { name }, 10000);
+  },
   async editor_connect_info(args) {
     const base = args.base_url || DEFAULT_EDITOR_URL;
     const url = new URL(base);
@@ -5484,7 +6167,11 @@ const handlers = {
     if (!path) {
       return { propertyList: null, err: 'material_get_property_list requires the material file path' };
     }
-    return bridge.send('getMaterialPropertyList', { path }, Number(args.timeout_ms ?? 10000));
+    const filters = propertyListFilters(args, 'material_get_property_list');
+    if (filters.err) {
+      return { propertyList: null, err: filters.err };
+    }
+    return bridge.send('getMaterialPropertyList', { path, ...filters.params }, Number(args.timeout_ms ?? 10000));
   },
   async material_set_properties(args) {
     const path = typeof args.path === 'string' ? args.path.trim() : '';
@@ -5608,7 +6295,11 @@ const handlers = {
     return bridge.send('getNodeClasses', {}, Number(args.timeout_ms ?? 10000));
   },
   async scene_get_property_list(args) {
-    return bridge.send('getScenePropertyList', {}, Number(args.timeout_ms ?? 10000));
+    const filters = propertyListFilters(args, 'scene_get_property_list');
+    if (filters.err) {
+      return { propertyList: null, err: filters.err };
+    }
+    return bridge.send('getScenePropertyList', filters.params, Number(args.timeout_ms ?? 10000));
   },
   async scene_get_properties(args) {
     if (!Array.isArray(args.properties) || args.properties.some((value) => typeof value !== 'string')) {
@@ -5645,7 +6336,11 @@ const handlers = {
     if (!id) {
       return { propertyList: null, err: 'node_get_property_list requires the node id' };
     }
-    return bridge.send('getNodePropertyList', { id }, Number(args.timeout_ms ?? 10000));
+    const filters = propertyListFilters(args, 'node_get_property_list');
+    if (filters.err) {
+      return { propertyList: null, err: filters.err };
+    }
+    return bridge.send('getNodePropertyList', { id, ...filters.params }, Number(args.timeout_ms ?? 10000));
   },
   async node_get_properties(args) {
     const id = typeof args.id === 'string' ? args.id.trim() : '';
@@ -5744,6 +6439,42 @@ const handlers = {
   },
   async scene_checkpoint(args) {
     return bridge.send('sceneCheckpoint', { label: args.label }, Number(args.timeout_ms ?? 30000));
+  },
+  async scene_outline(args) {
+    const params = {};
+    for (const key of ['root', 'detail', 'format']) {
+      if (typeof args[key] === 'string' && args[key].trim()) {
+        params[key] = args[key].trim();
+      }
+    }
+    for (const key of ['depth', 'max_nodes', 'max_children']) {
+      if (args[key] !== undefined && args[key] !== null) {
+        params[key] = Number(args[key]);
+      }
+    }
+    const result = await bridge.send('scene_outline', params, Number(args.timeout_ms ?? 20000));
+    // The text outline reads best as it is, not as an escaped JSON string
+    if (typeof result?.outline === 'string' && !result.err) {
+      return new ToolTextResult(result.outline);
+    }
+    return result;
+  },
+  async node_find(args) {
+    const params = {};
+    for (const key of ['name', 'script', 'material', 'under']) {
+      if (typeof args[key] === 'string' && args[key].trim()) {
+        params[key] = args[key].trim();
+      }
+    }
+    if (typeof args.class === 'string' && args.class.trim()) {
+      params.class = [args.class.trim()];
+    } else if (Array.isArray(args.class)) {
+      params.class = args.class.filter((value) => typeof value === 'string' && value.trim());
+    }
+    if (args.limit !== undefined && args.limit !== null) {
+      params.limit = Number(args.limit);
+    }
+    return bridge.send('node_find', params, Number(args.timeout_ms ?? 10000));
   },
   async node_get_world_bounds(args) {
     return bridge.send(
@@ -6325,6 +7056,20 @@ const handlers = {
   async editor_screenshot(args) {
     return bridge.send('screenshot', { mime_type: args.mime_type ?? 'image/png' }, 30000);
   },
+  async scene_capture_view(args) {
+    const timeoutMs = Number(args.timeout_ms ?? 60000);
+    const params = { timeout_ms: timeoutMs };
+    for (const key of ['position', 'target', 'up', 'fov', 'views', 'width', 'height', 'warmup_frames', 'mime_type', 'quality']) {
+      if (args[key] !== undefined && args[key] !== null) {
+        params[key] = args[key];
+      }
+    }
+    if (params.views !== undefined && !Array.isArray(params.views)) {
+      return { views: null, err: 'scene_capture_view views must be an array of { position, target, up, fov }' };
+    }
+    // The editor gives up at the timeout; the bridge waits a little longer for its answer
+    return bridge.send('scene_capture_view', params, timeoutMs + 5000);
+  },
   async play_start(args) {
     const timeoutMs = Number(args.timeout_ms ?? 60000);
     const token = crypto.randomBytes(16).toString('hex');
@@ -6418,7 +7163,32 @@ function formatToolResultText(result) {
 }
 
 // Tools whose result can carry a canvas capture as data_url, returned as an image
-const IMAGE_RESULT_TOOLS = new Set(['editor_screenshot', 'play_step', 'play_screenshot']);
+const IMAGE_RESULT_TOOLS = new Set(['editor_screenshot', 'play_step', 'play_screenshot', 'scene_capture_view']);
+
+/** The filters of a *_get_property_list call, checked: { params } or { err } */
+function propertyListFilters(args, toolName) {
+  const params = {};
+  if (args.names !== undefined && args.names !== null) {
+    if (!Array.isArray(args.names) || args.names.some((value) => typeof value !== 'string')) {
+      return { err: `${toolName} names must be an array of property names` };
+    }
+    params.names = args.names;
+  }
+  for (const key of ['group', 'query']) {
+    if (args[key] !== undefined && args[key] !== null) {
+      if (typeof args[key] !== 'string') {
+        return { err: `${toolName} ${key} must be a string` };
+      }
+      if (args[key].trim()) {
+        params[key] = args[key].trim();
+      }
+    }
+  }
+  if (args.compact === true) {
+    params.compact = true;
+  }
+  return { params };
+}
 
 function buildToolResultEnvelope(name, result) {
   if (result instanceof ToolEnvelopeResult) {
@@ -6428,6 +7198,26 @@ function buildToolResultEnvelope(name, result) {
     return {
       content: [{ type: 'text', text: result.text }],
       ...(result.isError ? { isError: true } : {})
+    };
+  }
+  // Several images, one per entry of views
+  if (IMAGE_RESULT_TOOLS.has(name) && Array.isArray(result?.views) && result.views.some((view) => typeof view?.data_url === 'string')) {
+    const images = [];
+    const views = result.views.map((view) => {
+      const { data_url: dataUrl, ...fields } = view ?? {};
+      if (typeof dataUrl === 'string') {
+        const comma = dataUrl.indexOf(',');
+        const mime = /^data:([^;]+);base64,/.exec(dataUrl)?.[1] || 'image/png';
+        images.push({ type: 'image', data: comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl, mimeType: mime });
+        return { ...fields, mimeType: mime };
+      }
+      return fields;
+    });
+    const structured = { ...result, views };
+    return {
+      structuredContent: structured,
+      content: [{ type: 'text', text: JSON.stringify(structured, null, 2) }, ...images],
+      ...(isToolErrorResult(result) ? { isError: true } : {})
     };
   }
   // The renderer bridge snake-cases result keys, so the wire key is data_url.

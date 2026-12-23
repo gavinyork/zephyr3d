@@ -1,0 +1,91 @@
+---
+name: lighting-and-look
+description: Light a scene and make it look right through MCP (sun and other lights, shadows, sky, environment light, fog and GI, legacy vs physical units, exposure and tone mapping, camera post effects, PBR material pitfalls) and check it with clean renders and the exposure meter; read before lighting a scene or when it looks too dark, too bright, flat or wrong.
+---
+
+# Lighting and look
+
+Tools are in the `node`, `scene`, `camera`, `material`, `mesh`, `gi` and `editor` toolsets; run them with `call_tool`. Guides (`docs_read_guide { path }`): `lighting-direct.md`, `lighting-indirect.md`, `lighting-physical.md`, `shadow-intro.md`, `sky.md`, `sdf.md`, `posteffect-tonemap.md`, `posteffect-exposure.md`, `posteffect-bloom.md`, `posteffect-ssao.md`, `posteffect-ssr.md`, `posteffect-taa.md`.
+
+## Orient first
+1. `editor_status`: `scene.sunLightNodeId`, `scene.mainCameraNodeId`, `scene.envLightType`, `device.type` (`webgpu` or `webgl2`).
+2. `scene_outline` prints each light with `dir=(x, y, z)`, its world facing; `node_find { class: ["Light"] }` lists every light.
+3. A new scene already has the sun (a DirectionalLight, no shadows, legacy `Intensity` 10, shining along (-1, -1, -1)), a camera, a scattering sky lighting the scene as IBL, and height fog. Adjust that sun instead of adding a second one.
+4. `scene_checkpoint { label }` before a series of look changes; `scene_restore` rolls back.
+
+## Reading and setting properties
+- Lights and cameras: `node_get_property_list` / `node_get_properties` / `node_set_properties { id, properties: [{ property_name, value }] }`. Scene: the `scene_*` equivalents. Materials: the `material_*` ones with the `.zmtl` path.
+- Explore with `compact: true` plus `group` or `query`, then read the few you need in full with `names`. Every result lists its `groups`.
+  - Camera: `group: "PostProcessing"` (subgroups `PostProcessing/ToneMap`, `/LocalExposure`, `/Bloom`, `/TAA`, `/SSAO`, `/SSR`, `/SSGI`, ...).
+  - Scene: groups `Global Illumination`, `SDF`, `HeightFog`, `VolumetricClouds`, `Rendering`. Sky, environment and cloud basics have no group: `query: "sky"`, `"env"`, `"cloud"`, `"fog"`.
+  - Light shadow settings have no group: `query: "shadow"`.
+- A list's `default` is what a scene file assumes when the field is missing, not what a new node has. A new DirectionalLight has `Intensity` 10, `ShadowType` `pcf`, `ShadowDepthBias` 2.5 and `ShadowNormalBias` 1.5; a new PointLight has `Range` 0 (automatic). Read current values with `*_get_properties`.
+- Lists hold the properties of both lighting modes and of switched-off features. Setting one that does not apply is accepted and does nothing. Updates run in array order: put switches (`CastShadow`, `...Enabled`, `SkyType`, `FogType`, `ExposureMode`) before what depends on them.
+
+## Lights
+- `node_create { class, name?, position? }` with `DirectionalLight`, `PointLight`, `SpotLight` or `RectLight`; position matters for point, spot and rect lights only.
+- Directional, spot and rect lights shine along their local -Z. Aim them with `Rotation` (Euler degrees) as `[-elevation, yaw, 0]`: direction = (-cos e·sin y, -sin e, -cos e·cos y). Yaw 0 shines toward -Z, yaw 90 toward -X; `[-90, 0, 0]` points straight down. A positive X component lights from below. `camera_look_at` accepts cameras only.
+- Check the facing in `scene_outline` (`dir=`). `Rotation` reads back rounded to whole degrees, sometimes as an equivalent triple such as `[180, 90, 180]`.
+- A low sun gives long shadows; a sun below the horizon turns the scattering sky to dusk or night.
+- Common: `Color` (rgb 0-1), `Intensity` (legacy), `CastShadow`. Point and spot: `Range` (0 derives it from the brightness). Spot: `BeamAngle` (legacy, full cone angle in degrees) or `PhysicalInnerConeAngle` / `PhysicalOuterConeAngle` (physical, half angles in degrees). Rect: `Width`, `Height`, `Range`.
+
+## The sun
+- At most one DirectionalLight is the sun; it drives the scattering sky and cloud shadows. The first DirectionalLight becomes it, and `node_create` keeps an existing sun.
+- Make another light the sun with `SunLight: true` on it, then confirm `sunLightNodeId` in `editor_status`. With no sun the sky uses a fixed default sun direction.
+- `CastCloudShadows: true` on the sun gives cloud shadows (volumetric clouds only).
+
+## Shadows (light properties)
+- Set `CastShadow: true` first: shadow settings of a light that casts no shadow are not saved with the scene.
+- Then `ShadowType` (`hard`, `pcf`, `pcss`, `vsm`, `esm`), `ShadowMapSize` (128-4096), `ShadowCascades` (1-4, directional), `ShadowDistance`, `ShadowStrength` (0-1), `ShadowDepthBias`, `ShadowNormalBias`.
+- Shadows end at the smaller of `ShadowDistance` (default 2000) and the camera's `Far`.
+- While `ShadowRegion` is null, directional shadows are fitted to the bounds of the whole scene. Leave it null: a region you set takes the place of those bounds, so it must enclose everything that should cast or receive shadows.
+- Blurry shadows over a large area (a big ground or terrain widens the scene bounds the shadow map is spread over): `ShadowCascades` 3-4, `ShadowMapSize` 2048, and a `ShadowDistance` no longer than the view needs. Striped self-shadowing: raise `ShadowDepthBias` / `ShadowNormalBias`. Shadows floating off their contact points: lower them.
+- `ContactShadowLength` (0-0.1, a fraction of the screen height) adds short contact shadows.
+- A mesh casts only while its own `CastShadow` is on (on for new meshes).
+
+## Legacy vs physical lighting
+- Scene `LightingMode`: `legacy` (default) or `physical` (experimental). Switching changes the meaning of every light, emissive and exposure value.
+- Legacy: unitless `Intensity` per light; exposure is the camera's `ToneMapExposure` (a multiplier, 2^stops).
+- Physical:
+  - Lights: DirectionalLight `Illuminance` (lux, default 100000, a midday sun), point and spot `LuminousPower` (lm), rect `Luminance` (nit). Scene `EnvLightIntensity` (lux) applies to skybox and image skies only; scene `MetersPerUnit` sets the scale.
+  - Camera exposure by `ExposureMode`: `physicalCamera` (`Aperture`, `ShutterSpeed`, `ISO`) or `ev100` (`ExposureEV100`: 15 sunny, 12 overcast, 7 lit room, -4 moonlit night; +1 is one stop darker). `ExposureCompensation` (stops, positive brightens) applies to both.
+  - `Intensity`, `ToneMapExposure` and `BeamAngle` do nothing in this mode.
+- Physical defaults (100000 lux sun, f/16, 1/125 s, ISO 100) expose a sunny exterior correctly. Interiors lit by lamps need a lower EV100 or auto exposure.
+- Guide: `lighting-physical.md`.
+
+## Sky, environment light, fog, GI (scene properties)
+- `SkyType`: `scatter` (default; computed from the sun), `skybox`, `image`, `none`. With `scatter`: `CloudMode` (`none`, `procedural`, `volumetric`) and `AtmosphereExposure`.
+- `EnvLightType`: `ibl` (default, from the sky), `hemisphere` (`AmbientUp`, `AmbientDown`), `constant` (`AmbientColor`), `none`. `EnvLightStrength` scales the ambient light in both modes; `EnvLightSpecularStrength` scales environment reflections.
+- `FogType`: `height_fog` (on in new scenes) or `none`; tune it in group `HeightFog` (`HeightFogDensity`, ...).
+- GI: `GIEnabled` (WebGPU only; turns on `SDFEnabled`) needs baked mesh fields: `sdf_bake`, then `gi_stats { missing_only: true }`. Its brightness is `GIIntensity`; `EnvLightStrength` does not scale it. Screen-space alternative on the camera: `SSGIEnabled`.
+
+## Camera: tone mapping, exposure, post effects
+- Edit the active camera: the `camera.id` of `camera_get_active`. `scene_capture_view` renders with its settings.
+- `ToneMapEnabled` (on), `ToneMapOperator` (`aces`, `agx`, `neutral`), `WhiteBalanceTemperature` (6500 is neutral).
+- `AutoExposure` is off by default. When on, `ExposureCompensation` and `ToneMapExposure` only set where adaptation starts: change brightness with `AutoExposureBias` (stops) and bound it with `AutoExposureMinEV100` / `AutoExposureMaxEV100`.
+- New cameras have local exposure on (highlight and shadow contrast 0.8). `LocalExposureShadowContrast: 1` keeps night and deep shade dark.
+- Post effects, each switched by its `...Enabled` property:
+  - `BloomEnabled` with `BloomThreshold` and `BloomIntensity`.
+  - `TAAEnabled` (temporal anti-aliasing) or `FXAAEnabled`.
+  - `SSAOEnabled` with `SSAOOcclusionRadius` in scene units: about 0.25 for people and furniture, 1-5 for buildings.
+  - `SSREnabled`: needs an `EnvLightType` other than `none`, and reflects only what is on screen.
+  - `SSGIEnabled`, `MotionBlurEnabled`, `ColorAdjustEnabled`.
+
+## Materials that look wrong
+- `PBRMetallicRoughnessMaterial` starts at `Metallic` 1 and `Roughness` 1; the property list shows no default for them. A metal has no diffuse colour, so it looks dark grey and only reflects its surroundings: set `Metallic` 0 for anything that is not bare metal.
+- Mirror or chrome look: `Metallic` 1 with low `Roughness`. Nearly black: metal under `EnvLightType: none` or a dark environment.
+- `AlbedoColor` is RGBA 0-1. `EmissiveColor` defaults to black, so a strength alone glows nothing: set the colour, then `EmissiveStrength` (legacy) or `EmissiveLuminance` (physical).
+- `shape_create_node` meshes share the read-only `/assets/@builtins/materials/pbr_metallic_roughness.zmtl`. Make a material with `asset_create_material` (or `asset_clone_material`), edit it with `material_set_properties` and assign it with `mesh_set_material`. Editing a material changes every mesh that uses it.
+
+## Verify the look
+- `scene_capture_view { position?, target?, fov?, views?, warmup_frames? }` renders the scene alone with the active camera's settings, up to 8 poses per call. `warmup_frames` defaults to 8, max 120: raise it after moving the sun or turning on GI or clouds, which settle over many frames. Auto exposure starts fully adapted in captures.
+- `camera_exposure_meter` meters the active camera's own view: aim it with `camera_look_at` first. It needs tone mapping on.
+  - `scene_average.over_stops` above 0 means the view is that many stops brighter than middle grey. Correct by n stops: legacy `ToneMapExposure` / 2^n; physical `ExposureEV100` + n (ev100 mode) or `ExposureCompensation` - n; with auto exposure `AutoExposureBias` - n. Night scenes are meant to read below 0.
+  - `clipped` / `crushed` are the shares of the view at white and black.
+  - `grey_ball: [x, y, z]` rests an 18% grey ball on that point (not saved) and reads the light there; `grey_ball: "remove"` takes it away.
+- Too dark? Check, in order:
+  - the sun's `dir` in `scene_outline` (pointing up means the sun is below the horizon);
+  - materials left at `Metallic` 1;
+  - `EnvLightType: none`, or `EnvLightStrength` near 0;
+  - legacy `Intensity` values in a physical scene;
+  - a night or interior view with auto exposure off and the camera still exposed for daylight (`camera_exposure_meter` shows it).

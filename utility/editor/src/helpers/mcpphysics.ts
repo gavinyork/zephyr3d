@@ -5,6 +5,7 @@
  */
 import { Mesh, NodePhysics, getEngine } from '@zephyr3d/scene';
 import type { Collider, SceneNode } from '@zephyr3d/scene';
+import type { Nullable } from '@zephyr3d/base';
 import { Quaternion, Vector3 } from '@zephyr3d/base';
 import type { SceneController } from '../controllers/scenecontroller';
 import {
@@ -246,11 +247,19 @@ export async function getNodePhysics(controller: SceneController | null, params:
     physics: {
       components,
       body_motion_type: node.physics.body?.motionType ?? null,
-      error: node.physics.error ?? '',
+      error: colliderErrors(node.physics),
       data
     },
     err: null
   };
+}
+
+/** Why colliders of the node could not be built, joined, or an empty string */
+function colliderErrors(physics: Nullable<NodePhysics>) {
+  return (physics?.colliders ?? [])
+    .map((collider) => collider.error)
+    .filter((error) => !!error)
+    .join('; ');
 }
 
 export async function setNodePhysics(controller: SceneController | null, params: any) {
@@ -310,7 +319,7 @@ export async function setNodePhysics(controller: SceneController | null, params:
       wheel: !!applied?.wheel,
       joint: !!applied?.joint
     },
-    error: applied?.error ?? '',
+    error: colliderErrors(applied),
     err: null
   };
 }

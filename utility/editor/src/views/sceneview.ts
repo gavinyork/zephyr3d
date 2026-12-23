@@ -220,6 +220,8 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
   private _colliderGizmo: Nullable<ColliderGizmo>;
   /** Whether the gizmo renderer was added to the compositor for the frame being drawn. */
   private _gizmoEffectAppended: boolean;
+  /** Called once per frame after the viewport is drawn, each until it returns true */
+  private _frameRenderHooks: (() => boolean)[];
   private _showDeviceInfo: boolean;
   /** GPU objects alive at the last Mark of the device information window */
   private _gpuObjectMark: Set<number> | null = null;
@@ -296,6 +298,7 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
     this._showColliders = false;
     this._colliderGizmo = null;
     this._gizmoEffectAppended = false;
+    this._frameRenderHooks = [];
     this._showDeviceInfo = false;
     this._showProfiler = false;
     this._profileResult = null;
@@ -1567,6 +1570,7 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
         );
       }
     }
+    this.runFrameRenderHooks();
     this._statusbar.render();
 
     this._currentEditTool.get()?.render();
@@ -1640,6 +1644,25 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
     a.target = '_blank';
     a.rel = 'noopener noreferrer';
     a.click();
+  }
+  /**
+   * Has a function called once per frame after the viewport is drawn, while a preview window
+   * pauses the viewport too, until it returns true: offscreen views of the scene render there
+   */
+  addFrameRenderHook(hook: () => boolean) {
+    this._frameRenderHooks.push(hook);
+  }
+  private runFrameRenderHooks() {
+    if (this._frameRenderHooks.length === 0) {
+      return;
+    }
+    const hooks = this._frameRenderHooks;
+    this._frameRenderHooks = [];
+    for (const hook of hooks) {
+      if (!hook()) {
+        this._frameRenderHooks.push(hook);
+      }
+    }
   }
   /** Draws the scene in the viewport, with the SDF view and the selected camera's inset */
   private renderViewportScene(camera: Camera) {
@@ -3966,7 +3989,9 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
     });
   }
   private syncNodeProxyTree(root: Nullable<SceneNode>) {
-    if (!root || !this._proxy) {
+    // A node taken out again before this ran (the offscreen cameras of scene captures) gets its
+    // gizmo when it is attached once more
+    if (!root || !this._proxy || !root.attached) {
       return;
     }
     root.iterate((node) => {

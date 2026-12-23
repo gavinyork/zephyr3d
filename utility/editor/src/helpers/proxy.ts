@@ -9,6 +9,11 @@ const PROXY_FACTORY_ID_KEY = '$__PROXY_FACTORY_ID__$';
 
 type NodeProxyPluginRegistry = Pick<EditorPluginManager, 'tryCreateNodeProxy' | 'updateNodeProxy'>;
 
+/** Whether a node is the gizmo the editor puts under a light or camera to draw and pick it */
+export function isEditorProxyNode(node: SceneNode) {
+  return !!node && node.name === PROXY_NAME && node.sealed;
+}
+
 export class NodeProxy extends Disposable {
   private readonly _diamondPrimitive: DRef<Primitive>;
   private readonly _spotLightPrimitive: DRef<Primitive>;
@@ -35,7 +40,7 @@ export class NodeProxy extends Disposable {
     return this.isProxy(proxy) ? proxy.parent : proxy;
   }
   isProxy(node: SceneNode) {
-    return node && node.name === PROXY_NAME && node.sealed;
+    return isEditorProxyNode(node);
   }
   createProxy(src: SceneNode) {
     if (this.isProxy(src)) {

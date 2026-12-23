@@ -380,6 +380,7 @@ async function phaseA() {
       JSON.stringify(scriptJobStatus)
     );
 
+    await agentToolChecks(light?.node_id ?? null);
     await playSessionChecks();
   } finally {
     await stopEditor(instance);
@@ -414,6 +415,120 @@ export default class extends RuntimeScript<SceneNode> {
   }
 }
 `;
+
+// Scene outline and search, property list filters, clean scene renders, guides and skills
+async function agentToolChecks(lightId) {
+  const outline = await callTool('scene_outline', {});
+  const outlineText = toolText(outline);
+  check(
+    'A: scene_outline lists the box with its class and bounds',
+    !outline.isError && /BoxA \[Mesh\] id=\S+ .*bounds=/.test(outlineText),
+    outlineText.slice(0, 400)
+  );
+  check('A: scene_outline leaves out editor gizmos', !outlineText.includes('$__PROXY__$'), outlineText.slice(0, 400));
+  const outlineJson = structured(await callTool('scene_outline', { format: 'json', detail: 'compact' }));
+  const jsonBox = (outlineJson?.nodes?.children ?? []).find((node) => node.name === 'BoxA');
+  check(
+    'A: scene_outline json gives a nested tree',
+    jsonBox?.class === 'Mesh' && jsonBox.bounds === undefined && outlineJson.truncated === false,
+    JSON.stringify(outlineJson).slice(0, 400)
+  );
+  const foundBox = structured(await callTool('node_find', { name: 'box' }));
+  check(
+    'A: node_find by part of a name',
+    foundBox?.total === 1 && foundBox.nodes?.[0]?.name === 'BoxA' && foundBox.nodes[0].path === 'BoxA',
+    JSON.stringify(foundBox)
+  );
+  const foundLights = structured(await callTool('node_find', { class: ['Light'] }));
+  check(
+    'A: node_find by class family',
+    (foundLights?.nodes ?? []).some((node) => node.id === lightId && node.class === 'PointLight'),
+    JSON.stringify(foundLights)
+  );
+  if (lightId) {
+    const lightChildren = structured(await callTool('node_get_children', { parent: lightId }));
+    check(
+      'A: node_get_children leaves out the light gizmo',
+      Array.isArray(lightChildren?.sub_nodes) && lightChildren.sub_nodes.length === 0,
+      JSON.stringify(lightChildren)
+    );
+  }
+  const compact = structured(await callTool('scene_get_property_list', { compact: true }));
+  const compactList = compact?.property_list ?? [];
+  check(
+    'A: compact property list drops descriptions',
+    compactList.length > 10 && compactList.length === compact.total && compactList.every((prop) => prop.description === undefined),
+    JSON.stringify(compact).slice(0, 300)
+  );
+  const firstGroup = (compact?.groups ?? [])[0];
+  const grouped = structured(await callTool('scene_get_property_list', { group: firstGroup }));
+  check(
+    'A: property list group filter',
+    !!firstGroup &&
+      (grouped?.property_list ?? []).length > 0 &&
+      grouped.property_list.length < compact.total &&
+      grouped.property_list.every((prop) => prop.group === firstGroup || prop.group.startsWith(`${firstGroup}/`)),
+    `group=${firstGroup} ${JSON.stringify(grouped).slice(0, 300)}`
+  );
+  const named = structured(await callTool('scene_get_property_list', { names: [compactList[0]?.name, 'NoSuchProperty'] }));
+  check(
+    'A: property list names filter reports unknown names',
+    named?.property_list?.length === 1 && named.unknown_names?.[0] === 'NoSuchProperty',
+    JSON.stringify(named).slice(0, 300)
+  );
+  const capture = await callTool('scene_capture_view', { width: 320, height: 180, warmup_frames: 2 });
+  const captureImages = (capture.content ?? []).filter((block) => block.type === 'image');
+  check(
+    'A: scene_capture_view renders the scene alone',
+    !capture.isError && captureImages.length === 1 && structured(capture)?.views?.[0]?.width === 320,
+    toolText(capture).slice(0, 300)
+  );
+  const multi = await callTool('scene_capture_view', {
+    width: 160,
+    height: 120,
+    warmup_frames: 1,
+    views: [
+      { position: [4, 3, 4], target: [0, 0, 0] },
+      { position: [0, 6, 0.01], target: [0, 0, 0], fov: 60 }
+    ]
+  });
+  const multiViews = structured(multi)?.views ?? [];
+  check(
+    'A: scene_capture_view renders several poses',
+    !multi.isError &&
+      (multi.content ?? []).filter((block) => block.type === 'image').length === 2 &&
+      multiViews[1]?.fov === 60 &&
+      multiViews[0]?.position?.[0] === 4,
+    toolText(multi).slice(0, 300)
+  );
+  const guides = toolText(await callTool('docs_search_guides', { query: 'terrain brush' }));
+  check('A: docs_search_guides finds the terrain guide', guides.includes('editor/terrain-tools.md'), guides.slice(0, 300));
+  const guide = await callTool('docs_read_guide', { path: 'editor/scripting', section: 'lifecycle' });
+  check(
+    'A: docs_read_guide reads a section',
+    !guide.isError && /^editor\/scripting\.md \(.*\), lines \d+-\d+ of \d+/.test(toolText(guide)),
+    toolText(guide).slice(0, 200)
+  );
+  const skills = toolText(await callTool('skills_list', {}));
+  check('A: skills_list lists the builtin skills', skills.includes('- runtime-scripts [builtin]'), skills.slice(0, 300));
+  const saved = structured(
+    await callTool('skills_save', {
+      name: 'e2e-skill',
+      description: 'An e2e test skill.',
+      instructions: 'Use the blue crates.'
+    })
+  );
+  check('A: skills_save stores a project skill', saved?.created === true && saved.path === '/skills/e2e-skill.md', JSON.stringify(saved));
+  const projectSkill = toolText(await callTool('skills_get', { names: ['e2e-skill'] }));
+  check(
+    'A: skills_get reads the project skill',
+    projectSkill.includes('[project]') && projectSkill.includes('Use the blue crates.'),
+    projectSkill
+  );
+  const deleted = structured(await callTool('skills_delete', { name: 'e2e-skill' }));
+  const afterDelete = toolText(await callTool('skills_list', {}));
+  check('A: skills_delete removes it', deleted?.deleted === true && !afterDelete.includes('e2e-skill'), JSON.stringify(deleted));
+}
 
 function yawDegrees(q) {
   return (2 * Math.atan2(q[1], q[3]) * 180) / Math.PI;
