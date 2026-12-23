@@ -2,7 +2,7 @@
   "changes": [
     {
       "packageName": "@zephyr3d/scene",
-      "comment": "Screen-space reflections on water no longer show a bright line along the waterline: reflection hits on the bank right next to the ray start were rejected as self-intersection and fell back to the sky, though the water is not in the depth the rays trace.",
+      "comment": "Fixed a bright line along the waterline in water reflections.",
       "type": "patch"
     }
   ],

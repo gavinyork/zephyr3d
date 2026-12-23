@@ -2,7 +2,7 @@
   "changes": [
     {
       "packageName": "@zephyr3d/scene",
-      "comment": "GI no longer leaks sunlight through roofs and walls thinner than about three quarters of a GI voxel: the voxels of a ceiling under a sunlit roof took the sun of its top and lit the room below, which showed as a bright band along the ceiling and the top of the walls. The voxel lighting now checks that the sun, or a shadowed local light, reaches the faces of a voxel open to it before tracing its shadow.",
+      "comment": "Fixed GI letting sunlight through thin roofs and walls, which lit interiors with a bright band along the ceiling and the top of the walls.",
       "type": "patch"
     }
   ],

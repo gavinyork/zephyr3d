@@ -2,7 +2,7 @@
   "changes": [
     {
       "packageName": "@zephyr3d/scene",
-      "comment": "The scatter sky has a new cloud mode 'none' (SkyRenderer.cloudMode, CloudMode None in the editor) that draws the sky without any clouds; the cloud settings are hidden in that mode.",
+      "comment": "The scatter sky has a new cloud mode, none, that draws a clear sky (SkyRenderer.cloudMode, CloudMode in the editor).",
       "type": "minor"
     }
   ],

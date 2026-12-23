@@ -2,7 +2,7 @@
   "changes": [
     {
       "packageName": "@zephyr3d/scene",
-      "comment": "SSGI takes its GI probe baseline from the screen resolve when GIScreenResolve is on, and materials that read the GI along several directions (particles, MToon, water with ground foam) now read the probes once for all of them instead of once per direction, which makes them cheaper to draw.",
+      "comment": "Lower GI cost for SSGI when GIScreenResolve is on, and for particles, MToon and water with ground foam.",
       "type": "patch"
     }
   ],

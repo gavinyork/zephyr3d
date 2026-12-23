@@ -2,7 +2,7 @@
   "changes": [
     {
       "packageName": "@zephyr3d/scene",
-      "comment": "Water no longer mirrors the height fog of a night sky hundreds of times too bright: the fog is composited into the baked sky at the exposure the sky is baked at rather than the live one, and the fog parameters are updated before the bake.",
+      "comment": "Fixed water reflecting the height fog of a night sky far too bright.",
       "type": "patch"
     }
   ],
