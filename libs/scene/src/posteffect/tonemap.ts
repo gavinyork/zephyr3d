@@ -15,11 +15,14 @@ import type {
   Texture2D,
   Texture3D
 } from '@zephyr3d/device';
+import type { Camera } from '../camera';
 import type { DrawContext } from '../render';
 import type { RGHandle } from '../render/rendergraph/types';
 import { fetchSampler } from '../utility/misc';
 import type { Nullable } from '@zephyr3d/base';
 import { halfToFloat, Interpolator, Vector2, Vector4 } from '@zephyr3d/base';
+import { ExposureMeter } from './exposure_meter';
+import type { ExposureMeterOptions, ExposureMeterRequest } from './exposure_meter';
 import type { ToneMapOperator } from './tonemap_lut';
 import {
   bakeTonemapLUT,
@@ -32,37 +35,43 @@ import {
   WHITE_BALANCE_NEUTRAL_TEMPERATURE,
   whiteBalanceMatrix
 } from './tonemap_lut';
-import type { LocalExposureLayout, LocalExposureMeterRange, LocalExposureResolution } from './local_exposure';
+import type { LocalExposureLayout, LocalExposureResolution } from './local_exposure';
 import {
   getLocalExposureGridWidth,
   getLocalExposureLayout,
   LOCAL_EXPOSURE_BINS,
+  LOCAL_EXPOSURE_CELL_TEXELS,
   LOCAL_EXPOSURE_LOG_FLOOR,
   LOCAL_EXPOSURE_LOG_MAX,
   LOCAL_EXPOSURE_LOG_MIN,
   LocalExposureBuilder
 } from './local_exposure';
 
-/** Side of the texture the scene is metered into before it is reduced to one value */
+/**
+ * Side of the texture the scene is metered into, without local exposure, before the histogram is
+ * gathered from it
+ */
 const METER_SIZE = 64;
 /** Scene luminance exposed to this value, at the input of the tone mapping curve, is middle grey */
 const MIDDLE_GREY = 0.18;
 /**
  * Luminance floor of the metering, in the scene's units (cd/m² in physical lighting), and the
- * range of its log2: black pixels count as 2^-10 instead of dragging the log average towards minus
- * infinity, and a sun disk counts no more than 2^20.
+ * range of its log2, which the histogram's bins span: black pixels count as 2^-10 instead of
+ * dragging the log average towards minus infinity, and a sun disk counts no more than 2^20. The
+ * range of the local exposure's grid, whose bins are the histogram while it runs.
  */
 const METER_LUMINANCE_MIN = 1e-4;
-const METER_MIN_LOG2 = -10;
-const METER_MAX_LOG2 = 20;
-/** The same range for the meter the local exposure's compute build gathers */
-const METER_RANGE: LocalExposureMeterRange = {
-  floor: Math.log2(METER_LUMINANCE_MIN),
-  min: METER_MIN_LOG2,
-  max: METER_MAX_LOG2
-};
-/** Lanes of the compute pass that adds up the meter and adapts */
-const ADAPT_THREADS = 256;
+const METER_MIN_LOG2 = LOCAL_EXPOSURE_LOG_MIN;
+const METER_MAX_LOG2 = LOCAL_EXPOSURE_LOG_MAX;
+/** Bins of the histogram, those of the local exposure's grid, two to a texel */
+const HISTOGRAM_BINS = LOCAL_EXPOSURE_BINS;
+const HISTOGRAM_PAIRS = HISTOGRAM_BINS / 2;
+/** Stops between the centres of neighbouring bins, the first at METER_MIN_LOG2 */
+const HISTOGRAM_BIN_STOPS = (METER_MAX_LOG2 - METER_MIN_LOG2) / (HISTOGRAM_BINS - 1);
+/** Rows of partial sums of the histogram texture, which the adaptation adds up */
+const HISTOGRAM_ROWS = 16;
+/** Lanes of the compute pass that adds up the histogram and adapts, one per texel of it */
+const ADAPT_THREADS = HISTOGRAM_PAIRS * HISTOGRAM_ROWS;
 /**
  * Luminance at EV100 0 of the saturation-based calibration the physical camera uses (see
  * calculatePhysicalExposure): a view whose average luminance is 0.18 × 1.2 × 2^EV100 is the one a
@@ -106,6 +115,8 @@ function declareAdapt(scope: PBGlobalScope, pb: ProgramBuilder) {
   // x: EV100 of the first curve sample, y: curve samples per EV, z: log2 of the average
   // luminance at EV100 0
   scope.params3 = pb.vec4().uniform(0);
+  // x, y: the low and high percentiles of the histogram, as shares of its weight
+  scope.params4 = pb.vec4().uniform(0);
   // The exposure compensation curve, CURVE_SAMPLES stops packed four to a vec4
   scope.curve = pb.vec4[CURVE_SAMPLES / 4]().uniform(0);
   // Inverse grey response of the operator, TONEMAP_GREY_INVERSE_SAMPLES log2 exposures for
@@ -135,9 +146,56 @@ function declareAdapt(scope: PBGlobalScope, pb: ProgramBuilder) {
 }
 
 /**
- * The adaptation, from `this.avg`, the meter added up: the sum of the centre-weighted log2
- * luminance in x and the sum of the weights in y. Returns (adapted log2 exposure, target log2
- * exposure, log2 average luminance, log2 of the exposed average the target aims at).
+ * The metered average of the view from its histogram, into `this.avg` for {@link emitAdapt}: the
+ * mean log2 luminance of the weight between the low and high percentiles, as Unreal's auto
+ * exposure takes it, so that small bright lights, a patch of sky or a dark corner do not swing the
+ * exposure; with 0 and 100 the centre-weighted mean of the whole view. Reads the histogram through
+ * `this.histPair(p)`, the sums of pair p of bins over the view: the log2 luminance from the
+ * centre of bin 2p times weight, the weight, then the same for bin 2p + 1.
+ * @internal
+ */
+function emitHistogramAverage(this: PBInsideFunctionScope, pb: ProgramBuilder) {
+  this.$l.total = pb.float(0);
+  this.$for(pb.int('p'), 0, HISTOGRAM_PAIRS, function () {
+    this.$l.pair = this.histPair(this.p);
+    this.total = pb.add(this.total, this.pair.y, this.pair.w);
+  });
+  // Weight still to leave out at the low end, and left to take before the high end
+  this.$l.low = pb.mul(this.total, this.params4.x);
+  this.$l.high = pb.mul(this.total, this.params4.y);
+  this.$l.avg = pb.vec2(0);
+  this.$for(pb.int('q'), 0, HISTOGRAM_PAIRS, function () {
+    this.$l.bins = this.histPair(this.q);
+    for (let h = 0; h < 2; h++) {
+      const sums = h === 0 ? this.bins.xy : this.bins.zw;
+      const w = `w${h}`;
+      const cut = `cut${h}`;
+      this.$l[w] = sums.y;
+      this.$l[cut] = pb.min(this[w], this.low);
+      this[w] = pb.sub(this[w], this[cut]);
+      this.low = pb.sub(this.low, this[cut]);
+      this.high = pb.sub(this.high, this[cut]);
+      this[w] = pb.max(pb.min(this[w], this.high), 0);
+      this.high = pb.sub(this.high, this[w]);
+      // The mean log2 luminance of the bin, within the metered range
+      this.$l[`mean${h}`] = pb.clamp(
+        pb.add(
+          METER_MIN_LOG2,
+          pb.mul(pb.float(pb.add(pb.mul(this.q, 2), h)), HISTOGRAM_BIN_STOPS),
+          pb.div(sums.x, pb.max(sums.y, 1e-20))
+        ),
+        METER_MIN_LOG2,
+        METER_MAX_LOG2
+      );
+      this.avg = pb.add(this.avg, pb.vec2(pb.mul(this[`mean${h}`], this[w]), this[w]));
+    }
+  });
+}
+
+/**
+ * The adaptation, from `this.avg`, the metered average of the view: the sum of the log2
+ * luminance times weight in x and the sum of the weights in y. Returns (adapted log2 exposure,
+ * target log2 exposure, log2 average luminance, log2 of the exposed average the target aims at).
  * @internal
  */
 function emitAdapt(this: PBInsideFunctionScope, pb: ProgramBuilder): PBShaderExp {
@@ -249,6 +307,8 @@ export class Tonemap extends AbstractPostEffect {
   > = new Map();
   private static _programMeter: Nullable<GPUProgram> = null;
   private static _bindgroupMeter: Nullable<BindGroup> = null;
+  private static _programHistogram: Nullable<GPUProgram> = null;
+  private static _bindgroupHistogram: Nullable<BindGroup> = null;
   private static _programReduce: Nullable<GPUProgram> = null;
   private static _bindgroupReduce: Nullable<BindGroup> = null;
   private static _programAdapt: Nullable<GPUProgram> = null;
@@ -273,6 +333,8 @@ export class Tonemap extends AbstractPostEffect {
   private _autoExposureMinEV100: number;
   private _autoExposureMaxEV100: number;
   private _autoExposureBias: number;
+  private _autoExposureLowPercent: number;
+  private _autoExposureHighPercent: number;
   private _autoExposureCurve: Nullable<Interpolator>;
   private _autoExposureSpeedUp: number;
   private _autoExposureSpeedDown: number;
@@ -323,14 +385,20 @@ export class Tonemap extends AbstractPostEffect {
   private _readbackGeneration: number;
   private readonly _readbackBuffer: Uint16Array<ArrayBuffer>;
   private readonly _meterParams: Vector4;
+  private readonly _histogramParams: Vector4;
+  private readonly _histogramParams2: Vector4;
   private readonly _adaptParams: Vector4;
   private readonly _adaptParams2: Vector4;
   private readonly _adaptParams3: Vector4;
-  private readonly _adaptSumsSize: Vector4;
+  private readonly _adaptParams4: Vector4;
   private readonly _curveLUT: Float32Array<ArrayBuffer>;
   private _colorAdjust: Nullable<ColorAdjust>;
   private readonly _colorAdjustParams: Vector4;
   private readonly _sharpenParams: Vector4;
+  /** Measures the input for Camera.meterExposureAsync */
+  private readonly _exposureMeter: ExposureMeter;
+  /** The measurement to take of the next frame */
+  private _meterRequest: Nullable<ExposureMeterRequest>;
   /**
    * Creates an instance of tonemap post effect
    */
@@ -353,6 +421,8 @@ export class Tonemap extends AbstractPostEffect {
     this._autoExposureMinEV100 = -10;
     this._autoExposureMaxEV100 = 20;
     this._autoExposureBias = 0;
+    this._autoExposureLowPercent = 10;
+    this._autoExposureHighPercent = 90;
     this._autoExposureCurve = Tonemap.createDefaultAutoExposureCurve();
     this._autoExposureSpeedUp = 3;
     this._autoExposureSpeedDown = 1;
@@ -390,14 +460,18 @@ export class Tonemap extends AbstractPostEffect {
     this._readbackGeneration = 0;
     this._readbackBuffer = new Uint16Array(4);
     this._meterParams = new Vector4();
+    this._histogramParams = new Vector4();
+    this._histogramParams2 = new Vector4();
     this._adaptParams = new Vector4();
     this._adaptParams2 = new Vector4();
     this._adaptParams3 = new Vector4();
-    this._adaptSumsSize = new Vector4();
+    this._adaptParams4 = new Vector4();
     this._curveLUT = new Float32Array(CURVE_SAMPLES);
     this._colorAdjust = null;
     this._colorAdjustParams = new Vector4();
     this._sharpenParams = new Vector4();
+    this._exposureMeter = new ExposureMeter();
+    this._meterRequest = null;
   }
   /**
    * The colour adjustment directly after this effect in the chain, which this pass carries out
@@ -425,12 +499,14 @@ export class Tonemap extends AbstractPostEffect {
    * Whether the exposure follows the brightness of the scene, like an eye or a camera adapting.
    *
    * @remarks
-   * The scene is metered every frame, centre-weighted, as the average of the log of its luminance,
-   * and the exposure moves towards the one {@link Tonemap.autoExposureMode} picks for it at
-   * {@link Tonemap.autoExposureSpeedUp} or {@link Tonemap.autoExposureSpeedDown}. The average is
-   * clamped to {@link Tonemap.autoExposureMinEV100}..{@link Tonemap.autoExposureMaxEV100} first,
-   * and the result offset by {@link Tonemap.autoExposureCurve} and {@link Tonemap.autoExposureBias}. {@link Tonemap.exposure} no longer
-   * applies. The adaptation stays on the GPU; its result is read back a few frames late only for
+   * The scene is metered every frame into a centre-weighted histogram of the log of its luminance,
+   * whose mean between {@link Tonemap.autoExposureLowPercent} and
+   * {@link Tonemap.autoExposureHighPercent} is the view's average, and the exposure moves towards
+   * the one {@link Tonemap.autoExposureMode} picks for it at {@link Tonemap.autoExposureSpeedUp} or
+   * {@link Tonemap.autoExposureSpeedDown}. The average is clamped to
+   * {@link Tonemap.autoExposureMinEV100}..{@link Tonemap.autoExposureMaxEV100} first, and the
+   * result offset by {@link Tonemap.autoExposureCurve} and {@link Tonemap.autoExposureBias}.
+   * {@link Tonemap.exposure} no longer applies. The adaptation stays on the GPU; its result is read back a few frames late only for
    * the camera to pre-expose the lighting with it.
    */
   get autoExposure() {
@@ -479,6 +555,28 @@ export class Tonemap extends AbstractPostEffect {
   }
   set autoExposureBias(val: number) {
     this._autoExposureBias = val;
+  }
+  /**
+   * Percentile of the metered histogram below which the darkest part of the view is left out of
+   * its average, so that dark corners and shadows do not brighten the exposure. 0 to 100,
+   * Default 10
+   */
+  get autoExposureLowPercent() {
+    return this._autoExposureLowPercent;
+  }
+  set autoExposureLowPercent(val: number) {
+    this._autoExposureLowPercent = Math.min(Math.max(Number(val) || 0, 0), 100);
+  }
+  /**
+   * Percentile of the metered histogram above which the brightest part of the view is left out of
+   * its average, so that lights, the sun and patches of sky do not darken the exposure. 0 to 100,
+   * Default 90
+   */
+  get autoExposureHighPercent() {
+    return this._autoExposureHighPercent;
+  }
+  set autoExposureHighPercent(val: number) {
+    this._autoExposureHighPercent = Math.min(Math.max(Number(val) || 0, 0), 100);
   }
   /**
    * Exposure compensation curve: stops added, in both {@link Tonemap.autoExposureMode}s, for the
@@ -646,6 +744,15 @@ export class Tonemap extends AbstractPostEffect {
     return this._adaptedLog2 === null ? null : Math.pow(2, this._adaptedLog2);
   }
   /**
+   * Measures the input of the next frame this effect tone maps, see {@link Camera.meterExposureAsync}.
+   * A request made while one is pending replaces it, which then resolves to null.
+   * @internal
+   */
+  requestExposureMeter(request: ExposureMeterRequest) {
+    this._meterRequest?.resolve(null);
+    this._meterRequest = request;
+  }
+  /**
    * Whether to dither the result before it is quantized to an 8-bit target.
    *
    * @remarks
@@ -747,11 +854,16 @@ export class Tonemap extends AbstractPostEffect {
     this._inputPreExposureLog2 = Math.log2(preExposure);
     // Without auto exposure the scene reaches the tone mapping curve multiplied by this
     this._manualExposureLog2 = Math.log2(Math.max(preExposure * this._exposure, 1e-30));
+    const meterRequest = this._meterRequest;
+    if (meterRequest) {
+      this._meterRequest = null;
+      this._addExposureMeterPass(s, meterRequest, preExposure, physical, halfFloat);
+    }
     const dependencies = [...s.dependencies];
     this._localExposureGrid = null;
     this._localExposureBlurred = null;
     this._localExposureLayout = null;
-    // With compute shaders the local exposure's pass meters the scene for auto exposure too
+    // The local exposure's grid is the auto exposure's histogram too
     let localExposureHandles: Nullable<RGHandle[]> = null;
     if (halfFloat && this._localExposureActive()) {
       const layout = getLocalExposureLayout(s.width, s.height, this._localExposureResolution);
@@ -789,8 +901,7 @@ export class Tonemap extends AbstractPostEffect {
               blurredTexture,
               layout,
               1 / preExposure,
-              this._localExposureBlurredLuminanceKernelSizePercent,
-              METER_RANGE
+              this._localExposureBlurredLuminanceKernelSizePercent
             );
           } finally {
             device.popDeviceStates();
@@ -816,16 +927,15 @@ export class Tonemap extends AbstractPostEffect {
       this.resetAutoExposure();
     }
     // Meter the scene and adapt in a pass of its own; the tonemap pass reads its 1x1 result
-    const meteredByLocalExposure = !!localExposureHandles && LocalExposureBuilder.usesCompute(s.ctx.device);
+    const gridHandle = localExposureHandles ? localExposureHandles[0] : null;
+    const gridLayout = this._localExposureLayout;
     const exposure = s.graph.addPass('Tonemap:AutoExposure', (builder) => {
       builder.read(s.input);
       for (const dep of s.dependencies) {
         builder.read(dep);
       }
-      if (meteredByLocalExposure) {
-        for (const handle of localExposureHandles!) {
-          builder.read(handle);
-        }
+      if (gridHandle) {
+        builder.read(gridHandle);
       }
       const out = builder.createTexture({
         format: 'rgba16f',
@@ -844,7 +954,9 @@ export class Tonemap extends AbstractPostEffect {
             rg.getTexture<Texture2D>(out),
             preExposure,
             physical,
-            meteredByLocalExposure ? this._localExposureBuilder.meter : null
+            gridHandle && gridLayout
+              ? { texture: rg.getTexture<Texture2D>(gridHandle), layout: gridLayout }
+              : null
           );
         } finally {
           device.popDeviceStates();
@@ -854,6 +966,71 @@ export class Tonemap extends AbstractPostEffect {
     });
     dependencies.push(exposure);
     return this._setupFromApply({ ...s, dependencies });
+  }
+  /**
+   * Adds the pass measuring this frame's input for a request of Camera.meterExposureAsync
+   * @internal
+   */
+  private _addExposureMeterPass(
+    s: PostEffectSetupContext,
+    request: ExposureMeterRequest,
+    preExposure: number,
+    physical: boolean,
+    halfFloat: boolean
+  ) {
+    if (!halfFloat) {
+      request.resolve(null);
+      return;
+    }
+    const spotUV = Tonemap._spotUV(s.ctx.camera, request.options);
+    const info = {
+      exposureLog2: this._autoExposure ? this._adaptedLog2 : this._manualExposureLog2,
+      physical,
+      autoExposure: this._autoExposure,
+      localExposure: this._localExposureActive(),
+      operator: this._operator
+    };
+    s.graph.addPass('Tonemap:ExposureMeter', (builder) => {
+      builder.read(s.input);
+      for (const dep of s.dependencies) {
+        builder.read(dep);
+      }
+      // Its only result is the readback
+      builder.sideEffect();
+      builder.setExecute((rg) => {
+        this._exposureMeter.measure(
+          s.ctx.device,
+          () => this.drawFullscreenQuad(),
+          rg.getTexture<Texture2D>(s.input),
+          1 / preExposure,
+          spotUV,
+          info,
+          request.resolve
+        );
+      });
+    });
+  }
+  /**
+   * Texture coordinates in the view of the spot of a measurement: the input is addressed the way
+   * clip space is, (0, 0) at its bottom left. Null without a spot, or behind the camera or off the
+   * view
+   * @internal
+   */
+  private static _spotUV(camera: Camera, options: ExposureMeterOptions): Nullable<[number, number]> {
+    const spot = options.spot;
+    if (!spot) {
+      return null;
+    }
+    const m = camera.viewProjectionMatrix;
+    const x = m[0] * spot.x + m[4] * spot.y + m[8] * spot.z + m[12];
+    const y = m[1] * spot.x + m[5] * spot.y + m[9] * spot.z + m[13];
+    const w = m[3] * spot.x + m[7] * spot.y + m[11] * spot.z + m[15];
+    if (!(w > 0)) {
+      return null;
+    }
+    const u = (x / w) * 0.5 + 0.5;
+    const v = (y / w) * 0.5 + 0.5;
+    return u >= 0 && u <= 1 && v >= 0 && v <= 1 ? [u, v] : null;
   }
   /** {@inheritDoc AbstractPostEffect.apply} */
   apply(ctx: DrawContext, inputColorTexture: Texture2D, sceneDepthTexture: Texture2D, srgbOutput: boolean) {
@@ -875,6 +1052,8 @@ export class Tonemap extends AbstractPostEffect {
   /** @internal */
   protected onDispose() {
     super.onDispose();
+    this._meterRequest?.resolve(null);
+    this._meterRequest = null;
     this._adaptHistory?.dispose();
     this._adaptHistory = null;
     this._adaptSpare?.dispose();
@@ -997,13 +1176,13 @@ export class Tonemap extends AbstractPostEffect {
     return this._lut;
   }
   /**
-   * Meters the scene, reduces it to one centre-weighted log average and moves last frame's
-   * exposure towards the one picked for it. Writes the log2 of the exposure to the red channel of
-   * `out`, keeps a copy for the next frame and reads it back for the camera's pre-exposure. With
-   * compute shaders the meter is added up and the exposure adapted in one pass.
-   * @param meter - The meter of this frame's input when already gathered: per texel the sum of the
-   *   weighted log2 luminance and the sum of the weights, as the local exposure's compute build
-   *   leaves them
+   * Meters the scene into a centre-weighted histogram of its log luminance, takes its mean between
+   * the low and high percentiles and moves last frame's exposure towards the one picked for it.
+   * Writes the log2 of the exposure to the red channel of `out`, keeps a copy for the next frame
+   * and reads it back for the camera's pre-exposure. With compute shaders the histogram is added
+   * up and the exposure adapted in one pass.
+   * @param grid - The local exposure's grid of this frame's input, when it runs: its cells' bins
+   *   are the histogram, weighted for where the cells are in the view
    * @internal
    */
   private _updateExposure(
@@ -1012,7 +1191,7 @@ export class Tonemap extends AbstractPostEffect {
     out: Texture2D,
     preExposure: number,
     physical: boolean,
-    meter: Nullable<Texture2D>
+    grid: Nullable<{ texture: Texture2D; layout: LocalExposureLayout }>
   ): Texture2D {
     this._prepareAutoExposure(device);
     const compute = device.type === 'webgpu';
@@ -1029,32 +1208,51 @@ export class Tonemap extends AbstractPostEffect {
       frame === this._adaptFrame ? 0 : Math.min(MAX_ADAPT_DT, (device.frameInfo.elapsedFrame || 0) * 0.001);
     this._adaptFrame = frame;
     const temps: Texture2D[] = [];
-    let sums = meter;
-    if (!sums) {
-      // 1. Meter: each texel averages a 4x4 grid of bilinear taps over its share of the input
-      sums = device.pool.fetchTemporalTexture2D(false, 'rgba16f', METER_SIZE, METER_SIZE, false);
-      temps.push(sums);
-      device.setFramebuffer([sums]);
+    const aspect = input.width / Math.max(1, input.height);
+    const bgHistogram = Tonemap._bindgroupHistogram!;
+    if (grid) {
+      // 1. The histogram from the local exposure's grid, weighted cell by cell
+      const layout = grid.layout;
+      this._histogramParams.setXYZW(1, layout.cellsX, layout.cellsY, aspect);
+      this._histogramParams2.setXYZW(layout.lumWidth, layout.lumHeight, 0, 0);
+      bgHistogram.setTexture('tex', grid.texture, fetchSampler('clamp_nearest_nomip'));
+    } else {
+      // 1. Meter: each texel averages the log of a 4x4 grid of bilinear taps over its share of
+      // the input, then the histogram is gathered from the texels
+      const meter = device.pool.fetchTemporalTexture2D(false, 'rgba16f', METER_SIZE, METER_SIZE, false);
+      temps.push(meter);
+      device.setFramebuffer([meter]);
       device.setViewport(null);
       device.setScissor(null);
       // Metered in the scene's units, with the pre-exposure taken off
-      this._meterParams.setXYZW(1 / preExposure, input.width / Math.max(1, input.height), METER_SIZE, 0);
+      this._meterParams.setXYZW(1 / preExposure, aspect, METER_SIZE, 0);
       const bgMeter = Tonemap._bindgroupMeter!;
       bgMeter.setTexture('tex', input, fetchSampler('clamp_linear_nomip'));
       bgMeter.setValue('params', this._meterParams);
       device.setProgram(Tonemap._programMeter);
       device.setBindGroup(0, bgMeter);
       this.drawFullscreenQuad();
-      if (!compute) {
-        // 2. Reduce 4x4 at a time down to one texel
-        for (let size = METER_SIZE >> 2; size >= 1; size >>= 2) {
-          const dst = device.pool.fetchTemporalTexture2D(false, 'rgba16f', size, size, false);
-          this._reduce(device, sums, dst);
-          temps.push(dst);
-          sums = dst;
-        }
-      }
+      this._histogramParams.setXYZW(0, 0, 0, aspect);
+      this._histogramParams2.setXYZW(0, 0, 0, 0);
+      bgHistogram.setTexture('tex', meter, fetchSampler('clamp_nearest_nomip'));
     }
+    // 2. Histogram: rows of partial sums of every pair of bins
+    const histogram = device.pool.fetchTemporalTexture2D(
+      false,
+      'rgba16f',
+      HISTOGRAM_PAIRS,
+      HISTOGRAM_ROWS,
+      false
+    );
+    temps.push(histogram);
+    device.setFramebuffer([histogram]);
+    device.setViewport(null);
+    device.setScissor(null);
+    bgHistogram.setValue('params', this._histogramParams);
+    bgHistogram.setValue('params2', this._histogramParams2);
+    device.setProgram(Tonemap._programHistogram);
+    device.setBindGroup(0, bgHistogram);
+    this.drawFullscreenQuad();
     // 3. Adapt from last frame's exposure, then carry the result over to the next frame
     const target =
       this._autoExposureMode === 'curve' ? TARGET_CURVE : physical ? TARGET_PERCEPTUAL : TARGET_MIDDLE_GREY;
@@ -1080,18 +1278,24 @@ export class Tonemap extends AbstractPostEffect {
       greyLog2,
       0
     );
+    // The percentiles, at least a thousandth of the weight apart so that some is always taken
+    let low = Math.min(this._autoExposureLowPercent, this._autoExposureHighPercent) / 100;
+    let high = Math.max(this._autoExposureLowPercent, this._autoExposureHighPercent) / 100;
+    if (high - low < 1e-3) {
+      low = Math.min(low, 1 - 1e-3);
+      high = low + 1e-3;
+    }
+    this._adaptParams4.setXYZW(low, high, 0, 0);
     this._bakeCurve(target === TARGET_MIDDLE_GREY ? null : this._autoExposureCurve);
     if (this._greyInverseOperator !== this._operator) {
       this._greyInverse = tonemapGreyInverse(this._operator);
       this._greyInverseOperator = this._operator;
     }
     if (compute) {
-      // Adds up the meter and adapts into the spare, which then becomes the history
+      // Adds up the histogram and adapts into the spare, which then becomes the history
       const bg = Tonemap._bindgroupAdaptCompute!;
       this._setAdaptValues(bg);
-      this._adaptSumsSize.setXYZW(sums.width, sums.height, 0, 0);
-      bg.setValue('sumsSize', this._adaptSumsSize);
-      bg.setTexture('sumsTex', sums, fetchSampler('clamp_nearest_nomip'));
+      bg.setTexture('histTex', histogram, fetchSampler('clamp_nearest_nomip'));
       bg.setTexture('adaptOut', this._adaptSpare!);
       device.setProgram(Tonemap._programAdaptCompute);
       device.setBindGroup(0, bg);
@@ -1106,7 +1310,7 @@ export class Tonemap extends AbstractPostEffect {
       device.setScissor(null);
       const bg = Tonemap._bindgroupAdapt!;
       this._setAdaptValues(bg);
-      bg.setTexture('avgTex', sums, fetchSampler('clamp_nearest_nomip'));
+      bg.setTexture('histTex', histogram, fetchSampler('clamp_nearest_nomip'));
       device.setProgram(Tonemap._programAdapt);
       device.setBindGroup(0, bg);
       this.drawFullscreenQuad();
@@ -1134,6 +1338,7 @@ export class Tonemap extends AbstractPostEffect {
     bg.setValue('params', this._adaptParams);
     bg.setValue('params2', this._adaptParams2);
     bg.setValue('params3', this._adaptParams3);
+    bg.setValue('params4', this._adaptParams4);
     bg.setValue('curve', this._curveLUT);
     bg.setValue('greyInverse', this._greyInverse);
   }
@@ -1184,7 +1389,10 @@ export class Tonemap extends AbstractPostEffect {
       }
     );
   }
-  /** Averages 4x4 texels of `src` into each texel of `dst`, clamping at the edges @internal */
+  /**
+   * Averages 4x4 texels of `src` into each texel of `dst`, clamping at the edges; copies a 1x1
+   * texture @internal
+   */
   private _reduce(device: AbstractDevice, src: Texture2D, dst: Texture2D) {
     device.setFramebuffer([dst]);
     device.setViewport(null);
@@ -1238,14 +1446,124 @@ export class Tonemap extends AbstractPostEffect {
               );
             });
           });
-          // Weighted log luminance and weight, both averaged by the reduction: their ratio is the
-          // weighted average
-          this.$outputs.outColor = pb.vec4(pb.mul(pb.div(this.sum, 16), this.w), this.w, 0, 1);
+          // Mean log luminance and weight
+          this.$outputs.outColor = pb.vec4(pb.div(this.sum, 16), this.w, 0, 1);
         });
       }
     })!;
     Tonemap._programMeter.name = '@TonemapMeter';
     Tonemap._bindgroupMeter = device.createBindGroup(Tonemap._programMeter.bindGroupLayouts[0]);
+    Tonemap._programHistogram = device.buildRenderProgram({
+      vertex,
+      fragment(pb) {
+        // x: 1 to gather from the local exposure's grid, 0 from the meter, y, z: the grid's cells
+        // across and down, w: aspect ratio of the input
+        this.params = pb.vec4().uniform(0);
+        // x, y: size of the luminance the grid is built from
+        this.params2 = pb.vec4().uniform(0);
+        this.tex = pb.tex2D().uniform(0);
+        this.$outputs.outColor = pb.vec4();
+        pb.main(function () {
+          // Texel (pair of bins, row of partial sums)
+          this.$l.texel = pb.ivec2(pb.floor(this.$builtins.fragCoord.xy));
+          this.$l.pair = this.texel.x;
+          this.$l.bin0 = pb.float(pb.mul(this.pair, 2));
+          this.$l.bin1 = pb.add(this.bin0, 1);
+          this.$l.centre0 = pb.add(METER_MIN_LOG2, pb.mul(this.bin0, HISTOGRAM_BIN_STOPS));
+          this.$l.centre1 = pb.add(this.centre0, HISTOGRAM_BIN_STOPS);
+          // Per bin, the log luminance from the bin's centre times weight, and the weight
+          this.$l.acc = pb.vec4(0);
+          this.$if(pb.equal(this.params.x, 0), function () {
+            // From the meter: the row's share of its texels, each splat linearly into the two
+            // bins around its log luminance, as the grid's are
+            this.$for(pb.int('j'), 0, METER_SIZE / HISTOGRAM_ROWS, function () {
+              this.$for(pb.int('i'), 0, METER_SIZE, function () {
+                this.$l.m = pb.textureLoad(
+                  this.tex,
+                  pb.ivec2(this.i, pb.add(pb.mul(this.texel.y, METER_SIZE / HISTOGRAM_ROWS), this.j)),
+                  0
+                ).xy;
+                this.$l.fb = pb.mul(
+                  pb.clamp(pb.div(pb.sub(this.m.x, METER_MIN_LOG2), METER_MAX_LOG2 - METER_MIN_LOG2), 0, 1),
+                  HISTOGRAM_BINS - 1
+                );
+                this.$l.k0 = pb.floor(this.fb);
+                this.$l.f = pb.sub(this.fb, this.k0);
+                this.$l.k1 = pb.min(pb.add(this.k0, 1), HISTOGRAM_BINS - 1);
+                this.$l.w0 = pb.mul(
+                  pb.add(
+                    this.$choice(pb.equal(this.k0, this.bin0), pb.sub(1, this.f), pb.float(0)),
+                    this.$choice(pb.equal(this.k1, this.bin0), this.f, pb.float(0))
+                  ),
+                  this.m.y
+                );
+                this.$l.w1 = pb.mul(
+                  pb.add(
+                    this.$choice(pb.equal(this.k0, this.bin1), pb.sub(1, this.f), pb.float(0)),
+                    this.$choice(pb.equal(this.k1, this.bin1), this.f, pb.float(0))
+                  ),
+                  this.m.y
+                );
+                this.acc = pb.add(
+                  this.acc,
+                  pb.vec4(
+                    pb.mul(pb.sub(this.m.x, this.centre0), this.w0),
+                    this.w0,
+                    pb.mul(pb.sub(this.m.x, this.centre1), this.w1),
+                    this.w1
+                  )
+                );
+              });
+            });
+            this.acc = pb.div(this.acc, (METER_SIZE * METER_SIZE) / HISTOGRAM_ROWS);
+          }).$else(function () {
+            // From the grid: every HISTOGRAM_ROWS-th cell, each weighted as the meter weighs the
+            // centre of the cell's part of the view
+            this.$l.cellsX = pb.int(this.params.y);
+            this.$l.cells = pb.mul(this.cellsX, pb.int(this.params.z));
+            this.$l.count = pb.div(
+              pb.add(pb.sub(this.cells, this.texel.y), HISTOGRAM_ROWS - 1),
+              HISTOGRAM_ROWS
+            );
+            this.$for(pb.int('k'), 0, this.count, function () {
+              this.$l.c = pb.add(this.texel.y, pb.mul(this.k, HISTOGRAM_ROWS));
+              this.$l.cy = pb.div(this.c, this.cellsX);
+              this.$l.cx = pb.sub(this.c, pb.mul(this.cy, this.cellsX));
+              this.$l.first = pb.mul(
+                pb.vec2(pb.float(this.cx), pb.float(this.cy)),
+                LOCAL_EXPOSURE_CELL_TEXELS
+              );
+              this.$l.last = pb.min(pb.add(this.first, pb.vec2(LOCAL_EXPOSURE_CELL_TEXELS)), this.params2.xy);
+              this.$l.d = pb.mul(
+                pb.sub(pb.div(pb.mul(pb.add(this.first, this.last), 0.5), this.params2.xy), pb.vec2(0.5)),
+                pb.vec2(this.params.w, 1)
+              );
+              this.$l.g = pb.mul(
+                pb.textureLoad(
+                  this.tex,
+                  pb.ivec2(pb.add(pb.mul(this.pair, this.cellsX), this.cx), this.cy),
+                  0
+                ),
+                pb.exp(pb.neg(pb.dot(this.d, this.d)))
+              );
+              // The grid sums the log luminance itself; from the bins' centres instead
+              this.acc = pb.add(
+                this.acc,
+                pb.vec4(
+                  pb.sub(this.g.x, pb.mul(this.g.y, this.centre0)),
+                  this.g.y,
+                  pb.sub(this.g.z, pb.mul(this.g.w, this.centre1)),
+                  this.g.w
+                )
+              );
+            });
+          });
+          this.$outputs.outColor = this.acc;
+        });
+      }
+    })!;
+    Tonemap._programHistogram.name = '@TonemapHistogram';
+    Tonemap._bindgroupHistogram = device.createBindGroup(Tonemap._programHistogram.bindGroupLayouts[0]);
     Tonemap._programReduce = device.buildRenderProgram({
       vertex,
       fragment(pb) {
@@ -1272,10 +1590,18 @@ export class Tonemap extends AbstractPostEffect {
       vertex,
       fragment(pb) {
         declareAdapt(this, pb);
-        this.avgTex = pb.tex2D().uniform(0);
+        // The histogram: rows of partial sums of every pair of bins
+        this.histTex = pb.tex2D().uniform(0);
         this.$outputs.outColor = pb.vec4();
+        pb.func('histPair', [pb.int('p')], function () {
+          this.$l.sum = pb.vec4(0);
+          this.$for(pb.int('r'), 0, HISTOGRAM_ROWS, function () {
+            this.sum = pb.add(this.sum, pb.textureLoad(this.histTex, pb.ivec2(this.p, this.r), 0));
+          });
+          this.$return(this.sum);
+        });
         pb.main(function () {
-          this.$l.avg = pb.textureLoad(this.avgTex, pb.ivec2(0, 0), 0);
+          emitHistogramAverage.call(this, pb);
           this.$outputs.outColor = emitAdapt.call(this, pb);
         });
       }
@@ -1288,33 +1614,28 @@ export class Tonemap extends AbstractPostEffect {
         workgroupSize: [ADAPT_THREADS, 1, 1],
         compute(pb) {
           declareAdapt(this, pb);
-          // x, y: texels across and down of the meter
-          this.sumsSize = pb.vec4().uniform(0);
-          // The meter: per texel the weighted log2 luminance and the weight, to add up
-          this.sumsTex = pb.tex2D().sampleType('unfilterable-float').uniform(0);
+          // The histogram: rows of partial sums of every pair of bins, a texel per lane
+          this.histTex = pb.tex2D().sampleType('unfilterable-float').uniform(0);
           this.adaptOut = pb.texStorage2D.rgba16float().storage(0);
-          this.partial = pb.vec2[ADAPT_THREADS]().workgroup();
+          this.partial = pb.vec4[ADAPT_THREADS]().workgroup();
+          // A pair of bins, its rows added up below
+          pb.func('histPair', [pb.int('p')], function () {
+            this.$return(this.partial.at(this.p));
+          });
           pb.main(function () {
             this.$l.t = pb.int(this.$builtins.localInvocationId.x);
-            this.$l.width = pb.int(this.sumsSize.x);
-            this.$l.n = pb.mul(this.width, pb.int(this.sumsSize.y));
-            this.$l.acc = pb.vec2(0);
-            this.$l.i = this.t;
-            this.$while(pb.lessThan(this.i, this.n), function () {
-              this.$l.row = pb.div(this.i, this.width);
-              this.acc = pb.add(
-                this.acc,
-                pb.textureLoad(
-                  this.sumsTex,
-                  pb.ivec2(pb.sub(this.i, pb.mul(this.row, this.width)), this.row),
-                  0
-                ).xy
-              );
-              this.i = pb.add(this.i, ADAPT_THREADS);
-            });
-            this.partial.setAt(this.t, this.acc);
+            this.$l.row = pb.div(this.t, HISTOGRAM_PAIRS);
+            this.partial.setAt(
+              this.t,
+              pb.textureLoad(
+                this.histTex,
+                pb.ivec2(pb.sub(this.t, pb.mul(this.row, HISTOGRAM_PAIRS)), this.row),
+                0
+              )
+            );
             pb.workgroupBarrier();
-            for (let stride = ADAPT_THREADS >> 1; stride >= 1; stride >>= 1) {
+            // Lanes t and t + stride hold the same pair of bins
+            for (let stride = ADAPT_THREADS >> 1; stride >= HISTOGRAM_PAIRS; stride >>= 1) {
               this.$if(pb.lessThan(this.t, stride), function () {
                 this.partial.setAt(
                   this.t,
@@ -1324,7 +1645,7 @@ export class Tonemap extends AbstractPostEffect {
               pb.workgroupBarrier();
             }
             this.$if(pb.equal(this.t, 0), function () {
-              this.$l.avg = this.partial.at(0);
+              emitHistogramAverage.call(this, pb);
               pb.textureStore(this.adaptOut, pb.uvec2(0, 0), emitAdapt.call(this, pb));
             });
           });

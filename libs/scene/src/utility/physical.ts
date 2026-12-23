@@ -47,6 +47,19 @@ export type CameraProjectionMode = 'fov' | 'physical';
 export type CameraSensorFit = 'horizontal' | 'vertical';
 
 /**
+ * Where a camera takes its manual exposure from in physical lighting.
+ *
+ * - `physicalCamera`: the EV100 of its aperture, shutter time and ISO, see {@link Camera.aperture}.
+ * - `ev100`: {@link Camera.exposureEV100} directly. The aperture, shutter time and ISO then leave
+ *   the brightness alone.
+ *
+ * Either way {@link Camera.exposureCompensation} is taken off the EV100.
+ *
+ * @public
+ */
+export type CameraExposureMode = 'physicalCamera' | 'ev100';
+
+/**
  * Fixed exposure the physical sky bake (IBL, distant-light LUT, baked skybox) is stored at, equal
  * to the Sunny-16 reference: `1 / 38400 === calculatePhysicalExposure(16, 1/125, 100)`.
  *
@@ -95,8 +108,15 @@ export function calculatePhysicalExposure(
   iso: number,
   compensationEV = 0
 ): number {
-  const ev100 = calculateEV100(aperture, shutterSeconds, iso) - compensationEV;
-  return 1 / (1.2 * Math.pow(2, ev100));
+  return calculateExposureFromEV100(calculateEV100(aperture, shutterSeconds, iso), compensationEV);
+}
+
+/**
+ * Calculate the scene-linear exposure multiplier for an EV100, with the same calibration as
+ * {@link calculatePhysicalExposure}: `1 / (1.2 * 2 ^ (EV100 - compensation))`.
+ */
+export function calculateExposureFromEV100(ev100: number, compensationEV = 0): number {
+  return 1 / (1.2 * Math.pow(2, ev100 - compensationEV));
 }
 
 /** Calculate vertical field of view from physical camera parameters. */

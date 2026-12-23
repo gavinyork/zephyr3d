@@ -169,6 +169,22 @@ export function bakeTonemapLUT(op: ToneMapOperator): Uint16Array<ArrayBuffer> {
 }
 
 /**
+ * Display value a grey shows at through a tone mapping curve, sRGB encoded and clamped to 0..1:
+ * what the tone mapping makes of a grey exposed to `exposed`, before any colour grading.
+ *
+ * @param op - The curve
+ * @param exposed - The exposed grey, the scene's luminance times the exposure
+ * @returns The display value
+ *
+ * @public
+ */
+export function tonemapDisplayGrey(op: ToneMapOperator, exposed: number): number {
+  const x = Math.max(0, exposed);
+  const c = operatorFunc(op)([x, x, x]);
+  return Math.min(Math.max(encodeSRGB((c[0] + c[1] + c[2]) / 3), 0), 1);
+}
+
+/**
  * Inverse of the grey response of an operator: for display values evenly spaced in log2 from
  * TONEMAP_GREY_INVERSE_LOG2_MIN to TONEMAP_GREY_INVERSE_LOG2_MAX, the log2 of the exposed grey
  * that shows at each.
