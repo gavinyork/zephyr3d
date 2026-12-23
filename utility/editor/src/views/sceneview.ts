@@ -89,6 +89,7 @@ import { drawPhysicsPresetItems } from './physicsmenu';
 import { DlgCollisionLayers } from './dlg/collisionlayersdlg';
 import { ColliderGizmo } from './gizmo/collidergizmo';
 import { NodeProxy } from '../helpers/proxy';
+import { ExposureAssistant } from './exposureassistant';
 import { clearScriptPropertyAccessorCache } from '../helpers/scriptprops';
 import { getMorphTargetGroupPropertyAccessors } from '../helpers/morphtargetprops';
 import { shapePrimitivePaths, type ShapePrimitiveType } from '../helpers/shapeprimitives';
@@ -223,6 +224,8 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
   /** GPU objects alive at the last Mark of the device information window */
   private _gpuObjectMark: Set<number> | null = null;
   private _showProfiler: boolean;
+  /** Measures the view and helps set a manual exposure, see View > Exposure Assistant. */
+  private readonly _exposureAssistant: ExposureAssistant;
   /** Latest resolved render graph GPU profile, shown in the Profiler window. */
   private _profileResult: Nullable<RGProfileResult>;
   /** Guards against issuing a new profile resolve while one is still pending. */
@@ -298,6 +301,16 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
     this._profileResult = null;
     this._profilePending = false;
     this._profileLastSampleTime = 0;
+    this._exposureAssistant = new ExposureAssistant({
+      getScene: () => this.controller.model?.scene ?? null,
+      getCamera: () => this.controller.model?.scene?.mainCamera ?? null,
+      executeCommand: async (command) => {
+        await this._cmdManager.execute(command);
+        // Switching the exposure mode shows other camera properties
+        this._propGrid.refresh();
+        eventBus.dispatchEvent('scene_changed');
+      }
+    });
     this._clipBoardNodes = [];
     this._proxy = null;
     this._springBoneGizmo = null;
@@ -891,6 +904,15 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
               checked: () => this._showDeviceInfo
             },
             {
+              label: 'Exposure Assistant',
+              id: 'SHOW_EXPOSURE_ASSISTANT',
+              action: () => {
+                this._exposureAssistant.open = !this._exposureAssistant.open;
+                return true;
+              },
+              checked: () => this._exposureAssistant.open
+            },
+            {
               label: 'Profiler',
               id: 'SHOW_PROFILER',
               action: () => {
@@ -1426,6 +1448,7 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
     this._showProfiler = false;
     this._profileResult = null;
     this._profilePending = false;
+    this._exposureAssistant.reset();
     RenderGraphExecutor.setDefaultProfilingOptions(false);
     this._animatedCamera = null;
     this._currentEditTool?.dispose();
@@ -1557,6 +1580,7 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
     if (this._showProfiler) {
       this.renderProfiler();
     }
+    this._exposureAssistant.render();
   }
   play(recordPipelines = false) {
     ensureDependencies().then(() => {
@@ -1706,6 +1730,12 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
     if (this.controller.model.scene.mainCamera!.handleEvent(ev, type)) {
       return true;
     }
+    if (this._exposureAssistant.placing && ev instanceof KeyboardEvent && ev.key === 'Escape') {
+      if (ev.type === 'keydown') {
+        this._exposureAssistant.placing = false;
+      }
+      return true;
+    }
     const placeNode = this._nodeToBePlaced.get();
     if (placeNode && ev instanceof KeyboardEvent && ev.type === 'keydown' && ev.key === 'Escape') {
       placeNode.parent = null;
@@ -1722,6 +1752,25 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
       }
       if (!insideViewport) {
         return false;
+      }
+      if (this._exposureAssistant.placing && ev.button === 0) {
+        // The grey ball goes where the click hits; the click selects nothing
+        if (ev.type === 'pointerdown') {
+          const camera = this.controller.model.scene.mainCamera!;
+          let hit = this._pickResult?.intersectedPoint ?? null;
+          if (!hit) {
+            const ray = camera.constructRay(this._mousePosX, this._mousePosY);
+            const t = -ray.origin.y / ray.direction.y;
+            const d = Number.isFinite(t) && t > 0 ? t : 10;
+            hit = new Vector3(
+              ray.origin.x + ray.direction.x * d,
+              ray.origin.y + ray.direction.y * d,
+              ray.origin.z + ray.direction.z * d
+            );
+          }
+          this._exposureAssistant.placeBall(hit);
+        }
+        return true;
       }
       if (placeNode) {
         if (ev.type === 'pointerdown') {
@@ -2429,7 +2478,12 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
       cls.name === 'JSONArray'
     );
   }
+  /** Measures the view and helps set a manual exposure */
+  get exposureAssistant() {
+    return this._exposureAssistant;
+  }
   update(dt: number) {
+    this._exposureAssistant.update();
     const selectedNode = this._sceneHierarchy!.selectedNode;
     if (selectedNode?.isCamera() && selectedNode !== this.controller.model.scene.mainCamera) {
       this._proxy!.updateProxy(selectedNode);

@@ -9,6 +9,7 @@ import type { Editor } from '../core/editor';
 import type { PipelineCacheData, PipelinePrecompilePriority } from '@zephyr3d/device';
 import type { Camera } from '@zephyr3d/scene';
 import type { Nullable } from '@zephyr3d/base';
+import { Vector3 as MeterVector3 } from '@zephyr3d/base';
 import type { PropertyValue, Material } from '@zephyr3d/scene';
 import type { Primitive } from '@zephyr3d/scene';
 import {
@@ -2189,6 +2190,8 @@ async function dispatch(editor: Editor, method: string, params: any): Promise<an
       return await measureFrameTiming(params);
     case 'scene_visibility_stats':
       return await measureSceneVisibility(editor);
+    case 'camera_exposure_meter':
+      return await meterCameraExposure(editor, params);
     case 'shadow_cache_stats':
       return await measureShadowCache(editor, params);
     case 'sdf_debug_slice':
@@ -4845,6 +4848,93 @@ async function measureSceneVisibility(editor: Editor) {
     visible_drawables: stats.visibleDrawables,
     visible_triangles: stats.visibleTriangles,
     hidden: stats.hidden,
+    err: null
+  };
+}
+
+/**
+ * Measures the active camera's view for its exposure, as the Exposure Assistant window does:
+ * optionally places (a world point it rests on) or removes the grey ball first
+ */
+async function meterCameraExposure(editor: Editor, params: any) {
+  const { camera, err } = getActiveCamera(editor);
+  const view = getSceneController(editor)?.view ?? null;
+  if (!camera || !view) {
+    return { err: err ?? 'No scene is currently opened' };
+  }
+  const assistant = view.exposureAssistant;
+  const ballParam = params?.grey_ball;
+  let placed = false;
+  if (ballParam === 'remove') {
+    assistant.removeBall();
+  } else if (Array.isArray(ballParam)) {
+    if (ballParam.length !== 3 || !ballParam.every((v: unknown) => Number.isFinite(Number(v)))) {
+      return { err: "grey_ball must be [x, y, z], 'remove' or omitted" };
+    }
+    assistant.placeBall(new MeterVector3(Number(ballParam[0]), Number(ballParam[1]), Number(ballParam[2])));
+    placed = true;
+  }
+  let a = await assistant.measure();
+  if (placed) {
+    // A measurement already under way was asked for without the ball
+    a = await assistant.measure();
+  }
+  if (!a) {
+    return { err: 'The camera did not measure: tone mapping is off or half float targets are unsupported' };
+  }
+  const round = (v: Nullable<number>, digits = 2) => (v === null ? null : Number(v.toFixed(digits)));
+  const ball = assistant.ball;
+  const over = (target: Nullable<number>) =>
+    a.exposureLog2 === null || target === null ? null : round(a.exposureLog2 - target);
+  const histogram: [number, number][] = [];
+  if (a.histogram) {
+    for (let i = 0; i < a.histogram.length; i++) {
+      if (a.histogram[i] >= 0.0005) {
+        histogram.push([-10 + i / 4, round(a.histogram[i], 4)!]);
+      }
+    }
+  }
+  return {
+    lighting: a.physical ? 'physical' : 'legacy',
+    auto_exposure: a.autoExposure,
+    local_exposure: a.localExposure,
+    operator: a.operator,
+    camera: a.physical
+      ? {
+          exposure_mode: camera.exposureMode,
+          ev100: round(camera.EV100),
+          compensation: camera.exposureCompensation,
+          aperture: camera.aperture,
+          shutter_speed: camera.shutterSpeed,
+          iso: camera.ISO
+        }
+      : { tone_map_exposure: camera.toneMapExposure },
+    ev100_in_use: round(a.ev100InUse),
+    exposure_in_use: a.exposureLog2 === null ? null : Math.pow(2, a.exposureLog2),
+    grey_ball: ball
+      ? {
+          position: [ball.position.x, ball.position.y, ball.position.z].map((v) => round(v, 3)),
+          radius: round(ball.scale.x, 3),
+          radius_pixels: round(assistant.ballPixelRadius(), 1),
+          in_view: a.ballLog2 !== null,
+          luminance: a.ballLog2 === null ? null : Math.pow(2, a.ballLog2),
+          ev100: round(a.ballEV100),
+          exposure: a.ballExposureLog2 === null ? null : Math.pow(2, a.ballExposureLog2),
+          over_stops: over(a.ballExposureLog2)
+        }
+      : null,
+    scene_average: {
+      percentiles: [a.lowPercent, a.highPercent],
+      luminance: Math.pow(2, a.sceneLog2),
+      ev100: round(a.sceneEV100),
+      exposure: Math.pow(2, a.sceneExposureLog2),
+      over_stops: over(a.sceneExposureLog2)
+    },
+    clipped: round(a.clipped, 4),
+    crushed: round(a.crushed, 4),
+    white_stops: round(a.whiteStops),
+    black_stops: round(a.blackStops),
+    histogram,
     err: null
   };
 }
