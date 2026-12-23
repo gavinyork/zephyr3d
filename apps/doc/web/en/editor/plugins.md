@@ -39,7 +39,7 @@ Notes:
 
 ### Built-in Plugins
 
-The **Built-in** section of the Plugin Manager lists the plugins that ship with the editor. They are always on and cannot be disabled or removed; those with settings have a **Settings...** button. There is currently **Publish to Cloudflare R2**, which adds **Build and Upload to R2...** to the **Project** menu (desktop app only); see [Build & Deployment](en/editor/build-deploy.md) for how to use it.
+The **Built-in** section of the Plugin Manager lists the plugins that ship with the editor. They are always on and cannot be disabled or removed; those with settings have a **Settings...** button. There is currently **Publish to Cloudflare R2**, which adds **Upload to R2...** to the **Project** menu to upload a build of the project, the project folder or any folder (desktop app only); see [Build & Deployment](en/editor/build-deploy.md) for how to use it.
 
 ---
 

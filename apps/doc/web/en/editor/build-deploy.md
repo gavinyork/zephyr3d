@@ -1,6 +1,6 @@
 # Build & Deployment
 
-The editor builds a project into a deployable static web page: an `index.html` plus the scripts, engine modules and assets it needs (JavaScript, WASM, textures, models, audio and so on). The build runs on any static website hosting, such as Nginx, GitHub Pages or an object storage static website. The desktop app can also build and upload to Cloudflare R2 in one step.
+The editor builds a project into a deployable static web page: an `index.html` plus the scripts, engine modules and assets it needs (JavaScript, WASM, textures, models, audio and so on). The build runs on any static website hosting, such as Nginx, GitHub Pages or an object storage static website. The desktop app can also build and upload to Cloudflare R2 in one step, and upload the project folder or any folder to R2.
 
 ---
 
@@ -14,7 +14,7 @@ The editor builds a project into a deployable static web page: an `index.html` p
    - **Debug overlay on key**: pressing the chosen key (F2, F4, F8 or F9) in the build shows and hides the [debug overlay](en/performance.md#debug-overlay) with the frame rate, CPU and GPU times and the slowest render passes. Off by default; without it the page still takes the `?debugOverlayHotkey=<key>` URL parameter.
    - **Open the dist folder when done**: opens the `dist` folder in the system file manager when the build finishes, on by default. Shown in the desktop app only, except for read-only projects.
 
-   These options are kept per project for the next build, and **Build and Upload to R2** uses the same options.
+   These options are kept per project for the next build, and **Upload to R2** uses the same options when it uploads a build.
 3. Where the build goes depends on where the project is:
    - **Desktop app**: written to the `dist` folder in the project's directory, replacing the previous build.
    - **Browser editor, or a project opened read-only**: downloaded as `<project name>_dist.zip` when the build finishes, ready to extract.
@@ -55,9 +55,13 @@ If the project has recorded pipelines (the record button next to Play in the sce
 
 ## Uploading to Cloudflare R2 (Desktop)
 
-The editor has a built-in **Publish to Cloudflare R2** plugin, which adds **Build and Upload to R2...** to the **Project** menu: it builds the project and uploads the build to a Cloudflare R2 bucket, sending only the files that changed.
+The editor has a built-in **Publish to Cloudflare R2** plugin, which adds **Upload to R2...** to the **Project** menu. It uploads one of three things to a Cloudflare R2 bucket, each time sending only the files that changed:
 
-The upload runs in the main process of the desktop app, so only the desktop app has this command: R2's S3 API sends no CORS headers to web pages, so a page cannot upload to it directly. The project must also be a folder on disk; a project kept in the editor's storage has to be exported and opened as a folder first.
+- **A build**: builds the project and uploads the build, a page that can be visited directly.
+- **The project folder**: uploads the project itself, which **Open Remote Project** can then open from the bucket.
+- **Any folder**: uploads a folder on disk.
+
+The upload runs in the main process of the desktop app, so only the desktop app has this command: R2's S3 API sends no CORS headers to web pages, so a page cannot upload to it directly. The first two need a project opened from a folder on disk; a project kept in the editor's storage has to be exported and opened as a folder first. With no project open, only a folder can be uploaded.
 
 ### First-Time Setup
 
@@ -70,14 +74,43 @@ The Secret Access Key is kept encrypted by the system, like the LLM API keys, an
 
 ### Uploading
 
-1. Click **Project > Build and Upload to R2...**.
-2. In **Upload to (bucket/folder)**, enter the bucket, optionally followed by a folder, such as `my-bucket/demos/my-project`. The build goes under that folder, and the page is `<folder>/index.html`. Each project remembers what was entered last.
-3. If needed, check **Delete files in the folder that are no longer in the build**, which removes the files in that folder the new build no longer has.
-4. The dialog shows the current build options, which **Build Options...** changes. Click **Build and Upload** to start.
+1. Click **Project > Upload to R2...** and choose what to upload at the top of the dialog:
+   - **Build the project and upload the build**: builds and uploads the build;
+   - **Upload the project folder**: uploads the project folder;
+   - **Upload a folder**: uploads any folder; enter its full path under **Folder to upload**, or pick it with **Browse...**.
+2. If needed, check **Pack into a zip archive** to pack the files into one zip archive and upload that; see [Packing into an Archive](#packing-into-an-archive) below.
+3. In **Upload to (bucket/folder)**, enter the bucket, optionally followed by a folder, such as `my-bucket/demos/my-project`. The files go under that folder, keeping their relative paths. Each of the three remembers what was entered last: the build and the project folder per project, a folder per local folder chosen.
+4. When not packing, you can check **Delete files in the folder that are no longer in the ...**, which removes the files in that bucket folder the upload no longer has. Keep the build and the project folder of a project in two folders neither of which holds the other, or the deletion removes the other's files; the dialog warns about it.
+5. When uploading a build, the dialog shows the current build options, which **Build Options...** changes. Click **Build and Upload** or **Upload** to start.
 
-The editor builds into the project's `dist` folder first, then compares each file with what the bucket already holds, skips the identical ones and uploads only those that changed, each with a Content-Type browsers accept. When done, it shows the files uploaded and skipped and the page path, which **Copy Page Path** copies. If some files failed to upload, upload again: the files that made it are skipped.
+The editor compares each file with what the bucket already holds, skips the identical ones and uploads only those that changed, each with a Content-Type browsers accept. When done, it shows the files uploaded and skipped and the page or folder path, which **Copy Page Path** or **Copy Folder Path** copies. If some files failed to upload, upload again: the files that made it are skipped.
 
-The plugin only uploads. For others to reach the page, turn on public access for the bucket in the Cloudflare dashboard (an r2.dev subdomain or a custom domain).
+The plugin only uploads. For others to reach the files, turn on public access for the bucket in the Cloudflare dashboard (an r2.dev subdomain or a custom domain).
+
+#### The Build
+
+The editor builds into the project's `dist` folder first, then uploads everything in `dist`; the page is `<folder>/index.html`. The build reads the saved files.
+
+#### The Project Folder
+
+The files uploaded are those **Export Project** exports: without the build in `dist`, the derived cache in `.cache`, the built-in assets in `assets/@builtins`, the installed packages in `libs`, and version control folders (`.git`, `.svn`, `.hg`). A `filelist.json` listing the project's files is added at the root, which **Open Remote Project** reads the project by. The upload reads the saved files.
+
+Once uploaded, enter the folder's public URL (such as `https://<domain>/projects/my-project`) in **Open Remote Project** to open the project read-only. The editor reads the files from another domain, so the bucket needs a CORS rule letting the editor's site (such as `https://zephyr3d.org`) read them with GET; add it under **Settings > CORS Policy** of the bucket in the Cloudflare dashboard.
+
+#### Any Folder
+
+Every file in the chosen folder is uploaded, those in subfolders included, with nothing left out.
+
+#### Packing into an Archive
+
+With **Pack into a zip archive** checked, each of the three packs the files it would upload one by one into a zip archive and uploads only that:
+
+- The archive holds the same files the upload would send, under their relative paths. The archive of the project folder is the zip **Export Project** makes, `filelist.json` included. Formats compressed already, such as PNG, JPEG, KTX2, audio and video, are stored as they are; the other files are deflated.
+- **Archive name** is the archive's file name; `.zip` is added when it does not end in it. Left empty, it is `<project name>_dist.zip` for a build, `<project name>.zip` for the project folder and `<folder name>.zip` for a folder.
+- The archive goes into the folder given in **Upload to**, replacing an archive of the same name and leaving the other files there alone, so there is no option to delete stale files when packing.
+- The archive is written to the system's temporary folder first and deleted after the upload. When the bucket already holds an identical archive, nothing is sent. The archive records each file's modification time, so a new build is sent again even when its content has not changed.
+- Archives over 64 MB are sent in parts; when cancelled or failed, the parts sent are dropped and the next upload sends the whole archive again. A file or an archive over 4 GB uses the ZIP64 format.
+- Whether to pack and the archive name entered are remembered for each of the three.
 
 ---
 

@@ -10,7 +10,7 @@ export const DEBUG_OVERLAY_HOTKEYS = ['F2', 'F4', 'F8', 'F9'];
 
 /**
  * Options of a build, asked for before Build Project and kept per project. New options belong
- * here, so Build Project and Build and Upload to R2 both get them.
+ * here, so Build Project and Upload to R2 both get them.
  */
 export class DlgBuildOptions extends DialogRenderer<ProjectBuildOptions | null> {
   private readonly _options: ProjectBuildOptions;

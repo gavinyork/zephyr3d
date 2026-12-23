@@ -27,7 +27,7 @@ After creating a project, choose `Scene > Create Example Scene...`, pick **Corne
 
 ### Opening a Remote Project
 
-**Open Remote Project** reads a project directory published on a static server, and that directory must contain `filelist.json`. Export the project with `Project > Export Project`, unpack the zip on a static server, then enter the directory's URL in Open Remote Project.
+**Open Remote Project** reads a project directory published on a static server, and that directory must contain `filelist.json`. Export the project with `Project > Export Project`, unpack the zip on a static server, then enter the directory's URL in Open Remote Project. The desktop app can also upload the project straight to Cloudflare R2 with **Upload the project folder** of `Project > Upload to R2...`; see [Build & Deployment](en/editor/build-deploy.md#the-project-folder).
 
 A link can also be shared directly: `https://zephyr3d.org/editor/?project=<project directory URL>&remote&open` opens the project read-only in the editor.
 

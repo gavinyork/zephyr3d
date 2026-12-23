@@ -4133,7 +4133,7 @@ ipcMain.on(LOG_CHANNEL, (_event, payload) => {
   writeDiagnosticLog(lineText);
 });
 
-// Uploads of a build to Cloudflare R2 in progress, by the job id the page gave each, so it can cancel one
+// Uploads to Cloudflare R2 in progress, by the job id the page gave each, so it can cancel one
 const publishJobs = new Map();
 
 /**
@@ -4157,9 +4157,32 @@ ipcMain.handle(PUBLISH_CHANNEL, async (event, payload) => {
   if (payload.operation !== 'uploadToR2') {
     throw new Error(`Unknown publish operation: ${payload.operation}`);
   }
-  const { root, destination, accountId, accessKeyId, secretAccessKeyRef, deleteStale } = payload.args;
+  const {
+    root,
+    destination,
+    accountId,
+    accessKeyId,
+    secretAccessKeyRef,
+    deleteStale,
+    files,
+    extraFiles,
+    archive
+  } = payload.args;
   if (typeof root !== 'string' || !path.isAbsolute(root)) {
     return { ok: false, cancelled: false, error: 'The folder to upload must be an absolute path' };
+  }
+  if (files !== undefined && (!Array.isArray(files) || files.some((f) => typeof f !== 'string'))) {
+    return { ok: false, cancelled: false, error: 'The files to upload must be a list of paths' };
+  }
+  if (
+    extraFiles !== undefined &&
+    (!Array.isArray(extraFiles) ||
+      extraFiles.some((f) => typeof f?.path !== 'string' || typeof f?.content !== 'string'))
+  ) {
+    return { ok: false, cancelled: false, error: 'The extra files must be paths with text content' };
+  }
+  if (archive !== undefined && (typeof archive !== 'string' || !archive)) {
+    return { ok: false, cancelled: false, error: 'The archive must be a file name' };
   }
   // Read here from the plugin's encrypted secrets, so the key never passes through the page
   let secretAccessKey = '';
@@ -4183,6 +4206,9 @@ ipcMain.handle(PUBLISH_CHANNEL, async (event, payload) => {
       accountId: String(accountId ?? '').trim(),
       accessKeyId: String(accessKeyId ?? '').trim(),
       secretAccessKey,
+      files,
+      extraFiles,
+      archive,
       deleteStale: !!deleteStale,
       signal: controller.signal,
       onProgress: (progress) => {

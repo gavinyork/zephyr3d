@@ -27,7 +27,7 @@
 
 ### 打开远程项目
 
-**Open Remote Project** 读取的是一个发布在静态服务器上的项目目录，该目录下必须有 `filelist.json`。做法是：用 `Project > Export Project` 导出项目，把得到的 zip 解压到静态服务器上，再用 Open Remote Project 输入这个目录的 URL。
+**Open Remote Project** 读取的是一个发布在静态服务器上的项目目录，该目录下必须有 `filelist.json`。做法是：用 `Project > Export Project` 导出项目，把得到的 zip 解压到静态服务器上，再用 Open Remote Project 输入这个目录的 URL。桌面版也可以用 `Project > Upload to R2...` 的 **Upload the project folder** 把项目直接上传到 Cloudflare R2，见[构建与部署](zh-cn/editor/build-deploy.md#项目目录)。
 
 也可以直接分享链接：`https://zephyr3d.org/editor/?project=<项目目录URL>&remote&open` 会在编辑器中以只读方式打开该项目。
 

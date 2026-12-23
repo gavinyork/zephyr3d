@@ -772,13 +772,39 @@ export class Editor {
     if (!this._currentProject) {
       return 'No project opened';
     }
-    const treeData: TreeData = {
+    const zipDownloader = new ZipDownloader(`${this._currentProject.name}.zip`);
+    const { files, emptyDirectories, fileList } = await this.listProjectContent();
+    for (const file of files) {
+      const content = (await ProjectService.VFS.readFile(file.path, { encoding: 'binary' })) as ArrayBuffer;
+      const path = ProjectService.VFS.relative(file.path, '/');
+      const stream = new Blob([content]).stream();
+      await zipDownloader.zipWriter.add(path, stream);
+    }
+    for (const dir of emptyDirectories) {
+      await zipDownloader.zipWriter.add(`${ProjectService.VFS.relative(dir.path, '/')}/`);
+    }
+    await zipDownloader.zipWriter.add(
+      fileListFileName,
+      new Blob([JSON.stringify(fileList, null, 2)]).stream()
+    );
+    await zipDownloader.finish();
+    return null;
+  }
+  /**
+   * The files a project is made of, as Export Project and uploading the project folder take them:
+   * all but the build, the derived cache, the built-in assets and the installed packages. With
+   * them comes the file list Open Remote Project reads a project by, which goes in the project's
+   * root as filelist.json.
+   * @returns The files, the folders holding none of them, and the file list
+   */
+  async listProjectContent() {
+    const fileList: TreeData = {
       files: [],
       subDirs: {}
     };
     function addDirectory(path: string): TreeData {
       const entries = path.split('/').filter((val) => !!val);
-      let data = treeData;
+      let data = fileList;
       while (entries.length > 0) {
         const name = entries.shift();
         let subdir = data.subDirs[name];
@@ -799,52 +825,30 @@ export class Editor {
         size
       });
     }
-    const zipDownloader = new ZipDownloader(`${this._currentProject.name}.zip`);
-    const fileList = await ProjectService.VFS.glob('/**/*', {
+    const entries = await ProjectService.VFS.glob('/**/*', {
       includeHidden: true,
       includeDirs: true,
       includeFiles: true,
       recursive: true
     });
-    const files = fileList.filter(
-      (path) =>
-        path.type === 'file' &&
-        !path.path.startsWith('/dist/') &&
-        !path.path.startsWith(`${DERIVED_CACHE_ROOT}/`) &&
-        !path.path.startsWith('/assets/@builtins/') &&
-        !path.path.startsWith(`/${libDir}/`) &&
-        path.path !== `/${fileListFileName}`
+    // Made by the editor, shipped with it or installed again where opened; and version control
+    // history, which is not the project's to hand out
+    const excludedRoots = ['/dist', DERIVED_CACHE_ROOT, '/assets/@builtins', `/${libDir}`];
+    const excluded = (path: string) =>
+      excludedRoots.some((root) => path === root || path.startsWith(`${root}/`)) ||
+      /(^|\/)\.(git|svn|hg)(\/|$)/.test(path);
+    const files = entries.filter(
+      (path) => path.type === 'file' && !excluded(path.path) && path.path !== `/${fileListFileName}`
     );
-    let directories = fileList.filter(
-      (path) =>
-        path.type === 'directory' &&
-        path.path !== '/dist' &&
-        path.path !== DERIVED_CACHE_ROOT &&
-        !path.path.startsWith(`${DERIVED_CACHE_ROOT}/`) &&
-        path.path !== '/assets/@builtins' &&
-        path.path !== `/${libDir}` &&
-        !path.path.startsWith('/dist/') &&
-        !path.path.startsWith('/assets/@builtins/') &&
-        !path.path.startsWith(`/${libDir}/`)
-    );
+    let emptyDirectories = entries.filter((path) => path.type === 'directory' && !excluded(path.path));
     for (const file of files) {
-      const content = (await ProjectService.VFS.readFile(file.path, { encoding: 'binary' })) as ArrayBuffer;
-      const path = ProjectService.VFS.relative(file.path, '/');
-      const stream = new Blob([content]).stream();
-      await zipDownloader.zipWriter.add(path, stream);
-      directories = directories.filter((dir) => !file.path.startsWith(`${dir.path}/`));
+      emptyDirectories = emptyDirectories.filter((dir) => !file.path.startsWith(`${dir.path}/`));
       addFile(file.path, file.size);
     }
-    for (const dir of directories) {
-      await zipDownloader.zipWriter.add(`${ProjectService.VFS.relative(dir.path, '/')}/`);
+    for (const dir of emptyDirectories) {
       addDirectory(dir.path);
     }
-    await zipDownloader.zipWriter.add(
-      fileListFileName,
-      new Blob([JSON.stringify(treeData, null, 2)]).stream()
-    );
-    await zipDownloader.finish();
-    return null;
+    return { files, emptyDirectories, fileList };
   }
   async importProject() {
     const files = await FilePicker.chooseDirectory();

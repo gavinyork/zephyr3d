@@ -299,7 +299,7 @@ export type ZephyrEditorDesktopAPI = {
     /** Number of preview windows open, whenever one opens or closes. */
     onStateChanged?(listener: (state: { open: number }) => void): () => void;
   };
-  /** Publishing a build; absent from desktop builds older than it */
+  /** Publishing a build or a folder; absent from desktop builds older than it */
   publish?: {
     /**
      * Uploads a local folder to a Cloudflare R2 bucket, skipping the files it already holds.
@@ -333,13 +333,23 @@ export type DesktopR2UploadOptions = {
   accessKeyId: string;
   /** Plugin secret holding the secret access key, read by the main process so it stays out of the page */
   secretAccessKeyRef: { pluginId: string; key: string };
-  /** Delete the objects under the folder that the local folder does not have */
+  /** Paths under root to upload, "/"-separated; every file under it when absent */
+  files?: string[];
+  /** Text files made for the upload rather than read from disk, by path under root */
+  extraFiles?: { path: string; content: string }[];
+  /**
+   * Pack the files into one zip archive of this file name and upload that into the folder
+   * instead; deleteStale does not apply to it
+   */
+  archive?: string;
+  /** Delete the objects under the folder that the upload does not have */
   deleteStale?: boolean;
 };
 
 export type DesktopR2UploadProgress = {
   jobId: string;
-  phase: 'scan' | 'list' | 'compare' | 'upload' | 'delete';
+  /** 'compress' packs the archive: done and total count files, bytesDone and bytesTotal their bytes */
+  phase: 'scan' | 'compress' | 'list' | 'compare' | 'upload' | 'delete';
   done: number;
   total: number;
   bytesDone?: number;
@@ -358,6 +368,11 @@ export type DesktopR2UploadResult = {
   bytes: number;
   failures: string[];
   seconds: number;
+  /**
+   * The archive uploaded, when the files were packed into one: its size, that of the files in it,
+   * and the unfinished uploads of it earlier attempts left, dropped
+   */
+  archive?: { name: string; size: number; sourceBytes: number; dropped: number };
 };
 
 export type DesktopR2UploadResponse =

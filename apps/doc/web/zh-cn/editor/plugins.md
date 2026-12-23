@@ -39,7 +39,7 @@
 
 ### 内置插件
 
-Plugin Manager 的 **Built-in** 一栏列出随编辑器提供的插件。它们始终启用，不能禁用或移除，有设置项的可以点 **Settings...** 配置。目前有 **Publish to Cloudflare R2**，在 **Project** 菜单中加入 **Build and Upload to R2...**（仅桌面版），用法见[构建与部署](zh-cn/editor/build-deploy.md)。
+Plugin Manager 的 **Built-in** 一栏列出随编辑器提供的插件。它们始终启用，不能禁用或移除，有设置项的可以点 **Settings...** 配置。目前有 **Publish to Cloudflare R2**，在 **Project** 菜单中加入 **Upload to R2...**，可以上传项目的构建产物、项目目录或任意文件夹（仅桌面版），用法见[构建与部署](zh-cn/editor/build-deploy.md)。
 
 ---
 
