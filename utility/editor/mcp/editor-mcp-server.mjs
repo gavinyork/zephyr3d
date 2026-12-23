@@ -667,7 +667,7 @@ function createBaseNodeProperties() {
       enum: COORDINATE_SYSTEM_SCHEMA_VALUES,
       description: 'Coordinate system used by this node before coordinate_remap is applied.'
     },
-    coordinate_remap: createCoordinateRemapSchema(),
+    coordinate_remap: { $ref: '#/$defs/coordinate_remap' },
     position: numberTupleSchema(3, 'Optional local translation as [x, y, z].'),
     rotation: numberTupleSchema(4, 'Optional local rotation quaternion as [x, y, z, w].'),
     scale: numberTupleSchema(3, 'Optional local scale as [x, y, z].'),
@@ -675,7 +675,7 @@ function createBaseNodeProperties() {
       type: 'boolean',
       description: 'When true, keep triangle winding exactly as generated instead of auto-matching normals.'
     },
-    uv: createUvSpecSchema()
+    uv: { $ref: '#/$defs/uv_spec' }
   };
 }
 
@@ -1016,8 +1016,12 @@ function createScriptNodeSchema() {
   };
 }
 
-function createCsgNodeSchema(depth) {
-  const nestedNodeSchema = createProceduralNodeSchema(depth);
+// Nested procedural nodes refer to the shared definition: inlining it would
+// copy every node schema three times (children, base, subtract) per CSG level.
+const PROCEDURAL_NODE_REF = '#/$defs/procedural_node';
+
+function createCsgNodeSchema() {
+  const nestedNodeSchema = { $ref: PROCEDURAL_NODE_REF };
   return {
     type: 'object',
     description:
@@ -1052,25 +1056,30 @@ function createCsgNodeSchema(depth) {
   };
 }
 
-function createProceduralNodeSchema(depth = 2) {
-  const variants = [
-    createBoxNodeSchema(),
-    createCylinderNodeSchema(),
-    createSphereNodeSchema(),
-    createRevolveNodeSchema(),
-    createExtrudeNodeSchema(),
-    createSurfaceNodeSchema(),
-    createCurveNodeSchema(),
-    createMeshNodeSchema(),
-    createScriptNodeSchema()
-  ];
-  if (depth > 0) {
-    variants.push(createCsgNodeSchema(depth - 1));
-  }
+function createProceduralNodeSchema() {
   return {
-    oneOf: variants
+    oneOf: [
+      createBoxNodeSchema(),
+      createCylinderNodeSchema(),
+      createSphereNodeSchema(),
+      createRevolveNodeSchema(),
+      createExtrudeNodeSchema(),
+      createSurfaceNodeSchema(),
+      createCurveNodeSchema(),
+      createMeshNodeSchema(),
+      createScriptNodeSchema(),
+      createCsgNodeSchema()
+    ]
   };
 }
+
+// Lives at the root of the model_generate_begin input schema, which is the
+// document PROCEDURAL_NODE_REF resolves against.
+const GENERATED_MODEL_SPEC_DEFS = {
+  procedural_node: createProceduralNodeSchema(),
+  coordinate_remap: createCoordinateRemapSchema(),
+  uv_spec: createUvSpecSchema()
+};
 
 const MODEL_GENERATE_BEGIN_EXAMPLES = [
   {
@@ -1261,12 +1270,11 @@ const GENERATED_MODEL_SPEC_SCHEMA = {
     nodes: {
       type: 'array',
       minItems: 1,
-      items: createProceduralNodeSchema(2),
+      items: { $ref: PROCEDURAL_NODE_REF },
       description: 'Top-level procedural nodes merged into a single generated mesh.'
     }
   },
-  required: ['nodes'],
-  examples: MODEL_GENERATE_BEGIN_EXAMPLES.map((example) => example.spec)
+  required: ['nodes']
 };
 
 const BASE_TOOLS = [
@@ -1993,7 +2001,7 @@ const BASE_TOOLS = [
   {
     name: 'scene_get_property_list',
     description:
-      'Get the editable property metadata list for the current scene. Returns { propertyList, err }.',
+      'Get the editable property metadata list for the current scene. Scene properties cover the environment light, sky, clouds, height fog, aerial perspective, wind, grass interaction, GI and SDF settings and physics settings. Returns { propertyList, err }.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -2021,7 +2029,7 @@ const BASE_TOOLS = [
   {
     name: 'scene_set_properties',
     description:
-      'Set editable properties on the current scene. Property names must match scene_get_property_list. Returns { err }.',
+      'Set editable properties on the current scene. Scene properties cover the environment light, sky, clouds, height fog, aerial perspective, wind, grass interaction, GI and SDF settings and physics settings. Property names must match scene_get_property_list. Returns { err }.',
     inputSchema: {
       type: 'object',
       required: ['properties'],
@@ -2355,7 +2363,7 @@ const BASE_TOOLS = [
   },
   {
     name: 'node_remove',
-    description: 'Remove a scene node by persistent node id. Returns { err }.',
+    description: 'Remove (delete) a scene node by persistent node id. Returns { err }.',
     inputSchema: {
       type: 'object',
       required: ['id'],
@@ -2485,6 +2493,7 @@ const BASE_TOOLS = [
       'Start an editor-side worker job that tessellates a compact procedural model spec into a .zmsh mesh asset and optionally creates a mesh node in the current scene. This is the preferred tool for any non-trivial model: combine multiple nodes (revolve/surface/curve/csg/script) into one spec to build compound objects, and raise segment counts well above the low defaults for curved surfaces (e.g. revolve segments 64-128, sphere/cylinder segments 48-64, surface segments_u/v 24-48) - the bundled examples are intentionally minimal and should not be treated as a quality bar. Use this instead of sending large raw vertex buffers through MCP.',
     inputSchema: {
       type: 'object',
+      $defs: GENERATED_MODEL_SPEC_DEFS,
       required: ['spec', 'dest_path'],
       properties: {
         spec: {
@@ -4079,6 +4088,242 @@ function readFirstStringArg(args, keys) {
   return '';
 }
 
+// Tool search: tools/list publishes only the meta tools below and a few core
+// tools. Every other tool is found with list_toolsets or search_tools, read
+// with describe_toolset and run with call_tool, so the tool list a client
+// caches at connect time stays valid when tools are added or changed.
+// EDITOR_MCP_TOOL_SEARCH=0 publishes every tool directly instead.
+const TOOL_SEARCH_ENABLED = !(
+  ['0', 'false', 'off', 'no'].includes(
+    String(process.env.EDITOR_MCP_TOOL_SEARCH ?? '')
+      .trim()
+      .toLowerCase()
+  ) || workerData?.toolSearch === false
+);
+
+// Published directly next to the meta tools: nearly every session needs them.
+const CORE_TOOL_NAMES = new Set(['editor_wait_ready', 'editor_status', 'editor_screenshot']);
+
+// Every public tool belongs to exactly one toolset (checked at startup).
+const TOOLSETS = [
+  {
+    name: 'editor',
+    description:
+      'Editor connection and observation: wait for the editor window, editor status, viewport screenshot, browser console logs.',
+    tools: ['editor_wait_ready', 'editor_status', 'editor_screenshot', 'editor_console_logs']
+  },
+  {
+    name: 'project',
+    description: 'Editor projects: list, get the current one, create, open, close, export, delete.',
+    tools: [
+      'project_list',
+      'project_get_current',
+      'project_create',
+      'project_open',
+      'project_close',
+      'project_export',
+      'project_delete'
+    ]
+  },
+  {
+    name: 'asset',
+    description:
+      'Project asset files under /assets: browse directories, read and write files, built-in primitives and materials, import models or files from URLs, export primitives to .glb.',
+    tools: [
+      'asset_get_root',
+      'asset_get_builtin_primitives',
+      'asset_get_builtin_materials',
+      'asset_read_directory',
+      'asset_read_file',
+      'asset_write_file',
+      'asset_import_from_url',
+      'asset_import_model',
+      'primitive_export_glb'
+    ]
+  },
+  {
+    name: 'material',
+    description: 'Material assets: material classes, create or clone a material, read and edit its properties.',
+    tools: [
+      'material_get_classes',
+      'asset_create_material',
+      'asset_clone_material',
+      'material_get_property_list',
+      'material_get_properties',
+      'material_set_properties'
+    ]
+  },
+  {
+    name: 'script',
+    description:
+      'Runtime scripts: scripting context and template, read, write and type-check script sources, attach scripts to nodes or the scene, detach them.',
+    tools: [
+      'script_get_context',
+      'script_list_attachments',
+      'script_read_source',
+      'script_write_source',
+      'script_diagnostics',
+      'node_attach_script',
+      'scene_attach_script',
+      'script_detach'
+    ]
+  },
+  {
+    name: 'scene',
+    description:
+      'The current scene: create, open and save scene files, scene-level properties (environment light, sky, clouds, fog, atmosphere, wind, GI and SDF settings, physics settings), root node and selection, checkpoints to roll edits back.',
+    tools: [
+      'editor_create_scene',
+      'editor_open_scene',
+      'editor_save_scene',
+      'scene_get_property_list',
+      'scene_get_properties',
+      'scene_set_properties',
+      'scene_get_root_node',
+      'scene_get_selected_nodes',
+      'scene_checkpoint',
+      'scene_restore'
+    ]
+  },
+  {
+    name: 'node',
+    description:
+      'Scene nodes: node classes, create (lights, groups and other classes) and remove nodes, properties, local transform, world bounds, parent and children, save as prefab.',
+    tools: [
+      'node_get_classes',
+      'node_get_class',
+      'node_create',
+      'node_remove',
+      'node_get_property_list',
+      'node_get_properties',
+      'node_set_properties',
+      'node_get_local_transform',
+      'node_set_local_transform',
+      'node_get_world_bounds',
+      'node_get_parent',
+      'node_set_parent',
+      'node_get_children',
+      'node_save_prefab'
+    ]
+  },
+  {
+    name: 'mesh',
+    description:
+      'Mesh nodes: built-in shapes, instantiate prefabs, create a mesh from a primitive and a material, get or set the material and primitive of a mesh.',
+    tools: [
+      'shape_create_node',
+      'mesh_load_from_asset',
+      'mesh_create',
+      'mesh_get_material',
+      'mesh_set_material',
+      'mesh_get_primitive',
+      'mesh_set_primitive'
+    ]
+  },
+  {
+    name: 'camera',
+    description:
+      'Cameras: the active camera, aim a camera at a target, meter the exposure of the view. Post effects (tone mapping, bloom, SSR, TAA, exposure) are camera node properties, edited with node_set_properties.',
+    tools: ['camera_get_active', 'camera_set_active', 'camera_look_at', 'camera_exposure_meter']
+  },
+  {
+    name: 'modeling',
+    description:
+      'Procedural modeling: generate a .zmsh mesh from a procedural spec (primitives, revolve, extrude, surfaces, curves, CSG, script nodes) as a background job.',
+    tools: ['model_generate_begin', 'model_generate_status', 'model_generate_cancel']
+  },
+  {
+    name: 'physics',
+    description: 'Physics: physics presets, add, inspect and remove the physics of a node.',
+    tools: ['physics_list_presets', 'node_set_physics', 'node_get_physics', 'node_remove_physics']
+  },
+  {
+    name: 'animation',
+    description: 'Keyframe animation clips of a node: list, create or replace, delete, preview.',
+    tools: ['node_animation_list', 'node_animation_set', 'node_animation_delete', 'node_animation_preview']
+  },
+  {
+    name: 'terrain',
+    description:
+      'ClipmapTerrain: terrain info, height sampling, depressions, generate height, splat or grass density maps, detail texture layers, grass layers.',
+    tools: [
+      'terrain_get_info',
+      'terrain_sample_height',
+      'terrain_find_depressions',
+      'terrain_generate',
+      'terrain_set_detail_layers',
+      'terrain_set_grass_layers'
+    ]
+  },
+  {
+    name: 'foliage',
+    description:
+      'FoliageSystem: layers, scatter, erase, paint density masks, regenerate painted instances.',
+    tools: [
+      'foliage_get_info',
+      'foliage_set_layers',
+      'foliage_scatter',
+      'foliage_erase',
+      'foliage_paint',
+      'foliage_regenerate'
+    ]
+  },
+  {
+    name: 'road',
+    description:
+      'Roads (RoadSpline) on a terrain: create, update, inspect how drivable a road is, fit its height profile, shape the terrain to it.',
+    tools: ['road_create', 'road_update', 'road_get_info', 'road_fit_profile', 'road_apply_terrain']
+  },
+  {
+    name: 'water',
+    description:
+      'Rivers and water: create and update rivers, trace river courses over the terrain, fit water levels, shape the terrain to a river, the interaction field of a Water node.',
+    tools: [
+      'river_create',
+      'river_update',
+      'river_get_info',
+      'river_trace',
+      'river_fit_profile',
+      'river_apply_terrain',
+      'water_interaction'
+    ]
+  },
+  {
+    name: 'gi',
+    description:
+      'Global illumination and signed distance fields: bake mesh SDFs, query and sample the scene SDF, SDF debug views, GI state, probe and voxel readback.',
+    tools: [
+      'sdf_bake',
+      'sdf_stats',
+      'sdf_sample',
+      'sdf_query',
+      'sdf_debug_slice',
+      'sdf_debug_view',
+      'gi_stats',
+      'gi_probe_query',
+      'gi_voxel_query'
+    ]
+  },
+  {
+    name: 'performance',
+    description:
+      'Performance diagnostics: GPU and CPU frame timing, occlusion and visibility stats, shadow cascade cache stats, pipeline recorder and pipeline cache.',
+    tools: [
+      'editor_frame_timing',
+      'scene_visibility_stats',
+      'shadow_cache_stats',
+      'pipeline_recorder',
+      'pipeline_cache'
+    ]
+  },
+  {
+    name: 'docs',
+    description:
+      'Zephyr3D API declarations bundled with the editor: search types, get symbol details, read declaration files.',
+    tools: ['docs_search_types', 'docs_get_type_symbol', 'docs_read_type_file']
+  }
+];
+
 function buildToolCatalog() {
   const publicTools = [];
   for (const tool of BASE_TOOLS) {
@@ -4097,6 +4342,471 @@ function buildToolCatalog() {
 }
 
 const TOOLS = buildToolCatalog();
+const TOOL_BY_NAME = new Map(TOOLS.map((tool) => [tool.name, tool]));
+
+function buildToolsetIndex() {
+  const toolsetByTool = new Map();
+  for (const toolset of TOOLSETS) {
+    for (const name of toolset.tools) {
+      if (!TOOL_BY_NAME.has(name)) {
+        throw new Error(`Toolset ${toolset.name} lists unknown tool ${name}`);
+      }
+      if (toolsetByTool.has(name)) {
+        throw new Error(`Tool ${name} is in both toolsets ${toolsetByTool.get(name)} and ${toolset.name}`);
+      }
+      toolsetByTool.set(name, toolset.name);
+    }
+  }
+  for (const tool of TOOLS) {
+    if (!toolsetByTool.has(tool.name)) {
+      throw new Error(`Tool ${tool.name} belongs to no toolset; add it to TOOLSETS`);
+    }
+  }
+  return toolsetByTool;
+}
+
+const TOOLSET_BY_TOOL = buildToolsetIndex();
+const TOOLSET_BY_NAME = new Map(TOOLSETS.map((toolset) => [toolset.name, toolset]));
+
+const META_TOOLS = [
+  {
+    name: 'list_toolsets',
+    description:
+      'List the editor toolsets: the name of each, what it covers and the names of its tools. Find a tool here or with search_tools, read its input schema with describe_toolset, then run it with call_tool.',
+    inputSchema: { type: 'object', properties: {} },
+    annotations: { readOnlyHint: true }
+  },
+  {
+    name: 'search_tools',
+    description:
+      'Search all editor tools by English keywords, matched against tool names, toolsets, descriptions and parameter names, e.g. "terrain height", "screenshot", "material roughness", "shadow". Returns the best matching tools with their toolset and a one-line summary. Read the input schema of a tool with describe_toolset before running it with call_tool.',
+    inputSchema: {
+      type: 'object',
+      required: ['query'],
+      properties: {
+        query: { type: 'string', description: 'English keywords describing the task or the tool.' },
+        limit: { type: 'integer', minimum: 1, maximum: 50, default: 10, description: 'Most matches to return.' }
+      }
+    },
+    annotations: { readOnlyHint: true }
+  },
+  {
+    name: 'describe_toolset',
+    description:
+      'Get the tools of a toolset with their full descriptions and input schemas, and whether each only reads state. Pass tool_names to describe only those tools; toolset_name may then be omitted.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        toolset_name: {
+          type: 'string',
+          description: 'Name of the toolset, from list_toolsets or search_tools.'
+        },
+        tool_names: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Describe only these tools.'
+        }
+      }
+    },
+    annotations: { readOnlyHint: true }
+  },
+  {
+    name: 'call_tool',
+    description:
+      'Run an editor tool by name, with arguments matching its input schema (see describe_toolset). Returns the result of that tool.',
+    inputSchema: {
+      type: 'object',
+      required: ['tool_name'],
+      properties: {
+        tool_name: { type: 'string', description: 'Name of the tool to run, e.g. node_create.' },
+        arguments: {
+          type: 'object',
+          description: 'Arguments of the tool, matching its input schema. Defaults to an empty object.'
+        }
+      }
+    },
+    annotations: { readOnlyHint: false }
+  }
+];
+const META_TOOL_NAMES = new Set(META_TOOLS.map((tool) => tool.name));
+
+const PUBLISHED_TOOLS = TOOL_SEARCH_ENABLED
+  ? [...META_TOOLS, ...TOOLS.filter((tool) => CORE_TOOL_NAMES.has(tool.name))]
+  : TOOLS;
+
+const SERVER_INSTRUCTIONS = TOOL_SEARCH_ENABLED
+  ? [
+      `Zephyr3D editor. tools/list publishes only ${[...CORE_TOOL_NAMES].join(', ')} and four tool-search tools; the other ${TOOLS.length - CORE_TOOL_NAMES.size} editor tools are grouped into ${TOOLSETS.length} toolsets.`,
+      'Find a tool with search_tools (keywords) or list_toolsets, read its input schema with describe_toolset, then run it with call_tool(tool_name, arguments). Tools already known by name can be run with call_tool directly.',
+      'Tools change between editor versions without a reconnect: search again rather than assuming a tool exists.',
+      'Call editor_wait_ready before the first editor call.'
+    ].join('\n')
+  : 'Zephyr3D editor. Call editor_wait_ready before the first editor call.';
+
+class ToolTextResult {
+  constructor(text, isError = false) {
+    this.text = text;
+    this.isError = isError;
+  }
+}
+
+// A complete tools/call result produced by another tool (call_tool), passed
+// through unchanged so images and structured content survive.
+class ToolEnvelopeResult {
+  constructor(envelope) {
+    this.envelope = envelope;
+  }
+}
+
+function summarizeToolDescription(description, maxLength = 200) {
+  const text = String(description || '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  // First sentence, not counting the periods of e.g., i.e., etc. and vs.
+  let sentence = text;
+  const sentenceEnd = /[.!?](\s|$)/g;
+  let match;
+  while ((match = sentenceEnd.exec(text))) {
+    if (match.index >= 20 && !/\b(e\.g|i\.e|etc|vs)$/i.test(text.slice(0, match.index))) {
+      sentence = text.slice(0, match.index + 1);
+      break;
+    }
+  }
+  return sentence.length > maxLength ? `${sentence.slice(0, maxLength - 1)}…` : sentence;
+}
+
+const SEARCH_STOP_WORDS = new Set([
+  'a',
+  'an',
+  'the',
+  'of',
+  'to',
+  'and',
+  'or',
+  'in',
+  'on',
+  'at',
+  'for',
+  'from',
+  'with',
+  'by',
+  'is',
+  'are',
+  'how',
+  'what',
+  'which',
+  'do',
+  'does',
+  'i',
+  'me',
+  'my',
+  'tool',
+  'tools'
+]);
+
+// 1 for the same word, 0.5 for words that share a stem-like prefix
+// (shadow/shadows, property/properties, light/lighting), 0 otherwise.
+function compareSearchWords(a, b) {
+  if (a === b) {
+    return 1;
+  }
+  const shorter = Math.min(a.length, b.length);
+  let common = 0;
+  while (common < shorter && a[common] === b[common]) {
+    common++;
+  }
+  return common >= Math.max(4, shorter - 2) ? 0.5 : 0;
+}
+
+// Ranks tools by TF-IDF style keyword matching: a keyword counts by how well
+// it matches a word of each field, weighted by the field and by the inverse
+// document frequency of that word, so a word most tools share (node, scene,
+// undoable) counts less than a rare one.
+const TOOL_SEARCH_FIELDS = [
+  { key: 'name', weight: 3 },
+  { key: 'toolset', weight: 1.5 },
+  { key: 'description', weight: 1 },
+  { key: 'properties', weight: 0.7 },
+  { key: 'toolsetDescription', weight: 0.5 }
+];
+
+const TOOL_SEARCH_TIE_BREAKER = 0.3;
+
+let toolSearchIndex = null;
+
+function getToolSearchIndex() {
+  if (!toolSearchIndex) {
+    const entries = TOOLS.map((tool) => {
+      const toolset = TOOLSET_BY_NAME.get(TOOLSET_BY_TOOL.get(tool.name));
+      return {
+        tool,
+        toolset: toolset.name,
+        fields: {
+          name: new Set(tool.name.split('_').filter(Boolean)),
+          toolset: new Set([toolset.name]),
+          description: new Set(tokenizeSearchText(tool.description)),
+          properties: new Set(
+            Object.keys(tool.inputSchema?.properties ?? {}).flatMap((key) =>
+              tokenizeSearchText(key.replace(/_/g, ' '))
+            )
+          ),
+          toolsetDescription: new Set(tokenizeSearchText(toolset.description))
+        }
+      };
+    });
+    const idf = {};
+    for (const { key } of TOOL_SEARCH_FIELDS) {
+      const documentFrequency = new Map();
+      for (const entry of entries) {
+        for (const word of entry.fields[key]) {
+          documentFrequency.set(word, (documentFrequency.get(word) ?? 0) + 1);
+        }
+      }
+      idf[key] = new Map(
+        [...documentFrequency].map(([word, count]) => [word, Math.log(1 + entries.length / count)])
+      );
+    }
+    toolSearchIndex = { entries, idf };
+  }
+  return toolSearchIndex;
+}
+
+function scoreSearchField(token, words, idf) {
+  let best = 0;
+  for (const word of words) {
+    const match = compareSearchWords(token, word);
+    if (match > 0) {
+      best = Math.max(best, match * idf.get(word));
+    }
+  }
+  return best;
+}
+
+function searchTools(query, limit) {
+  const tokens = tokenizeSearchText(query).filter((token) => !SEARCH_STOP_WORDS.has(token));
+  if (!tokens.length) {
+    return [];
+  }
+  const joinedQuery = tokens.join('_');
+  const { entries, idf } = getToolSearchIndex();
+  const matches = [];
+  for (const entry of entries) {
+    let score = 0;
+    let matchedTokens = 0;
+    for (const token of tokens) {
+      // Disjunction max over the fields: the best field counts fully, the
+      // others by TOOL_SEARCH_TIE_BREAKER, so one word repeated across fields
+      // (mesh in mesh_create of toolset mesh) is not counted several times.
+      let bestField = 0;
+      let fieldSum = 0;
+      for (const { key, weight } of TOOL_SEARCH_FIELDS) {
+        const fieldScore = weight * scoreSearchField(token, entry.fields[key], idf[key]);
+        bestField = Math.max(bestField, fieldScore);
+        fieldSum += fieldScore;
+      }
+      const tokenScore = bestField + TOOL_SEARCH_TIE_BREAKER * (fieldSum - bestField);
+      if (tokenScore > 0) {
+        matchedTokens++;
+        score += tokenScore;
+      }
+    }
+    if (!matchedTokens) {
+      continue;
+    }
+    if (entry.tool.name === joinedQuery) {
+      score += 100;
+    } else if (tokens.length > 1 && entry.tool.name.includes(joinedQuery)) {
+      score += 30;
+    }
+    // Coordination factor: tools that match every keyword rank above tools
+    // that match one keyword well.
+    score *= matchedTokens / tokens.length;
+    matches.push({ entry, score });
+  }
+  matches.sort((a, b) => b.score - a.score || a.entry.tool.name.localeCompare(b.entry.tool.name));
+  return matches.slice(0, limit).map(({ entry }) => entry);
+}
+
+function formatToolSearchLine(entry) {
+  const readOnly = entry.tool.annotations?.readOnlyHint ? ' [read-only]' : '';
+  return `- ${entry.tool.name} (${entry.toolset})${readOnly}: ${summarizeToolDescription(entry.tool.description)}`;
+}
+
+function levenshteinDistance(a, b) {
+  let previous = Array.from({ length: b.length + 1 }, (_value, index) => index);
+  for (let i = 1; i <= a.length; i++) {
+    const current = [i];
+    for (let j = 1; j <= b.length; j++) {
+      current[j] = Math.min(
+        previous[j] + 1,
+        current[j - 1] + 1,
+        previous[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)
+      );
+    }
+    previous = current;
+  }
+  return previous[b.length];
+}
+
+// Did-you-mean for a tool name that does not exist: names within a few edits
+// first (typos), then keyword matches of its words.
+function suggestToolNames(name, count = 5) {
+  const normalized = String(name).trim().toLowerCase();
+  const maxDistance = Math.max(2, Math.floor(normalized.length / 4));
+  const close = TOOLS.map((tool) => ({ name: tool.name, distance: levenshteinDistance(normalized, tool.name) }))
+    .filter((item) => item.distance <= maxDistance)
+    .sort((a, b) => a.distance - b.distance || a.name.localeCompare(b.name))
+    .map((item) => item.name);
+  const suggestions = new Set(close.slice(0, count));
+  for (const entry of searchTools(normalized.replace(/_/g, ' '), count)) {
+    if (suggestions.size >= count) {
+      break;
+    }
+    suggestions.add(entry.tool.name);
+  }
+  return [...suggestions];
+}
+
+function describeToolEntry(tool) {
+  return {
+    name: tool.name,
+    toolset: TOOLSET_BY_TOOL.get(tool.name),
+    read_only: !!tool.annotations?.readOnlyHint,
+    description: tool.description ?? '',
+    inputSchema: tool.inputSchema
+  };
+}
+
+const metaHandlers = {
+  async list_toolsets() {
+    const lines = [
+      `${TOOLSETS.length} toolsets, ${TOOLS.length} tools. Find a tool here or with search_tools, read its input schema with describe_toolset, then run it with call_tool.`
+    ];
+    for (const toolset of TOOLSETS) {
+      lines.push(`- ${toolset.name}: ${toolset.description}`, `  tools: ${toolset.tools.join(', ')}`);
+    }
+    return new ToolTextResult(lines.join('\n'));
+  },
+  async search_tools(args) {
+    const query = typeof args.query === 'string' ? args.query.trim() : '';
+    if (!query) {
+      return new ToolTextResult('search_tools requires query', true);
+    }
+    const limit = Math.max(1, Math.min(50, Math.floor(Number(args.limit ?? 10)) || 10));
+    const matches = searchTools(query, limit);
+    if (!matches.length) {
+      return new ToolTextResult(
+        `No tools match "${query}". Use English keywords, or browse with list_toolsets. Toolsets: ${TOOLSETS.map((toolset) => toolset.name).join(', ')}.`
+      );
+    }
+    return new ToolTextResult(
+      [
+        `Tools matching "${query}", best first:`,
+        ...matches.map(formatToolSearchLine),
+        'Read input schemas with describe_toolset (tool_names: [...]), then run a tool with call_tool.'
+      ].join('\n')
+    );
+  },
+  async describe_toolset(args) {
+    const toolsetName = typeof args.toolset_name === 'string' ? args.toolset_name.trim() : '';
+    const toolNames = Array.isArray(args.tool_names)
+      ? args.tool_names.filter((name) => typeof name === 'string' && name.trim()).map((name) => name.trim())
+      : [];
+    let toolset = null;
+    if (toolsetName) {
+      toolset = TOOLSET_BY_NAME.get(toolsetName) ?? null;
+      if (!toolset) {
+        return new ToolTextResult(
+          `Toolset '${toolsetName}' not found. Available toolsets: ${TOOLSETS.map((item) => item.name).join(', ')}`,
+          true
+        );
+      }
+    } else if (!toolNames.length) {
+      return new ToolTextResult('describe_toolset requires toolset_name or tool_names', true);
+    }
+    let tools;
+    if (toolNames.length) {
+      const unknown = toolNames.filter((name) => !TOOL_BY_NAME.has(name) || (toolset && !toolset.tools.includes(name)));
+      if (unknown.length) {
+        const hints = unknown.map((name) => {
+          const owner = TOOLSET_BY_TOOL.get(name);
+          if (owner) {
+            return `${name} is in toolset ${owner}`;
+          }
+          const suggestions = suggestToolNames(name);
+          return `${name} does not exist${suggestions.length ? ` (closest: ${suggestions.join(', ')})` : ''}`;
+        });
+        return new ToolTextResult(`Unknown tool names: ${hints.join('; ')}`, true);
+      }
+      tools = toolNames.map((name) => TOOL_BY_NAME.get(name));
+    } else {
+      tools = toolset.tools.map((name) => TOOL_BY_NAME.get(name));
+    }
+    const result = toolset
+      ? { toolset: toolset.name, description: toolset.description, tools: tools.map(describeToolEntry) }
+      : { tools: tools.map(describeToolEntry) };
+    return new ToolTextResult(JSON.stringify(result));
+  },
+  async call_tool(args) {
+    const toolName = typeof args.tool_name === 'string' ? args.tool_name.trim() : '';
+    if (!toolName) {
+      return new ToolTextResult('call_tool requires tool_name', true);
+    }
+    if (toolName === 'call_tool') {
+      return new ToolTextResult('call_tool cannot dispatch to itself', true);
+    }
+    let toolArgs = args.arguments ?? {};
+    if (typeof toolArgs === 'string') {
+      try {
+        toolArgs = toolArgs.trim() ? JSON.parse(toolArgs) : {};
+      } catch (err) {
+        return new ToolTextResult(
+          `call_tool arguments for ${toolName} are not valid JSON: ${err instanceof Error ? err.message : String(err)}`,
+          true
+        );
+      }
+    }
+    if (!toolArgs || typeof toolArgs !== 'object' || Array.isArray(toolArgs)) {
+      return new ToolTextResult(`call_tool arguments for ${toolName} must be an object`, true);
+    }
+    if (!findToolHandler(toolName)) {
+      const suggestions = suggestToolNames(toolName);
+      return new ToolTextResult(
+        `Unknown tool: ${toolName}.${suggestions.length ? ` Closest matches: ${suggestions.join(', ')}.` : ''} Find tools with search_tools or list_toolsets.`,
+        true
+      );
+    }
+    try {
+      return new ToolEnvelopeResult(await invokeTool(toolName, toolArgs));
+    } catch (err) {
+      return new ToolTextResult(err instanceof Error ? err.message : String(err), true);
+    }
+  }
+};
+
+function findToolHandler(name) {
+  if (typeof name !== 'string') {
+    return null;
+  }
+  if (Object.hasOwn(handlers, name)) {
+    return handlers[name];
+  }
+  return Object.hasOwn(metaHandlers, name) ? metaHandlers[name] : null;
+}
+
+async function invokeTool(name, args) {
+  if (UNSAFE_TOOL_NAMES.has(name) && !UNSAFE_TOOLS_ENABLED) {
+    throw new Error(
+      `Tool ${name} is disabled. Set EDITOR_MCP_ENABLE_UNSAFE_TOOLS=1 to allow raw bridge access and script evaluation.`
+    );
+  }
+  const handler = findToolHandler(name);
+  if (!handler) {
+    throw new Error(`Unknown tool: ${name}`);
+  }
+  const result = await handler(args ?? {});
+  return buildToolResultEnvelope(name, result);
+}
 
 const handlers = {
   async docs_search_types(args) {
@@ -5401,6 +6111,15 @@ function formatToolResultText(result) {
 }
 
 function buildToolResultEnvelope(name, result) {
+  if (result instanceof ToolEnvelopeResult) {
+    return result.envelope;
+  }
+  if (result instanceof ToolTextResult) {
+    return {
+      content: [{ type: 'text', text: result.text }],
+      ...(result.isError ? { isError: true } : {})
+    };
+  }
   // The renderer bridge snake-cases result keys, so the wire key is data_url.
   const screenshotDataUrl = result?.data_url ?? result?.dataUrl;
   if (name === 'editor_screenshot' && typeof screenshotDataUrl === 'string') {
@@ -5578,10 +6297,21 @@ async function dispatchRpc(method, params) {
         serverInfo: {
           name: 'zephyr3d-editor-mcp',
           version: '0.1.0'
-        }
+        },
+        instructions: SERVER_INSTRUCTIONS
       };
     case 'tools/list':
-      return { tools: TOOLS };
+      return { tools: PUBLISHED_TOOLS };
+    // Not part of MCP: the embedded assistant reads which tools only read
+    // state from here, since tools/list publishes only a few tools.
+    case 'zephyr/toolCatalog':
+      return {
+        tools: [...META_TOOLS, ...TOOLS].map((tool) => ({
+          name: tool.name,
+          toolset: TOOLSET_BY_TOOL.get(tool.name) ?? null,
+          readOnly: !!tool.annotations?.readOnlyHint
+        }))
+      };
     case 'resources/list':
       return { resources: [] };
     case 'prompts/list':
@@ -5591,19 +6321,8 @@ async function dispatchRpc(method, params) {
     case 'ping':
       return {};
     case 'tools/call': {
-      const name = params.name;
-      const args = params.arguments ?? {};
-      if (UNSAFE_TOOL_NAMES.has(name) && !UNSAFE_TOOLS_ENABLED) {
-        throw new Error(
-          `Tool ${name} is disabled. Set EDITOR_MCP_ENABLE_UNSAFE_TOOLS=1 to allow raw bridge access and script evaluation.`
-        );
-      }
-      const handler = handlers[name];
-      if (!handler) {
-        throw new Error(`Unknown tool: ${name}`);
-      }
-      const result = await handler(args);
-      return buildToolResultEnvelope(name, result);
+      // Every tool stays callable by name here, published in tools/list or not.
+      return await invokeTool(params.name, params.arguments ?? {});
     }
     default:
       throw new Error(`Unsupported MCP method: ${method}`);

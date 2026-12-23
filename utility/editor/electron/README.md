@@ -39,13 +39,29 @@ The Electron app is both:
 
 The editor owns the MCP service lifecycle. Users launch the editor first, then point agent clients at the local MCP URL.
 
+`tools/list` publishes only seven tools: `editor_wait_ready`, `editor_status`,
+`editor_screenshot` and four tool-search tools. The other editor tools are grouped
+into toolsets and reached through the tool-search tools:
+
+- `list_toolsets` lists the toolsets, what each covers and the names of its tools.
+- `search_tools` finds tools by English keywords.
+- `describe_toolset` returns the descriptions and input schemas of a toolset, or of the
+  tools named in `tool_names`.
+- `call_tool` runs a tool by name: `{ "tool_name": "node_create", "arguments": { ... } }`.
+
+The published list never changes, so tools added or changed in a later editor version
+are found without reconnecting the client. `tools/call` still accepts every tool name
+directly. Start the editor with `EDITOR_MCP_TOOL_SEARCH=0` to publish every tool in
+`tools/list` instead.
+
 Recommended startup order for agents:
 
 1. `initialize`
 2. `tools/list`
 3. `tools/call` with `editor_wait_ready`
 4. `tools/call` with `editor_status`
-5. then use `project_*`, `asset_*`, `editor_*`, `node_*`, `mesh_*`, `material_*`
+5. then find tools with `search_tools` or `list_toolsets`, read their schemas with
+   `describe_toolset`, and run them with `call_tool`
 
 If the agent skips `editor_wait_ready`, early editor tool calls may fail before the renderer finishes connecting to the embedded bridge.
 
@@ -70,7 +86,7 @@ The token is accepted either as the `token` query parameter or as an
 token for automation (headless/CI agent workflows).
 
 The raw-bridge escape hatches `editor_call` and `editor_eval` are rejected by
-`tools/call` unless the editor is started with `EDITOR_MCP_ENABLE_UNSAFE_TOOLS=1`.
+`tools/call` and `call_tool` unless the editor is started with `EDITOR_MCP_ENABLE_UNSAFE_TOOLS=1`.
 
 MCP enablement, port, and token changes persist under Electron `app.getPath('userData')`.
 

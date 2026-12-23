@@ -2,8 +2,9 @@
 //
 // Phase A (secure defaults): boots a headless editor with an isolated
 // portable data dir and exercises the MCP HTTP surface directly:
-// token auth, readOnlyHint annotations, unsafe-tool gating, scene edits,
-// checkpoint/restore, and screenshot capture.
+// token auth, the tool-search surface (list_toolsets / search_tools /
+// describe_toolset / call_tool) and the read-only catalog, unsafe-tool
+// gating, scene edits, checkpoint/restore, and screenshot capture.
 //
 // Phase B (assistant loop): boots a second instance with unsafe tools
 // enabled plus a mock OpenAI-compatible LLM server, drives the embedded
@@ -76,6 +77,22 @@ async function callTool(name, args = {}) {
 
 function structured(result) {
   return result?.structuredContent ?? null;
+}
+
+function toolText(result) {
+  return (result?.content ?? [])
+    .filter((block) => block.type === 'text')
+    .map((block) => block.text)
+    .join('\n');
+}
+
+async function describeTools(names) {
+  const result = await callTool('describe_toolset', { tool_names: names });
+  if (result?.isError) {
+    throw new Error(`describe_toolset failed: ${toolText(result)}`);
+  }
+  const described = JSON.parse(toolText(result));
+  return new Map((described.tools ?? []).map((tool) => [tool.name, tool]));
 }
 
 async function evalInEditor(script, timeoutMs = 30000) {
@@ -160,19 +177,51 @@ async function phaseA() {
     const toolsResult = await mcp('tools/list');
     const tools = toolsResult.tools ?? [];
     const byName = new Map(tools.map((tool) => [tool.name, tool]));
-    check('A: tools/list returns catalog', tools.length > 40, `count=${tools.length}`);
-    check('A: scene_checkpoint tool published', byName.has('scene_checkpoint'));
-    check('A: scene_restore tool published', byName.has('scene_restore'));
-    check('A: asset_read_file re-published', byName.has('asset_read_file'));
+    const publishedNames = [
+      'list_toolsets',
+      'search_tools',
+      'describe_toolset',
+      'call_tool',
+      'editor_wait_ready',
+      'editor_status',
+      'editor_screenshot'
+    ];
+    check(
+      'A: tools/list publishes only the tool-search surface',
+      publishedNames.every((name) => byName.has(name)) && tools.length === publishedNames.length,
+      `tools=${tools.map((tool) => tool.name).join(',')}`
+    );
+    check('A: other tools not published directly', !byName.has('node_create') && !byName.has('scene_checkpoint'));
     check('A: hidden tools not listed', !byName.has('editor_eval') && !byName.has('editor_call'));
+    check('A: readOnlyHint true on search_tools', byName.get('search_tools')?.annotations?.readOnlyHint === true);
+    check('A: readOnlyHint false on call_tool', byName.get('call_tool')?.annotations?.readOnlyHint === false);
+
+    const catalog = await mcp('zephyr/toolCatalog');
+    const readOnlyByName = new Map((catalog?.tools ?? []).map((tool) => [tool.name, tool.readOnly]));
+    check('A: catalog marks scene_get_root_node read-only', readOnlyByName.get('scene_get_root_node') === true);
+    check('A: catalog marks node_create as mutating', readOnlyByName.get('node_create') === false);
+
+    const toolsetsText = toolText(await callTool('list_toolsets', {}));
     check(
-      'A: readOnlyHint true on scene_get_root_node',
-      byName.get('scene_get_root_node')?.annotations?.readOnlyHint === true
+      'A: list_toolsets lists the scene toolset',
+      /^- scene: /m.test(toolsetsText) && toolsetsText.includes('scene_checkpoint'),
+      toolsetsText.slice(0, 300)
     );
+    const searchText = toolText(await callTool('search_tools', { query: 'checkpoint rollback' }));
+    check('A: search_tools finds scene_checkpoint', searchText.includes('scene_checkpoint'), searchText.slice(0, 300));
+    const described = await describeTools([
+      'scene_checkpoint',
+      'scene_restore',
+      'asset_read_file',
+      'asset_create_material',
+      'asset_import_from_url'
+    ]);
     check(
-      'A: readOnlyHint false on node_create',
-      byName.get('node_create')?.annotations?.readOnlyHint === false
+      'A: describe_toolset returns input schemas',
+      ['scene_checkpoint', 'scene_restore', 'asset_read_file'].every((name) => !!described.get(name)?.inputSchema),
+      `described=${[...described.keys()].join(',')}`
     );
+    check('A: describe_toolset marks scene_restore as mutating', described.get('scene_restore')?.read_only === false);
 
     let evalBlocked = false;
     let evalDetail = 'call unexpectedly succeeded';
@@ -183,6 +232,12 @@ async function phaseA() {
       evalDetail = String(err).slice(0, 200);
     }
     check('A: editor_eval blocked by default', evalBlocked, evalDetail);
+    const evalViaCallTool = await callTool('call_tool', { tool_name: 'editor_eval', arguments: { script: 'return 1;' } });
+    check(
+      'A: editor_eval blocked through call_tool',
+      evalViaCallTool?.isError === true && toolText(evalViaCallTool).includes('disabled'),
+      toolText(evalViaCallTool).slice(0, 200)
+    );
 
     await callTool('editor_wait_ready', { timeout_ms: 120000 });
     check('A: editor_wait_ready succeeded', true);
@@ -198,6 +253,10 @@ async function phaseA() {
     const root = structured(await callTool('scene_get_root_node', {}));
     const rootId = root?.node?.id;
     check('A: scene_get_root_node returned root', !!rootId, JSON.stringify(root));
+    const rootViaCallTool = structured(
+      await callTool('call_tool', { tool_name: 'scene_get_root_node', arguments: {} })
+    );
+    check('A: call_tool runs a tool by name', rootViaCallTool?.node?.id === rootId, JSON.stringify(rootViaCallTool));
     const childrenBefore = structured(await callTool('node_get_children', { parent: rootId }));
     const countBefore = (childrenBefore?.sub_nodes ?? childrenBefore?.subNodes)?.length ?? -1;
 
@@ -245,10 +304,10 @@ async function phaseA() {
 
     check(
       'A: asset_create_material recommends PBR first',
-      byName.get('asset_create_material')?.inputSchema?.properties?.class?.enum?.[0] ===
+      described.get('asset_create_material')?.inputSchema?.properties?.class?.enum?.[0] ===
         'PBRMetallicRoughnessMaterial'
     );
-    check('A: asset_import_from_url published', byName.has('asset_import_from_url'));
+    check('A: asset_import_from_url described', described.has('asset_import_from_url'));
     const badImport = structured(
       await callTool('asset_import_from_url', { url: 'not-a-url', path: '/assets/textures/x.png' })
     );
@@ -401,6 +460,11 @@ async function phaseB() {
         .join('\n');
       check('B: assistant tool_calls persisted', assistantWithToolCalls.length >= 2, `count=${assistantWithToolCalls.length}`);
       check('B: tool results persisted with toolCallId', toolResults.length >= 2, `count=${toolResults.length}`);
+      check(
+        'B: call_tool resolved to the tool it runs',
+        toolResults.some((message) => message.toolName === 'shape_create_node'),
+        `toolNames=${toolResults.map((message) => message.toolName).join(',')}`
+      );
       check('B: synthetic screenshot message persisted', syntheticScreens.length >= 1, `count=${syntheticScreens.length}`);
       check(
         'B: model confirmed it received the screenshot image',
@@ -414,6 +478,12 @@ async function phaseB() {
       .filter(Boolean)
       .map((line) => JSON.parse(line));
     check('B: mock LLM saw 3 turns', llmRequests.length === 3, `turns=${llmRequests.length}`);
+    const offeredTools = (llmRequests[0]?.payload?.tools ?? []).map((tool) => tool?.function?.name);
+    check(
+      'B: assistant offered the tool-search functions only',
+      offeredTools.includes('call_tool') && offeredTools.length <= 10,
+      `tools=${offeredTools.join(',')}`
+    );
     const lastRequest = llmRequests[llmRequests.length - 1]?.payload;
     const hasEditorSnapshot = (lastRequest?.messages ?? []).some(
       (message) =>

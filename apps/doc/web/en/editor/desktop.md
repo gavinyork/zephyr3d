@@ -59,15 +59,24 @@ The MCP Service section of `Help > Editor Settings...` (desktop only) enables or
 
 For automation (headless runs, CI agents), set the `ZEPHYR_EDITOR_MCP_TOKEN` environment variable to pin the token.
 
+`tools/list` publishes only seven tools: `editor_wait_ready`, `editor_status`, `editor_screenshot` and four tool-search tools. The other editor tools are grouped into toolsets and reached through the tool-search tools:
+
+- `list_toolsets` lists the toolsets, what each covers and the names of its tools.
+- `search_tools` finds tools by English keywords.
+- `describe_toolset` returns the descriptions and input schemas of a toolset, or of the tools named in `tool_names`.
+- `call_tool` runs a tool by name, for example `{ "tool_name": "node_create", "arguments": { ... } }`.
+
+The published list never changes, so tools added or changed in a later editor version are found without reconnecting the client. `tools/call` still accepts every tool name directly. Start the editor with the environment variable `EDITOR_MCP_TOOL_SEARCH=0` to publish every tool in `tools/list` instead.
+
 Recommended startup order for external agents:
 
 1. `initialize`
 2. `tools/list`
 3. call `editor_wait_ready`
 4. call `editor_status`
-5. then use `project_*`, `scene_*`, `asset_*`, `node_*`, `mesh_*`, `material_*`, `script_*`, `terrain_*`, `foliage_*`, `sdf_*`, `gi_*`, and related tools
+5. find tools with `search_tools` or `list_toolsets`, read their input schemas with `describe_toolset`, then run them with `call_tool`
 
-The raw-bridge tools `editor_call` and `editor_eval` are disabled unless the editor is started with the environment variable `EDITOR_MCP_ENABLE_UNSAFE_TOOLS=1`.
+The raw-bridge tools `editor_call` and `editor_eval` are disabled, through `tools/call` and `call_tool` alike, unless the editor is started with the environment variable `EDITOR_MCP_ENABLE_UNSAFE_TOOLS=1`.
 
 If a client calls editor tools before the editor window has connected to the MCP bridge, early calls may fail. Automation clients should wait for `editor_wait_ready` first.
 

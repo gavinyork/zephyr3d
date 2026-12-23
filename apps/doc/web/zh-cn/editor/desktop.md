@@ -59,15 +59,24 @@ MCP 服务只绑定到 `127.0.0.1`，并且要求一个**访问令牌**：每次
 
 自动化场景（无界面运行、CI 中的 Agent）可以设置环境变量 `ZEPHYR_EDITOR_MCP_TOKEN` 固定令牌。
 
+`tools/list` 只公布七个工具：`editor_wait_ready`、`editor_status`、`editor_screenshot` 和四个工具搜索工具。其余编辑器工具按工具集分组，通过工具搜索工具使用：
+
+- `list_toolsets`：列出所有工具集、各自的用途和所含工具名。
+- `search_tools`：按英文关键词搜索工具。
+- `describe_toolset`：返回一个工具集（或 `tool_names` 指定的工具）的说明和输入 schema。
+- `call_tool`：按名字调用工具，例如 `{ "tool_name": "node_create", "arguments": { ... } }`。
+
+公布的工具列表固定不变，新版本编辑器增加或修改的工具无需重连客户端即可找到。`tools/call` 仍可直接按名字调用任何工具。如需在 `tools/list` 中公布全部工具，可用环境变量 `EDITOR_MCP_TOOL_SEARCH=0` 启动编辑器。
+
 推荐的外部 Agent 连接顺序：
 
 1. `initialize`
 2. `tools/list`
 3. 调用 `editor_wait_ready`
 4. 调用 `editor_status`
-5. 再使用 `project_*`、`scene_*`、`asset_*`、`node_*`、`mesh_*`、`material_*`、`script_*`、`terrain_*`、`foliage_*`、`sdf_*`、`gi_*` 等工具
+5. 用 `search_tools` 或 `list_toolsets` 查找工具，用 `describe_toolset` 读取输入 schema，再用 `call_tool` 调用
 
-直接访问编辑器内部的 `editor_call` 和 `editor_eval` 默认被禁用，只有用环境变量 `EDITOR_MCP_ENABLE_UNSAFE_TOOLS=1` 启动编辑器时才可调用。
+直接访问编辑器内部的 `editor_call` 和 `editor_eval` 默认被禁用（无论经 `tools/call` 还是 `call_tool`），只有用环境变量 `EDITOR_MCP_ENABLE_UNSAFE_TOOLS=1` 启动编辑器时才可调用。
 
 如果客户端在编辑器窗口尚未连接 MCP bridge 时就调用编辑器工具，早期调用可能失败。因此自动化客户端应先等待 `editor_wait_ready`。
 

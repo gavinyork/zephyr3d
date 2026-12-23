@@ -86,10 +86,19 @@ const ASSISTANT_CONTEXT_TOKEN_BUDGET = Math.max(
   Number.parseInt(process.env.ZEPHYR_EDITOR_ASSISTANT_CONTEXT_TOKENS || '80000', 10) || 80000
 );
 const ASSISTANT_IMAGE_TOKEN_ESTIMATE = 1100;
-function buildAssistantSystemPrompt(settings) {
+function buildAssistantSystemPrompt(settings, toolNames = []) {
+  const toolSearch = toolNames.includes('call_tool');
   const lines = [
     'You are the embedded AI assistant of the Zephyr3D editor. You help the user inspect and edit the open project: scene graph, nodes, materials, meshes, cameras, assets, procedural models, and runtime scripts.',
     '',
+    ...(toolSearch
+      ? [
+          'Tools:',
+          `Only ${toolNames.join(', ')} are offered as functions. Every other editor tool, including the ones named below, is run through call_tool, e.g. call_tool({ "tool_name": "node_create", "arguments": { "class": "PointLight" } }).`,
+          'Before the first call of a tool in this conversation, read its input schema with describe_toolset ({ "tool_names": [...] }). Find the tools for a task with search_tools (English keywords) or list_toolsets.',
+          ''
+        ]
+      : []),
     'Workflow:',
     'Inspect first: use read-only tools (scene_get_root_node, node_get_children, node_get_properties, scene_get_selected_nodes, camera_get_active, asset_read_directory, material_get_properties) to ground yourself before changing anything.',
     'Then act with the most direct tool for the job: node/scene property edits, material edits (clone built-ins first, they are read-only), model_generate_begin for modeling, node_create for lights and groups, camera_look_at to frame targets.',
@@ -1320,10 +1329,73 @@ async function listAssistantMcpTools() {
   const result = await callEmbeddedMcp('tools/list', {});
   const tools = Array.isArray(result?.tools) ? result.tools : [];
   const validTools = tools.filter((tool) => typeof tool?.name === 'string' && tool.name.trim());
-  assistantReadonlyToolNames = new Set(
+  const readonlyToolNames = new Set(
     validTools.filter((tool) => tool?.annotations?.readOnlyHint === true).map((tool) => tool.name)
   );
+  // tools/list publishes only the tool-search tools and a few core tools; the
+  // read-only flags of the tools run through call_tool come from the catalog.
+  try {
+    const catalog = await callEmbeddedMcp('zephyr/toolCatalog', {});
+    for (const entry of Array.isArray(catalog?.tools) ? catalog.tools : []) {
+      if (entry?.readOnly === true && typeof entry.name === 'string') {
+        readonlyToolNames.add(entry.name);
+      }
+    }
+  } catch {
+    // Without the catalog only the published tools are known to be read-only.
+  }
+  assistantReadonlyToolNames = readonlyToolNames;
   return validTools;
+}
+
+function parseAssistantToolArguments(value) {
+  if (typeof value === 'string') {
+    return value.trim() ? JSON.parse(value) : {};
+  }
+  return value ?? {};
+}
+
+// call_tool runs another tool by name. The assistant approves, checkpoints,
+// reports and post-processes the tool it runs rather than call_tool itself, so
+// a well-formed call_tool call is resolved to that tool. A malformed one is
+// left to call_tool, which reports the problem to the model.
+function resolveAssistantToolCall(name, rawArguments) {
+  const normalizedName = typeof name === 'string' ? name.trim() : '';
+  if (normalizedName !== 'call_tool') {
+    return { name: normalizedName, args: rawArguments };
+  }
+  try {
+    const args = parseAssistantToolArguments(rawArguments);
+    const innerName = typeof args?.tool_name === 'string' ? args.tool_name.trim() : '';
+    const innerArgs = parseAssistantToolArguments(args?.arguments);
+    if (
+      innerName &&
+      innerName !== 'call_tool' &&
+      innerArgs &&
+      typeof innerArgs === 'object' &&
+      !Array.isArray(innerArgs)
+    ) {
+      return { name: innerName, args: innerArgs };
+    }
+  } catch {
+    // Not valid JSON: let call_tool report it.
+  }
+  return { name: normalizedName, args: rawArguments };
+}
+
+// Tool results carry structured content when the tool returns data; the
+// tool-search tools return plain text, which is passed on as is rather than
+// as an escaped JSON string.
+function formatAssistantToolContent(toolResult) {
+  if (toolResult?.structuredContent !== undefined) {
+    return JSON.stringify(toolResult.structuredContent, null, 2);
+  }
+  const blocks = Array.isArray(toolResult?.content) ? toolResult.content : [];
+  const text = blocks
+    .filter((block) => block?.type === 'text' && typeof block.text === 'string')
+    .map((block) => block.text)
+    .join('\n');
+  return text || JSON.stringify(toolResult ?? null, null, 2);
 }
 
 function convertMcpToolToOpenAiTool(tool) {
@@ -2288,7 +2360,10 @@ async function runAssistantLoop(sessionId, run) {
   const conversation = [
     {
       role: 'system',
-      content: buildAssistantSystemPrompt(settings)
+      content: buildAssistantSystemPrompt(
+        settings,
+        tools.map((tool) => tool.name)
+      )
     },
     ...normalizeAssistantHistoryToChatMessages(history)
   ];
@@ -2359,10 +2434,13 @@ async function runAssistantLoop(sessionId, run) {
     for (let toolIndex = 0; toolIndex < toolCalls.length; toolIndex++) {
       const toolCall = toolCalls[toolIndex];
       assertAssistantRunActive(run, sessionId);
-      const toolName = toolCall?.function?.name;
-      if (!toolName) {
+      if (!toolCall?.function?.name) {
         throw new Error('LLM tool call is missing function name');
       }
+      const { name: toolName, args: toolArguments } = resolveAssistantToolCall(
+        toolCall.function.name,
+        toolCall.function.arguments
+      );
       if (
         !run.sceneCheckpointTaken &&
         assistantReadonlyToolNames.size &&
@@ -2380,14 +2458,8 @@ async function runAssistantLoop(sessionId, run) {
           // No project/scene open or checkpoint failed — proceed without one.
         }
       }
-      const toolResult = await callAssistantTool(
-        sessionId,
-        run,
-        toolName,
-        toolCall.function.arguments,
-        settings
-      );
-      const toolContent = JSON.stringify(toolResult?.structuredContent ?? toolResult ?? null, null, 2);
+      const toolResult = await callAssistantTool(sessionId, run, toolName, toolArguments, settings);
+      const toolContent = formatAssistantToolContent(toolResult);
       await appendAssistantMessage(
         sessionId,
         'tool',
@@ -2440,7 +2512,11 @@ async function runAssistantLoop(sessionId, run) {
           });
           const hasLaterAttachTool = toolCalls
             .slice(toolIndex + 1)
-            .some((call) => isScriptAttachToolName(call?.function?.name));
+            .some((call) =>
+              isScriptAttachToolName(
+                resolveAssistantToolCall(call?.function?.name, call?.function?.arguments).name
+              )
+            );
           if (getScriptDiagnosticsErrorCount(diagnosticsResult) > 0 && hasLaterAttachTool) {
             break;
           }

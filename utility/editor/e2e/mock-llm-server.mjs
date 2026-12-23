@@ -86,7 +86,11 @@ export function startMockLlmServer({ port, logPath }) {
         streamResponse(res, {
           content: 'I will create a box first.',
           toolCalls: [
-            { id: 'call_e2e_box', name: 'shape_create_node', args: { shape: 'box', name: 'E2EBox' } }
+            {
+              id: 'call_e2e_box',
+              name: 'call_tool',
+              args: { tool_name: 'shape_create_node', arguments: { shape: 'box', name: 'E2EBox' } }
+            }
           ]
         });
       } else if (turn === 2) {
