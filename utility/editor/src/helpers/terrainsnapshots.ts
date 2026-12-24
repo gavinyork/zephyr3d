@@ -2,9 +2,14 @@
  * Undoable edits of the detail layers and the grass layers of a clipmap terrain: the commands save
  * every layer before and after the change and put the saved layers back on undo and redo.
  */
-import { DRef, Vector4 } from '@zephyr3d/base';
+import { DRef } from '@zephyr3d/base';
 import type { Texture2D } from '@zephyr3d/device';
-import type { ClipmapTerrain, GrassLayerKind, TerrainVirtualTextureOptions } from '@zephyr3d/scene';
+import type {
+  ClipmapTerrain,
+  GrassLayerKind,
+  GrassLayerSettings,
+  TerrainVirtualTextureOptions
+} from '@zephyr3d/scene';
 import { nodeResolver, SnapshotCommand } from '../commands/scenecommands';
 import { eventBus } from '../core/eventbus';
 
@@ -130,20 +135,19 @@ export function detailLayersCommand(
 
 interface GrassLayerState {
   kind: GrassLayerKind;
+  /** Tells the layer apart: layers keep their seed when others are added or removed */
+  seed: number;
   texture: DRef<Texture2D>;
-  bladeWidth: number;
-  bladeHeight: number;
-  drawDistance: number;
-  farDensity: number;
+  settings: GrassLayerSettings;
   cellsPerTexel: number;
   /**
-   * The density map the layer had. Not a copy: these commands never change density, and a layer
-   * they remove and add back gets the map it had last, painting included
+   * The density map the layer had. Not a copy: these commands never change the density of a layer
+   * they keep, and nothing changes the map of a removed layer, so a layer put back gets the map it
+   * had last, painting included
    */
   densityWidth: number;
   densityHeight: number;
   density: Uint8Array;
-  settings: Record<string, number | boolean | Vector4>;
 }
 
 function captureGrassLayers(terrain: ClipmapTerrain): GrassLayerState[] {
@@ -151,25 +155,15 @@ function captureGrassLayers(terrain: ClipmapTerrain): GrassLayerState[] {
   const layers: GrassLayerState[] = [];
   for (let i = 0; i < grass.numLayers; i++) {
     const layer = grass.getLayer(i);
-    const settings: Record<string, number | boolean | Vector4> = {};
-    for (const key of [...GRASS_LAYER_NUMBER_KEYS, ...GRASS_LAYER_BOOLEAN_KEYS]) {
-      settings[key] = (layer as any)[key];
-    }
-    for (const key of GRASS_LAYER_COLOR_KEYS) {
-      settings[key] = new Vector4((layer as any)[key] as Vector4);
-    }
     layers.push({
       kind: layer.kind,
+      seed: layer.seed,
       texture: new DRef(layer.getAlbedoMap()),
-      bladeWidth: layer.bladeWidth,
-      bladeHeight: layer.bladeHeight,
-      drawDistance: layer.drawDistance,
-      farDensity: layer.farDensity,
+      settings: layer.getSettings(),
       cellsPerTexel: layer.cellsPerTexel,
       densityWidth: layer.densityMapWidth,
       densityHeight: layer.densityMapHeight,
-      density: layer.densityMap,
-      settings
+      density: layer.densityMap
     });
   }
   return layers;
@@ -177,27 +171,38 @@ function captureGrassLayers(terrain: ClipmapTerrain): GrassLayerState[] {
 
 function restoreGrassLayers(terrain: ClipmapTerrain, state: GrassLayerState[]) {
   const grass = terrain.grassRenderer;
-  while (grass.numLayers > state.length) {
-    grass.removeLayer(grass.numLayers - 1);
+  // Layers are matched by seed: remove the ones the state does not have, put back the ones it has
+  // that are missing, at their places
+  const seeds = new Set(state.map((layer) => layer.seed));
+  for (let i = grass.numLayers - 1; i >= 0; i--) {
+    if (!seeds.has(grass.getLayer(i).seed)) {
+      grass.removeLayer(i);
+    }
   }
   for (let i = 0; i < state.length; i++) {
     const saved = state[i];
-    if (i >= grass.numLayers) {
-      grass.addLayer(saved.bladeWidth, saved.bladeHeight, saved.texture.get(), saved.kind);
+    if (grass.getLayer(i)?.seed !== saved.seed) {
+      grass.addLayer(
+        saved.settings.bladeWidth!,
+        saved.settings.bladeHeight!,
+        saved.texture.get(),
+        saved.kind,
+        {
+          index: i,
+          seed: saved.seed
+        }
+      );
       grass
         .getLayer(i)
         .setDensityData(saved.densityWidth, saved.densityHeight, saved.cellsPerTexel, saved.density);
     }
     const layer = grass.getLayer(i);
     layer.setAlbedoMap(saved.texture.get());
-    layer.setBladeSize(saved.bladeWidth, saved.bladeHeight);
-    layer.drawDistance = saved.drawDistance;
-    layer.farDensity = saved.farDensity;
     layer.cellsPerTexel = saved.cellsPerTexel;
-    for (const key of Object.keys(saved.settings)) {
-      const value = saved.settings[key];
-      (layer as any)[key] = value instanceof Vector4 ? new Vector4(value) : value;
-    }
+    layer.applySettings(saved.settings);
+  }
+  while (grass.numLayers > state.length) {
+    grass.removeLayer(grass.numLayers - 1);
   }
   eventBus.dispatchEvent('scene_changed');
   eventBus.dispatchEvent('refresh_properties');
@@ -209,7 +214,7 @@ function releaseGrassLayers(state: GrassLayerState[]) {
   }
 }
 
-/** An undoable change of the grass layers of a terrain: textures, parameters, added layers */
+/** An undoable change of the grass layers of a terrain: textures, settings, added and removed layers */
 export function grassLayersCommand(
   terrain: ClipmapTerrain,
   desc: string,

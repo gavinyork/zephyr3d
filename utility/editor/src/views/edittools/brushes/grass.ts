@@ -47,6 +47,12 @@ export class GrassBrush extends BaseTerrainBrush {
       tool.addBladeGrassLayer();
     }
     const layer = tool.grassAlbedo.selected;
+    if (layer >= 0 && layer < grassRenderer.numLayers) {
+      ImGui.SameLine();
+      if (ImGui.Button('Remove Layer')) {
+        tool.removeGrassLayer(layer);
+      }
+    }
     if (layer >= 0) {
       const bladeSize = [grassRenderer.getBladeWidth(layer), grassRenderer.getBladeHeight(layer)] as [
         number,

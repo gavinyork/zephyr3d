@@ -111,6 +111,7 @@ Before painting grass, you need to add grass textures.
 - Import grass texture images as assets;
 - Select the `grass` brush in the terrain panel;
 - Drag and drop grass textures from the Assets view into the `Grass Textures` list;
+- To remove a grass layer, select it in the list and click `Remove Layer`: its blades and painted density go with it, and **Edit > Undo** brings them back;
 
 2. **Painting Grass on the Surface**
 

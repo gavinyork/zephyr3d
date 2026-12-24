@@ -82,6 +82,7 @@ import { captureOnNextFrame } from './capture';
 import {
   generateTerrainField,
   getTerrainInfo,
+  removeTerrainGrassLayer,
   sampleTerrainHeight,
   setTerrainDetailLayers,
   setTerrainGrassLayers
@@ -1885,6 +1886,7 @@ const SCENE_EDIT_METHODS = new Set([
   'terrain_generate',
   'terrain_set_detail_layers',
   'terrain_set_grass_layers',
+  'terrain_remove_grass_layer',
   'water_interaction'
 ]);
 
@@ -2530,6 +2532,8 @@ ${err.stack}`
       return setTerrainDetailLayers(getSceneController(editor), params);
     case 'terrain_set_grass_layers':
       return setTerrainGrassLayers(getSceneController(editor), params);
+    case 'terrain_remove_grass_layer':
+      return removeTerrainGrassLayer(getSceneController(editor), params);
     case 'primitive_export_glb':
       return exportPrimitiveGlb(params);
     case 'model_generate_status': {

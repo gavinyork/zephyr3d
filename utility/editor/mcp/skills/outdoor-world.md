@@ -48,7 +48,7 @@ Why this order:
 
 ## Terrain: grass
 - `terrain_set_grass_layers { node_id, layers }`: `kind: "blade"` is procedural geometry, no texture, WebGPU only; `kind: "card"` needs a texture with alpha and works everywhere. `draw_distance` default 150 m.
-- Existing layers are updated in order and cannot be removed or change kind: pass them first. Unknown `settings` keys are rejected.
+- Existing layers are updated in order and cannot change kind: pass them first. Unknown `settings` keys are rejected. `terrain_remove_grass_layer { node_id, layer }` removes one; the layers after it move down one index.
 - Then `terrain_generate { target: "grass", grass_layer, source }` returning density 0..1 (0 on steep slopes, under water, on rock).
 - The density map has one texel per Resolution unit; `cells_per_texel` (at most 32 with GPU placement, 8 otherwise) caps blades per texel at its square.
 

@@ -382,6 +382,7 @@ async function phaseA() {
 
     await agentToolChecks(light?.node_id ?? null);
     await editHistoryChecks(light?.node_id ?? null);
+    await grassLayerChecks();
     await playSessionChecks();
   } finally {
     await stopEditor(instance);
@@ -750,6 +751,49 @@ async function editHistoryChecks(lightId) {
     'E: editor_focus frames the node and returns the camera',
     !focus?.err && JSON.stringify(focus?.focused) === JSON.stringify([nodeId]) && Array.isArray(focus?.view_center),
     JSON.stringify(focus).slice(0, 400)
+  );
+}
+
+async function grassLayerChecks() {
+  await callTool('editor_create_scene', { path: '/assets/grass_e2e.zscn' });
+  const terrain = structured(await callTool('node_create', { class: 'ClipmapTerrain', name: 'GrassTerrain' }));
+  const terrainId = terrain?.node_id;
+  const grassLayers = async () =>
+    (structured(await callTool('terrain_get_info', { node_id: terrainId }))?.info?.grass_layers ?? []).map(
+      (layer) => [layer.seed, layer.draw_distance]
+    );
+  await callTool('terrain_set_grass_layers', {
+    node_id: terrainId,
+    layers: [{ draw_distance: 50 }, { draw_distance: 60 }, { draw_distance: 70 }]
+  });
+  const added = await grassLayers();
+  const removed = structured(await callTool('terrain_remove_grass_layer', { node_id: terrainId, layer: 1 }));
+  const afterRemove = await grassLayers();
+  await callTool('editor_undo', {});
+  const undone = await grassLayers();
+  await callTool('editor_redo', {});
+  const redone = await grassLayers();
+  await callTool('terrain_set_grass_layers', { node_id: terrainId, layers: [{}, {}, { draw_distance: 80 }] });
+  const appended = await grassLayers();
+  check(
+    'E: terrain_remove_grass_layer removes a layer as an undo step, the others keep their seeds',
+    JSON.stringify(added) === '[[0,50],[1,60],[2,70]]' &&
+      removed?.num_layers === 2 &&
+      JSON.stringify(afterRemove) === '[[0,50],[2,70]]' &&
+      JSON.stringify(undone) === JSON.stringify(added) &&
+      JSON.stringify(redone) === JSON.stringify(afterRemove) &&
+      JSON.stringify(appended) === '[[0,50],[2,70],[3,80]]',
+    JSON.stringify({ added, removed, afterRemove, undone, redone, appended })
+  );
+  // The seeds are saved with the scene
+  const saved = structured(await callTool('editor_save_scene', {}));
+  await callTool('editor_create_scene', {});
+  const reopened = structured(await callTool('editor_open_scene', { path: '/assets/grass_e2e.zscn' }));
+  const reloaded = await grassLayers();
+  check(
+    'E: grass layer seeds survive saving and reopening the scene',
+    !saved?.err && !reopened?.err && JSON.stringify(reloaded) === JSON.stringify(appended),
+    JSON.stringify({ saved: saved?.err ?? null, reopened: reopened?.err ?? null, reloaded })
   );
 }
 

@@ -133,6 +133,58 @@ export class GrassInstances extends Disposable {
  *
  * @public
  */
+/** Settings of blade layers that hold a number, besides the ones every layer has */
+const BLADE_NUMBER_SETTINGS = [
+  'heightRandomness',
+  'widthRandomness',
+  'tilt',
+  'tiltRandomness',
+  'bend',
+  'bendRandomness',
+  'taper',
+  'tipDetail',
+  'clumpSize',
+  'clumpHeightVariation',
+  'clumpPull',
+  'clumpSameDirection',
+  'clumpFaceAway',
+  'clumpColorVariation',
+  'rootOcclusion',
+  'roundness',
+  'viewThickening',
+  'farNormalStart',
+  'farNormalEnd',
+  'farRoughness',
+  'minScreenWidth',
+  'windFacing',
+  'lodDistance',
+  'selfShadow'
+] as const;
+/** Settings of blade layers that hold an RGB color */
+const BLADE_COLOR_SETTINGS = ['rootColor', 'tipColor', 'transmissionColor'] as const;
+
+/**
+ * Settings of a grass layer, as {@link GrassLayer.getSettings} returns and
+ * {@link GrassLayer.applySettings} takes them: everything saved with the layer but its kind, its
+ * texture, its placement seed and its density map. Each one is the layer property of the same
+ * name, colors as [r, g, b]. Card layers have the blade size, the distances, the ground occlusion
+ * and the wind settings; the others belong to blade layers.
+ * @public
+ */
+export type GrassLayerSettings = {
+  bladeWidth?: number;
+  bladeHeight?: number;
+  drawDistance?: number;
+  farDensity?: number;
+  groundOcclusion?: number;
+  windLean?: number;
+  swayAmplitude?: number;
+  swaySpeed?: number;
+  castShadow?: boolean;
+} & { [K in (typeof BLADE_NUMBER_SETTINGS)[number]]?: number } & {
+  [K in (typeof BLADE_COLOR_SETTINGS)[number]]?: [number, number, number];
+};
+
 export class GrassLayer extends Disposable {
   private static readonly _indexBuffer: DRef<IndexBuffer> = new DRef();
   private static readonly _bladeIndexBuffer: DRef<IndexBuffer> = new DRef();
@@ -284,6 +336,82 @@ export class GrassLayer extends Disposable {
   /** Kind of the blades of this layer, fixed at creation */
   get kind() {
     return this._kind;
+  }
+  /**
+   * Seed of the blade placement, fixed at creation: layers with the same seed and density put their
+   * blades at the same places
+   */
+  get seed() {
+    return this._seed;
+  }
+  /**
+   * Gets the settings of this layer that apply to its kind
+   * @returns The settings, see {@link GrassLayerSettings}
+   */
+  getSettings(): GrassLayerSettings {
+    const settings: GrassLayerSettings = {
+      bladeWidth: this._bladeWidth,
+      bladeHeight: this._bladeHeight,
+      drawDistance: this._drawDistance,
+      farDensity: this._farDensity,
+      groundOcclusion: this._groundOcclusion,
+      windLean: this.windLean,
+      swayAmplitude: this.swayAmplitude,
+      swaySpeed: this.swaySpeed
+    };
+    if (this._kind === 'blade') {
+      for (const key of BLADE_NUMBER_SETTINGS) {
+        settings[key] = this[key];
+      }
+      settings.castShadow = this._castShadow;
+      for (const key of BLADE_COLOR_SETTINGS) {
+        const color = this[key];
+        settings[key] = [color.x, color.y, color.z];
+      }
+    }
+    return settings;
+  }
+  /**
+   * Changes the settings of this layer, leaving the ones not given as they are
+   * @param settings - The settings to change, see {@link GrassLayerSettings}
+   */
+  applySettings(settings: GrassLayerSettings) {
+    if (settings.bladeWidth !== undefined || settings.bladeHeight !== undefined) {
+      this.setBladeSize(settings.bladeWidth ?? this._bladeWidth, settings.bladeHeight ?? this._bladeHeight);
+    }
+    if (settings.drawDistance !== undefined) {
+      this.drawDistance = settings.drawDistance;
+    }
+    if (settings.farDensity !== undefined) {
+      this.farDensity = settings.farDensity;
+    }
+    if (settings.groundOcclusion !== undefined) {
+      this.groundOcclusion = settings.groundOcclusion;
+    }
+    if (settings.windLean !== undefined) {
+      this.windLean = settings.windLean;
+    }
+    if (settings.swayAmplitude !== undefined) {
+      this.swayAmplitude = settings.swayAmplitude;
+    }
+    if (settings.swaySpeed !== undefined) {
+      this.swaySpeed = settings.swaySpeed;
+    }
+    if (settings.castShadow !== undefined) {
+      this.castShadow = settings.castShadow;
+    }
+    for (const key of BLADE_NUMBER_SETTINGS) {
+      const value = settings[key];
+      if (value !== undefined) {
+        this[key] = value;
+      }
+    }
+    for (const key of BLADE_COLOR_SETTINGS) {
+      const color = settings[key];
+      if (color) {
+        this[key] = new Vector4(color[0], color[1], color[2], 1);
+      }
+    }
   }
   /** @internal */
   updateMaterial() {
@@ -1718,26 +1846,25 @@ export class GrassRenderer extends Disposable {
    * @param bladeHeight - Height of grass blades in this layer
    * @param albedoMap - Albedo texture of grass blades in this layer, card layers only
    * @param kind - Textured cards (default), or procedural blades drawn on WebGPU only
+   * @param options - Where the layer goes (index, default after the others) and the seed of its
+   * blade placement (seed, default one more than the largest seed of the other layers, so a layer
+   * put back with the seed it had places its blades as before, see {@link GrassLayer.seed})
    * @returns Index of the added grass layer
    */
   addLayer(
     bladeWidth: number,
     bladeHeight: number,
     albedoMap?: Nullable<Texture2D>,
-    kind: GrassLayerKind = 'card'
+    kind: GrassLayerKind = 'card',
+    options?: { index?: number; seed?: number }
   ) {
-    const layer = new GrassLayer(
-      this._terrain.get()!,
-      this._layers.length,
-      bladeWidth,
-      bladeHeight,
-      albedoMap,
-      kind
-    );
+    const seed = options?.seed ?? this._layers.reduce((max, l) => Math.max(max, l.seed + 1), 0);
+    const index = Math.min(this._layers.length, Math.max(0, options?.index ?? this._layers.length));
+    const layer = new GrassLayer(this._terrain.get()!, seed, bladeWidth, bladeHeight, albedoMap, kind);
     layer.setOcclusionDebug(this._occlusionDebug);
     layer.setGroundChangedCallback((rect) => this.updateGroundOcclusion(layer, rect));
-    this._layers.push(layer);
-    return this._layers.length - 1;
+    this._layers.splice(index, 0, layer);
+    return index;
   }
   /**
    * Removes the grass layer at given index, with its blades and density map. The layers after it

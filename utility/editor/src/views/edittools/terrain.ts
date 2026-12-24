@@ -906,6 +906,12 @@ export class TerrainEditTool extends Disposable implements EditTool {
       this._grassAlbedo.selected = this._terrain.get().grassRenderer.numLayers - 1;
     });
   }
+  /** Removes a grass layer with its blades and density, as one undoable step */
+  removeGrassLayer(index: number) {
+    this.editGrassLayers(`Remove grass layer ${index}`, (terrain) =>
+      terrain.grassRenderer.removeLayer(index)
+    );
+  }
   /**
    * Changes the grass layers as one undoable step, keeping a texture the change puts in alive until
    * the command runs

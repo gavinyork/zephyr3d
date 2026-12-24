@@ -4710,7 +4710,7 @@ const BASE_TOOLS = [
   {
     name: 'terrain_set_grass_layers',
     description:
-      'Add or update the grass layers of a ClipmapTerrain. Existing layers are updated in order (their painted density is kept, their kind cannot change, they cannot be removed); extra entries add new layers. kind "card" draws textured crossed cards (needs a texture with alpha, works everywhere); kind "blade" draws procedural blades (WebGPU only). Paint density with terrain_generate target grass afterwards. settings accepts layer fields such as windLean, swayAmplitude, swaySpeed, groundOcclusion (0..1, how much the ground darkens under full-density grass), and for blades heightRandomness, widthRandomness, tilt, bend, taper, clumpSize, rootOcclusion, selfShadow (0..8, how much the blades keep direct light off their lower parts), castShadow (boolean, cast sun shadows), lodDistance, rootColor/tipColor/transmissionColor ([r,g,b]). Undoable. Returns { num_layers, err }.',
+      'Add or update the grass layers of a ClipmapTerrain. Existing layers are updated in order (their painted density is kept, their kind cannot change; remove layers with terrain_remove_grass_layer); extra entries add new layers. kind "card" draws textured crossed cards (needs a texture with alpha, works everywhere); kind "blade" draws procedural blades (WebGPU only). Paint density with terrain_generate target grass afterwards. settings accepts layer fields such as windLean, swayAmplitude, swaySpeed, groundOcclusion (0..1, how much the ground darkens under full-density grass), and for blades heightRandomness, widthRandomness, tilt, bend, taper, clumpSize, rootOcclusion, selfShadow (0..8, how much the blades keep direct light off their lower parts), castShadow (boolean, cast sun shadows), lodDistance, rootColor/tipColor/transmissionColor ([r,g,b]). Undoable. Returns { num_layers, err }.',
     inputSchema: {
       type: 'object',
       required: ['node_id', 'layers'],
@@ -4738,6 +4738,20 @@ const BASE_TOOLS = [
             }
           }
         },
+        timeout_ms: { type: 'number', default: 30000 }
+      }
+    }
+  },
+  {
+    name: 'terrain_remove_grass_layer',
+    description:
+      'Remove a grass layer of a ClipmapTerrain with its blades and painted density. The layers after it move down one index; the others keep their blades where they are. Undoable: undo puts the layer back with its density. Returns { num_layers, err }.',
+    inputSchema: {
+      type: 'object',
+      required: ['node_id', 'layer'],
+      properties: {
+        node_id: { type: 'string', description: 'Persistent id of the ClipmapTerrain node.' },
+        layer: { type: 'integer', minimum: 0, description: 'Index of the grass layer, as in terrain_get_info.' },
         timeout_ms: { type: 'number', default: 30000 }
       }
     }
@@ -5089,14 +5103,15 @@ const TOOLSETS = [
   {
     name: 'terrain',
     description:
-      'ClipmapTerrain: terrain info, height sampling, depressions, generate height, splat or grass density maps, detail texture layers, grass layers.',
+      'ClipmapTerrain: terrain info, height sampling, depressions, generate height, splat or grass density maps, detail texture layers, grass layers (add, update, remove).',
     tools: [
       'terrain_get_info',
       'terrain_sample_height',
       'terrain_find_depressions',
       'terrain_generate',
       'terrain_set_detail_layers',
-      'terrain_set_grass_layers'
+      'terrain_set_grass_layers',
+      'terrain_remove_grass_layer'
     ]
   },
   {
@@ -7282,6 +7297,13 @@ const handlers = {
     return bridge.send(
       'terrain_set_grass_layers',
       { node_id: args.node_id, layers: args.layers },
+      Number(args.timeout_ms ?? 30000)
+    );
+  },
+  async terrain_remove_grass_layer(args) {
+    return bridge.send(
+      'terrain_remove_grass_layer',
+      { node_id: args.node_id, layer: args.layer },
       Number(args.timeout_ms ?? 30000)
     );
   },

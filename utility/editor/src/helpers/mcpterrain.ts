@@ -212,6 +212,7 @@ export async function getTerrainInfo(controller: SceneController | null, params:
     const layer = grass.getLayer(i);
     grassLayers.push({
       kind: layer.kind,
+      seed: layer.seed,
       texture: manager.getAssetId(grass.getGrassTexture(i)) ?? '',
       blade_width: grass.getBladeWidth(i),
       blade_height: grass.getBladeHeight(i),
@@ -491,7 +492,7 @@ export async function setTerrainGrassLayers(controller: SceneController | null, 
   const grass = terrain.grassRenderer;
   if (layers.length < grass.numLayers) {
     return {
-      err: `The terrain has ${grass.numLayers} grass layers and they cannot be removed; pass at least that many (existing layers are updated in order, extra ones are added)`
+      err: `The terrain has ${grass.numLayers} grass layers; pass at least that many (existing layers are updated in order, extra ones are added), and remove layers with terrain_remove_grass_layer`
     };
   }
   // Validate and load textures before changing anything
@@ -573,6 +574,31 @@ export async function setTerrainGrassLayers(controller: SceneController | null, 
           }
         }
       }
+      eventBus.dispatchEvent('scene_changed');
+      eventBus.dispatchEvent('refresh_properties');
+    })
+  );
+  return { num_layers: grass.numLayers, err: null };
+}
+
+export async function removeTerrainGrassLayer(controller: SceneController | null, params: any) {
+  const { terrain, err } = findTerrain(controller, params.node_id);
+  if (!terrain) {
+    return { err };
+  }
+  const grass = terrain.grassRenderer;
+  const index = Number(params.layer);
+  if (!Number.isInteger(index) || index < 0 || index >= grass.numLayers) {
+    return {
+      err:
+        grass.numLayers > 0
+          ? `\`layer\` must be a grass layer index from 0 to ${grass.numLayers - 1}`
+          : 'The terrain has no grass layers'
+    };
+  }
+  await controller!.view.cmdManager.execute(
+    grassLayersCommand(terrain, `Remove grass layer ${index}`, () => {
+      grass.removeLayer(index);
       eventBus.dispatchEvent('scene_changed');
       eventBus.dispatchEvent('refresh_properties');
     })

@@ -1,11 +1,14 @@
 import { GraphNode, type SceneNode } from '../../../scene';
 import { defineProps, type SerializableClass } from '../types';
 import { ClipmapTerrain } from '../../../scene/terrain-cm/terrain-cm';
-import { DEFAULT_BLADE_HEIGHT, DEFAULT_BLADE_WIDTH } from '../../../scene/terrain-cm/grass';
+import {
+  DEFAULT_BLADE_HEIGHT,
+  DEFAULT_BLADE_WIDTH,
+  type GrassLayerSettings
+} from '../../../scene/terrain-cm/grass';
 import type { TerrainDebugMode } from '../../../material';
 import type { Texture2D } from '@zephyr3d/device';
 import type { Nullable } from '@zephyr3d/base';
-import { Vector4 } from '@zephyr3d/base';
 import type { ResourceManager } from '../manager';
 import { JSONArray } from '../json';
 import { getDevice } from '../../../app/api';
@@ -25,44 +28,15 @@ type GrassLayerData = {
   groundOcclusion?: number;
   /** Absent in scenes saved before blade layers, which are all card layers */
   kind?: 'card' | 'blade';
-  blade?: {
-    heightRandomness?: number;
-    widthRandomness?: number;
-    tilt?: number;
-    tiltRandomness?: number;
-    bend?: number;
-    bendRandomness?: number;
-    taper?: number;
-    tipDetail?: number;
-    clumpSize?: number;
-    clumpHeightVariation?: number;
-    clumpPull?: number;
-    clumpSameDirection?: number;
-    clumpFaceAway?: number;
-    clumpColorVariation?: number;
-    rootOcclusion?: number;
-    roundness?: number;
-    viewThickening?: number;
-    farNormalStart?: number;
-    farNormalEnd?: number;
-    farRoughness?: number;
-    minScreenWidth?: number;
-    windFacing?: number;
-    windLean?: number;
-    swayAmplitude?: number;
-    swaySpeed?: number;
-    lodDistance?: number;
-    castShadow?: boolean;
-    selfShadow?: number;
-    rootColor?: [number, number, number];
-    tipColor?: [number, number, number];
-    transmissionColor?: [number, number, number];
-  };
-  card?: {
-    windLean?: number;
-    swayAmplitude?: number;
-    swaySpeed?: number;
-  };
+  /**
+   * Seed of the blade placement, absent when it is the index of the layer (always, before layers
+   * could be removed)
+   */
+  seed?: number;
+  /** The other settings of a blade layer */
+  blade?: GrassLayerSettings;
+  /** The other settings of a card layer */
+  card?: GrassLayerSettings;
 };
 
 function getTerrainGrassContent(terrain: ClipmapTerrain): ArrayBuffer {
@@ -298,59 +272,24 @@ export function getTerrainClass(manager: ResourceManager): SerializableClass {
               const grassTexture = this.grassRenderer.getGrassTexture(i);
               const assetId = grassTexture ? (manager.getAssetId(grassTexture) ?? '') : '';
               const layer = this.grassRenderer.getLayer(i);
+              const { bladeWidth, bladeHeight, drawDistance, farDensity, groundOcclusion, ...settings } =
+                layer.getSettings();
               const info: GrassLayerData = {
                 texture: assetId,
-                bladeWidth: this.grassRenderer.getBladeWidth(i),
-                bladeHeight: this.grassRenderer.getBladeHeight(i),
-                drawDistance: this.grassRenderer.getDrawDistance(i),
-                farDensity: this.grassRenderer.getFarDensity(i),
-                groundOcclusion: layer.groundOcclusion
+                bladeWidth: bladeWidth!,
+                bladeHeight: bladeHeight!,
+                drawDistance,
+                farDensity,
+                groundOcclusion
               };
+              if (layer.seed !== i) {
+                info.seed = layer.seed;
+              }
               if (layer.kind === 'blade') {
                 info.kind = 'blade';
-                info.blade = {
-                  heightRandomness: layer.heightRandomness,
-                  widthRandomness: layer.widthRandomness,
-                  tilt: layer.tilt,
-                  tiltRandomness: layer.tiltRandomness,
-                  bend: layer.bend,
-                  bendRandomness: layer.bendRandomness,
-                  taper: layer.taper,
-                  tipDetail: layer.tipDetail,
-                  clumpSize: layer.clumpSize,
-                  clumpHeightVariation: layer.clumpHeightVariation,
-                  clumpPull: layer.clumpPull,
-                  clumpSameDirection: layer.clumpSameDirection,
-                  clumpFaceAway: layer.clumpFaceAway,
-                  clumpColorVariation: layer.clumpColorVariation,
-                  rootOcclusion: layer.rootOcclusion,
-                  roundness: layer.roundness,
-                  viewThickening: layer.viewThickening,
-                  farNormalStart: layer.farNormalStart,
-                  farNormalEnd: layer.farNormalEnd,
-                  farRoughness: layer.farRoughness,
-                  minScreenWidth: layer.minScreenWidth,
-                  windFacing: layer.windFacing,
-                  windLean: layer.windLean,
-                  swayAmplitude: layer.swayAmplitude,
-                  swaySpeed: layer.swaySpeed,
-                  lodDistance: layer.lodDistance,
-                  castShadow: layer.castShadow,
-                  selfShadow: layer.selfShadow,
-                  rootColor: [layer.rootColor.x, layer.rootColor.y, layer.rootColor.z],
-                  tipColor: [layer.tipColor.x, layer.tipColor.y, layer.tipColor.z],
-                  transmissionColor: [
-                    layer.transmissionColor.x,
-                    layer.transmissionColor.y,
-                    layer.transmissionColor.z
-                  ]
-                };
+                info.blade = settings;
               } else {
-                info.card = {
-                  windLean: layer.windLean,
-                  swayAmplitude: layer.swayAmplitude,
-                  swaySpeed: layer.swaySpeed
-                };
+                info.card = settings;
               }
               data.push(info);
             }
@@ -381,81 +320,15 @@ export function getTerrainClass(manager: ResourceManager): SerializableClass {
                 info.bladeWidth ?? (isBlade ? DEFAULT_BLADE_WIDTH : 1),
                 info.bladeHeight ?? (isBlade ? DEFAULT_BLADE_HEIGHT : 1),
                 texture,
-                isBlade ? 'blade' : 'card'
+                isBlade ? 'blade' : 'card',
+                { seed: info.seed ?? this.grassRenderer.numLayers }
               );
-              const blade = info.blade;
-              const card = info.card;
-              if (info.kind !== 'blade' && card) {
-                const grassLayer = this.grassRenderer.getLayer(layer);
-                grassLayer.windLean = card.windLean ?? grassLayer.windLean;
-                grassLayer.swayAmplitude = card.swayAmplitude ?? grassLayer.swayAmplitude;
-                grassLayer.swaySpeed = card.swaySpeed ?? grassLayer.swaySpeed;
-              }
-              if (info.kind === 'blade' && blade) {
-                const grassLayer = this.grassRenderer.getLayer(layer);
-                grassLayer.heightRandomness = blade.heightRandomness ?? grassLayer.heightRandomness;
-                grassLayer.widthRandomness = blade.widthRandomness ?? grassLayer.widthRandomness;
-                grassLayer.tilt = blade.tilt ?? grassLayer.tilt;
-                grassLayer.tiltRandomness = blade.tiltRandomness ?? grassLayer.tiltRandomness;
-                grassLayer.bend = blade.bend ?? grassLayer.bend;
-                grassLayer.bendRandomness = blade.bendRandomness ?? grassLayer.bendRandomness;
-                grassLayer.taper = blade.taper ?? grassLayer.taper;
-                grassLayer.tipDetail = blade.tipDetail ?? grassLayer.tipDetail;
-                grassLayer.clumpSize = blade.clumpSize ?? grassLayer.clumpSize;
-                grassLayer.clumpHeightVariation =
-                  blade.clumpHeightVariation ?? grassLayer.clumpHeightVariation;
-                grassLayer.clumpPull = blade.clumpPull ?? grassLayer.clumpPull;
-                grassLayer.clumpSameDirection = blade.clumpSameDirection ?? grassLayer.clumpSameDirection;
-                grassLayer.clumpFaceAway = blade.clumpFaceAway ?? grassLayer.clumpFaceAway;
-                grassLayer.clumpColorVariation = blade.clumpColorVariation ?? grassLayer.clumpColorVariation;
-                grassLayer.rootOcclusion = blade.rootOcclusion ?? grassLayer.rootOcclusion;
-                grassLayer.roundness = blade.roundness ?? grassLayer.roundness;
-                grassLayer.viewThickening = blade.viewThickening ?? grassLayer.viewThickening;
-                grassLayer.farNormalStart = blade.farNormalStart ?? grassLayer.farNormalStart;
-                grassLayer.farNormalEnd = blade.farNormalEnd ?? grassLayer.farNormalEnd;
-                grassLayer.farRoughness = blade.farRoughness ?? grassLayer.farRoughness;
-                grassLayer.minScreenWidth = blade.minScreenWidth ?? grassLayer.minScreenWidth;
-                grassLayer.windFacing = blade.windFacing ?? grassLayer.windFacing;
-                grassLayer.windLean = blade.windLean ?? grassLayer.windLean;
-                grassLayer.swayAmplitude = blade.swayAmplitude ?? grassLayer.swayAmplitude;
-                grassLayer.swaySpeed = blade.swaySpeed ?? grassLayer.swaySpeed;
-                grassLayer.lodDistance = blade.lodDistance ?? grassLayer.lodDistance;
-                grassLayer.castShadow = blade.castShadow ?? grassLayer.castShadow;
-                grassLayer.selfShadow = blade.selfShadow ?? grassLayer.selfShadow;
-                if (blade.rootColor) {
-                  grassLayer.rootColor = new Vector4(
-                    blade.rootColor[0],
-                    blade.rootColor[1],
-                    blade.rootColor[2],
-                    1
-                  );
-                }
-                if (blade.tipColor) {
-                  grassLayer.tipColor = new Vector4(
-                    blade.tipColor[0],
-                    blade.tipColor[1],
-                    blade.tipColor[2],
-                    1
-                  );
-                }
-                if (blade.transmissionColor) {
-                  grassLayer.transmissionColor = new Vector4(
-                    blade.transmissionColor[0],
-                    blade.transmissionColor[1],
-                    blade.transmissionColor[2],
-                    1
-                  );
-                }
-              }
-              if (info.drawDistance !== undefined) {
-                this.grassRenderer.setDrawDistance(layer, info.drawDistance);
-              }
-              if (info.farDensity !== undefined) {
-                this.grassRenderer.setFarDensity(layer, info.farDensity);
-              }
-              if (info.groundOcclusion !== undefined) {
-                this.grassRenderer.getLayer(layer).groundOcclusion = info.groundOcclusion;
-              }
+              this.grassRenderer.getLayer(layer).applySettings({
+                drawDistance: info.drawDistance,
+                farDensity: info.farDensity,
+                groundOcclusion: info.groundOcclusion,
+                ...(isBlade ? info.blade : info.card)
+              });
             }
           }
         },
