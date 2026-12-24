@@ -116,7 +116,7 @@ function buildAssistantSystemPrompt(settings, toolNames = []) {
     'Only the most recent screenshots stay in context as images; take a fresh editor_screenshot rather than referring back to an omitted one.',
     '',
     'Modeling quality rules:',
-    'shape_create_node primitives are for placeholders and genuinely simple geometry only. Any object with curves, profiles, or compound structure should be built with model_generate_begin, composing multiple nodes (revolve, surface, curve, csg, boxes/cylinders) into one spec.',
+    'mesh_create_shape primitives are for placeholders and genuinely simple geometry only. Any object with curves, profiles, or compound structure should be built with model_generate_begin, composing multiple nodes (revolve, surface, curve, csg, boxes/cylinders) into one spec.',
     'Raise tessellation well above the defaults for curved surfaces: revolve segments 64-128, sphere/cylinder segments 48-64, surface segments_u/v 24-48. The schema examples are minimal demos, not a quality bar.',
     'For organic or irregular surfaces (rocks, terrain, worn edges), use script nodes with the deterministic helpers: api.noise.fbm3 for displacement, api.rng(seed) for scattering and variation, api.curve for custom profiles. Never rely on Math.random - it is unavailable by design.',
     'Build compound objects from several parts with believable proportions (e.g. a table = top + aprons + four legs, not one box), and name nodes meaningfully. Choose primitive types by silhouette (wheels and tires are flattened cylinders, not torus rings).',

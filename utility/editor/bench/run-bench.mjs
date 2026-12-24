@@ -155,7 +155,7 @@ async function verifyTrial(ed, task, { before, finalMessage }) {
     }
     let openErr;
     try {
-      const opened = await ed.call('editor_open_scene', { path: task.scenePath });
+      const opened = await ed.call('scene_open', { path: task.scenePath });
       openErr = opened.isError ? opened.text : opened.data?.err;
     } catch (err) {
       openErr = String(err?.message ?? err);

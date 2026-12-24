@@ -21,7 +21,7 @@ Other tools: `script_read_source { path }`; `script_list_attachments { target, n
 - `target` defaults to `selected`: the editor selection, the scene when nothing or the root is selected, an error when several nodes are. Pass `target: "node"` with `node_id`, or `target: "scene"`, explicitly. Get node ids from `scene_outline` or `node_find`.
 - Modes: `replace_same_path` (default) updates the attachment with that path and keeps its config when `config` is omitted; `append` adds another instance (same script, other config); `replace_all` replaces every attachment of the host.
 - Each attachment gets its own script instance and config, so one script can drive many nodes.
-- Attachments and config live in the scene file. `play_start` saves the current scene when it has unsaved changes; `editor_save_scene` saves it explicitly.
+- Attachments and config live in the scene file. `play_start` saves the current scene when it has unsaved changes; `scene_save` saves it explicitly.
 
 ## Script shape
 - An ES module whose default export is a class extending `RuntimeScript<Host>` from `@zephyr3d/scene`: `SceneNode` for node attachments, `Scene` for scene attachments. In the template, replace `type HostType = IDisposable` and delete the example fields you do not use (every `@scriptProp` appears in the Inspector).

@@ -77,7 +77,7 @@ Tools are in the `node`, `scene`, `camera`, `material`, `mesh`, `gi` and `editor
 - `PBRMetallicRoughnessMaterial` starts at `Metallic` 1 and `Roughness` 1. A metal has no diffuse colour, so it looks dark grey and only reflects its surroundings: set `Metallic` 0 for anything that is not bare metal.
 - Mirror or chrome look: `Metallic` 1 with low `Roughness`. Nearly black: metal under `EnvLightType: none` or a dark environment.
 - `AlbedoColor` is RGBA 0-1. `EmissiveColor` defaults to black, so a strength alone glows nothing: set the colour, then `EmissiveStrength` (legacy) or `EmissiveLuminance` (physical).
-- `shape_create_node` meshes share the read-only `/assets/@builtins/materials/pbr_metallic_roughness.zmtl`. Make a material with `asset_create_material` (or `asset_clone_material`), edit it with `material_set_properties` and assign it with `mesh_set_material`. Editing a material changes every mesh that uses it.
+- `mesh_create_shape` meshes share the read-only `/assets/@builtins/materials/pbr_metallic_roughness.zmtl`. Make a material with `material_create` (or `material_clone`), edit it with `material_set_properties` and assign it with `mesh_set_material`. Editing a material changes every mesh that uses it.
 
 ## Verify the look
 - `scene_capture_view { position?, target?, fov?, views?, warmup_frames? }` renders the scene alone with the active camera's settings, up to 8 poses per call. `warmup_frames` defaults to 8, max 120: raise it after moving the sun or turning on GI or clouds, which settle over many frames. Auto exposure starts fully adapted in captures.

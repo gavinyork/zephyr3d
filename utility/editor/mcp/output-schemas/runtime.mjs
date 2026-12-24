@@ -1,0 +1,345 @@
+// Output schemas of the play, performance, docs and skills tools. docs_list_guides,
+// docs_search_guides, docs_read_guide, skills_list and skills_get answer in text and have none.
+
+import { any, arr, bool, enumOf, image, int, map, num, obj, result, str, vec } from './schema.mjs';
+
+// Play session
+
+const PLAY_ERROR = obj(
+  {
+    message: str('Error text'),
+    count: int('Times the same error was logged in a row'),
+    stack: str('Stack trace naming the script and line, or null')
+  },
+  'An error the game logged'
+);
+
+/** The status of a play session, as the play page reports it */
+const PLAY_STATUS = {
+  mode: enumOf(
+    ['step', 'realtime'],
+    'step: frames advance only on play_step; realtime: the game runs on its own'
+  ),
+  scene: str('VFS path of the scene being played'),
+  started: bool('Whether the scene has finished starting'),
+  startup_error: str('Why the scene failed to start, null if it started'),
+  frame: int('Frames played so far'),
+  time: num('Simulated time played so far, in seconds'),
+  fixed_dt_ms: num('Frame time of step mode in milliseconds; null in realtime mode'),
+  canvas: obj({ width: int('Width in pixels'), height: int('Height in pixels') }, 'Size of the game canvas'),
+  error_count: int('Errors logged since the session started'),
+  warning_count: int('Warnings logged since the session started'),
+  held_keys: arr(str('Key code, such as KeyW'), 'Keys held down by play_input'),
+  held_pointer_buttons: arr(
+    int('Button: 0 primary, 1 middle, 2 secondary'),
+    'Pointer buttons held down by play_input'
+  )
+};
+
+// Performance
+
+const TIME_STATS = (what) =>
+  obj(
+    {
+      mean: num('Mean, in milliseconds'),
+      median: num('Median, in milliseconds'),
+      p90: num('90th percentile, in milliseconds'),
+      min: num('Shortest, in milliseconds'),
+      max: num('Longest, in milliseconds')
+    },
+    what
+  );
+
+const PIPELINE_STATS = obj(
+  {
+    precompiled: int('Pipelines compiled ahead of time'),
+    precompiled_used: int('Pipelines compiled ahead of time that draws or dispatches have used'),
+    on_demand: int('Pipelines a draw or dispatch had to compile when issued, stalling it'),
+    on_demand_programs: arr(
+      str('Program name'),
+      'Programs of the latest pipelines compiled on demand, oldest first'
+    )
+  },
+  'How the pipelines of the editor page were made'
+);
+
+const PRECOMPILE_COUNTS = {
+  total: int('Pipelines in the job'),
+  completed: int('Pipelines compiled'),
+  failed: int('Pipelines that failed to compile'),
+  skipped: int(
+    'Pipelines not compiled: already compiled, unreadable, unsupported here, or left when cancelled'
+  ),
+  cancelled: bool('Whether the job was cancelled before it compiled everything'),
+  elapsed_ms: num('Time the job took, in milliseconds')
+};
+
+// Docs
+
+const TYPE_ENTRY = obj(
+  {
+    id: str('Entry id, for docs_get_type_symbol'),
+    package: str('Package the declaration belongs to, such as scene or base'),
+    path: str('Declaration file path, for docs_read_type_file'),
+    symbol: str('Full symbol name, such as SceneNode or RuntimeScript.onStart'),
+    containerSymbol: str('Class, interface or enum holding the declaration; empty for top-level ones'),
+    kind: str('function, class, constructor, member, interface, type, enum, enum_member or variable'),
+    signature: str('Start of the declaration source'),
+    docs: str('Documentation comment as plain text; empty when it has none'),
+    jsDoc: str('Raw documentation comment with its tags; empty when it has none'),
+    startLine: int('First line of the declaration in its file, 1-based'),
+    endLine: int('Last line of the declaration in its file, 1-based'),
+    score: num('How well the entry matches the query; absent outside search results')
+  },
+  'A declaration of the bundled type index'
+);
+
+const TYPE_FILE_EXCERPT = {
+  package: str('Package of the declaration file'),
+  path: str('Declaration file path, as asked for'),
+  filePath: str('Absolute path of the file on disk'),
+  totalLines: int('Lines in the file'),
+  startLine: num('First line of the excerpt, 1-based'),
+  endLine: num('Last line of the excerpt, 1-based'),
+  truncated: bool('Whether the excerpt stops short of the line range asked for'),
+  content: str('Source text of the excerpt')
+};
+
+export default {
+  play_start: result({
+    running: bool('Whether the session is running'),
+    ...PLAY_STATUS,
+    errors: arr(PLAY_ERROR, 'Errors logged while the scene started, at most 5'),
+    saved_scene: bool('Whether the scene had unsaved changes and was saved before playing')
+  }),
+  play_stop: result({
+    stopped: bool('Whether a session was running or its window was closed')
+  }),
+  play_status: result({
+    running: bool('Whether a session is running'),
+    ended: str('When no session is running: why the last one ended unexpectedly, or null'),
+    ...PLAY_STATUS
+  }),
+  play_step: image({
+    ...PLAY_STATUS,
+    stepped_frames: int('Frames advanced by this call'),
+    new_errors: arr(PLAY_ERROR, 'Errors logged during the step, at most 5'),
+    width: int('Width of the screenshot in pixels; only with screenshot'),
+    height: int('Height of the screenshot in pixels; only with screenshot')
+  }),
+  play_input: result({
+    held_keys: arr(str('Key code, such as KeyW'), 'Keys held down after the events'),
+    held_pointer_buttons: arr(
+      int('Button: 0 primary, 1 middle, 2 secondary'),
+      'Pointer buttons held down after the events'
+    ),
+    pointer: obj(
+      { x: num('Canvas pixels from the left'), y: num('Canvas pixels from the top') },
+      'Pointer position'
+    ),
+    frame: int('Frames played so far')
+  }),
+  play_query: result({
+    frame: int('Frames played so far'),
+    time: num('Simulated time played so far, in seconds'),
+    nodes: arr(
+      obj({
+        query: str('The id or name asked for that this node matched; only when nodes was given'),
+        id: str('Persistent id of the node'),
+        name: str('Node name'),
+        node_class: str('Node class name'),
+        position: vec('Local position [x, y, z]'),
+        rotation: vec('Local rotation quaternion [x, y, z, w]'),
+        scale: vec('Local scale [x, y, z]'),
+        world_position: vec('World position [x, y, z]'),
+        world_rotation: vec('World rotation quaternion [x, y, z, w]'),
+        world_forward: vec('World direction the node faces (its -Z axis) [x, y, z]'),
+        hidden: bool('Whether the node is hidden'),
+        parent_id: str('Persistent id of the parent node; null under the scene root'),
+        properties: map(
+          any('Property value, of the type of the property; { err } when it cannot be read'),
+          'Values of the asked properties, by property name'
+        )
+      }),
+      'The nodes found, at most 200'
+    ),
+    missing: arr(str('Id or name'), 'Ids or names asked for that matched no node'),
+    truncated: bool('Whether more nodes matched than were returned')
+  }),
+  play_screenshot: image({
+    ...PLAY_STATUS,
+    advanced_frames: int('Frames rendered to take the screenshot: 1 in step mode, 0 in realtime mode'),
+    width: int('Width of the screenshot in pixels'),
+    height: int('Height of the screenshot in pixels')
+  }),
+  play_logs: result({
+    entries: arr(
+      obj({
+        seq: int('Sequence number of the entry'),
+        level: enumOf(['log', 'info', 'warn', 'error'], 'Console level'),
+        message: str('Logged text'),
+        stack: str('Stack trace of a logged error, naming the script and line; null otherwise'),
+        count: int('Times the same message was logged in a row'),
+        frame: int('Frame of the last time it was logged')
+      }),
+      'Log entries after since, oldest first'
+    ),
+    truncated: bool('Whether more entries matched than limit'),
+    last_seq: int('Sequence number of the latest entry, to pass as since next time'),
+    error_count: int('Errors logged since the session started'),
+    warning_count: int('Warnings logged since the session started')
+  }),
+
+  editor_frame_timing: result({
+    frames: int('Frames measured'),
+    gpu_ms: TIME_STATS('GPU time per frame; 0 without WebGPU timestamp queries'),
+    cpu_ms: TIME_STATS('Main thread time per frame, averaged by the device over each second'),
+    frame_ms: TIME_STATS('Time between frames'),
+    fps: int('Frames per second over the last second'),
+    passes: arr(
+      obj({
+        name: str('Render pass name'),
+        mean_ms: num('Mean GPU time per frame, in milliseconds'),
+        max_ms: num('Longest GPU time in a frame, in milliseconds'),
+        children: arr(
+          obj({ name: str('Sub-scope name'), mean_ms: num('Mean GPU time per frame, in milliseconds') }),
+          'Timed scopes inside the pass, slowest first'
+        )
+      }),
+      'Render graph passes, slowest first; only with passes'
+    ),
+    profiles: int('Frames whose pass timings resolved; only with passes')
+  }),
+  scene_visibility_stats: result({
+    width: int('Width of the measured view in pixels, the camera render size'),
+    height: int('Height of the measured view in pixels'),
+    drawn_drawables: int('Drawables that passed culling and were drawn'),
+    drawn_triangles: int('Triangles of the drawn drawables'),
+    visible_drawables: int('Drawn drawables showing at least one pixel'),
+    visible_triangles: int('Triangles of the visible drawables'),
+    hidden: arr(
+      obj({
+        node: str('Node name, or its class name when unnamed'),
+        triangles: int('Triangles of its hidden drawables'),
+        drawables: int('Its drawables that were drawn but hidden')
+      }),
+      'Nodes with the most hidden triangles, at most 20'
+    )
+  }),
+  shadow_cache_stats: result({
+    frames: int('Frames measured; 0 when nothing was measured'),
+    lights: arr(
+      obj({
+        node_id: str('Node id of the directional light'),
+        name: str('Light name'),
+        shadow_type: str('Shadow mode of the light, such as hard, pcf, vsm or pcss'),
+        cascades: arr(
+          obj({
+            last_mode: enumOf(
+              ['kept', 'scrolled', 'updated', 'rebuilt'],
+              'How the cascade was drawn the last time'
+            ),
+            last_rebuild_reason: enumOf(
+              ['new', 'projection', 'depth', 'move', 'changes', 'history'],
+              'Why the cascade was last drawn whole; null if it was not'
+            ),
+            frames: obj(
+              {
+                kept: int('Frames drawing only the moving objects'),
+                scrolled: int('Frames drawing only where the cascade moved to'),
+                updated: int('Frames drawing only around changed objects'),
+                rebuilt: int('Frames drawing the whole cascade')
+              },
+              'Frames measured, by how the cascade was drawn'
+            ),
+            rebuilds: obj(
+              {
+                new: int('Nothing was cached yet'),
+                projection: int('The light turned or the cascade changed size'),
+                depth: int('The view moved far toward or away from the light'),
+                move: int('The view jumped or turned too far at once'),
+                changes: int('Cached objects changed over most of the cascade'),
+                history: int('The cascade went undrawn too long')
+              },
+              'Frames the cascade was drawn whole, by why'
+            )
+          }),
+          'Per cascade; null when the light keeps no cache for the camera'
+        ),
+        why_uncached: str('Why the light keeps no cache for the camera; null when it does')
+      }),
+      'Directional lights of the scene'
+    )
+  }),
+  pipeline_recorder: result({
+    available: bool('Whether the device can record pipelines'),
+    recording: bool('Whether pipelines are being recorded'),
+    count: int('Distinct pipelines recorded, over all tags'),
+    tags: arr(
+      str('Tag, or null for pipelines used with no tag'),
+      'Tags holding at least one recorded pipeline'
+    ),
+    data: obj(
+      {
+        format: str('Always zephyr3d-pso'),
+        version: num('Format version'),
+        backend: str('Device type that recorded the pipelines, such as webgpu'),
+        tag: str('Tag of the exported pipelines, null for the untagged ones'),
+        profile: any('Device properties the recorded pipelines depend on'),
+        profiles: any('Device profiles the pipelines were recorded under, by id'),
+        sources: map(str('Shader source'), 'Shader sources by content hash'),
+        layouts: map(any('Bind group layout'), 'Bind group layouts by content hash'),
+        render: arr(any('Render pipeline'), 'Render pipelines'),
+        compute: arr(any('Compute pipeline'), 'Compute pipelines')
+      },
+      'Pipeline cache JSON of the tag; only with action export'
+    )
+  }),
+  pipeline_cache: result({
+    stats: PIPELINE_STATS,
+    state: enumOf(
+      ['idle', 'loading', 'compiling', 'done', 'cancelled'],
+      'State of the compile task when it returned; only with action compile'
+    ),
+    result: obj(
+      {
+        ...PRECOMPILE_COUNTS,
+        missing: arr(str('VFS path'), 'Pipeline cache files that could not be read; only with action compile')
+      },
+      'Outcome of compiling; only with actions precompile and compile'
+    )
+  }),
+
+  docs_search_types: result({
+    query: str('The query searched for'),
+    package: str('Package the search was limited to, or null'),
+    totalEntries: int('Declarations in the index'),
+    matches: arr(TYPE_ENTRY, 'Best matching declarations, best first')
+  }),
+  docs_get_type_symbol: result({
+    symbol: str('Symbol name of the declaration, or what was asked for when not found'),
+    entry: TYPE_ENTRY,
+    excerpt: obj(TYPE_FILE_EXCERPT, 'Source of the declaration'),
+    relatedSymbols: arr(
+      obj({
+        id: str('Entry id, for docs_get_type_symbol'),
+        symbol: str('Full symbol name'),
+        kind: str('Declaration kind, such as member or constructor'),
+        startLine: int('First line in the declaration file, 1-based'),
+        endLine: int('Last line in the declaration file, 1-based'),
+        signature: str('Start of the declaration source')
+      }),
+      'Members declared inside it, at most 64'
+    ),
+    excerptTruncated: bool('Whether the excerpt stops before the end of the declaration')
+  }),
+  docs_read_type_file: result(TYPE_FILE_EXCERPT),
+
+  skills_save: result({
+    path: str('Project VFS path of the skill file'),
+    created: bool('Whether the skill is new rather than replacing one')
+  }),
+  skills_delete: result({
+    deleted: bool('Whether the skill was deleted')
+  })
+};

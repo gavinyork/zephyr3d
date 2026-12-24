@@ -1,6 +1,6 @@
 // Mock OpenAI-compatible /chat/completions server for assistant e2e tests.
 // Scripted three-turn tool-calling run:
-//   turn 1 -> tool_call shape_create_node (box)
+//   turn 1 -> tool_call mesh_create_shape (box)
 //   turn 2 -> tool_call editor_screenshot
 //   turn 3 -> asserts the request now carries the screenshot as an image_url
 //             user message, then finishes with plain text.
@@ -89,7 +89,7 @@ export function startMockLlmServer({ port, logPath }) {
             {
               id: 'call_e2e_box',
               name: 'call_tool',
-              args: { tool_name: 'shape_create_node', arguments: { shape: 'box', name: 'E2EBox' } }
+              args: { tool_name: 'mesh_create_shape', arguments: { shape: 'box', name: 'E2EBox' } }
             }
           ]
         });

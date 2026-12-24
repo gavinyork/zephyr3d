@@ -63,10 +63,10 @@ MCP 服务只绑定到 `127.0.0.1`，并且要求一个**访问令牌**：每次
 
 - `list_toolsets`：列出所有工具集、各自的用途和所含工具名。
 - `search_tools`：按英文关键词搜索工具。
-- `describe_toolset`：返回一个工具集（或 `tool_names` 指定的工具）的说明和输入 schema。
+- `describe_toolset`：返回一个工具集（或 `tool_names` 指定的工具）的说明、输入 schema 和输出 schema。输出 schema 列出工具结构化结果中的字段；以文本作答的工具（如指南与技能的读取工具）没有输出 schema。
 - `call_tool`：按名字调用工具，例如 `{ "tool_name": "node_create", "arguments": { ... } }`。
 
-公布的工具列表固定不变，新版本编辑器增加或修改的工具无需重连客户端即可找到。`tools/call` 仍可直接按名字调用任何工具。如需在 `tools/list` 中公布全部工具，可用环境变量 `EDITOR_MCP_TOOL_SEARCH=0` 启动编辑器。
+公布的工具列表固定不变，新版本编辑器增加或修改的工具无需重连客户端即可找到。`tools/call` 仍可直接按名字调用任何工具。改过名的工具仍认旧名，例如 `shape_create_node`（现为 `mesh_create_shape`）、`asset_create_material` 与 `asset_clone_material`（现为 `material_create` 与 `material_clone`），以及 `editor_create_scene`、`editor_open_scene`、`editor_save_scene`（现为 `scene_create`、`scene_open`、`scene_save`）。如需在 `tools/list` 中公布全部工具，可用环境变量 `EDITOR_MCP_TOOL_SEARCH=0` 启动编辑器。
 
 推荐的外部 Agent 连接顺序：
 
@@ -85,7 +85,7 @@ MCP 服务只绑定到 `127.0.0.1`，并且要求一个**访问令牌**：每次
 通过 MCP 连接的 Agent 既没有引擎源码也看不到项目文件，编辑器为此自带了它需要的资料：
 
 - **指南**：`docs_list_guides`、`docs_search_guides` 和 `docs_read_guide` 搜索和阅读随编辑器打包的本站英文指南，涵盖编辑器和引擎。`docs_search_types` 等声明工具则查询 API 本身。
-- **技能**：针对某类任务的 Markdown 说明，Agent 在开始任务前阅读。`skills_list` 列出技能，`skills_get` 读取全文。编辑器自带的技能涵盖运行时脚本的编写与运行测试、场景搭建、光照与画面效果、户外场景、物理、模型与动画。`skills_save` 为项目添加技能，例如项目的约定或该用的资产，保存在项目的 `/skills` 目录中，不会打包进游戏；与自带技能同名的项目技能在该项目中取代自带技能。Agent 被要求只在用户要求时才保存技能。
+- **技能**：针对某类任务的 Markdown 说明，Agent 在开始任务前阅读。`skills_list` 列出技能，`skills_get` 读取全文。编辑器自带的技能涵盖运行时脚本的编写与运行测试、场景搭建、光照与画面效果、户外场景、物理、模型与动画。`skills_save` 为项目添加技能，例如项目的约定或该用的资产，保存在项目的 `/skills` 目录中，不会打包进游戏；与自带技能同名的项目技能在该项目中取代自带技能。Agent 被要求只在用户要求时才保存技能。每个技能同时也是一个 MCP prompt，Claude Code 等客户端会把它作为斜杠命令提供：以该技能的说明开启对话，给出任务时一并带上任务。
 - **场景概览**：`scene_outline` 一次返回整棵节点树，每个节点一行，包括类型、局部变换、世界包围盒、材质和挂载的脚本；`node_find` 按名称、类型、脚本或材质查找节点。大场景按深度和节点数截断，也可以只列出某棵子树。
 - **属性列表**：`node_`、`scene_` 和 `material_get_property_list` 可以按分组、名称或关键词只返回长列表的一部分，`compact` 去掉说明文字；每次结果都会列出所有属性分组。每个属性都带有当前值；当前不起作用的属性（例如不投射阴影的灯光的阴影设置）则标为 inactive。
 - **资产**：`asset_search` 按路径中的词、类型（贴图、预制体、材质、待导入的模型等）以及引用关系查找项目资产，例如找出用到某张贴图的场景和预制体。`asset_info` 描述单个资产：贴图的尺寸和格式，网格的顶点数、三角形数和 LOD，预制体的节点数、三角形数、尺寸和动画，以及场景、预制体或材质引用的资产，缺失的会标出来。`texture_generate` 用脚本逐像素计算并写出 PNG，例如噪声遮罩、图案和无缝细节贴图，或由高度场生成法线贴图，并返回预览图。

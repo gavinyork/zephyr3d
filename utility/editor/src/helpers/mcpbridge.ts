@@ -545,7 +545,17 @@ function toSnakeCase(value: string): string {
  * values, physics data - whose keys are names the caller sends back (script
  * property names, serialized fields), so they pass through unchanged.
  */
-const VERBATIM_RESULT_KEYS = new Set(['config', 'values', 'value', 'data']);
+// Keys whose contents are names or data of their own, kept as they are: property names (values,
+// properties), node class names (node_classes), the import settings of an asset as saved
+const VERBATIM_RESULT_KEYS = new Set([
+  'config',
+  'values',
+  'value',
+  'data',
+  'properties',
+  'node_classes',
+  'import_settings'
+]);
 
 export function normalizeResultKeysToSnakeCase(value: any): any {
   if (Array.isArray(value)) {
@@ -582,7 +592,8 @@ function toJson(
   value: any,
   depth = MAX_SERIALIZE_DEPTH,
   seen = new WeakSet<object>(),
-  maxArray = MAX_SERIALIZE_ARRAY
+  maxArray = MAX_SERIALIZE_ARRAY,
+  truncations?: string[]
 ): JsonValue {
   if (value === null || value === undefined) {
     return null;
@@ -611,9 +622,14 @@ function toJson(
     if (Array.isArray(value)) {
       const items: JsonValue[] = value
         .slice(0, maxArray)
-        .map((item) => toJson(item, depth - 1, seen, maxArray));
+        .map((item) => toJson(item, depth - 1, seen, maxArray, truncations));
       if (value.length > maxArray) {
-        items.push(`[${value.length - maxArray} more items truncated]`);
+        // A tool result keeps its arrays of one kind of item and says what was left out beside them
+        if (truncations) {
+          truncations.push(`An array of ${value.length} items was cut to its first ${maxArray}`);
+        } else {
+          items.push(`[${value.length - maxArray} more items truncated]`);
+        }
       }
       return items;
     }
@@ -646,7 +662,7 @@ function toJson(
         continue;
       }
       try {
-        out[key] = toJson(value[key], depth - 1, seen, maxArray);
+        out[key] = toJson(value[key], depth - 1, seen, maxArray, truncations);
       } catch (err) {
         out[key] = `[Unserializable: ${err instanceof Error ? err.message : String(err)}]`;
       }
@@ -1857,7 +1873,18 @@ export function installEditorMCPBridge(editor: Editor): void {
 
 /** A tool result as it goes over the bridge: snake_case keys, JSON-safe values */
 export function encodeBridgeResult(result: unknown): JsonValue {
-  return toJson(normalizeResultKeysToSnakeCase(result), MAX_SERIALIZE_DEPTH, new WeakSet(), MAX_RESULT_ARRAY);
+  const truncations: string[] = [];
+  const json = toJson(
+    normalizeResultKeysToSnakeCase(result),
+    MAX_SERIALIZE_DEPTH,
+    new WeakSet(),
+    MAX_RESULT_ARRAY,
+    truncations
+  );
+  if (truncations.length > 0 && json && typeof json === 'object' && !Array.isArray(json)) {
+    (json as Record<string, JsonValue>).result_truncated = truncations;
+  }
+  return json;
 }
 
 /**
@@ -3083,7 +3110,7 @@ ${err.stack}`
         };
       }
     }
-    case 'asset_create_material': {
+    case 'material_create': {
       try {
         const info = await ProjectService.getCurrentProjectInfo();
         if (!info) {
@@ -3096,14 +3123,14 @@ ${err.stack}`
         if (typeof path !== 'string' || !path) {
           return {
             path: null,
-            err: 'asset_create_material requires `directory`, for example /assets/materials'
+            err: 'material_create requires `directory`, for example /assets/materials'
           };
         }
         path = ProjectService.VFS.normalizePath(path);
         if (path !== '/assets' && !path.startsWith('/assets/')) {
           return {
             path: null,
-            err: `asset_create_material directory must be under /assets: ${path}`
+            err: `material_create directory must be under /assets: ${path}`
           };
         }
         if (path.startsWith('/assets/@builtins/')) {
@@ -3115,7 +3142,7 @@ ${err.stack}`
         if (typeof params.class !== 'string' || !params.class) {
           return {
             path: null,
-            err: 'asset_create_material requires `class`, for example PBRMetallicRoughnessMaterial'
+            err: 'material_create requires `class`, for example PBRMetallicRoughnessMaterial'
           };
         }
         if (!builtinMaterials[params.class]) {
@@ -3127,13 +3154,13 @@ ${err.stack}`
         if (typeof params.name !== 'string' || !params.name.trim()) {
           return {
             path: null,
-            err: 'asset_create_material requires `name`, for example car_body.zmtl'
+            err: 'material_create requires `name`, for example car_body.zmtl'
           };
         }
         if (params.overwrite !== undefined && typeof params.overwrite !== 'boolean') {
           return {
             path: null,
-            err: 'asset_create_material `overwrite` must be a boolean when provided'
+            err: 'material_create `overwrite` must be a boolean when provided'
           };
         }
         let filename = params.name.trim() as string;
@@ -3172,7 +3199,7 @@ ${err.stack}`
         };
       }
     }
-    case 'asset_clone_material': {
+    case 'material_clone': {
       try {
         const info = await ProjectService.getCurrentProjectInfo();
         if (!info) {
@@ -3183,14 +3210,14 @@ ${err.stack}`
         let srcPath: string = params.src_path;
         if (typeof srcPath !== 'string' || !srcPath) {
           return {
-            err: 'asset_clone_material requires `src_path`, for example /assets/@builtins/unlit.zmtl'
+            err: 'material_clone requires `src_path`, for example /assets/@builtins/unlit.zmtl'
           };
         }
         srcPath = ProjectService.VFS.normalizePath(srcPath);
         let dstPath: string = params.dst_path;
         if (typeof dstPath !== 'string' || !dstPath) {
           return {
-            err: 'asset_clone_material requires `dst_path`, for example /assets/new_material.zmtl'
+            err: 'material_clone requires `dst_path`, for example /assets/new_material.zmtl'
           };
         }
         await ProjectService.VFS.copyFile(srcPath, dstPath, { overwrite: true });
@@ -3483,7 +3510,7 @@ ${err.stack}`
         path = ProjectService.VFS.normalizePath(path.trim());
         if (path.startsWith('/assets/@builtins')) {
           return {
-            err: 'Builtin materials are not modifierable, use `asset_clone_material` first'
+            err: 'Builtin materials are not modifierable, use `material_clone` first'
           };
         }
         const properties = params.properties as { property_name: string; value: unknown }[];

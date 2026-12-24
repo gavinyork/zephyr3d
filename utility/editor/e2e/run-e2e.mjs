@@ -20,6 +20,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { startMockLlmServer } from './mock-llm-server.mjs';
+import { TOOL_OUTPUT_SCHEMAS, validateOutput } from '../mcp/output-schemas/index.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const editorRoot = path.resolve(__dirname, '..');
@@ -70,8 +71,37 @@ async function mcp(method, params = {}, { token = MCP_TOKEN, raw = false } = {})
   return payload.result;
 }
 
+// Results that do not match the output schema of their tool, which clients would reject
+const outputSchemaMismatches = [];
+
+function checkOutputSchema(name, structuredContent) {
+  const schema = TOOL_OUTPUT_SCHEMAS[name];
+  if (!schema || structuredContent === undefined) {
+    return;
+  }
+  // The editor leaves out the fields that do not match and says so, which then validates
+  const mismatches = validateOutput(schema, structuredContent);
+  if (structuredContent?.output_schema_mismatch) {
+    mismatches.push(structuredContent.output_schema_mismatch);
+  }
+  if (mismatches.length && outputSchemaMismatches.length < 50) {
+    outputSchemaMismatches.push(`${name}: ${mismatches.slice(0, 3).join('; ')}`);
+  }
+  if (name === 'batch' && Array.isArray(structuredContent?.results)) {
+    for (const entry of structuredContent.results) {
+      if (entry?.ok && entry.result && typeof entry.result === 'object') {
+        checkOutputSchema(entry.tool_name, entry.result);
+      }
+    }
+  }
+}
+
 async function callTool(name, args = {}) {
   const result = await mcp('tools/call', { name, arguments: args });
+  const inner = name === 'call_tool' ? args.tool_name : name;
+  if (!result?.isError) {
+    checkOutputSchema(inner, result?.structuredContent);
+  }
   return result;
 }
 
@@ -213,7 +243,7 @@ async function phaseA() {
       'scene_checkpoint',
       'scene_restore',
       'asset_read_file',
-      'asset_create_material',
+      'material_create',
       'asset_import_from_url'
     ]);
     check(
@@ -222,6 +252,31 @@ async function phaseA() {
       `described=${[...described.keys()].join(',')}`
     );
     check('A: describe_toolset marks scene_restore as mutating', described.get('scene_restore')?.read_only === false);
+    check(
+      'A: describe_toolset returns output schemas',
+      described.get('scene_checkpoint')?.outputSchema?.type === 'object' &&
+        byName.get('editor_status')?.outputSchema?.type === 'object' &&
+        !byName.get('call_tool')?.outputSchema,
+      JSON.stringify(described.get('scene_checkpoint')?.outputSchema ?? null).slice(0, 300)
+    );
+    const aliasDescribed = await describeTools(['asset_create_material', 'editor_save_scene']);
+    check(
+      'A: describe_toolset takes the former names of renamed tools',
+      aliasDescribed.has('material_create') && aliasDescribed.has('scene_save'),
+      `described=${[...aliasDescribed.keys()].join(',')}`
+    );
+    const prompts = await mcp('prompts/list');
+    const promptNames = (prompts?.prompts ?? []).map((prompt) => prompt.name);
+    const prompt = await mcp('prompts/get', { name: 'scene-assembly', arguments: { task: 'Build a red house' } });
+    const promptText = prompt?.messages?.[0]?.content?.text ?? '';
+    check(
+      'A: skills are offered as prompts that carry the task and the skill',
+      promptNames.includes('scene-assembly') &&
+        promptNames.includes('runtime-scripts') &&
+        promptText.includes('Build a red house') &&
+        promptText.includes('# Skill: scene-assembly'),
+      JSON.stringify({ promptNames, promptText: promptText.slice(0, 200) })
+    );
 
     let evalBlocked = false;
     let evalDetail = 'call unexpectedly succeeded';
@@ -247,8 +302,19 @@ async function phaseA() {
     const created = structured(await callTool('project_create', { name: 'E2EProjectA', path: projectDir }));
     check('A: project_create succeeded', !created?.err && !!created?.id, JSON.stringify(created));
 
-    const box = structured(await callTool('shape_create_node', { shape: 'box', name: 'BoxA' }));
-    check('A: shape_create_node succeeded', !box?.err, JSON.stringify(box));
+    const box = structured(await callTool('mesh_create_shape', { shape: 'box', name: 'BoxA' }));
+    check('A: mesh_create_shape succeeded', !box?.err, JSON.stringify(box));
+    const aliasBox = structured(
+      await callTool('call_tool', { tool_name: 'shape_create_node', arguments: { shape: 'sphere', name: 'AliasBall' } })
+    );
+    check(
+      'A: call_tool runs a renamed tool by its former name',
+      !aliasBox?.err && !!aliasBox?.node?.id,
+      JSON.stringify(aliasBox)
+    );
+    if (aliasBox?.node?.id) {
+      await callTool('node_remove', { id: aliasBox.node.id });
+    }
 
     const root = structured(await callTool('scene_get_root_node', {}));
     const rootId = root?.node?.id;
@@ -275,7 +341,7 @@ async function phaseA() {
     const checkpoint = structured(await callTool('scene_checkpoint', { label: 'e2e' }));
     check('A: scene_checkpoint succeeded', !checkpoint?.err && !!checkpoint?.checkpoint?.id, JSON.stringify(checkpoint));
 
-    const sphere = structured(await callTool('shape_create_node', { shape: 'sphere', name: 'SphereA' }));
+    const sphere = structured(await callTool('mesh_create_shape', { shape: 'sphere', name: 'SphereA' }));
     check('A: second shape created', !sphere?.err, JSON.stringify(sphere));
     const childrenMid = structured(await callTool('node_get_children', { parent: rootId }));
     check(
@@ -303,8 +369,8 @@ async function phaseA() {
     );
 
     check(
-      'A: asset_create_material recommends PBR first',
-      described.get('asset_create_material')?.inputSchema?.properties?.class?.enum?.[0] ===
+      'A: material_create recommends PBR first',
+      described.get('material_create')?.inputSchema?.properties?.class?.enum?.[0] ===
         'PBRMetallicRoughnessMaterial'
     );
     check('A: asset_import_from_url described', described.has('asset_import_from_url'));
@@ -388,6 +454,11 @@ async function phaseA() {
     await playSessionChecks();
     await projectBuildChecks();
     await projectTemplateChecks();
+    check(
+      'A: every tool result matched the output schema of its tool',
+      outputSchemaMismatches.length === 0,
+      outputSchemaMismatches.join('\n')
+    );
   } finally {
     await stopEditor(instance);
   }
@@ -759,7 +830,7 @@ async function editHistoryChecks(lightId) {
 }
 
 async function grassLayerChecks() {
-  await callTool('editor_create_scene', { path: '/assets/grass_e2e.zscn' });
+  await callTool('scene_create', { path: '/assets/grass_e2e.zscn' });
   const terrain = structured(await callTool('node_create', { class: 'ClipmapTerrain', name: 'GrassTerrain' }));
   const terrainId = terrain?.node_id;
   const grassLayers = async () =>
@@ -790,9 +861,9 @@ async function grassLayerChecks() {
     JSON.stringify({ added, removed, afterRemove, undone, redone, appended })
   );
   // The seeds are saved with the scene
-  const saved = structured(await callTool('editor_save_scene', {}));
-  await callTool('editor_create_scene', {});
-  const reopened = structured(await callTool('editor_open_scene', { path: '/assets/grass_e2e.zscn' }));
+  const saved = structured(await callTool('scene_save', {}));
+  await callTool('scene_create', {});
+  const reopened = structured(await callTool('scene_open', { path: '/assets/grass_e2e.zscn' }));
   const reloaded = await grassLayers();
   check(
     'E: grass layer seeds survive saving and reopening the scene',
@@ -946,7 +1017,7 @@ async function assetChecks() {
     JSON.stringify(periodic).slice(0, 600)
   );
 
-  const shape = structured(await callTool('shape_create_node', { shape: 'box', name: 'AssetBox' }));
+  const shape = structured(await callTool('mesh_create_shape', { shape: 'box', name: 'AssetBox' }));
   const shapeId = shape?.node?.id ?? shape?.node_id;
   const saved = structured(
     await callTool('node_save_prefab', { node_id: shapeId, path: '/assets/e2e-gen/box.zprefab' })
@@ -995,8 +1066,8 @@ function yawDegrees(q) {
 }
 
 async function playSessionChecks() {
-  await callTool('editor_create_scene', { path: '/assets/play_e2e.zscn' });
-  const spinner = structured(await callTool('shape_create_node', { shape: 'box', name: 'Spinner' }));
+  await callTool('scene_create', { path: '/assets/play_e2e.zscn' });
+  const spinner = structured(await callTool('mesh_create_shape', { shape: 'box', name: 'Spinner' }));
   const spinnerId = spinner?.node?.id;
   await callTool('script_write_source', { path: '/assets/scripts/e2e_spin.ts', content: PLAY_SPIN_SCRIPT });
   const attached = structured(
@@ -1337,7 +1408,7 @@ async function phaseB() {
       check('B: tool results persisted with toolCallId', toolResults.length >= 2, `count=${toolResults.length}`);
       check(
         'B: call_tool resolved to the tool it runs',
-        toolResults.some((message) => (message.toolName ?? message.tool_name) === 'shape_create_node'),
+        toolResults.some((message) => (message.toolName ?? message.tool_name) === 'mesh_create_shape'),
         `toolNames=${toolResults.map((message) => message.toolName ?? message.tool_name).join(',')}`
       );
       check('B: synthetic screenshot message persisted', syntheticScreens.length >= 1, `count=${syntheticScreens.length}`);

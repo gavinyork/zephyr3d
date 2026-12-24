@@ -9,7 +9,7 @@ description: Outdoor environments through MCP: ClipmapTerrain (size, heights, te
 - 1 unit = 1 metre, Y up. Tool positions are world space; `[x, z]` pairs are ground positions.
 - Toolsets: `terrain`, `water` (rivers, water interaction), `road`, `foliage`, plus `node`, `scene` and `editor` for nodes, properties and captures. Read schemas with `describe_toolset` before the first call.
 - Guides (docs_read_guide): `editor/terrain-tools.md`, `terrain-runtime.md`, `editor/road-tools.md`, `editor/foliage-tools.md`, `foliage.md`, `water.md`, `sky.md`.
-- `scene_checkpoint` before big steps (keeps the last 3); `editor_save_scene` after each finished stage.
+- `scene_checkpoint` before big steps (keeps the last 3); `scene_save` after each finished stage.
 
 ## Build order
 1. Terrain: size, then heights, then detail layers + splat, then grass layers + grass density.

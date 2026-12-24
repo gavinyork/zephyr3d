@@ -6,6 +6,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { isMainThread, parentPort, workerData } from 'node:worker_threads';
+import { TOOL_OUTPUT_SCHEMAS, validateOutput } from './output-schemas/index.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1904,7 +1905,7 @@ const BASE_TOOLS = [
   {
     name: 'project_get_current',
     description:
-      'Get the currently opened editor project. Returns projectInfo with name and id when a project is open, otherwise returns err with the reason.',
+      'Get the currently opened editor project. Returns project_info with name and id when a project is open, otherwise returns err with the reason.',
     inputSchema: { type: 'object', properties: {} }
   },
   {
@@ -2138,7 +2139,7 @@ const BASE_TOOLS = [
   {
     name: 'asset_get_builtin_materials',
     description:
-      'List built-in material assets. These built-in materials are read-only references under /assets/@builtins/materials and cannot be modified in place. If you need to change material properties, first clone the material with asset_clone_material, then edit the cloned asset. Returns { material_list, err }.',
+      'List built-in material assets. These built-in materials are read-only references under /assets/@builtins/materials and cannot be modified in place. If you need to change material properties, first clone the material with material_clone, then edit the cloned asset. Returns { material_list, err }.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -2426,7 +2427,7 @@ const BASE_TOOLS = [
     }
   },
   {
-    name: 'asset_create_material',
+    name: 'material_create',
     description:
       'Create a material asset in a project asset directory from a built-in material class. PBRMetallicRoughnessMaterial is the recommended default for realistic surfaces (set baseColor/metallic/roughness with material_set_properties afterwards); use UnlitMaterial only for effects/markers, and Lambert/Blinn only when a stylized or performance-first look is explicitly wanted. Returns { path, err }.',
     inputSchema: {
@@ -2456,7 +2457,7 @@ const BASE_TOOLS = [
     }
   },
   {
-    name: 'asset_clone_material',
+    name: 'material_clone',
     description:
       'Clone a material asset to a writable project asset path. Use this before changing properties on a built-in material, because built-in materials are read-only and cannot be modified in place. Returns { err }.',
     inputSchema: {
@@ -2478,7 +2479,7 @@ const BASE_TOOLS = [
   },
   {
     name: 'material_get_classes',
-    description: 'Get the list of material classes supported by asset_create_material.',
+    description: 'Get the list of material classes supported by material_create.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -2847,7 +2848,7 @@ const BASE_TOOLS = [
     }
   },
   {
-    name: 'shape_create_node',
+    name: 'mesh_create_shape',
     description:
       'Create a built-in primitive mesh node in the current scene (defaults to a PBR metallic-roughness material). Best for placeholders and genuinely simple geometry; for anything more detailed or organic, prefer model_generate_begin with revolve/surface/curve/csg nodes and higher segment counts. Supports optional parent, name, and local transform.',
     inputSchema: {
@@ -2895,7 +2896,7 @@ const BASE_TOOLS = [
   {
     name: 'node_get_class',
     description:
-      'Get the class of a scene node by persistent node id. Returns { nodeClass, err } where nodeClass is null on error.',
+      'Get the class of a scene node by persistent node id. Returns { node_class, err } where nodeClass is null on error.',
     inputSchema: {
       type: 'object',
       required: ['id'],
@@ -2964,7 +2965,7 @@ const BASE_TOOLS = [
   },
   {
     name: 'node_get_parent',
-    description: 'Get the parent node id of a scene node by persistent node id. Returns { parentNode, err }.',
+    description: 'Get the parent node id of a scene node by persistent node id. Returns { parent_node, err }.',
     inputSchema: {
       type: 'object',
       required: ['id'],
@@ -3208,7 +3209,7 @@ const BASE_TOOLS = [
     }
   },
   {
-    name: 'editor_create_scene',
+    name: 'scene_create',
     description:
       'Create a new scene in the current project. Optionally provide path, such as /assets/new_scene.zscn. Returns editor status plus err if failed.',
     inputSchema: {
@@ -3221,7 +3222,7 @@ const BASE_TOOLS = [
     }
   },
   {
-    name: 'editor_open_scene',
+    name: 'scene_open',
     description:
       'Open an existing scene asset in the current project. Returns editor status plus err if failed.',
     inputSchema: {
@@ -3235,7 +3236,7 @@ const BASE_TOOLS = [
     }
   },
   {
-    name: 'editor_save_scene',
+    name: 'scene_save',
     description: 'Save the current scene to its existing path. Returns editor status plus err if failed.',
     inputSchema: {
       type: 'object',
@@ -3247,7 +3248,7 @@ const BASE_TOOLS = [
   {
     name: 'editor_call',
     description:
-      'Advanced escape hatch: call a raw browser bridge method. Prefer the typed tools such as editor_create_scene, editor_open_scene, editor_save_scene, editor_screenshot, and editor_console_logs when available.',
+      'Advanced escape hatch: call a raw browser bridge method. Prefer the typed tools such as scene_create, scene_open, scene_save, editor_screenshot, and editor_console_logs when available.',
     inputSchema: {
       type: 'object',
       required: ['method'],
@@ -3438,7 +3439,7 @@ const BASE_TOOLS = [
   {
     name: 'play_query',
     description:
-      'Read nodes of the running scene: id, name, class, local position, rotation (quaternion x, y, z, w) and scale, world position, world rotation and world forward (the -Z axis), and visibility. nodes takes persistent ids or names (a name matches every node with it); without nodes every named node is listed, up to 200. properties reads node properties by their node_get_property_list names. Returns { frame, time, nodes, missing, err }.',
+      'Read nodes of the running scene: id, name, class, local position, rotation (quaternion x, y, z, w) and scale, world position, world rotation and world forward (the -Z axis), whether it is hidden, and its parent_id. nodes takes persistent ids or names (a name matches every node with it); without nodes every named node is listed, up to 200. properties reads node properties by their node_get_property_list names, returned under the properties of each node by those names. Returns { frame, time, nodes, missing, truncated, err }: truncated when the 200 nodes did not cover every match.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -3456,7 +3457,7 @@ const BASE_TOOLS = [
   {
     name: 'play_logs',
     description:
-      'Console output and uncaught errors of the running game; errors carry a stack naming the script and line. A message repeated in a row is counted, not repeated. since returns the entries after that seq. Returns { entries: [{ seq, level, message, stack, count, frame }], last_seq, error_count, warning_count, err }.',
+      'Console output and uncaught errors of the running game; errors carry a stack naming the script and line. A message repeated in a row is counted, not repeated. since returns the entries after that seq. Returns { entries: [{ seq, level, message, stack, count, frame }], last_seq, error_count, warning_count, truncated, err }: truncated when entries older than the returned ones were left out.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -3561,7 +3562,7 @@ const BASE_TOOLS = [
   {
     name: 'scene_restore',
     description:
-      'Restore the current scene from a checkpoint created by scene_checkpoint. Defaults to the most recent checkpoint when id is omitted. The restored state is loaded in-memory and marked unsaved; call editor_save_scene to persist it. Returns { restored, err }.',
+      'Restore the current scene from a checkpoint created by scene_checkpoint. Defaults to the most recent checkpoint when id is omitted. The restored state is loaded in-memory and marked unsaved; call scene_save to persist it. Returns { restored, err }.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -4637,7 +4638,7 @@ const BASE_TOOLS = [
   {
     name: 'gi_probe_query',
     description:
-      'Read back the global illumination light probes of one level whose grid points lie in a world box (WebGPU, GIEnabled, the probe volume built). Per probe: world grid index, position (grid point plus relocation offset), offset, updated, inactive (classified as buried in geometry: skipped by every surface), irradiance (mean over its octahedral tile, at the GI cache exposure), sky (sky visibility 0..1), hitMin/hitMean (nearest and mean hit distance of its visibility map, near 0 for a probe buried in geometry) and sdf (scene SDF at the position, negative inside geometry). At most limit probes, nearest the box centre first. Returns { level, spacing, origin, grid, probes, err }.',
+      'Read back the global illumination light probes of one level whose grid points lie in a world box (WebGPU, GIEnabled, the probe volume built). Per probe: world grid index, position (grid point plus relocation offset), offset, updated, inactive (classified as buried in geometry: skipped by every surface), irradiance (mean over its octahedral tile, at the GI cache exposure), sky (sky visibility 0..1), hit_min/hit_mean (nearest and mean hit distance of its visibility map, near 0 for a probe buried in geometry) and sdf (scene SDF at the position, negative inside geometry). At most limit probes, nearest the box centre first. Returns { level, spacing, origin, grid, probes, err }.',
     inputSchema: {
       type: 'object',
       required: ['min', 'max'],
@@ -4773,7 +4774,7 @@ const BASE_TOOLS = [
   {
     name: 'pipeline_cache',
     description:
-      'Pipelines of the editor page device (WebGPU, or WebGL 2 programs). action stats returns how its pipelines were made: { precompiled, precompiledUsed, onDemand, onDemandPrograms } where onDemand counts pipelines a draw or dispatch compiled when issued (a stall) and onDemandPrograms names the programs of the latest of them. action precompile compiles recorded pipelines (data: the data of pipeline_recorder export, or an array of them) ahead of time (asynchronous pipeline creation on WebGPU, KHR_parallel_shader_compile on WebGL 2) and waits for the job: { result: { total, completed, failed, skipped, cancelled, elapsedMs }, stats }. action compile goes through the engine API getEngine().pipelineCache, reading pipeline cache files from the project VFS: files, defaulting to /pipeline-cache.json; returns { state, result: { ...counts, missing }, stats }.',
+      'Pipelines of the editor page device (WebGPU, or WebGL 2 programs). action stats returns how its pipelines were made: { precompiled, precompiled_used, on_demand, on_demand_programs } where on_demand counts pipelines a draw or dispatch compiled when issued (a stall) and on_demand_programs names the programs of the latest of them. action precompile compiles recorded pipelines (data: the data of pipeline_recorder export, or an array of them) ahead of time (asynchronous pipeline creation on WebGPU, KHR_parallel_shader_compile on WebGL 2) and waits for the job: { result: { total, completed, failed, skipped, cancelled, elapsed_ms }, stats }. action compile goes through the engine API getEngine().pipelineCache, reading pipeline cache files from the project VFS: files, defaulting to /pipeline-cache.json; returns { state, result: { ...counts, missing }, stats }.',
     inputSchema: {
       type: 'object',
       required: ['action'],
@@ -5208,8 +5209,8 @@ const TOOLSETS = [
     description: 'Material assets: material classes, create or clone a material, read and edit its properties.',
     tools: [
       'material_get_classes',
-      'asset_create_material',
-      'asset_clone_material',
+      'material_create',
+      'material_clone',
       'material_get_property_list',
       'material_get_properties',
       'material_set_properties'
@@ -5235,9 +5236,9 @@ const TOOLSETS = [
     description:
       'The current scene: create, open and save scene files, an outline of the whole node tree, scene-level properties (environment light, sky, clouds, fog, atmosphere, wind, GI and SDF settings, physics settings), root node and selection, checkpoints to roll edits back.',
     tools: [
-      'editor_create_scene',
-      'editor_open_scene',
-      'editor_save_scene',
+      'scene_create',
+      'scene_open',
+      'scene_save',
       'scene_get_property_list',
       'scene_get_properties',
       'scene_set_properties',
@@ -5290,7 +5291,7 @@ const TOOLSETS = [
     description:
       'Mesh nodes: built-in shapes, instantiate prefabs, create a mesh from a primitive and a material, get or set the material and primitive of a mesh.',
     tools: [
-      'shape_create_node',
+      'mesh_create_shape',
       'mesh_load_from_asset',
       'mesh_create',
       'mesh_get_material',
@@ -5436,9 +5437,11 @@ function buildToolCatalog() {
   const publicTools = [];
   for (const tool of BASE_TOOLS) {
     if (!HIDDEN_TOOL_NAMES.has(tool.name)) {
+      const outputSchema = TOOL_OUTPUT_SCHEMAS[tool.name];
       publicTools.push({
         ...tool,
         inputSchema: cloneSchema(tool.inputSchema ?? { type: 'object', properties: {} }),
+        ...(outputSchema ? { outputSchema: cloneSchema(outputSchema) } : {}),
         annotations: {
           ...(tool.annotations ?? {}),
           readOnlyHint: READONLY_TOOL_NAMES.has(tool.name)
@@ -5451,6 +5454,33 @@ function buildToolCatalog() {
 
 const TOOLS = buildToolCatalog();
 const TOOL_BY_NAME = new Map(TOOLS.map((tool) => [tool.name, tool]));
+for (const name of Object.keys(TOOL_OUTPUT_SCHEMAS)) {
+  if (!TOOL_BY_NAME.has(name)) {
+    throw new Error(`Output schema given for unknown tool ${name}`);
+  }
+}
+
+// Former names of renamed tools, now named after the toolset they are in. They are still accepted
+// wherever a tool is named (tools/call, call_tool, describe_toolset, batch, editor_run_script) but
+// are not listed.
+const TOOL_ALIASES = new Map([
+  ['asset_create_material', 'material_create'],
+  ['asset_clone_material', 'material_clone'],
+  ['editor_create_scene', 'scene_create'],
+  ['editor_open_scene', 'scene_open'],
+  ['editor_save_scene', 'scene_save'],
+  ['shape_create_node', 'mesh_create_shape']
+]);
+for (const [alias, name] of TOOL_ALIASES) {
+  if (!TOOL_BY_NAME.has(name) || TOOL_BY_NAME.has(alias)) {
+    throw new Error(`Tool alias ${alias} must name an existing tool and not be one`);
+  }
+}
+
+/** The current name of a tool given by its name or by a former one */
+function canonicalToolName(name) {
+  return typeof name === 'string' ? (TOOL_ALIASES.get(name) ?? name) : name;
+}
 
 function buildToolsetIndex() {
   const toolsetByTool = new Map();
@@ -5514,7 +5544,7 @@ const META_TOOLS = [
   {
     name: 'describe_toolset',
     description:
-      'Get the tools of a toolset with their full descriptions and input schemas, and whether each only reads state. Pass tool_names to describe only those tools; toolset_name may then be omitted.',
+      'Get the tools of a toolset with their full descriptions, input schemas and output schemas (the fields of the structured result, which is also the JSON text result), and whether each only reads state. Pass tool_names to describe only those tools; toolset_name may then be omitted.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -5795,7 +5825,8 @@ function describeToolEntry(tool) {
     toolset: TOOLSET_BY_TOOL.get(tool.name),
     read_only: !!tool.annotations?.readOnlyHint,
     description: tool.description ?? '',
-    inputSchema: tool.inputSchema
+    inputSchema: tool.inputSchema,
+    ...(tool.outputSchema ? { outputSchema: tool.outputSchema } : {})
   };
 }
 
@@ -5832,7 +5863,9 @@ const metaHandlers = {
   async describe_toolset(args) {
     const toolsetName = typeof args.toolset_name === 'string' ? args.toolset_name.trim() : '';
     const toolNames = Array.isArray(args.tool_names)
-      ? args.tool_names.filter((name) => typeof name === 'string' && name.trim()).map((name) => name.trim())
+      ? args.tool_names
+          .filter((name) => typeof name === 'string' && name.trim())
+          .map((name) => canonicalToolName(name.trim()))
       : [];
     let toolset = null;
     if (toolsetName) {
@@ -5870,7 +5903,7 @@ const metaHandlers = {
     return new ToolTextResult(JSON.stringify(result));
   },
   async call_tool(args) {
-    const toolName = typeof args.tool_name === 'string' ? args.tool_name.trim() : '';
+    const toolName = typeof args.tool_name === 'string' ? canonicalToolName(args.tool_name.trim()) : '';
     if (!toolName) {
       return new ToolTextResult('call_tool requires tool_name', true);
     }
@@ -5928,8 +5961,8 @@ const BATCH_FORBIDDEN_TOOLS = new Set([
   'editor_undo',
   'editor_redo',
   'scene_restore',
-  'editor_open_scene',
-  'editor_create_scene',
+  'scene_open',
+  'scene_create',
   'project_create',
   'project_open',
   'project_close',
@@ -5947,15 +5980,15 @@ const NOT_UNDOABLE_TOOLS = new Set([
   'texture_generate',
   'asset_import_from_url',
   'asset_import_model',
-  'asset_create_material',
-  'asset_clone_material',
+  'material_create',
+  'material_clone',
   'material_set_properties',
   'script_write_source',
   'node_save_prefab',
   'primitive_export_glb',
   'model_generate_begin',
   'sdf_bake',
-  'editor_save_scene',
+  'scene_save',
   'scene_checkpoint',
   'skills_save',
   'skills_delete',
@@ -5991,7 +6024,7 @@ async function runBatch(args) {
   }
   for (let i = 0; i < calls.length; i++) {
     const call = calls[i];
-    const name = typeof call?.tool_name === 'string' ? call.tool_name.trim() : '';
+    const name = typeof call?.tool_name === 'string' ? canonicalToolName(call.tool_name.trim()) : '';
     if (!name) {
       return { ok: false, results: [], err: `calls[${i}] has no tool_name` };
     }
@@ -6016,7 +6049,7 @@ async function runBatch(args) {
   const notUndone = [];
   let failedIndex = null;
   for (let i = 0; i < calls.length; i++) {
-    const name = calls[i].tool_name.trim();
+    const name = canonicalToolName(calls[i].tool_name.trim());
     let envelope;
     try {
       envelope = await invokeTool(name, calls[i].arguments ?? {});
@@ -6104,7 +6137,7 @@ async function runScript(args) {
   try {
     step = await bridge.send('script_start', { source, entry, input: args.input ?? null, timeout_ms: timeoutMs }, stepTimeout());
     while (step && !step.err && step.call) {
-      const name = String(step.call.tool_name ?? '');
+      const name = canonicalToolName(String(step.call.tool_name ?? ''));
       let reply;
       const refused = nestedToolError(name, 'a script');
       if (refused) {
@@ -6183,7 +6216,8 @@ async function runScript(args) {
   };
 }
 
-async function invokeTool(name, args) {
+async function invokeTool(toolName, args) {
+  const name = canonicalToolName(toolName);
   if (UNSAFE_TOOL_NAMES.has(name) && !UNSAFE_TOOLS_ENABLED) {
     throw new Error(
       `Tool ${name} is disabled. Set EDITOR_MCP_ENABLE_UNSAFE_TOOLS=1 to allow raw bridge access and script evaluation.`
@@ -6736,36 +6770,36 @@ const handlers = {
       Number(args.timeout_ms ?? 10000)
     );
   },
-  async asset_create_material(args) {
+  async material_create(args) {
     const directory = typeof args.directory === 'string' ? args.directory.trim() : '';
     if (!directory) {
-      return { path: null, err: 'asset_create_material requires the directory' };
+      return { path: null, err: 'material_create requires the directory' };
     }
     const materialClass = typeof args.class === 'string' ? args.class.trim() : '';
     if (!materialClass) {
-      return { path: null, err: 'asset_create_material requires the class' };
+      return { path: null, err: 'material_create requires the class' };
     }
     const name = typeof args.name === 'string' ? args.name.trim() : '';
     if (!name) {
-      return { path: null, err: 'asset_create_material requires the name' };
+      return { path: null, err: 'material_create requires the name' };
     }
     const params = { directory, class: materialClass, name };
     if (Object.prototype.hasOwnProperty.call(args, 'overwrite')) {
       params.overwrite = args.overwrite;
     }
-    return bridge.send('asset_create_material', params, Number(args.timeout_ms ?? 10000));
+    return bridge.send('material_create', params, Number(args.timeout_ms ?? 10000));
   },
-  async asset_clone_material(args) {
+  async material_clone(args) {
     const srcPath = typeof args.src_path === 'string' ? args.src_path.trim() : '';
     if (!srcPath) {
-      return { err: 'asset_clone_material requires src_path' };
+      return { err: 'material_clone requires src_path' };
     }
     const dstPath = typeof args.dst_path === 'string' ? args.dst_path.trim() : '';
     if (!dstPath) {
-      return { err: 'asset_clone_material requires dst_path' };
+      return { err: 'material_clone requires dst_path' };
     }
     return bridge.send(
-      'asset_clone_material',
+      'material_clone',
       { src_path: srcPath, dst_path: dstPath },
       Number(args.timeout_ms ?? 10000)
     );
@@ -6857,11 +6891,11 @@ const handlers = {
   async material_get_property_list(args) {
     const path = typeof args.path === 'string' ? args.path.trim() : '';
     if (!path) {
-      return { propertyList: null, err: 'material_get_property_list requires the material file path' };
+      return { property_list: null, err: 'material_get_property_list requires the material file path' };
     }
     const filters = propertyListFilters(args, 'material_get_property_list');
     if (filters.err) {
-      return { propertyList: null, err: filters.err };
+      return { property_list: null, err: filters.err };
     }
     return bridge.send('getMaterialPropertyList', { path, ...filters.params }, Number(args.timeout_ms ?? 10000));
   },
@@ -6989,7 +7023,7 @@ const handlers = {
   async scene_get_property_list(args) {
     const filters = propertyListFilters(args, 'scene_get_property_list');
     if (filters.err) {
-      return { propertyList: null, err: filters.err };
+      return { property_list: null, err: filters.err };
     }
     return bridge.send('getScenePropertyList', filters.params, Number(args.timeout_ms ?? 10000));
   },
@@ -7026,11 +7060,11 @@ const handlers = {
   async node_get_property_list(args) {
     const id = typeof args.id === 'string' ? args.id.trim() : '';
     if (!id) {
-      return { propertyList: null, err: 'node_get_property_list requires the node id' };
+      return { property_list: null, err: 'node_get_property_list requires the node id' };
     }
     const filters = propertyListFilters(args, 'node_get_property_list');
     if (filters.err) {
-      return { propertyList: null, err: filters.err };
+      return { property_list: null, err: filters.err };
     }
     return bridge.send('getNodePropertyList', { id, ...filters.params }, Number(args.timeout_ms ?? 10000));
   },
@@ -7072,10 +7106,10 @@ const handlers = {
     }
     return bridge.send('node_set_properties', { id, properties }, Number(args.timeout_ms ?? 10000));
   },
-  async shape_create_node(args) {
+  async mesh_create_shape(args) {
     const shape = typeof args.shape === 'string' ? args.shape.trim() : '';
     if (!shape) {
-      return { node: null, transform: null, err: 'shape_create_node requires the shape type' };
+      return { node: null, transform: null, err: 'mesh_create_shape requires the shape type' };
     }
     const params = { shape };
     if (typeof args.parent_id === 'string' && args.parent_id.trim()) {
@@ -7098,7 +7132,7 @@ const handlers = {
   async node_get_class(args) {
     const id = typeof args.id === 'string' ? args.id.trim() : '';
     if (!id) {
-      return { nodeClass: null, err: 'node_get_class requires the node id' };
+      return { node_class: null, err: 'node_get_class requires the node id' };
     }
     return bridge.send('getNodeClass', { id }, Number(args.timeout_ms ?? 10000));
   },
@@ -7284,7 +7318,7 @@ const handlers = {
   async node_get_parent(args) {
     const id = typeof args.id === 'string' ? args.id.trim() : '';
     if (!id) {
-      return { parentNode: null, err: 'node_get_parent requires the node id' };
+      return { parent_node: null, err: 'node_get_parent requires the node id' };
     }
     return bridge.send('getParentNode', { id }, Number(args.timeout_ms ?? 10000));
   },
@@ -7338,7 +7372,7 @@ const handlers = {
   async node_get_children(args) {
     const parent = typeof args.parent === 'string' ? args.parent.trim() : '';
     if (!parent) {
-      return { subNodes: null, err: 'node_get_children requires the parent node id' };
+      return { sub_nodes: null, err: 'node_get_children requires the parent node id' };
     }
     return bridge.send('getSubNodes', { parent }, Number(args.timeout_ms ?? 10000));
   },
@@ -7726,11 +7760,11 @@ const handlers = {
   },
   async model_generate_begin(args) {
     if (!args.spec || typeof args.spec !== 'object') {
-      return { jobId: null, status: null, err: 'model_generate_begin requires spec' };
+      return { job_id: null, status: null, err: 'model_generate_begin requires spec' };
     }
     const destPath = typeof args.dest_path === 'string' ? args.dest_path.trim() : '';
     if (!destPath) {
-      return { jobId: null, status: null, err: 'model_generate_begin requires dest_path' };
+      return { job_id: null, status: null, err: 'model_generate_begin requires dest_path' };
     }
     const params = {
       spec: normalizeGeneratedModelSpec(args.spec),
@@ -7757,11 +7791,11 @@ const handlers = {
   async model_generate_cancel(args) {
     const jobId = typeof args.job_id === 'string' ? args.job_id.trim() : '';
     if (!jobId) {
-      return { jobId: null, status: null, err: 'model_generate_cancel requires job_id' };
+      return { job_id: null, status: null, err: 'model_generate_cancel requires job_id' };
     }
     return bridge.send('model_generate_cancel', { job_id: jobId }, Number(args.timeout_ms ?? 10000));
   },
-  async editor_create_scene(args) {
+  async scene_create(args) {
     const params = {};
     if (typeof args.path === 'string' && args.path.trim()) {
       params.path = args.path.trim();
@@ -7771,10 +7805,10 @@ const handlers = {
     }
     return bridge.send('createScene', params, Number(args.timeout_ms ?? 30000));
   },
-  async editor_open_scene(args) {
+  async scene_open(args) {
     const path = typeof args.path === 'string' ? args.path.trim() : '';
     if (!path) {
-      return { err: 'editor_open_scene requires path' };
+      return { err: 'scene_open requires path' };
     }
     const params = { path };
     if (Object.prototype.hasOwnProperty.call(args, 'reset_view')) {
@@ -7782,7 +7816,7 @@ const handlers = {
     }
     return bridge.send('openScene', params, Number(args.timeout_ms ?? 30000));
   },
-  async editor_save_scene(args) {
+  async scene_save(args) {
     return bridge.send('saveScene', {}, Number(args.timeout_ms ?? 30000));
   },
   async editor_call(args) {
@@ -7845,7 +7879,7 @@ const handlers = {
       running: true,
       ...status,
       saved_scene: !!opened.saved_scene,
-      err: status?.startup_error ? `The scene failed to start: ${status.startup_error}` : null
+      err: status?.err ?? (status?.startup_error ? `The scene failed to start: ${status.startup_error}` : null)
     };
   },
   async play_stop(args) {
@@ -7939,6 +7973,32 @@ function buildToolResultEnvelope(name, result) {
   if (result instanceof ToolEnvelopeResult) {
     return result.envelope;
   }
+  const envelope = buildToolResultEnvelopeContent(name, result);
+  const schema = TOOL_BY_NAME.get(name)?.outputSchema;
+  if (schema) {
+    // A tool with an output schema has to return structured content unless it failed
+    if (envelope.structuredContent === undefined && !envelope.isError) {
+      envelope.structuredContent = {};
+    }
+    if (envelope.structuredContent !== undefined) {
+      const mismatches = validateOutput(schema, envelope.structuredContent);
+      if (mismatches.length) {
+        // Clients reject a result that does not match: leave out the fields that do not, which the
+        // text content still holds, and say so
+        log(`Result of ${name} does not match its output schema: ${mismatches.slice(0, 5).join('; ')}`);
+        const fields = new Set(mismatches.map((line) => /^\$\.([^.[:]+)/.exec(line)?.[1]).filter(Boolean));
+        const kept = Object.fromEntries(Object.entries(envelope.structuredContent).filter(([key]) => !fields.has(key)));
+        envelope.structuredContent = {
+          ...kept,
+          output_schema_mismatch: `Fields left out of the structured result, see the text result: ${[...fields].join(', ')}`
+        };
+      }
+    }
+  }
+  return envelope;
+}
+
+function buildToolResultEnvelopeContent(name, result) {
   if (result instanceof ToolTextResult) {
     return {
       content: [{ type: 'text', text: result.text }],
@@ -8117,6 +8177,44 @@ function installIpcTransport() {
   });
 }
 
+// Each skill is also a prompt, which clients offer as a slash command: it hands the agent the
+// skill's instructions, and the task when one is given
+async function listSkillPrompts() {
+  const { skills } = await loadSkills();
+  return {
+    prompts: skills.map((skill) => ({
+      name: skill.name,
+      title: skill.name
+        .split('-')
+        .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+        .join(' '),
+      description: skill.description || `The ${skill.name} skill of the Zephyr3D editor`,
+      arguments: [{ name: 'task', description: 'What to do, following the skill', required: false }]
+    }))
+  };
+}
+
+async function getSkillPrompt(name, args) {
+  const { skills } = await loadSkills();
+  const skill = typeof name === 'string' ? skills.find((item) => item.name === name.trim().toLowerCase()) : null;
+  if (!skill) {
+    throw new Error(`Unknown prompt: ${name}. Available: ${skills.map((item) => item.name).join(', ')}`);
+  }
+  const task = typeof args?.task === 'string' ? args.task.trim() : '';
+  const lead = task
+    ? `In the Zephyr3D editor, through its MCP tools: ${task}\n\nFollow the ${skill.name} skill below.`
+    : `Work in the Zephyr3D editor through its MCP tools, following the ${skill.name} skill below.`;
+  return {
+    description: skill.description,
+    messages: [
+      {
+        role: 'user',
+        content: { type: 'text', text: `${lead}\n\n# Skill: ${skill.name}\n${skill.description}\n\n${skill.body}` }
+      }
+    ]
+  };
+}
+
 async function dispatchRpc(method, params) {
   switch (method) {
     case 'initialize':
@@ -8149,7 +8247,9 @@ async function dispatchRpc(method, params) {
     case 'resources/list':
       return { resources: [] };
     case 'prompts/list':
-      return { prompts: [] };
+      return await listSkillPrompts();
+    case 'prompts/get':
+      return await getSkillPrompt(params?.name, params?.arguments ?? {});
     case 'roots/list':
       return { roots: [] };
     case 'ping':

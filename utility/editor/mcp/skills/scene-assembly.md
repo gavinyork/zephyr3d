@@ -10,32 +10,32 @@ Tools are in the `project`, `scene`, `node`, `mesh`, `material`, `camera` and `e
 ## Session start
 1. `editor_wait_ready`, then `editor_status` (project, `currentModule`, `sceneChanged`, scene stats).
 2. `project_get_current` / `project_list`, then `project_open { id }` or `project_create { name }`. Project tools refuse while the open scene has unsaved changes unless you pass `save_scene_changes` (needs a scene path) or `discard_scene_changes`. For a new game, `project_create { name, template }` with `third_person`, `first_person` or `showroom` starts from a playable scene (see the `runtime-scripts` skill) instead of an empty one.
-3. `editor_create_scene { path: "/assets/scenes/main.zscn" }` or `editor_open_scene { path }`. Always create with a `path`: the scene is saved at once, and `editor_save_scene` only saves to an existing path.
+3. `scene_create { path: "/assets/scenes/main.zscn" }` or `scene_open { path }`. Always create with a `path`: the scene is saved at once, and `scene_save` only saves to an existing path.
 4. Both scene tools replace the open scene without asking: save it first if it matters.
 5. A new scene already holds a DirectionalLight and a PerspectiveCamera (the scene camera, at (0, 8, 18) looking at the origin). Run `scene_outline` before adding lights or cameras.
 
 ## Building something
 1. `scene_outline { detail: "compact" }` to see what exists, then `scene_checkpoint { label }`.
-2. `node_create { name: "House" }` for the group, then its parts with `shape_create_node { shape, parent_id, position, scale }`.
-3. One material per look: `asset_create_material`, `material_set_properties` (`Metallic` 0 for non-metals), `mesh_set_material` on each part.
+2. `node_create { name: "House" }` for the group, then its parts with `mesh_create_shape { shape, parent_id, position, scale }`.
+3. One material per look: `material_create`, `material_set_properties` (`Metallic` 0 for non-metals), `mesh_set_material` on each part.
 4. Check the numbers with `scene_outline { root: <group id> }` or `node_get_world_bounds`, then look with `scene_capture_view { views: [...] }` from two or three sides.
-5. `editor_save_scene`.
+5. `scene_save`.
 
 ## Saving
-- `play_start` plays the scene file from disk; reopening a scene reads the file too. Save with `editor_save_scene`.
+- `play_start` plays the scene file from disk; reopening a scene reads the file too. Save with `scene_save`.
 - `play_start` saves the current scene first when it has unsaved changes (`sceneChanged` in `editor_status`). Save explicitly before opening or creating another scene, which replaces the open one without asking.
 - `material_set_properties` writes the material file immediately; which material a mesh uses is saved with the scene.
 
 ## Coordinates and rotations
 - Right-handed, +Y up, 1 unit = 1 meter (gravity is (0, -9.81, 0); scene property `MetersPerUnit`, default 1).
 - Cameras, DirectionalLight, SpotLight and RectLight face their local -Z. `scene_outline` prints their world facing as `dir=`.
-- `node_set_local_transform` and `shape_create_node` take `rotation` as a quaternion `[x, y, z, w]` (identity `[0, 0, 0, 1]`); omitted `position`/`scale`/`rotation` keep their values. 90° about +Y: `[0, 0.7071, 0, 0.7071]`; -90° about X: `[-0.7071, 0, 0, 0.7071]`.
+- `node_set_local_transform` and `mesh_create_shape` take `rotation` as a quaternion `[x, y, z, w]` (identity `[0, 0, 0, 1]`); omitted `position`/`scale`/`rotation` keep their values. 90° about +Y: `[0, 0.7071, 0, 0.7071]`; -90° about X: `[-0.7071, 0, 0, 0.7071]`.
 - The node property `Rotation` (`node_set_properties`) is Euler degrees `[x, y, z]`, ZYX order: q = qZ·qY·qX, so X applies first, then Y, then Z, about the parent axes. For lights and cameras use `[pitch, yaw, 0]`: negative pitch tilts the facing down, yaw 0 faces -Z, yaw 90 faces -X, `[-90, 0, 0]` points straight down.
 - `node_get_properties` reads `Rotation` rounded to whole degrees (`scene_outline` to 0.1°); `node_get_local_transform` gives the exact quaternion.
 - `camera_look_at { position, target, up? }` aims a camera (the active scene camera without `camera_id`). It accepts camera nodes only; aim lights with `Rotation`.
 
 ## Built-in shapes
-`shape_create_node { shape, parent_id?, name?, position?, scale?, rotation? }` (local transform) returns `{ node: { id, name, nodeClass }, transform, err }`. shape is `box`, `sphere`, `plane`, `cylinder`, `torus` or `tetrahedron`. The primitives are shared read-only assets with fixed dimensions, so size them with `scale`:
+`mesh_create_shape { shape, parent_id?, name?, position?, scale?, rotation? }` (local transform) returns `{ node: { id, name, nodeClass }, transform, err }`. shape is `box`, `sphere`, `plane`, `cylinder`, `torus` or `tetrahedron`. The primitives are shared read-only assets with fixed dimensions, so size them with `scale`:
 
 | shape | default size | pivot |
 |---|---|---|
@@ -59,8 +59,8 @@ Tools are in the `project`, `scene`, `node`, `mesh`, `material`, `camera` and `e
 - `node_save_prefab { node_id, path }` saves a node and its descendants; the node's own transform is not stored.
 
 ## Materials
-- `shape_create_node` meshes use the shared built-in `/assets/@builtins/materials/pbr_metallic_roughness.zmtl`, which `material_set_properties` refuses to edit.
-- `asset_create_material { directory: "/assets/materials", class: "PBRMetallicRoughnessMaterial", name: "red_paint" }` returns `{ path }`; then `material_set_properties { path, properties: [{ property_name, value }] }` and `mesh_set_material { mesh_id, material_path }`.
+- `mesh_create_shape` meshes use the shared built-in `/assets/@builtins/materials/pbr_metallic_roughness.zmtl`, which `material_set_properties` refuses to edit.
+- `material_create { directory: "/assets/materials", class: "PBRMetallicRoughnessMaterial", name: "red_paint" }` returns `{ path }`; then `material_set_properties { path, properties: [{ property_name, value }] }` and `mesh_set_material { mesh_id, material_path }`.
 - PBR defaults are `Metallic` 1, `Roughness` 1, `AlbedoColor` `[1, 1, 1, 1]`. A metal has no diffuse colour, so new materials (and shapes left on the built-in one) look dark grey, or mirror-like once roughness is lowered. For non-metals set `Metallic` 0 and a `Roughness` around 0.3-0.9.
 - Every mesh using a material path changes when that material is edited: create one material per look.
 - `material_get_property_list { path, compact: true }` or `{ path, query: "emissive" }` lists properties. Texture slots are named like `AlbedoTexture` and `NormalTexture`; `CullMode` `"none"` makes a surface two-sided.
@@ -82,5 +82,5 @@ Tools are in the `project`, `scene`, `node`, `mesh`, `material`, `camera` and `e
 - `batch { calls: [{ tool_name, arguments }], label? }` runs related edits as one undo step, and undoes them all if one fails. Use it for a set of changes that only make sense together (build an object from parts, rearrange a group).
 - `editor_run_script { source, input?, label? }` runs `async function run(tools, api, input)` as one undo step: `await tools.call(name, args)` returns a tool's result or throws when it fails. Use it instead of many separate calls when edits repeat or depend on earlier results (a row of lamps, one object per terrain sample, renaming by pattern). An uncaught error or the time limit undoes everything it did; `error_line` points at the failing line. It can only call tools; `api.log(...)` output comes back in `logs`.
 - File writes (scripts, materials, imports, saves) are not undo steps. `scene_checkpoint { label? }` before a risky series of edits; `scene_restore { id? }` brings back the scene and the project files as they were at the checkpoint (the latest when no id is given) and discards the checkpoints after it. Only the 3 newest checkpoints are kept, and a checkpoint restores only into the scene it was taken of.
-- The restored scene is unsaved: call `editor_save_scene` to keep it.
+- The restored scene is unsaved: call `scene_save` to keep it.
 - `node_duplicate { id, count?, offset? }` copies a node with its children, scripts and physics; `editor_select { ids }` and `editor_focus { ids? }` show the user what you are working on.

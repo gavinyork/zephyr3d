@@ -6,7 +6,7 @@ description: Importing 3D models from a URL or a project file into prefabs, plac
 # Models and Animation
 
 ## Tools
-- Toolsets (run with call_tool): `asset` (asset_search, asset_info, asset_import_model, asset_import_from_url, asset_read_directory), `mesh` (mesh_load_from_asset, mesh_get_material, mesh_set_material), `node` (node_find, node_get_world_bounds, node_set_local_transform, node_set_properties, node_create, node_set_parent, node_save_prefab), `material` (asset_clone_material, asset_create_material, material_set_properties), `modeling` (model_generate_begin/status/cancel), `animation` (node_animation_list/set/delete/preview), `play`, `script`.
+- Toolsets (run with call_tool): `asset` (asset_search, asset_info, asset_import_model, asset_import_from_url, asset_read_directory), `mesh` (mesh_load_from_asset, mesh_get_material, mesh_set_material), `node` (node_find, node_get_world_bounds, node_set_local_transform, node_set_properties, node_create, node_set_parent, node_save_prefab), `material` (material_clone, material_create, material_set_properties), `modeling` (model_generate_begin/status/cancel), `animation` (node_animation_list/set/delete/preview), `play`, `script`.
 - Read exact schemas first: `describe_toolset { tool_names: [...] }`. Every result carries `err`; check it.
 - Guides (docs_read_guide): `editor/content-browser.md`, `editor/asset-compression.md`, `mesh-lod.md`, `animation-skeleton.md`, `animation-keyframe.md`, `editor/edit-animation.md`.
 
@@ -47,7 +47,7 @@ description: Importing 3D models from a URL or a project file into prefabs, plac
 ## Swap materials of an imported model
 - Mesh nodes of an instance: `node_find { under: node_id, class: ["Mesh"] }`; current material: `mesh_get_material { mesh_id }`.
 - All instances: `material_set_properties { path, properties }` on the imported .zmtl (lost if the model is re-imported into the same folder).
-- One instance: `asset_clone_material { src_path, dst_path }` to a path outside the import folder (or `asset_create_material`), edit it, then `mesh_set_material { mesh_id, material_path }`. Changes inside a prefab instance are saved with the scene as overrides of that instance.
+- One instance: `material_clone { src_path, dst_path }` to a path outside the import folder (or `material_create`), edit it, then `mesh_set_material { mesh_id, material_path }`. Changes inside a prefab instance are saved with the scene as overrides of that instance.
 
 ## Procedural meshes
 - `model_generate_begin { spec: { nodes: [...] }, dest_path: "/assets/generated/x.zmsh", name?, create_node? }` -> `{ jobId }`. `create_node` defaults to true (a Mesh node under the scene root).
@@ -87,7 +87,7 @@ export default class extends RuntimeScript<SceneNode> {
 - Tracks set the whole local value: a translation track overrides where the node was placed, a rotation track its whole rotation. Put the moving part under a pivot (`node_create` a SceneNode at the placement or at the rotation axis, `node_set_parent` the part under it) and animate the pivot.
 - Spinning: `euler_rotation` from `[0, 0, 0]` at 0 to `[0, 360, 0]` at the period loops seamlessly.
 - `duration` defaults to the last keyframe time; looping uses it as the period.
-- `auto_play: true` starts the clip looping whenever the scene is loaded, in the editor too, but a clip made now only starts with the next load: watch it with `node_animation_preview`. `editor_save_scene` to keep clips.
+- `auto_play: true` starts the clip looping whenever the scene is loaded, in the editor too, but a clip made now only starts with the next load: watch it with `node_animation_preview`. `scene_save` to keep clips.
 - Example, a pivot turning once every 4 s:
   `{ node_id: pivot, clip: "Spin", auto_play: true, tracks: [{ type: "euler_rotation", keyframes: [{ time: 0, value: [0, 0, 0] }, { time: 4, value: [0, 360, 0] }] }] }`
 
