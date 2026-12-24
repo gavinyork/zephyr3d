@@ -3467,6 +3467,32 @@ const BASE_TOOLS = [
     }
   },
   {
+    name: 'editor_run_script',
+    description:
+      'Run a JavaScript program that calls editor tools, as one step of the undo history: loops, conditions and arguments computed from earlier results, without a round trip per call. The source defines `async function run(tools, api, input)`. `await tools.call(name, args)` runs a tool (the names and arguments call_tool takes) and returns its result object; when the tool fails it throws an Error with the reason (err.result holds the result), which the script may catch to go on. api has math (Math plus clamp, lerp, smoothstep, remap, degToRad...; no random), rng(seed) -> { next(), range(min, max), int(min, max) }, noise { value2, value3, fbm2, fbm3 }, vec3, curve and log(...values) (returned in logs). The script runs in a worker: no DOM, network, timers or engine objects, only tools. When it throws or runs out of time every call it made is undone, except effects outside the undo history (file writes, imports, saving; listed in not_undone); when it succeeds, a later editor_undo undoes all of it. At most 1000 tool calls. Undo, redo, scene_restore, opening or creating scenes and projects, screenshots, batch and nested scripts are not allowed inside. Returns { ok, result (what run returns), logs, tool_calls, calls_by_tool, rolled_back, not_undone, err, error_line }.',
+    inputSchema: {
+      type: 'object',
+      required: ['source'],
+      properties: {
+        source: {
+          type: 'string',
+          description:
+            "JavaScript defining async function run(tools, api, input). Example: async function run(tools, api, input) { const ids = []; for (let i = 0; i < input.count; i++) { const lamp = await tools.call('node_create', { class: 'PointLight', name: `Lamp${i}` }); await tools.call('node_set_local_transform', { id: lamp.node_id, position: [i * input.spacing, 3, 0] }); ids.push(lamp.node_id); } return ids; }"
+        },
+        input: { description: 'JSON value passed to run as input.' },
+        entry: { type: 'string', default: 'run', description: 'Name of the function to call.' },
+        label: { type: 'string', description: 'Description of the step in the undo history.' },
+        timeout_ms: {
+          type: 'number',
+          default: 120000,
+          minimum: 1000,
+          maximum: 600000,
+          description: 'Time limit of the whole script, tool calls included.'
+        }
+      }
+    }
+  },
+  {
     name: 'node_duplicate',
     description:
       'Duplicate a node with its children, materials, scripts, physics and animations, under the same parent, as Edit > Clone does. count copies are made, copy k moved by k times offset in the parent space. All copies are one undo step. Terrain cannot be duplicated. Returns { nodes: [{ id, name }], err }.',
@@ -5039,8 +5065,17 @@ const TOOLSETS = [
   {
     name: 'edit',
     description:
-      'Editing the scene as a whole: undo and redo, the undo history, run several tool calls as one undo step (batch), duplicate nodes, select nodes and focus the view on them.',
-    tools: ['editor_undo', 'editor_redo', 'editor_history', 'batch', 'node_duplicate', 'editor_select', 'editor_focus']
+      'Editing the scene as a whole: undo and redo, the undo history, run several tool calls as one undo step (batch) or a script calling tools with loops and conditions (editor_run_script), duplicate nodes, select nodes and focus the view on them.',
+    tools: [
+      'editor_undo',
+      'editor_redo',
+      'editor_history',
+      'batch',
+      'editor_run_script',
+      'node_duplicate',
+      'editor_select',
+      'editor_focus'
+    ]
   },
   {
     name: 'node',
@@ -5695,10 +5730,11 @@ function findToolHandler(name) {
   return Object.hasOwn(metaHandlers, name) ? metaHandlers[name] : null;
 }
 
-// Tools a batch may not run: they walk or clear the undo history the batch is writing to, switch
-// what is being edited, return images, or would nest
+// Tools a batch or a script may not run: they walk or clear the undo history the batch is writing
+// to, switch what is being edited, return images, or would nest
 const BATCH_FORBIDDEN_TOOLS = new Set([
   'batch',
+  'editor_run_script',
   'call_tool',
   'list_toolsets',
   'search_tools',
@@ -5770,16 +5806,9 @@ async function runBatch(args) {
     if (!name) {
       return { ok: false, results: [], err: `calls[${i}] has no tool_name` };
     }
-    if (BATCH_FORBIDDEN_TOOLS.has(name) || IMAGE_RESULT_TOOLS.has(name)) {
-      return { ok: false, results: [], err: `calls[${i}]: ${name} cannot run inside a batch` };
-    }
-    if (!findToolHandler(name) || !AGENT_TOOL_NAMES.has(name)) {
-      const suggestions = suggestToolNames(name);
-      return {
-        ok: false,
-        results: [],
-        err: `calls[${i}]: unknown tool ${name}.${suggestions.length ? ` Closest matches: ${suggestions.join(', ')}.` : ''}`
-      };
+    const refused = nestedToolError(name, 'a batch');
+    if (refused) {
+      return { ok: false, results: [], err: `calls[${i}]: ${refused}` };
     }
     const callArgs = call.arguments ?? {};
     if (!callArgs || typeof callArgs !== 'object' || Array.isArray(callArgs)) {
@@ -5835,6 +5864,133 @@ async function runBatch(args) {
     rolled_back: !commit && !end?.err,
     not_undone: notUndone,
     err: [failure, end?.err].filter(Boolean).join('; ') || null
+  };
+}
+
+const SCRIPT_MAX_TOOL_CALLS = 1000;
+
+/** Why a tool cannot run inside a batch or a script, or null when it can */
+function nestedToolError(name, where) {
+  if (BATCH_FORBIDDEN_TOOLS.has(name) || IMAGE_RESULT_TOOLS.has(name)) {
+    return `${name} cannot run inside ${where}`;
+  }
+  if (!findToolHandler(name) || !AGENT_TOOL_NAMES.has(name)) {
+    const suggestions = suggestToolNames(name);
+    return `Unknown tool ${name}.${suggestions.length ? ` Closest matches: ${suggestions.join(', ')}.` : ''}`;
+  }
+  return null;
+}
+
+/** The text of a failed tool result: its err, or all of its text */
+function toolFailureText(result) {
+  if (result && typeof result === 'object' && typeof result.err === 'string' && result.err) {
+    return result.err;
+  }
+  return typeof result === 'string' ? result : JSON.stringify(result);
+}
+
+async function runScript(args) {
+  const source = typeof args.source === 'string' ? args.source : '';
+  if (!source.trim()) {
+    return { ok: false, err: 'editor_run_script requires `source` defining async function run(tools, api, input)' };
+  }
+  const entry = typeof args.entry === 'string' && args.entry.trim() ? args.entry.trim() : 'run';
+  if (!/^[A-Za-z_$][0-9A-Za-z_$]*$/.test(entry)) {
+    return { ok: false, err: `entry must be a JavaScript identifier, got "${entry}"` };
+  }
+  const timeoutMs = Math.max(1000, Math.min(600000, Number(args.timeout_ms) || 120000));
+  const deadline = Date.now() + timeoutMs;
+  const label = typeof args.label === 'string' && args.label.trim() ? args.label.trim() : 'Run script';
+  const begin = await bridge.send('history_begin_group', { label }, 10000);
+  if (begin?.err) {
+    return { ok: false, err: begin.err };
+  }
+  const callsByTool = {};
+  const notUndone = [];
+  let toolCalls = 0;
+  let step = null;
+  let failure = null;
+  // Time left for the page to hand back the next step: the script's own limit ends it there first
+  const stepTimeout = () => Math.max(0, deadline - Date.now()) + 15000;
+  try {
+    step = await bridge.send('script_start', { source, entry, input: args.input ?? null, timeout_ms: timeoutMs }, stepTimeout());
+    while (step && !step.err && step.call) {
+      const name = String(step.call.tool_name ?? '');
+      let reply;
+      const refused = nestedToolError(name, 'a script');
+      if (refused) {
+        reply = { error: refused };
+      } else if (toolCalls >= SCRIPT_MAX_TOOL_CALLS) {
+        reply = { error: `A script makes at most ${SCRIPT_MAX_TOOL_CALLS} tool calls` };
+      } else {
+        toolCalls++;
+        callsByTool[name] = (callsByTool[name] ?? 0) + 1;
+        if (NOT_UNDOABLE_TOOLS.has(name) && !notUndone.includes(name)) {
+          notUndone.push(name);
+        }
+        let envelope;
+        try {
+          const callArgs = JSON.parse(step.call.arguments_json || '{}');
+          if (!callArgs || typeof callArgs !== 'object' || Array.isArray(callArgs)) {
+            throw new Error(`Arguments of ${name} must be an object`);
+          }
+          envelope = await invokeTool(name, callArgs);
+        } catch (err) {
+          envelope = { content: [{ type: 'text', text: err instanceof Error ? err.message : String(err) }], isError: true };
+        }
+        const result = batchEntryResult(envelope);
+        const resultJson = JSON.stringify(result ?? null);
+        reply = envelope?.isError ? { error: toolFailureText(result), result_json: resultJson } : { result_json: resultJson };
+      }
+      step = await bridge.send('script_resume', { id: step.id, call_id: step.call_id, reply }, stepTimeout());
+    }
+  } catch (err) {
+    failure = err instanceof Error ? err.message : String(err);
+    await bridge.send('script_abort', {}, 10000).catch(() => {});
+  }
+  if (!failure && step?.err) {
+    failure = step.err;
+  }
+  if (!failure && step?.error) {
+    failure = `The script failed${typeof step.line === 'number' ? ` at line ${step.line}` : ''}: ${step.error}`;
+  }
+  const commit = !failure && step?.done === true;
+  if (!commit && !failure) {
+    failure = 'The script ended without a result';
+  }
+  let end;
+  try {
+    end = await bridge.send('history_end_group', { group: begin.group, commit }, 300000);
+  } catch (err) {
+    end = { err: err instanceof Error ? err.message : String(err) };
+  }
+  let result = null;
+  if (commit) {
+    try {
+      result = JSON.parse(step.result_json ?? 'null');
+    } catch {
+      result = null;
+    }
+  }
+  const rolledBack = !commit && !end?.err;
+  return {
+    ok: commit && !end?.err,
+    result,
+    logs: Array.isArray(step?.logs) ? step.logs : [],
+    tool_calls: toolCalls,
+    calls_by_tool: callsByTool,
+    rolled_back: rolledBack,
+    not_undone: notUndone,
+    ...(typeof step?.line === 'number' ? { error_line: step.line } : {}),
+    err:
+      [
+        failure && rolledBack && toolCalls > 0
+          ? `${failure}; its tool calls were undone${notUndone.length ? ` except the effects of ${notUndone.join(', ')}` : ''}`
+          : failure,
+        end?.err
+      ]
+        .filter(Boolean)
+        .join('; ') || null
   };
 }
 
@@ -6843,6 +6999,9 @@ const handlers = {
   },
   async batch(args) {
     return runBatch(args);
+  },
+  async editor_run_script(args) {
+    return runScript(args);
   },
   async node_duplicate(args) {
     const params = { id: typeof args.id === 'string' ? args.id.trim() : '' };

@@ -383,6 +383,7 @@ async function phaseA() {
     await agentToolChecks(light?.node_id ?? null);
     await editHistoryChecks(light?.node_id ?? null);
     await grassLayerChecks();
+    await scriptChecks();
     await playSessionChecks();
   } finally {
     await stopEditor(instance);
@@ -794,6 +795,101 @@ async function grassLayerChecks() {
     'E: grass layer seeds survive saving and reopening the scene',
     !saved?.err && !reopened?.err && JSON.stringify(reloaded) === JSON.stringify(appended),
     JSON.stringify({ saved: saved?.err ?? null, reopened: reopened?.err ?? null, reloaded })
+  );
+}
+
+async function scriptChecks() {
+  const findNames = async (name) =>
+    (structured(await callTool('node_find', { name }))?.nodes ?? []).map((node) => node.name).sort();
+  const runScript = async (args) => structured(await callTool('editor_run_script', args));
+
+  const placed = await runScript({
+    label: 'Place script nodes',
+    input: { count: 3, spacing: 4 },
+    source: `async function run(tools, api, input) {
+  const ids = [];
+  for (let i = 0; i < input.count; i++) {
+    const node = await tools.call('node_create', { class: 'SceneNode', name: 'ScriptNode' + i });
+    await tools.call('node_set_local_transform', { id: node.node_id, position: [i * input.spacing, 0, 0] });
+    ids.push(node.node_id);
+  }
+  api.log('placed', ids.length, api.math.clamp(7, 0, 5));
+  return ids;
+}`
+  });
+  const lastX =
+    structured(await callTool('node_get_local_transform', { id: placed?.result?.[2] }))?.transform?.position?.[0] ?? null;
+  const placedNames = await findNames('ScriptNode');
+  const placedUndo = structured(await callTool('editor_undo', {}));
+  const placedUndone = await findNames('ScriptNode');
+  check(
+    'F: editor_run_script calls tools in a loop as one undo step',
+    placed?.ok === true &&
+      placed.result?.length === 3 &&
+      placed.tool_calls === 6 &&
+      JSON.stringify(placed.logs) === '["placed 3 5"]' &&
+      lastX === 8 &&
+      placedNames.length === 3 &&
+      placedUndo?.done?.[0] === 'Place script nodes' &&
+      placedUndone.length === 0,
+    JSON.stringify({ placed, lastX, placedNames, placedUndo, placedUndone }).slice(0, 800)
+  );
+
+  const failed = await runScript({
+    source: `async function run(tools) {
+  await tools.call('node_create', { class: 'SceneNode', name: 'ScriptFail' });
+  await tools.call('node_set_local_transform', { id: 'no-such-node', position: [1, 2, 3] });
+}`
+  });
+  const failedNames = await findNames('ScriptFail');
+  check(
+    'F: a failing script undoes its calls and names the line',
+    failed?.ok === false && failed.rolled_back === true && failed.error_line === 3 && failedNames.length === 0,
+    JSON.stringify({ failed, failedNames }).slice(0, 600)
+  );
+
+  const caught = await runScript({
+    source: `async function run(tools, api) {
+  try {
+    await tools.call('node_set_local_transform', { id: 'no-such-node', position: [0, 0, 0] });
+  } catch (err) {
+    api.log('caught');
+  }
+  try {
+    await tools.call('editor_undo', {});
+  } catch (err) {
+    api.log(err.message);
+  }
+  return 'done';
+}`
+  });
+  check(
+    'F: a script can catch failed and refused calls',
+    caught?.ok === true &&
+      caught.result === 'done' &&
+      caught.logs?.[0] === 'caught' &&
+      /cannot run inside a script/.test(caught.logs?.[1] ?? ''),
+    JSON.stringify(caught).slice(0, 600)
+  );
+
+  const looping = await runScript({
+    timeout_ms: 3000,
+    source: `async function run(tools) {
+  await tools.call('node_create', { class: 'SceneNode', name: 'ScriptLoop' });
+  while (true) {}
+}`
+  });
+  const loopNames = await findNames('ScriptLoop');
+  const status = structured(await callTool('editor_status', {}));
+  check(
+    'F: a script stuck in a loop is stopped at its time limit and undone, the editor keeps running',
+    looping?.ok === false &&
+      looping.rolled_back === true &&
+      /ran out of time/.test(looping.err ?? '') &&
+      loopNames.length === 0 &&
+      !!status &&
+      !status.err,
+    JSON.stringify({ looping, loopNames, status: status?.err ?? 'ok' }).slice(0, 600)
   );
 }
 

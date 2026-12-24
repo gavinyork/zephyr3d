@@ -78,6 +78,7 @@ import { EditorCameraController } from './editorcontroller';
 import { shapePrimitivePaths, type ShapePrimitiveType } from './shapeprimitives';
 import { buildPrimitiveGlbFromZmshContent } from './primitiveglb';
 import { createGeneratedAssetPrimitive } from './generatedprimitive';
+import { abortToolScript, resumeToolScript, startToolScript } from './mcpscript';
 import { captureOnNextFrame } from './capture';
 import {
   generateTerrainField,
@@ -1829,6 +1830,7 @@ export function installEditorMCPBridge(editor: Editor): void {
     });
     ws.addEventListener('close', () => {
       ws = null;
+      abortToolScript('The MCP server disconnected');
       closeHistoryGroupOnDisconnect();
       window.clearTimeout(reconnectTimer);
       reconnectTimer = window.setTimeout(connect, 1000);
@@ -5070,6 +5072,12 @@ ${err.stack}`
       return beginHistoryGroup(getSceneController(editor), params);
     case 'history_end_group':
       return await endHistoryGroup(getSceneController(editor), params);
+    case 'script_start':
+      return await startToolScript(params);
+    case 'script_resume':
+      return await resumeToolScript(params);
+    case 'script_abort':
+      return abortToolScript();
     case 'node_duplicate':
       return await duplicateNode(getSceneController(editor), params);
     case 'editor_select':
