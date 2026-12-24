@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Directional lights can now save the static and dynamic shadow casters of their shadow region with the scene (ShadowMapper.staticCasterNodeIds and dynamicCasterNodeIds, ShadowStaticCasters and ShadowDynamicCasters in the editor); a listed node includes the meshes under it. Added ShadowRegion.removeCasters.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}

@@ -266,6 +266,20 @@ shadowRegion.removeCaster(character);
 shadowRegion.clearCasters();
 ```
 
+### 随灯光保存的投影体
+
+用 `addStaticCaster()` 和 `addDynamicCaster()` 添加的投影体持有的是节点本身，不会随场景保存。要把它们存进场景文件，改为在灯光的阴影设置上按持久 ID 指定节点：
+
+```javascript
+light.shadow.staticCasterNodeIds = [level.persistentId];
+light.shadow.dynamicCasterNodeIds = [player.persistentId, crates.persistentId];
+```
+
+- 列出的节点代表它子树里的所有 Mesh、ClipmapTerrain 和头发节点（包括它自己），因此一个分组节点就能代表整个关卡。
+- 节点在绘制阴影贴图时才查找：可以在节点加载之前就设置 ID，之后加到列出节点下面的节点也会算进去。
+- 静态投影体的包围盒只读取一次，它移动后才重新读取。同时位于静态和动态条目之下的节点按动态投影体处理。
+- 找不到节点的 ID 会被跳过。
+
 ### 限制范围
 
 动态投影体可能跑出场景，例如从平台边缘滚落、一直下坠的物理刚体。阴影范围会跟着它往下扩展，同一张阴影贴图被摊到越来越大的空白区域上，活动区域里的阴影就会越来越模糊、出现锯齿。用限制框把范围约束在活动区域内：
@@ -284,7 +298,8 @@ shadowRegion.setLimit(new AABB(new Vector3(-10, -1, -10), new Vector3(10, 12, 10
 
 > **编辑器提示：**  
 > 在 Zephyr3D 编辑器中，可以在方向光上通过可视化操作界面调整 ShadowRegion 的手动 AABB（`ShadowRegion`）和限制框（`ShadowRegionLimit`），  
-> 以精确包围需要方向光阴影的区域，从而避免不必要的阴影贴图浪费。
+> 以精确包围需要方向光阴影的区域，从而避免不必要的阴影贴图浪费。  
+> 随灯光保存的投影体列表是同一盏灯上的 `ShadowStaticCasters` 和 `ShadowDynamicCasters`：添加一个条目，再把场景层级里的节点拖到条目上。
 
 ---
 

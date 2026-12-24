@@ -40,6 +40,7 @@ import { LIGHT_TYPE_DIRECTIONAL, LIGHT_TYPE_NONE, LIGHT_TYPE_POINT } from '../va
 import { getDevice } from '../app/api';
 import { RenderGraphExecutor } from '../render/rendergraph/executor';
 import { ShadowRegion } from './shadow_region';
+import { ShadowCasterBindings } from './shadow_caster_bindings';
 import { warnUnsupported } from '../utility/unsupported';
 import type { SceneNode } from '../scene/scene_node';
 import type { CachedCascade } from './shadow_cache';
@@ -351,6 +352,8 @@ export class ShadowMapper extends Disposable {
   /** @internal */
   protected _shadowRegion: ShadowRegion;
   /** @internal */
+  protected _casterBindings: ShadowCasterBindings;
+  /** @internal */
   protected _shadowCaching: boolean;
   /** @internal */
   protected _depth16: boolean;
@@ -397,6 +400,7 @@ export class ShadowMapper extends Disposable {
     this._esmDepthScale = 200;
     this._shadowStrength = 1;
     this._shadowRegion = new ShadowRegion();
+    this._casterBindings = new ShadowCasterBindings();
     this._shadowCaching = false;
     this._depth16 = false;
     this._caches = new Map();
@@ -423,6 +427,40 @@ export class ShadowMapper extends Disposable {
   /** Shadow region for directional light */
   get shadowRegion() {
     return this._shadowRegion;
+  }
+  /**
+   * Nodes, by persistent id, whose meshes are static casters of the {@link ShadowMapper.shadowRegion}
+   * of a directional light: the meshes, clipmap terrains and hair nodes of each node's subtree,
+   * the node itself included. Unlike casters added to the region directly, they are saved with the
+   * light.
+   *
+   * @remarks
+   * The nodes are looked up in the light's scene when the shadow map is drawn, so ids can be set
+   * before their nodes are loaded, and nodes added under a listed node later are included. The
+   * bounds of a static caster are read once, and again only after it moves. Ids no node has are
+   * kept and skipped; an empty id is an entry whose node is not chosen yet.
+   */
+  get staticCasterNodeIds(): readonly string[] {
+    return this._casterBindings.staticIds;
+  }
+  set staticCasterNodeIds(ids: readonly string[]) {
+    this._casterBindings.staticIds = ids;
+  }
+  /**
+   * Nodes, by persistent id, whose meshes are dynamic casters of the
+   * {@link ShadowMapper.shadowRegion} of a directional light, tracked as they move: characters,
+   * vehicles, physics bodies. Saved with the light; see {@link ShadowMapper.staticCasterNodeIds}.
+   * A node in both lists, or under listed nodes of both kinds, is a dynamic caster.
+   *
+   * @remarks
+   * Set a limit with {@link ShadowRegion.setLimit} so that one leaving the play area, a body
+   * falling off the edge, does not stretch the shadow map over empty space.
+   */
+  get dynamicCasterNodeIds(): readonly string[] {
+    return this._casterBindings.dynamicIds;
+  }
+  set dynamicCasterNodeIds(ids: readonly string[]) {
+    this._casterBindings.dynamicIds = ids;
   }
   /** @internal */
   updateDirectionalShadowRegion(force = false) {
@@ -1529,6 +1567,7 @@ export class ShadowMapper extends Disposable {
   }
   /** {@inheritDoc Disposable.onDispose} */
   protected onDispose(): void {
+    this._casterBindings.dispose(this._shadowRegion);
     this._shadowRegion.dispose();
     this.releaseCaches();
   }
@@ -2057,6 +2096,9 @@ export class ShadowMapper extends Disposable {
         renderQueue.dispose();
       }
     };
+    if (this._light.isDirectionLight()) {
+      this._casterBindings.update(this._shadowRegion, scene.rootNode);
+    }
     const directionalShadowRegion = this._shadowRegion.region;
     const shadowRegion =
       this._light.isDirectionLight() && directionalShadowRegion?.isValid()

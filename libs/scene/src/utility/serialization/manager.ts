@@ -32,6 +32,7 @@ import { getBatchGroupClass } from './scene/batch';
 import { getCameraClass, getPerspectiveCameraClass, getOrthoCameraClass } from './scene/camera';
 import {
   getPunctualLightClass,
+  getShadowCasterNodeClass,
   getDirectionalLightClass,
   getSpotLightClass,
   getPointLightClass,
@@ -385,6 +386,7 @@ export class ResourceManager {
         getParticleEmitterClass(),
         getParticleBurstClass(),
         getParticleGradientClass(),
+        getShadowCasterNodeClass(),
         getPunctualLightClass(),
         getDirectionalLightClass(),
         getSpotLightClass(),

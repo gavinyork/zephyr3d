@@ -1,10 +1,136 @@
 import type { BaseLight } from '../../../scene/light';
 import { DirectionalLight, PointLight, PunctualLight, RectLight, SpotLight } from '../../../scene/light';
-import { defineProps, type SerializableClass } from '../types';
+import { defineProps, type PropertyAccessor, type SerializableClass } from '../types';
+import type { Nullable } from '@zephyr3d/base';
 import { AABB, degree2radian, radian2degree, Vector3, Vector4 } from '@zephyr3d/base';
 import { SceneNode } from '../../../scene';
 import type { ShadowMode } from '../../../shadow';
 import { ShadowMapper } from '../../../shadow/shadowmapper';
+
+/**
+ * An entry of a directional light's static or dynamic shadow caster list as edited and saved. It
+ * holds the id the entry had when it was read, so a list read before a change puts the old ids
+ * back; setting it on an entry read from the light also writes the light's list.
+ *
+ * @internal
+ */
+export class ShadowCasterNode {
+  /** The light whose list the entry was read from, null for one made on its own */
+  readonly host: Nullable<PunctualLight>;
+  readonly dynamic: boolean;
+  readonly index: number;
+  private _nodeId: string;
+  constructor(host: Nullable<PunctualLight> = null, dynamic = false, index = -1) {
+    this.host = host;
+    this.dynamic = dynamic;
+    this.index = index;
+    this._nodeId = host ? (getShadowCasterIds(host, dynamic)[index] ?? '') : '';
+  }
+  get nodeId(): string {
+    return this._nodeId;
+  }
+  set nodeId(id: string) {
+    this._nodeId = id;
+    if (this.host) {
+      const ids = [...getShadowCasterIds(this.host, this.dynamic)];
+      if (this.index >= 0 && this.index < ids.length) {
+        ids[this.index] = id;
+        setShadowCasterIds(this.host, this.dynamic, ids);
+      }
+    }
+  }
+}
+
+function getShadowCasterIds(light: PunctualLight, dynamic: boolean) {
+  return dynamic ? light.shadow.dynamicCasterNodeIds : light.shadow.staticCasterNodeIds;
+}
+
+function setShadowCasterIds(light: PunctualLight, dynamic: boolean, ids: string[]) {
+  if (dynamic) {
+    light.shadow.dynamicCasterNodeIds = ids;
+  } else {
+    light.shadow.staticCasterNodeIds = ids;
+  }
+}
+
+function shadowCasterListProperty(
+  name: string,
+  description: string,
+  dynamic: boolean
+): PropertyAccessor<PunctualLight, 'DUMMY'> {
+  return {
+    name,
+    description,
+    type: 'object_array',
+    phase: 1,
+    default: [],
+    options: {
+      objectTypes: [ShadowCasterNode],
+      inlineObjectArray: true,
+      elementLabel: 'Caster'
+    },
+    isNullable() {
+      return false;
+    },
+    get(this: PunctualLight, value) {
+      value.object = getShadowCasterIds(this, dynamic).map(
+        (_id, index) => new ShadowCasterNode(this, dynamic, index)
+      );
+    },
+    set(this: PunctualLight, value) {
+      const ids = ((value.object ?? []) as unknown[])
+        .filter((item): item is ShadowCasterNode => item instanceof ShadowCasterNode)
+        .map((item) => item.nodeId);
+      setShadowCasterIds(this, dynamic, ids);
+    },
+    create() {
+      return new ShadowCasterNode();
+    },
+    add(this: PunctualLight, value, index) {
+      const ids = [...getShadowCasterIds(this, dynamic)];
+      const item = value?.object?.[0];
+      const at = Math.max(0, Math.min(index ?? ids.length, ids.length));
+      ids.splice(at, 0, item instanceof ShadowCasterNode ? item.nodeId : '');
+      setShadowCasterIds(this, dynamic, ids);
+    },
+    delete(this: PunctualLight, index) {
+      const ids = [...getShadowCasterIds(this, dynamic)];
+      if (index >= 0 && index < ids.length) {
+        ids.splice(index, 1);
+        setShadowCasterIds(this, dynamic, ids);
+      }
+    },
+    isValid(this: PunctualLight) {
+      return !!this.castShadow && this.isDirectionLight();
+    }
+  };
+}
+
+/** @internal */
+export function getShadowCasterNodeClass(): SerializableClass {
+  return {
+    ctor: ShadowCasterNode,
+    name: 'ShadowCasterNode',
+    noTitle: true,
+    getProps() {
+      return defineProps([
+        {
+          name: 'Node',
+          description: 'The object; the meshes under it count too',
+          type: 'string',
+          default: '',
+          options: { sceneNode: { kind: 'node' } },
+          get(this: ShadowCasterNode, value) {
+            value.str[0] = this.nodeId;
+          },
+          set(this: ShadowCasterNode, value) {
+            this.nodeId = value.str[0] ?? '';
+          }
+        }
+      ]);
+    }
+  };
+}
 
 /** @internal */
 export function getPunctualLightClass(): SerializableClass {
@@ -221,6 +347,16 @@ export function getPunctualLightClass(): SerializableClass {
             return !!this.castShadow && this.isDirectionLight();
           }
         },
+        shadowCasterListProperty(
+          'ShadowStaticCasters',
+          'Objects that stay put, such as the ground, walls and buildings. Together with the dynamic casters they set the area the shadow covers, so the smaller it is the sharper the shadows; leave both empty to cover the whole scene. The meshes under an object count too',
+          false
+        ),
+        shadowCasterListProperty(
+          'ShadowDynamicCasters',
+          'Objects that move, such as characters and physics props; the shadow area follows them. Set ShadowRegionLimit too, so one that falls out of the level does not blur every shadow',
+          true
+        ),
         {
           name: 'ShadowDepthBias',
           description:

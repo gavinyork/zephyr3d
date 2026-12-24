@@ -183,27 +183,35 @@ export class ShadowRegion extends Disposable {
    * @returns `this` for chaining.
    */
   removeCaster(caster: SceneNode): this {
-    let removed = false;
+    return this.removeCasters([caster]);
+  }
+
+  /**
+   * Removes previously added shadow casters, rebuilding the region once for all of them.
+   *
+   * @param casters - The caster nodes to remove from the static or dynamic caster lists.
+   * @returns `this` for chaining.
+   */
+  removeCasters(casters: Iterable<SceneNode>): this {
+    const removing = casters instanceof Set ? (casters as Set<SceneNode>) : new Set(casters);
     let changed = false;
     for (let i = this._staticCasters.length - 1; i >= 0; i--) {
       const entry = this._staticCasters[i];
       const node = entry.ref.get();
-      if (!node || node === caster) {
+      if (!node || removing.has(node)) {
         entry.ref.dispose();
         this._staticCasters.splice(i, 1);
         changed = true;
-        removed ||= node === caster;
       }
     }
     for (let i = this._dynamicCasters.length - 1; i >= 0; i--) {
       const entry = this._dynamicCasters[i];
       const node = entry.ref.get();
-      if (!node || node === caster) {
-        (node ?? caster).off('bvchanged', entry.callback);
+      if (!node || removing.has(node)) {
+        node?.off('bvchanged', entry.callback);
         entry.ref.dispose();
         this._dynamicCasters.splice(i, 1);
         changed = true;
-        removed ||= node === caster;
       }
     }
     if (changed) {

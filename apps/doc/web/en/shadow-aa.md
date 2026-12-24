@@ -270,6 +270,20 @@ shadowRegion.removeCaster(character);
 shadowRegion.clearCasters();
 ```
 
+### Casters saved with the light
+
+Casters added with `addStaticCaster()` and `addDynamicCaster()` hold the nodes themselves and are not saved with the scene. To keep them in the scene file, name the nodes by persistent id on the light's shadow settings instead:
+
+```javascript
+light.shadow.staticCasterNodeIds = [level.persistentId];
+light.shadow.dynamicCasterNodeIds = [player.persistentId, crates.persistentId];
+```
+
+- A listed node stands for every Mesh, ClipmapTerrain and hair node under it, itself included, so one group node can name a whole level.
+- The nodes are looked up when the shadow map is drawn: the ids can be set before the nodes are loaded, and nodes added under a listed node later count too.
+- The bounds of a static caster are read once, and again only after it moves. A node under both a static and a dynamic entry is a dynamic caster.
+- Ids that no node has are skipped.
+
 ### Limiting the region
 
 Dynamic casters can wander off, for example a physics body that rolls off the edge and keeps falling. The region follows it down, and the same shadow map is spread over more and more empty space until the shadows in the play area turn blocky. Set a limit to keep the region inside the play area:
@@ -288,7 +302,8 @@ The physics examples use it, starting with [Rigid Body Physics](en/physics-intro
 
 > **Editor Tip:**  
 > In the Zephyr3D Editor, the manual AABB of ShadowRegion (`ShadowRegion`) and its limit (`ShadowRegionLimit`) can both be edited visually on a directional light,  
-> allowing precise control over the area that needs directional shadows and reducing wasted shadow map coverage.
+> allowing precise control over the area that needs directional shadows and reducing wasted shadow map coverage.  
+> The saved caster lists are `ShadowStaticCasters` and `ShadowDynamicCasters` on the same light: add an entry and drag a node from the scene hierarchy onto it.
 
 ---
 
