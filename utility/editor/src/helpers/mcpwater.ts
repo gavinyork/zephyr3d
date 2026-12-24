@@ -4,6 +4,7 @@
 import type { Water } from '@zephyr3d/scene';
 import { WaterInteraction } from '@zephyr3d/scene';
 import type { SceneController } from '../controllers/scenecontroller';
+import { SnapshotCommand, nodeResolver } from '../commands/scenecommands';
 import { findMcpNode } from './mcpnodeid';
 
 /** Fields of a WaterInteraction the tool may set, by name. */
@@ -37,6 +38,40 @@ function describe(interaction: WaterInteraction | null) {
   return out;
 }
 
+type InteractionSettings = {
+  fields: Record<string, number>;
+  followMode: WaterInteraction['followMode'];
+} | null;
+
+/** The settings of a water's interaction field (null when it has none), for undo */
+function captureSettings(water: Water): InteractionSettings {
+  const interaction = water.interaction;
+  if (!interaction) {
+    return null;
+  }
+  const fields: Record<string, number> = {};
+  for (const key of SETTABLE) {
+    fields[key] = interaction[key];
+  }
+  return { fields, followMode: interaction.followMode };
+}
+
+function restoreSettings(water: Water, settings: InteractionSettings) {
+  if (!settings) {
+    water.interaction = null;
+    return;
+  }
+  let interaction = water.interaction;
+  if (!interaction) {
+    interaction = new WaterInteraction();
+    water.interaction = interaction;
+  }
+  for (const key of SETTABLE) {
+    (interaction as any)[key] = settings.fields[key];
+  }
+  interaction.followMode = settings.followMode;
+}
+
 /**
  * Attaches, configures or detaches the interaction field of a Water node, and
  * fires impulses into it: `enabled` true creates one when missing, false
@@ -53,24 +88,46 @@ export async function editWaterInteraction(controller: SceneController | null, p
     return { interaction: null, err: `Not a Water node: ${params.node_id}` };
   }
   const water = node as Water;
-  if (params.enabled === false) {
-    water.interaction = null;
-    return { interaction: null, err: null };
+  const props: Record<string, unknown> =
+    params.properties && typeof params.properties === 'object' ? params.properties : {};
+  for (const key of Object.keys(props)) {
+    if (!(SETTABLE as readonly string[]).includes(key)) {
+      return { interaction: describe(water.interaction), err: `Unknown or read-only field: ${key}` };
+    }
   }
-  let interaction = water.interaction;
-  if (!interaction && params.enabled === true) {
-    interaction = new WaterInteraction();
-    water.interaction = interaction;
-  }
-  if (!interaction) {
+  if (!water.interaction && params.enabled !== true && params.enabled !== false) {
     return { interaction: null, err: 'The water has no interaction field; pass enabled: true to add one' };
   }
-  const props = params.properties && typeof params.properties === 'object' ? params.properties : {};
-  for (const [key, value] of Object.entries(props)) {
-    if (!(SETTABLE as readonly string[]).includes(key)) {
-      return { interaction: describe(interaction), err: `Unknown or read-only field: ${key}` };
-    }
-    (interaction as any)[key] = Number(value);
+  // Adding, removing and configuring the field are one undoable step; impulses are not undone
+  if (
+    (params.enabled === true && !water.interaction) ||
+    (params.enabled === false && water.interaction) ||
+    (params.enabled !== false && Object.keys(props).length > 0)
+  ) {
+    await controller!.view.cmdManager.execute(
+      new SnapshotCommand({
+        desc: 'Edit water interaction',
+        resolve: nodeResolver(water),
+        capture: captureSettings,
+        restore: restoreSettings,
+        change: (target: Water) => {
+          if (params.enabled === false) {
+            target.interaction = null;
+            return;
+          }
+          if (!target.interaction) {
+            target.interaction = new WaterInteraction();
+          }
+          for (const [key, value] of Object.entries(props)) {
+            (target.interaction as any)[key] = Number(value);
+          }
+        }
+      })
+    );
+  }
+  const interaction = water.interaction;
+  if (!interaction) {
+    return { interaction: null, err: null };
   }
   const impulses: unknown[] = Array.isArray(params.impulses) ? params.impulses : [];
   for (const imp of impulses) {

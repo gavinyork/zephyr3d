@@ -50,8 +50,8 @@ import { eventBus } from '../core/eventbus';
 import { ToolBar } from '../components/toolbar';
 import type { ToolBarItem } from '../components/toolbar';
 import { FontGlyph } from '../core/fontglyph';
-import type { AABB, GenericConstructor, Nullable } from '@zephyr3d/base';
-import { Interpolator, mimeTypeOf, Vector4 } from '@zephyr3d/base';
+import type { GenericConstructor, Nullable } from '@zephyr3d/base';
+import { AABB, Interpolator, mimeTypeOf, Vector4 } from '@zephyr3d/base';
 import { DRef, HttpFS, PathUtils } from '@zephyr3d/base';
 import { ASSERT, Matrix4x4, Quaternion, Vector3 } from '@zephyr3d/base';
 import type { TRS } from '../types';
@@ -1993,7 +1993,29 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
     if (camera === node) {
       return;
     }
-    const aabb = calcHierarchyBoundingBoxWorld(node);
+    this.lookAtBounds(camera, calcHierarchyBoundingBoxWorld(node));
+  }
+  /** Flies the camera to frame several nodes at once, as focusing on one does */
+  lookAtNodes(camera: Camera, nodes: SceneNode[]) {
+    const nodeBounds = nodes
+      .filter((node) => node !== camera)
+      .map((node) => calcHierarchyBoundingBoxWorld(node));
+    if (nodeBounds.length === 0) {
+      return;
+    }
+    const aabb = new AABB();
+    aabb.beginExtend();
+    for (const bounds of nodeBounds) {
+      aabb.extend(bounds.minPoint);
+      aabb.extend(bounds.maxPoint);
+    }
+    this.lookAtBounds(camera, aabb);
+  }
+  /** Whether the camera is still flying to what was focused */
+  get cameraAnimating() {
+    return !!this._animatedCamera;
+  }
+  private lookAtBounds(camera: Camera, aabb: AABB) {
     const nodePos = aabb.center;
     const radius = aabb.diagonalLength * 0.5;
     const distance = Math.max(radius / camera.getTanHalfFovy(), camera.getNearPlane() + 1);
@@ -2967,6 +2989,17 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
   public getSelectedSceneNodes() {
     return this._sceneHierarchy ? [...this._sceneHierarchy.selectedNodes] : [];
   }
+  /** Selects nodes in the hierarchy as clicking them does; the last one becomes the active node */
+  public selectSceneNodes(nodes: SceneNode[]) {
+    if (!this._sceneHierarchy) {
+      return;
+    }
+    if (nodes.length === 0) {
+      this._sceneHierarchy.selectNode(null);
+    } else {
+      this._sceneHierarchy.selectNodes(nodes, nodes[nodes.length - 1]);
+    }
+  }
   private getTransformSelectionNodes(source?: SceneNode) {
     const selected = this.getTopLevelSelection(this.getSelectedSceneNodes()).filter(
       (node) =>
@@ -3233,9 +3266,29 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
     if (!node) {
       return null;
     }
-    if (node === this.controller.model.scene.mainCamera) {
-      Dialog.messageBox('Zephyr3d editor', 'Cannot delete main camera');
-      return null;
+    const { command, err } = this.createDeleteNodeCommand(node);
+    if (!command) {
+      Dialog.messageBox('Zephyr3d editor', err);
+    }
+    return command;
+  }
+  /**
+   * The command that deletes a node, as the Delete command builds it: the edit tool, selection and
+   * property grid let go of the node first. Reports why a node cannot be deleted rather than
+   * showing it.
+   */
+  public createDeleteNodeCommand(node: SceneNode): { command: Nullable<NodeDeleteCommand>; err: string } {
+    if (!node.parent) {
+      return { command: null, err: 'Cannot delete the root node' };
+    }
+    if (node.isParentOf(this.controller.model.scene.mainCamera)) {
+      return {
+        command: null,
+        err:
+          node === this.controller.model.scene.mainCamera
+            ? 'Cannot delete main camera'
+            : 'Cannot delete a node holding the main camera'
+      };
     }
     const editTarget = this._currentEditTool.get()?.getTarget();
     if (editTarget instanceof SceneNode && editTarget.isParentOf(node)) {
@@ -3252,7 +3305,7 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
     if (node.isParentOf(this._postGizmoRenderer!.node)) {
       this._postGizmoRenderer!.node = null;
     }
-    return new NodeDeleteCommand(node);
+    return { command: new NodeDeleteCommand(node), err: '' };
   }
   private handleWorkspaceDragEnter(_type: string, payload: { isDir: boolean; path: string }) {
     const mimeType = getEngine().VFS.guessMIMEType(payload.path);

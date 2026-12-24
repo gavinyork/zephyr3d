@@ -3398,6 +3398,119 @@ const BASE_TOOLS = [
     }
   },
   {
+    name: 'editor_undo',
+    description:
+      'Undo the newest steps of the editor undo history, the one Edit > Undo walks. Edits made through editor tools (node, scene, mesh, script attachment, physics, animation, terrain, foliage, road, river edits) are steps of it; file writes (asset_write_file, script_write_source, material_set_properties, imports, saving) are not, roll those back with scene_restore. Stops before a step made by the user in the editor UI unless include_user_edits is true. Returns { done (descriptions of the undone steps), stopped_at, next_undo, next_redo, err }.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        steps: { type: 'integer', minimum: 1, maximum: 100, default: 1, description: 'How many steps to undo.' },
+        include_user_edits: {
+          type: 'boolean',
+          default: false,
+          description: 'Also undo steps the user made in the editor UI.'
+        }
+      }
+    }
+  },
+  {
+    name: 'editor_redo',
+    description:
+      'Redo steps undone with editor_undo or Edit > Undo, oldest first. A new edit after an undo discards what could be redone. Stops before a step made by the user unless include_user_edits is true. Returns { done, stopped_at, next_undo, next_redo, err }.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        steps: { type: 'integer', minimum: 1, maximum: 100, default: 1, description: 'How many steps to redo.' },
+        include_user_edits: {
+          type: 'boolean',
+          default: false,
+          description: 'Also redo steps the user made in the editor UI.'
+        }
+      }
+    }
+  },
+  {
+    name: 'editor_history',
+    description:
+      'List the editor undo history, newest first: what each step did, who made it (origin agent or user) and whether it is in effect (done) or undone. Opening, creating or restoring a scene clears it. Returns { total, undoable, redoable, entries: [{ index, desc, origin, done }], batch_running, err }.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        limit: { type: 'integer', minimum: 1, maximum: 200, default: 20, description: 'Most entries to list.' }
+      }
+    }
+  },
+  {
+    name: 'batch',
+    description:
+      'Run several editor tool calls in order as one step of the undo history. Stops at the first call that fails and undoes the calls before it, so the batch either fully applies or leaves the scene as it was; a later editor_undo undoes a successful batch as a whole. Effects outside the undo history (file writes, imports, saving; listed in not_undone) stay. Undo, redo, scene_restore, opening or creating scenes and projects, screenshots and nested batches are not allowed inside. Returns { ok, results: [{ tool_name, ok, result }], failed_index, rolled_back, not_undone, err }.',
+    inputSchema: {
+      type: 'object',
+      required: ['calls'],
+      properties: {
+        calls: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 100,
+          description: 'The tool calls to run, in order.',
+          items: {
+            type: 'object',
+            required: ['tool_name'],
+            properties: {
+              tool_name: { type: 'string', description: 'Name of the tool, e.g. node_set_properties.' },
+              arguments: { type: 'object', description: 'Arguments of the tool, matching its input schema.' }
+            }
+          }
+        },
+        label: { type: 'string', description: 'Description of the step in the undo history.' }
+      }
+    }
+  },
+  {
+    name: 'node_duplicate',
+    description:
+      'Duplicate a node with its children, materials, scripts, physics and animations, under the same parent, as Edit > Clone does. count copies are made, copy k moved by k times offset in the parent space. All copies are one undo step. Terrain cannot be duplicated. Returns { nodes: [{ id, name }], err }.',
+    inputSchema: {
+      type: 'object',
+      required: ['id'],
+      properties: {
+        id: { type: 'string', description: 'Id of the node to duplicate.' },
+        count: { type: 'integer', minimum: 1, maximum: 100, default: 1, description: 'How many copies to make.' },
+        offset: {
+          type: 'array',
+          items: { type: 'number' },
+          minItems: 3,
+          maxItems: 3,
+          default: [1, 0, 0],
+          description: 'Position offset [x, y, z] from one copy to the next, in the parent space.'
+        }
+      }
+    }
+  },
+  {
+    name: 'editor_select',
+    description:
+      'Select nodes in the editor hierarchy, as clicking them does, so the user sees which nodes you are working on and the property panel shows the last one. mode set replaces the selection (an empty ids list clears it), add extends it, remove trims it. Not an undo step. Returns { selected, err }.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ids: { type: 'array', items: { type: 'string' }, description: 'Ids of the nodes.' },
+        mode: { type: 'string', enum: ['set', 'add', 'remove'], default: 'set' }
+      }
+    }
+  },
+  {
+    name: 'editor_focus',
+    description:
+      'Fly the editor camera to frame nodes, as the focus button (F) does, and return once it has arrived, so a screenshot right after shows them. Frames the selection when ids is omitted. Keeps the camera direction; use camera_look_at to choose one. Not an undo step. Returns { focused, camera, transform, direction, view_center, err }.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ids: { type: 'array', items: { type: 'string' }, description: 'Ids of the nodes to frame.' }
+      }
+    }
+  },
+  {
     name: 'asset_import_model',
     description:
       'Import a 3D model (glTF .gltf with its .bin and textures, .glb, .fbx, .obj...) into the project as a .zprefab plus its meshes, materials and textures, like importing it in the content browser. The source is a URL (a .gltf URL pulls the buffers and images it references, relative to it) or a model already in the project (src_path). Generates levels of detail by default, which large meshes such as scanned trees and rocks need to be scattered in numbers. Instantiate the prefab with mesh_load_from_asset, or scatter it with foliage_set_layers. Returns { prefab_path, meshes, num_textures, num_animations, err }.',
@@ -4702,6 +4815,7 @@ const READONLY_TOOL_NAMES = new Set([
   'scene_get_root_node',
   'scene_get_selected_nodes',
   'scene_checkpoint',
+  'editor_history',
   'camera_get_active',
   'docs_search_types',
   'docs_get_type_symbol',
@@ -4907,6 +5021,12 @@ const TOOLSETS = [
       'scene_checkpoint',
       'scene_restore'
     ]
+  },
+  {
+    name: 'edit',
+    description:
+      'Editing the scene as a whole: undo and redo, the undo history, run several tool calls as one undo step (batch), duplicate nodes, select nodes and focus the view on them.',
+    tools: ['editor_undo', 'editor_redo', 'editor_history', 'batch', 'node_duplicate', 'editor_select', 'editor_focus']
   },
   {
     name: 'node',
@@ -5558,6 +5678,151 @@ function findToolHandler(name) {
     return handlers[name];
   }
   return Object.hasOwn(metaHandlers, name) ? metaHandlers[name] : null;
+}
+
+// Tools a batch may not run: they walk or clear the undo history the batch is writing to, switch
+// what is being edited, return images, or would nest
+const BATCH_FORBIDDEN_TOOLS = new Set([
+  'batch',
+  'call_tool',
+  'list_toolsets',
+  'search_tools',
+  'describe_toolset',
+  'editor_undo',
+  'editor_redo',
+  'scene_restore',
+  'editor_open_scene',
+  'editor_create_scene',
+  'project_create',
+  'project_open',
+  'project_close',
+  'project_delete',
+  'editor_wait_ready',
+  'editor_call',
+  'editor_eval'
+]);
+
+// Tools whose effects are not steps of the undo history: undoing a batch leaves them in place
+const NOT_UNDOABLE_TOOLS = new Set([
+  'asset_write_file',
+  'asset_import_from_url',
+  'asset_import_model',
+  'asset_create_material',
+  'asset_clone_material',
+  'material_set_properties',
+  'script_write_source',
+  'node_save_prefab',
+  'primitive_export_glb',
+  'model_generate_begin',
+  'sdf_bake',
+  'editor_save_scene',
+  'scene_checkpoint',
+  'skills_save',
+  'skills_delete',
+  'terrain_set_detail_layers',
+  'terrain_set_grass_layers',
+  'camera_look_at',
+  'node_animation_preview',
+  'sdf_debug_slice',
+  'play_start'
+]);
+
+/** The result of a tool inside a batch: its structured result, or its text */
+function batchEntryResult(envelope) {
+  if (envelope?.structuredContent !== undefined) {
+    return envelope.structuredContent;
+  }
+  const text = (envelope?.content ?? [])
+    .filter((item) => item?.type === 'text')
+    .map((item) => item.text)
+    .join('\n');
+  try {
+    return JSON.parse(text);
+  } catch {
+    return text;
+  }
+}
+
+async function runBatch(args) {
+  const calls = args.calls;
+  if (!Array.isArray(calls) || calls.length === 0) {
+    return { ok: false, results: [], err: 'batch requires `calls`, an array of { tool_name, arguments }' };
+  }
+  if (calls.length > 100) {
+    return { ok: false, results: [], err: 'A batch runs at most 100 calls' };
+  }
+  for (let i = 0; i < calls.length; i++) {
+    const call = calls[i];
+    const name = typeof call?.tool_name === 'string' ? call.tool_name.trim() : '';
+    if (!name) {
+      return { ok: false, results: [], err: `calls[${i}] has no tool_name` };
+    }
+    if (BATCH_FORBIDDEN_TOOLS.has(name) || IMAGE_RESULT_TOOLS.has(name)) {
+      return { ok: false, results: [], err: `calls[${i}]: ${name} cannot run inside a batch` };
+    }
+    if (!findToolHandler(name) || !AGENT_TOOL_NAMES.has(name)) {
+      const suggestions = suggestToolNames(name);
+      return {
+        ok: false,
+        results: [],
+        err: `calls[${i}]: unknown tool ${name}.${suggestions.length ? ` Closest matches: ${suggestions.join(', ')}.` : ''}`
+      };
+    }
+    const callArgs = call.arguments ?? {};
+    if (!callArgs || typeof callArgs !== 'object' || Array.isArray(callArgs)) {
+      return { ok: false, results: [], err: `calls[${i}]: arguments of ${name} must be an object` };
+    }
+  }
+  const label =
+    typeof args.label === 'string' && args.label.trim()
+      ? args.label.trim()
+      : `Batch of ${calls.length} call${calls.length === 1 ? '' : 's'}`;
+  const begin = await bridge.send('history_begin_group', { label }, 10000);
+  if (begin?.err) {
+    return { ok: false, results: [], err: begin.err };
+  }
+  const results = [];
+  const notUndone = [];
+  let failedIndex = null;
+  for (let i = 0; i < calls.length; i++) {
+    const name = calls[i].tool_name.trim();
+    let envelope;
+    try {
+      envelope = await invokeTool(name, calls[i].arguments ?? {});
+    } catch (err) {
+      envelope = { content: [{ type: 'text', text: err instanceof Error ? err.message : String(err) }], isError: true };
+    }
+    const ok = !envelope?.isError;
+    results.push({ tool_name: name, ok, result: batchEntryResult(envelope) });
+    if (NOT_UNDOABLE_TOOLS.has(name) && !notUndone.includes(name)) {
+      notUndone.push(name);
+    }
+    if (!ok) {
+      failedIndex = i;
+      break;
+    }
+  }
+  const commit = failedIndex === null;
+  let end;
+  try {
+    end = await bridge.send('history_end_group', { group: begin.group, commit }, 300000);
+  } catch (err) {
+    end = { err: err instanceof Error ? err.message : String(err) };
+  }
+  const failure =
+    failedIndex === null
+      ? null
+      : `calls[${failedIndex}] (${results[failedIndex].tool_name}) failed; the calls before it were undone${
+          notUndone.length ? ` except the effects of ${notUndone.join(', ')}` : ''
+        }`;
+  return {
+    ok: commit && !end?.err,
+    results,
+    failed_index: failedIndex,
+    rolled_back: !commit && !end?.err,
+    not_undone: notUndone,
+    err: [failure, end?.err].filter(Boolean).join('; ') || null
+  };
 }
 
 async function invokeTool(name, args) {
@@ -6545,6 +6810,46 @@ const handlers = {
   },
   async scene_restore(args) {
     return bridge.send('sceneRestore', { id: args.id }, Number(args.timeout_ms ?? 30000));
+  },
+  async editor_undo(args) {
+    return bridge.send(
+      'history_undo',
+      { steps: args.steps === undefined ? 1 : Number(args.steps), include_user_edits: args.include_user_edits === true },
+      120000
+    );
+  },
+  async editor_redo(args) {
+    return bridge.send(
+      'history_redo',
+      { steps: args.steps === undefined ? 1 : Number(args.steps), include_user_edits: args.include_user_edits === true },
+      120000
+    );
+  },
+  async editor_history(args) {
+    return bridge.send('history_list', { limit: args.limit === undefined ? 20 : Number(args.limit) }, 10000);
+  },
+  async batch(args) {
+    return runBatch(args);
+  },
+  async node_duplicate(args) {
+    const params = { id: typeof args.id === 'string' ? args.id.trim() : '' };
+    if (args.count !== undefined) {
+      params.count = Number(args.count);
+    }
+    if (args.offset !== undefined) {
+      params.offset = args.offset;
+    }
+    return bridge.send('node_duplicate', params, 120000);
+  },
+  async editor_select(args) {
+    return bridge.send(
+      'editor_select',
+      { ids: Array.isArray(args.ids) ? args.ids : [], mode: typeof args.mode === 'string' ? args.mode : 'set' },
+      10000
+    );
+  },
+  async editor_focus(args) {
+    return bridge.send('editor_focus', { ids: Array.isArray(args.ids) ? args.ids : [] }, 15000);
   },
   async node_get_parent(args) {
     const id = typeof args.id === 'string' ? args.id.trim() : '';

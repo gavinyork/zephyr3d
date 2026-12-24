@@ -1,6 +1,7 @@
 import type { HttpDirectoryReader, Immutable, VFS } from '@zephyr3d/base';
 import type { DeviceProfile } from '@zephyr3d/device';
 import { DerivedAssetService } from './derivedassets';
+import { CheckpointJournal } from './checkpoints';
 import { HttpFS, MemoryFS, PathUtils, randomUUID } from '@zephyr3d/base';
 import {
   DEFAULT_ACTIVE_MORPH_TARGET_LIMIT,
@@ -196,6 +197,8 @@ export class ProjectService {
       projectVFS.close();
     }
     projectVFS = vfs;
+    // Writes to the project's files are journaled for scene checkpoints
+    CheckpointJournal.attach(vfs !== metaVFS ? vfs : null);
     if (tryGetApp()) {
       getEngine().VFS = vfs;
       this.attachDerivedData();

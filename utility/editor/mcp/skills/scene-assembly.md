@@ -78,5 +78,8 @@ Tools are in the `project`, `scene`, `node`, `mesh`, `material`, `camera` and `e
 - `scene_capture_view` needs the scene editor to be the active module. `editor_screenshot` captures the editor itself, panels and gizmos included: use it for editor state, not for judging the scene.
 
 ## Safe experiments
-- `scene_checkpoint { label? }` before a risky series of edits; `scene_restore { id? }` rolls back (to the latest checkpoint when no id is given). Only the 3 newest checkpoints are kept, and a checkpoint restores only into the scene it was taken of.
+- Every scene edit made with editor tools is a step of the editor undo history: `editor_undo { steps? }` reverts your last steps and `editor_redo` brings them back. Undo stops before a step the user made in the editor; leave those alone unless asked. `editor_history` lists the steps.
+- `batch { calls: [{ tool_name, arguments }], label? }` runs related edits as one undo step, and undoes them all if one fails. Use it for a set of changes that only make sense together (build an object from parts, rearrange a group).
+- File writes (scripts, materials, imports, saves) are not undo steps. `scene_checkpoint { label? }` before a risky series of edits; `scene_restore { id? }` brings back the scene and the project files as they were at the checkpoint (the latest when no id is given) and discards the checkpoints after it. Only the 3 newest checkpoints are kept, and a checkpoint restores only into the scene it was taken of.
 - The restored scene is unsaved: call `editor_save_scene` to keep it.
+- `node_duplicate { id, count?, offset? }` copies a node with its children, scripts and physics; `editor_select { ids }` and `editor_focus { ids? }` show the user what you are working on.

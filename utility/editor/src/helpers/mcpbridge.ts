@@ -1,5 +1,7 @@
 import {
   applyPropertyUpdates,
+  planPropertyUpdates,
+  PropertyUpdatesCommand,
   createPropertyValueBuffer,
   getEmbeddedArrayClasses,
   getEmbeddedObjectClasses,
@@ -42,7 +44,6 @@ import {
   base64ToUint8Array,
   DRef,
   guessMimeType,
-  Matrix4x4,
   mimeTypeOf,
   PathUtils,
   Quaternion,
@@ -51,11 +52,27 @@ import {
 } from '@zephyr3d/base';
 import { SharedModel } from '@zephyr3d/scene';
 import { ProjectService } from '../core/services/project';
-import { ASSISTANT_CHECKPOINT_DIR } from '../core/services/checkpoints';
+import {
+  ASSISTANT_CHECKPOINT_DIR,
+  CHECKPOINT_ID,
+  CheckpointJournal,
+  checkpointMetaPath,
+  listCheckpoints
+} from '../core/services/checkpoints';
+import type { CheckpointInfo } from '../core/services/checkpoints';
 import { isDesktopApp } from '../core/services/desktop';
 import { fileListFileName, libDir, templateScript } from '../core/build/templates';
 import { SceneController } from '../controllers/scenecontroller';
-import { AddChildCommand, AddShapeCommand } from '../commands/scenecommands';
+import {
+  AddShapeCommand,
+  NodeCreateCommand,
+  NodeReparentCommand,
+  NodeTransformCommand,
+  SnapshotCommand,
+  nodeResolver
+} from '../commands/scenecommands';
+import type { Command } from '../core/command';
+import { ensureNodeDefaultName, getDefaultNodeNameFromCtor } from './defaultnodename';
 import { eventBus } from '../core/eventbus';
 import { EditorCameraController } from './editorcontroller';
 import { shapePrimitivePaths, type ShapePrimitiveType } from './shapeprimitives';
@@ -70,6 +87,16 @@ import {
   setTerrainGrassLayers
 } from './mcpterrain';
 import { importModelAsset, saveNodeAsPrefab } from './mcpassets';
+import {
+  beginHistoryGroup,
+  closeHistoryGroupOnDisconnect,
+  duplicateNode,
+  endHistoryGroup,
+  focusNodes,
+  listHistory,
+  selectNodes,
+  stepHistory
+} from './mcpedit';
 import { editWaterInteraction } from './mcpwater';
 import {
   bakeMeshSDFs,
@@ -674,6 +701,25 @@ function getScene(editor: Editor): Scene {
   return getSceneController(editor)?.model?.scene ?? null;
 }
 
+/**
+ * Runs a command through the scene view's undo history, the one Edit > Undo and editor_undo
+ * walk, so an edit made over MCP can be undone like one made in the editor
+ */
+async function executeSceneCommand<T>(editor: Editor, command: Command<T>): Promise<T> {
+  const controller = getSceneController(editor);
+  if (!controller?.view) {
+    throw new Error('Scene module is not active');
+  }
+  return await controller.view.cmdManager.execute(command);
+}
+
+/** The undo history entry of a property edit: what was set, on what */
+function describePropertyEdit(owner: string, names: string[]) {
+  const list =
+    names.length > 3 ? `${names.slice(0, 3).join(', ')} and ${names.length - 3} more` : names.join(', ');
+  return `Set ${owner} ${list}`;
+}
+
 function cloneScriptValue<T>(value: T): T {
   if (Array.isArray(value)) {
     return value.map((item) => cloneScriptValue(item)) as T;
@@ -803,9 +849,37 @@ function serializeScriptAttachments(host: ScriptHostObject) {
 }
 
 function cloneScriptAttachments(host: ScriptHostObject) {
-  return host.scripts.map(
+  return cloneScriptAttachmentList(host.scripts);
+}
+
+function cloneScriptAttachmentList(attachments: readonly ScriptAttachment[]) {
+  return attachments.map(
     (attachment) =>
       new ScriptAttachment(attachment.script, cloneScriptValue(attachment.config ?? null) as any)
+  );
+}
+
+/** Replaces the scripts attached to a node or the scene in one undoable step */
+async function setHostScripts(
+  editor: Editor,
+  host: ScriptHostObject,
+  attachments: ScriptAttachment[],
+  desc: string
+) {
+  const resolve: () => ScriptHostObject = host instanceof SceneNode ? nodeResolver(host) : () => host;
+  await executeSceneCommand(
+    editor,
+    new SnapshotCommand({
+      desc,
+      resolve,
+      capture: (h: ScriptHostObject) => cloneScriptAttachments(h),
+      restore: (h: ScriptHostObject, list: ScriptAttachment[]) => {
+        h.scripts = cloneScriptAttachmentList(list);
+      },
+      change: (h: ScriptHostObject) => {
+        h.scripts = attachments;
+      }
+    })
   );
 }
 
@@ -891,7 +965,8 @@ function createScriptAttachment(scriptPath: string, config: Record<string, unkno
   return new ScriptAttachment(scriptPath, cloneScriptValue(config) as any);
 }
 
-function applyScriptAttachmentToHost(
+/** The scripts of a host after attaching one, as attachScriptToNode/attachScriptToScene describe */
+function attachScriptToList(
   host: ScriptHostObject,
   scriptPath: string,
   mode: ScriptAttachMode,
@@ -913,7 +988,7 @@ function applyScriptAttachmentToHost(
   } else {
     attachments.push(nextAttachment(null));
   }
-  host.scripts = attachments;
+  return attachments;
 }
 
 function notifyScriptPropertiesChanged(sceneChanged: boolean) {
@@ -1410,26 +1485,6 @@ async function openPlayWindow(editor: Editor, params: any): Promise<any> {
 
 const MAX_SCENE_CHECKPOINTS = 3;
 
-type SceneCheckpointEntry = {
-  id: string;
-  path: string;
-  scenePath: string;
-  label: string;
-  createdAt: string;
-};
-
-// Session-scoped AI rollback points; keep only the newest checkpoints. Each snapshot has a sidecar
-// <id>.json holding its entry, so a checkpoint can still be restored by id after the editor page
-// reloads (a dev build reloads on every source change) and this list starts empty again.
-const sceneCheckpoints: SceneCheckpointEntry[] = [];
-
-/** Checkpoint ids as checkpointCurrentScene makes them, so an id read from a caller is a plain name */
-const SCENE_CHECKPOINT_ID = /^ckpt_[a-z0-9]+_[a-z0-9]+$/;
-
-function sceneCheckpointMetaPath(id: string) {
-  return `${ASSISTANT_CHECKPOINT_DIR}/${id}.json`;
-}
-
 /**
  * Where a checkpoint keeps its own copies of the scene's embedded files (terrain maps, foliage
  * instances). Written to their own paths, those files are the saved scene's too: a checkpoint would
@@ -1439,31 +1494,23 @@ function sceneCheckpointEmbeddedDir(id: string) {
   return `${ASSISTANT_CHECKPOINT_DIR}/${id}.embedded`;
 }
 
-/**
- * A checkpoint this page session did not create, from its files on disk. The scene path comes from
- * the sidecar, and is empty for a snapshot made before sidecars were written.
- */
-async function findSceneCheckpointOnDisk(id: string): Promise<SceneCheckpointEntry | null> {
-  if (!SCENE_CHECKPOINT_ID.test(id)) {
-    return null;
-  }
-  const path = `${ASSISTANT_CHECKPOINT_DIR}/${id}.zscn`;
-  if (!(await ProjectService.VFS.exists(path))) {
-    return null;
-  }
-  const entry: SceneCheckpointEntry = { id, path, scenePath: '', label: '', createdAt: '' };
-  try {
-    const metaPath = sceneCheckpointMetaPath(id);
-    if (await ProjectService.VFS.exists(metaPath)) {
-      const meta = JSON.parse((await ProjectService.VFS.readFile(metaPath, { encoding: 'utf8' })) as string);
-      entry.scenePath = typeof meta?.scenePath === 'string' ? meta.scenePath : '';
-      entry.label = typeof meta?.label === 'string' ? meta.label : '';
-      entry.createdAt = typeof meta?.createdAt === 'string' ? meta.createdAt : '';
+/** Deletes a checkpoint: its scene snapshot, sidecar, embedded files and file journal */
+async function deleteSceneCheckpoint(id: string) {
+  for (const stale of [`${ASSISTANT_CHECKPOINT_DIR}/${id}.zscn`, checkpointMetaPath(id)]) {
+    try {
+      if (await ProjectService.VFS.exists(stale)) {
+        await ProjectService.VFS.deleteFile(stale);
+      }
+    } catch {
+      // best-effort cleanup; a stale snapshot file is harmless
     }
-  } catch {
-    // an unreadable sidecar leaves the scene path unknown, as for an older snapshot
   }
-  return entry;
+  try {
+    await ProjectService.VFS.deleteDirectory(sceneCheckpointEmbeddedDir(id), true);
+  } catch {
+    // as above
+  }
+  await CheckpointJournal.drop(id);
 }
 
 async function checkpointCurrentScene(editor: Editor, params: any): Promise<any> {
@@ -1484,40 +1531,31 @@ async function checkpointCurrentScene(editor: Editor, params: any): Promise<any>
     await ProjectService.VFS.makeDirectory(ASSISTANT_CHECKPOINT_DIR, true);
   }
   await getEngine().resourceManager.saveScene(scene, path, { embeddedDir: sceneCheckpointEmbeddedDir(id) });
-  const entry: SceneCheckpointEntry = {
+  const entry: CheckpointInfo = {
     id,
     path,
     scenePath: controller.scenePath ?? '',
     label: typeof params?.label === 'string' ? params.label.trim() : '',
     createdAt: new Date().toISOString()
   };
-  sceneCheckpoints.push(entry);
+  // The sidecar lists the checkpoint and orders it; without it the snapshot is restorable by id only
   try {
-    await ProjectService.VFS.writeFile(sceneCheckpointMetaPath(id), JSON.stringify(entry, null, 2), {
+    await ProjectService.VFS.writeFile(checkpointMetaPath(id), JSON.stringify(entry, null, 2), {
       encoding: 'utf8',
       create: true
     });
   } catch {
-    // without the sidecar the snapshot is still restorable in this session
+    // as said
   }
-  while (sceneCheckpoints.length > MAX_SCENE_CHECKPOINTS) {
-    const removed = sceneCheckpoints.shift()!;
-    for (const stale of [removed.path, sceneCheckpointMetaPath(removed.id)]) {
-      try {
-        await ProjectService.VFS.deleteFile(stale);
-      } catch {
-        // best-effort cleanup; a stale snapshot file is harmless
-      }
-    }
-    try {
-      await ProjectService.VFS.deleteDirectory(sceneCheckpointEmbeddedDir(removed.id), true);
-    } catch {
-      // as above
-    }
+  // From now on the first write of each project file saves what it held, for scene_restore
+  await CheckpointJournal.begin(id);
+  const checkpoints = await listCheckpoints(ProjectService.VFS);
+  while (checkpoints.length > MAX_SCENE_CHECKPOINTS) {
+    await deleteSceneCheckpoint(checkpoints.shift()!.id);
   }
   return {
     checkpoint: { ...entry },
-    checkpoints: sceneCheckpoints.map((checkpoint) => ({ ...checkpoint })),
+    checkpoints: checkpoints.map((checkpoint) => ({ ...checkpoint })),
     err: null
   };
 }
@@ -1531,15 +1569,24 @@ async function restoreSceneCheckpoint(editor: Editor, params: any): Promise<any>
   if (!controller) {
     return { restored: null, err: 'Scene module is not active' };
   }
-  const entry = id
-    ? (sceneCheckpoints.find((checkpoint) => checkpoint.id === id) ?? (await findSceneCheckpointOnDisk(id)))
-    : sceneCheckpoints[sceneCheckpoints.length - 1];
+  const checkpoints = await listCheckpoints(ProjectService.VFS);
+  let entry: CheckpointInfo | null = id
+    ? (checkpoints.find((checkpoint) => checkpoint.id === id) ?? null)
+    : (checkpoints.at(-1) ?? null);
+  // A snapshot without a sidecar, from before sidecars were written, is found by its id alone
+  if (
+    !entry &&
+    CHECKPOINT_ID.test(id) &&
+    (await ProjectService.VFS.exists(`${ASSISTANT_CHECKPOINT_DIR}/${id}.zscn`))
+  ) {
+    entry = { id, path: `${ASSISTANT_CHECKPOINT_DIR}/${id}.zscn`, scenePath: '', label: '', createdAt: '' };
+  }
   if (!entry) {
     return {
       restored: null,
       err: id
         ? `Unknown scene checkpoint id: ${id}`
-        : 'No scene checkpoint has been created in this session; pass the id of an earlier one'
+        : 'There is no scene checkpoint; take one with scene_checkpoint'
     };
   }
   // The restored scene is saved to the open scene's path, so a snapshot of another scene would
@@ -1551,6 +1598,11 @@ async function restoreSceneCheckpoint(editor: Editor, params: any): Promise<any>
       err: `Checkpoint ${entry.id} was taken of ${entry.scenePath}, but ${openScenePath} is open; open that scene first`
     };
   }
+  const index = checkpoints.findIndex((checkpoint) => checkpoint.id === entry.id);
+  const later = index >= 0 ? checkpoints.slice(index + 1) : [];
+  // Project files go back to the moment of the checkpoint first, so the scene loads what it
+  // referenced then (a material edited since, a prefab deleted since)
+  const files = await CheckpointJournal.restore([entry.id, ...later.map((checkpoint) => checkpoint.id)]);
   // A snapshot taken before checkpoints kept their own embedded files has none, and reads the
   // scene's as it always did.
   const embeddedDir = sceneCheckpointEmbeddedDir(entry.id);
@@ -1559,7 +1611,11 @@ async function restoreSceneCheckpoint(editor: Editor, params: any): Promise<any>
     (await ProjectService.VFS.exists(embeddedDir)) ? { embeddedDir } : undefined
   );
   if (!scene) {
-    return { restored: null, err: `Failed to load scene checkpoint from ${entry.path}` };
+    return {
+      restored: null,
+      files_restored: files,
+      err: `Failed to load scene checkpoint from ${entry.path}`
+    };
   }
   // Swap the live scene without going through openScene(), which would
   // repoint scenePath/lastEditScene at the checkpoint file. The restored
@@ -1568,7 +1624,18 @@ async function restoreSceneCheckpoint(editor: Editor, params: any): Promise<any>
   controller.reset(scene);
   (controller as any)._sceneChanged = true;
   eventBus.dispatchEvent('scene_changed');
-  return { restored: { ...entry }, err: null };
+  // Later checkpoints describe a state that no longer exists
+  for (const checkpoint of later) {
+    await deleteSceneCheckpoint(checkpoint.id);
+  }
+  await CheckpointJournal.drop(entry.id);
+  await CheckpointJournal.begin(entry.id);
+  return {
+    restored: { ...entry },
+    files_restored: files,
+    discarded_checkpoints: later.map((checkpoint) => checkpoint.id),
+    err: null
+  };
 }
 
 async function closeCurrentProject(editor: Editor, params: any): Promise<string | null> {
@@ -1761,6 +1828,7 @@ export function installEditorMCPBridge(editor: Editor): void {
     });
     ws.addEventListener('close', () => {
       ws = null;
+      closeHistoryGroupOnDisconnect();
       window.clearTimeout(reconnectTimer);
       reconnectTimer = window.setTimeout(connect, 1000);
     });
@@ -1785,6 +1853,7 @@ export function encodeBridgeResult(result: unknown): JsonValue {
  * successful call of one marks the scene changed, as the edits made in the editor UI do.
  */
 const SCENE_EDIT_METHODS = new Set([
+  'node_duplicate',
   'setNodeLocalTransform',
   'removeNode',
   'setParentNode',
@@ -1832,7 +1901,10 @@ async function handleMessage(editor: Editor, ws: WebSocket, data: any): Promise<
     return;
   }
   try {
-    const result = await dispatch(editor, req.method, req.params ?? {});
+    // Commands the call runs are marked as the agent's in the undo history
+    const commands = getSceneController(editor)?.view?.cmdManager ?? null;
+    const run = () => dispatch(editor, req.method, req.params ?? {});
+    const result = commands ? await commands.runAsAgent(run) : await run();
     if (SCENE_EDIT_METHODS.has(req.method) && !isFailedResult(result) && getScene(editor)) {
       eventBus.dispatchEvent('scene_changed');
     }
@@ -2016,9 +2088,18 @@ async function finishGeneratedModelJob(editor: Editor, job: GeneratedModelJob, m
           'Cannot load default PBR material: /assets/@builtins/materials/pbr_metallic_roughness.zmtl'
         );
       }
-      const mesh = new Mesh(scene, primitive, material);
-      mesh.name = job.nodeName;
-      mesh.parent = scene.rootNode;
+      // The job finishes after the call that started it returned, so mark the step as the agent's here
+      const mesh = await controller.view.cmdManager.runAsAgent(() =>
+        executeSceneCommand(
+          editor,
+          new NodeCreateCommand(scene, `Add ${job.nodeName || 'generated model'}`, async () => {
+            const mesh = new Mesh(scene, primitive, material);
+            mesh.name = job.nodeName;
+            mesh.parent = scene.rootNode;
+            return mesh;
+          })
+        )
+      );
       createdNode = {
         id: mcpNodeId(mesh),
         name: mesh.name,
@@ -2513,7 +2594,13 @@ ${err.stack}`
             err: `Unsupported asset type for mesh_load_from_asset, expected a .zprefab prefab JSON file: ${params.path}`
           };
         }
-        const node = await getEngine().resourceManager.instantiatePrefab(scene.rootNode, params.path);
+        const prefabPath = params.path as string;
+        const node = await executeSceneCommand(
+          editor,
+          new NodeCreateCommand(scene, `Add ${PathUtils.basename(prefabPath)}`, () =>
+            getEngine().resourceManager.instantiatePrefab(scene.rootNode, prefabPath)
+          )
+        );
         return {
           node_id: mcpNodeId(node),
           err: null
@@ -2573,28 +2660,36 @@ ${err.stack}`
           position = new Vector3(parsed.value![0], parsed.value![1], parsed.value![2]);
         }
         const name = typeof params.name === 'string' ? params.name.trim() : '';
-        // Same command the Add menu commits, so the creation can be undone, the node gets
-        // a default name and its editor proxy (light/camera gizmo) like a node placed by hand
-        const node = await controller.view.cmdManager.execute(
-          new AddChildCommand(parent.node, ctor, position, name).setDesc(`Add ${nodeClass}`)
+        // Built as the Add menu builds it, default name included, in one undoable step with the
+        // sun flag, so that comes back on redo too
+        const node = await executeSceneCommand(
+          editor,
+          new NodeCreateCommand(scene, `Add ${nodeClass}`, async () => {
+            const node = new ctor(scene);
+            node.parent = parent.node;
+            if (position) {
+              node.position.set(position);
+            }
+            if (name) {
+              node.name = name;
+            } else {
+              ensureNodeDefaultName(node, getDefaultNodeNameFromCtor(ctor));
+            }
+            if (node instanceof DirectionalLight) {
+              // Like the Add menu, but keep an existing sun light as the sun
+              let hasSun = false;
+              scene.rootNode.iterate((n) => {
+                hasSun ||= n !== node && n instanceof DirectionalLight && n.sunLight;
+                return false;
+              });
+              if (!hasSun) {
+                node.sunLight = true;
+              }
+            }
+            return node;
+          })
         );
-        if (!node) {
-          return {
-            node_id: null,
-            err: `Failed to create node of class ${nodeClass}`
-          };
-        }
-        if (node instanceof DirectionalLight) {
-          // Like the Add menu, but keep an existing sun light as the sun
-          let hasSun = false;
-          scene.rootNode.iterate((n) => {
-            hasSun ||= n !== node && n instanceof DirectionalLight && n.sunLight;
-            return false;
-          });
-          if (!hasSun) {
-            node.sunLight = true;
-          }
-        }
+        // Its editor proxy (light/camera gizmo) right away, like a node placed by hand
         controller.view.createEditorProxy().createProxy(node);
         eventBus.dispatchEvent('scene_changed');
         return {
@@ -2669,8 +2764,14 @@ ${err.stack}`
           };
         }
         materialRef.set(material);
-        const mesh = new Mesh(scene, primitive, material);
-        mesh.parent = parent.node;
+        const mesh = await executeSceneCommand(
+          editor,
+          new NodeCreateCommand(scene, 'Create mesh', async () => {
+            const mesh = new Mesh(scene, primitive, material);
+            mesh.parent = parent.node;
+            return mesh;
+          })
+        );
         return {
           mesh_id: mcpNodeId(mesh),
           err: null
@@ -2739,7 +2840,21 @@ ${err.stack}`
             err: `Cannot load material asset for mesh_set_material: ${materialPath}`
           };
         }
-        node.node.material = material;
+        await executeSceneCommand(
+          editor,
+          new SnapshotCommand({
+            desc: `Set material of ${node.node.name || 'mesh'}`,
+            resolve: nodeResolver(node.node),
+            capture: (mesh: Mesh) => new DRef(mesh.material),
+            restore: (mesh: Mesh, ref) => {
+              mesh.material = ref.get();
+            },
+            change: (mesh: Mesh) => {
+              mesh.material = material;
+            },
+            release: (ref) => ref.dispose()
+          })
+        );
         return {
           err: null
         };
@@ -2803,7 +2918,21 @@ ${err.stack}`
             err: `Cannot load primitive asset for mesh_set_primitive: ${primitivePath}`
           };
         }
-        node.node.primitive = primitive;
+        await executeSceneCommand(
+          editor,
+          new SnapshotCommand({
+            desc: `Set primitive of ${node.node.name || 'mesh'}`,
+            resolve: nodeResolver(node.node),
+            capture: (mesh: Mesh) => new DRef(mesh.primitive),
+            restore: (mesh: Mesh, ref) => {
+              mesh.primitive = ref.get();
+            },
+            change: (mesh: Mesh) => {
+              mesh.primitive = primitive;
+            },
+            release: (ref) => ref.dispose()
+          })
+        );
         return {
           err: null
         };
@@ -3450,10 +3579,14 @@ ${err.stack}`
             err: 'scene_set_properties requires `properties` as an array of { property_name, value } objects'
           };
         }
-        const err = await applyPropertyUpdates(scene, 'scene', properties);
-        if (err) {
+        const { planned, err } = planPropertyUpdates(scene, 'scene', properties);
+        if (!planned) {
           return { err };
         }
+        await executeSceneCommand(
+          editor,
+          new PropertyUpdatesCommand(() => scene, planned, describePropertyEdit('scene', planned.names))
+        );
         eventBus.dispatchEvent('refresh_properties');
         eventBus.dispatchEvent('scene_changed');
         return {
@@ -3621,10 +3754,18 @@ ${err.stack}`
             err: 'node_set_properties requires `properties` as an array of { property_name, value } objects'
           };
         }
-        const err = await applyPropertyUpdates(node.node, 'node', properties);
-        if (err) {
+        const { planned, err } = planPropertyUpdates(node.node, 'node', properties);
+        if (!planned) {
           return { err };
         }
+        await executeSceneCommand(
+          editor,
+          new PropertyUpdatesCommand(
+            nodeResolver(node.node),
+            planned,
+            describePropertyEdit(node.node.name || node.node.constructor.name, planned.names)
+          )
+        );
         eventBus.dispatchEvent('refresh_properties');
         eventBus.dispatchEvent('scene_changed');
         return {
@@ -3909,12 +4050,17 @@ ${err.stack}`
           err: config.err
         };
       }
-      applyScriptAttachmentToHost(
+      await setHostScripts(
+        editor,
         node.node,
-        normalizedPath.path!,
-        normalizeScriptAttachMode(params.mode),
-        config.value,
-        Object.prototype.hasOwnProperty.call(params, 'config')
+        attachScriptToList(
+          node.node,
+          normalizedPath.path!,
+          normalizeScriptAttachMode(params.mode),
+          config.value,
+          Object.prototype.hasOwnProperty.call(params, 'config')
+        ),
+        `Attach ${PathUtils.basename(normalizedPath.path!)} to ${node.node.name || 'node'}`
       );
       notifyScriptPropertiesChanged(true);
       return {
@@ -3963,12 +4109,17 @@ ${err.stack}`
           err: config.err
         };
       }
-      applyScriptAttachmentToHost(
+      await setHostScripts(
+        editor,
         scene,
-        normalizedPath.path!,
-        normalizeScriptAttachMode(params.mode),
-        config.value,
-        Object.prototype.hasOwnProperty.call(params, 'config')
+        attachScriptToList(
+          scene,
+          normalizedPath.path!,
+          normalizeScriptAttachMode(params.mode),
+          config.value,
+          Object.prototype.hasOwnProperty.call(params, 'config')
+        ),
+        `Attach ${PathUtils.basename(normalizedPath.path!)} to the scene`
       );
       notifyScriptPropertiesChanged(true);
       return {
@@ -4009,9 +4160,10 @@ ${err.stack}`
       }
       const attachments = cloneScriptAttachments(resolved.host);
       let removedCount = 0;
+      let nextAttachments: ScriptAttachment[];
       if (params.all === true && !Object.prototype.hasOwnProperty.call(params, 'script_path')) {
         removedCount = attachments.length;
-        resolved.host.scripts = [];
+        nextAttachments = [];
       } else if (Number.isInteger(params.index)) {
         const index = Number(params.index);
         if (index < 0 || index >= attachments.length) {
@@ -4024,7 +4176,7 @@ ${err.stack}`
         }
         attachments.splice(index, 1);
         removedCount = 1;
-        resolved.host.scripts = attachments;
+        nextAttachments = attachments;
       } else {
         const normalizedPath = normalizeScriptAssetPath(params.script_path);
         if (normalizedPath.err) {
@@ -4039,11 +4191,8 @@ ${err.stack}`
           };
         }
         if (params.all === true) {
-          const nextAttachments = attachments.filter(
-            (attachment) => attachment.script !== normalizedPath.path
-          );
+          nextAttachments = attachments.filter((attachment) => attachment.script !== normalizedPath.path);
           removedCount = attachments.length - nextAttachments.length;
-          resolved.host.scripts = nextAttachments;
         } else {
           const index = attachments.findIndex((attachment) => attachment.script === normalizedPath.path);
           if (index < 0) {
@@ -4056,8 +4205,16 @@ ${err.stack}`
           }
           attachments.splice(index, 1);
           removedCount = 1;
-          resolved.host.scripts = attachments;
+          nextAttachments = attachments;
         }
+      }
+      if (removedCount > 0) {
+        await setHostScripts(
+          editor,
+          resolved.host,
+          nextAttachments,
+          removedCount === 1 ? 'Detach script' : `Detach ${removedCount} scripts`
+        );
       }
       notifyScriptPropertiesChanged(true);
       return {
@@ -4271,15 +4428,42 @@ ${err.stack}`
           err: camera.err
         };
       }
-      const err = setSceneMainCamera(editor, camera.camera!);
-      if (err) {
-        return {
-          camera: null,
-          transform: null,
-          direction: null,
-          view_center: null,
-          err
-        };
+      const scene = getScene(editor);
+      if (camera.camera !== scene.mainCamera) {
+        // The cameras by path, so undo finds them after a deletion was undone
+        const cameraOf = (node: SceneNode): (() => SceneNode) =>
+          node.attached ? nodeResolver(node) : () => node;
+        await executeSceneCommand(
+          editor,
+          new SnapshotCommand({
+            desc: `Set active camera ${camera.camera!.name || ''}`.trim(),
+            resolve: () => scene,
+            capture: (s: Scene) => cameraOf(s.mainCamera),
+            restore: (_s: Scene, find) => {
+              const err = setSceneMainCamera(editor, find() as Camera);
+              if (err) {
+                throw new Error(err);
+              }
+            },
+            change: () => {
+              const err = setSceneMainCamera(editor, camera.camera!);
+              if (err) {
+                throw new Error(err);
+              }
+            }
+          })
+        );
+      } else {
+        const err = setSceneMainCamera(editor, camera.camera!);
+        if (err) {
+          return {
+            camera: null,
+            transform: null,
+            direction: null,
+            view_center: null,
+            err
+          };
+        }
       }
       return serializeCameraState(editor, camera.camera!);
     }
@@ -4507,20 +4691,31 @@ ${err.stack}`
           };
         }
       }
-      if (params.position) {
-        node.node.position.setXYZ(params.position[0], params.position[1], params.position[2]);
-      }
-      if (params.scale) {
-        node.node.scale.setXYZ(params.scale[0], params.scale[1], params.scale[2]);
-      }
-      if (params.rotation) {
-        node.node.rotation.setXYZW(
-          params.rotation[0],
-          params.rotation[1],
-          params.rotation[2],
-          params.rotation[3]
-        );
-      }
+      const oldTransform = {
+        position: new Vector3(node.node.position),
+        rotation: new Quaternion(node.node.rotation),
+        scale: new Vector3(node.node.scale)
+      };
+      const newTransform = {
+        position: params.position
+          ? new Vector3(params.position[0], params.position[1], params.position[2])
+          : new Vector3(oldTransform.position),
+        rotation: params.rotation
+          ? new Quaternion(params.rotation[0], params.rotation[1], params.rotation[2], params.rotation[3])
+          : new Quaternion(oldTransform.rotation),
+        scale: params.scale
+          ? new Vector3(params.scale[0], params.scale[1], params.scale[2])
+          : new Vector3(oldTransform.scale)
+      };
+      await executeSceneCommand(
+        editor,
+        new NodeTransformCommand(
+          node.node,
+          oldTransform,
+          newTransform,
+          `Transform ${node.node.name || node.node.constructor.name}`
+        )
+      );
       return {
         transform: {
           position: [node.node.position.x, node.node.position.y, node.node.position.z],
@@ -4634,7 +4829,13 @@ ${err.stack}`
           err: node.err
         };
       }
-      node.node.remove();
+      const deletion = getSceneController(editor).view.createDeleteNodeCommand(node.node);
+      if (!deletion.command) {
+        return {
+          err: deletion.err
+        };
+      }
+      await executeSceneCommand(editor, deletion.command);
       return {
         err: null
       };
@@ -4678,13 +4879,15 @@ ${err.stack}`
           err: `Cannot reparent node ${id.trim()} under its descendant ${newParentId.trim()}`
         };
       }
-      if (transformMode === 'preserve_world') {
-        const newLocalMatrix = Matrix4x4.invertAffine(newParentNode.node.worldMatrix).multiplyRight(
-          node.node.worldMatrix
-        );
-        newLocalMatrix.decompose(node.node.scale, node.node.rotation, node.node.position);
+      if (node.node === newParentNode.node) {
+        return {
+          err: `Cannot make node ${id.trim()} its own parent`
+        };
       }
-      node.node.parent = newParentNode.node;
+      await executeSceneCommand(
+        editor,
+        new NodeReparentCommand(node.node, newParentNode.node, transformMode === 'preserve_world')
+      );
       return {
         err: null
       };
@@ -4852,6 +5055,27 @@ ${err.stack}`
         },
         err: null
       };
+    }
+    case 'history_undo':
+      return await stepHistory(getSceneController(editor), params, false);
+    case 'history_redo':
+      return await stepHistory(getSceneController(editor), params, true);
+    case 'history_list':
+      return listHistory(getSceneController(editor), params);
+    case 'history_begin_group':
+      return beginHistoryGroup(getSceneController(editor), params);
+    case 'history_end_group':
+      return await endHistoryGroup(getSceneController(editor), params);
+    case 'node_duplicate':
+      return await duplicateNode(getSceneController(editor), params);
+    case 'editor_select':
+      return selectNodes(getSceneController(editor), params);
+    case 'editor_focus': {
+      const focus = await focusNodes(getSceneController(editor), params);
+      if (focus.err) {
+        return focus;
+      }
+      return { ...serializeCameraState(editor, getScene(editor).mainCamera), focused: focus.focused };
     }
     case 'sceneCheckpoint':
       return await checkpointCurrentScene(editor, params);

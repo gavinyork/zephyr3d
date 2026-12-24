@@ -1,49 +1,93 @@
 import { getEngine } from '@zephyr3d/scene';
 import type { PropertyAccessor, PropertyValue } from '@zephyr3d/scene';
+import { Command } from '../core/command';
 
-type Edit = { target: object; prop: PropertyAccessor; value: Required<PropertyValue> };
+/**
+ * How to reach the object an edit targets from the object the updates were given for: the
+ * property to read and the element of its value to take, step by step. Empty for that object
+ * itself; null for an object the same updates create, which the edit holds on to instead.
+ */
+type Locator = { name: string; index: number }[] | null;
+
+type Edit = { target: object; locator: Locator; prop: PropertyAccessor; value: Required<PropertyValue> };
+
+/** Property updates validated against their target, ready to apply; see {@link planPropertyUpdates} */
+export type PlannedPropertyUpdates = { edits: Edit[]; names: string[] };
 
 // A second update in the batch can address an object created by an earlier one.
 function plannedValue(edits: Edit[], target: object, prop: PropertyAccessor) {
   for (let i = edits.length - 1; i >= 0; i--) {
     if (edits[i].target === target && edits[i].prop.name === prop.name) {
-      return edits[i].value;
+      return { value: edits[i].value, planned: true };
     }
   }
   const current = createPropertyValueBuffer();
   prop.get.call(target, current);
-  return current;
+  return { value: current, planned: false };
+}
+
+/** The locator of an object a property holds, given the locator of the object holding it */
+function childLocator(at: Locator, prop: PropertyAccessor, index: number, planned: boolean): Locator {
+  return at && !planned ? [...at, { name: prop.name, index }] : null;
 }
 
 function planProperty(
   edits: Edit[],
   target: object,
+  at: Locator,
   prop: PropertyAccessor,
   raw: unknown,
   path: string
 ): string | null {
   const array = getEmbeddedArrayClasses(prop);
   if (array && isEmbeddedArrayElementUpdate(raw)) {
-    return updateEmbeddedArrayElements(edits, prop, target, raw, path);
+    return updateEmbeddedArrayElements(edits, prop, target, at, raw, path);
   }
   if (!prop.set || (array && prop.readonly)) {
     return 'Property "' + path + '" is read-only';
   }
   if (array) {
-    return setEmbeddedArrayProperty(edits, prop, target, raw, path);
+    return setEmbeddedArrayProperty(edits, prop, target, at, raw, path);
   }
   if (prop.type === 'object_array') {
     return 'Property "' + path + '" is an unsupported object array';
   }
   if (getEmbeddedObjectClasses(prop)) {
-    return setEmbeddedObjectProperty(edits, prop, target, raw, path);
+    return setEmbeddedObjectProperty(edits, prop, target, at, raw, path);
   }
   const parsed = parseEditablePropertyValue(prop, raw);
   if (parsed.err) {
     return path + ': ' + parsed.err;
   }
-  edits.push({ prop, target, value: parsed.value });
+  edits.push({ prop, target, locator: at, value: parsed.value });
   return null;
+}
+
+/** Validate every update, field and element against the target before anything is set */
+export function planPropertyUpdates(
+  target: object,
+  owner: 'node' | 'scene' | 'material',
+  updates: { property_name: string; value: unknown }[]
+): { planned: PlannedPropertyUpdates | null; err: string | null } {
+  const edits: Edit[] = [];
+  const names: string[] = [];
+  const props = getObjectEditableProperties(target);
+  for (const update of updates) {
+    const name = typeof update?.property_name === 'string' ? update.property_name.trim() : '';
+    const prop = props.find((p) => p.name === name);
+    if (!prop) {
+      return {
+        planned: null,
+        err: 'Unknown ' + owner + ' property "' + name + '". Check ' + owner + '_get_property_list.'
+      };
+    }
+    const err = planProperty(edits, target, [], prop, update.value, name);
+    if (err) {
+      return { planned: null, err };
+    }
+    names.push(name);
+  }
+  return { planned: { edits, names }, err: null };
 }
 
 /** Validate every field and element before running any setter. Restore in reverse order on failure. */
@@ -53,36 +97,103 @@ export async function applyPropertyUpdates(
   updates: { property_name: string; value: unknown }[],
   save?: () => Promise<void>
 ): Promise<string | null> {
-  const edits: Edit[] = [];
-  const props = getObjectEditableProperties(target);
-  for (const update of updates) {
-    const name = typeof update?.property_name === 'string' ? update.property_name.trim() : '';
-    const prop = props.find((p) => p.name === name);
-    if (!prop) {
-      return 'Unknown ' + owner + ' property "' + name + '". Check ' + owner + '_get_property_list.';
-    }
-    const err = planProperty(edits, target, prop, update.value, name);
-    if (err) {
-      return err;
+  const { planned, err } = planPropertyUpdates(target, owner, updates);
+  if (!planned) {
+    return err;
+  }
+  try {
+    await setEdits(planned.edits, () => target, null, save);
+    return null;
+  } catch (e) {
+    return String(e);
+  }
+}
+
+/**
+ * Property updates as an undoable command. The object they were planned for is looked up with
+ * resolve each time the command runs, and the objects inside it by their locators, so undo and
+ * redo still apply after that object was deleted and brought back by undo, as a new object.
+ */
+export class PropertyUpdatesCommand extends Command<void> {
+  private readonly _resolve: () => object;
+  private readonly _edits: Edit[];
+  private _previous: Required<PropertyValue>[] | null;
+  constructor(resolve: () => object, planned: PlannedPropertyUpdates, desc: string) {
+    super(desc);
+    this._resolve = resolve;
+    this._edits = planned.edits;
+    this._previous = null;
+  }
+  async execute() {
+    const previous: Required<PropertyValue>[] = [];
+    await setEdits(this._edits, this._resolve, this._previous ? null : previous);
+    this._previous ??= previous;
+  }
+  async undo() {
+    const root = this._resolve();
+    for (let i = this._edits.length - 1; i >= 0; i--) {
+      const edit = this._edits[i];
+      await edit.prop.set!.call(locateEditTarget(root, edit), clonePropertyValue(this._previous![i]));
     }
   }
-  const undo: Edit[] = [];
-  try {
-    for (const { prop, target: obj, value } of edits) {
-      const previous = createPropertyValueBuffer();
-      prop.get.call(obj, previous);
-      // A getter can expose its own arrays, which the setter may then mutate.
-      const snapshot = {
-        num: previous.num.slice(),
-        str: previous.str.slice(),
-        bool: previous.bool.slice(),
-        object: previous.object.slice()
-      };
-      undo.push({ prop, target: obj, value: snapshot });
-      await prop.set!.call(obj, value);
+}
+
+/** Where an edit applies now, starting from the object the updates were planned for */
+function locateEditTarget(root: object, edit: Edit): object {
+  if (!edit.locator) {
+    return edit.target;
+  }
+  let obj = root;
+  for (const step of edit.locator) {
+    const prop = getObjectEditableProperties(obj).find((p) => p.name === step.name);
+    if (!prop) {
+      throw new Error(`Property "${step.name}" no longer exists`);
     }
-    await save?.();
-    return null;
+    const value = createPropertyValueBuffer();
+    prop.get.call(obj, value);
+    const next = value.object[step.index] as object | null | undefined;
+    if (!next) {
+      throw new Error(`Property "${step.name}" no longer holds the object that was edited`);
+    }
+    obj = next;
+  }
+  return obj;
+}
+
+function clonePropertyValue(value: Required<PropertyValue>): Required<PropertyValue> {
+  return {
+    num: value.num.slice(),
+    str: value.str.slice(),
+    bool: value.bool.slice(),
+    object: value.object.slice()
+  };
+}
+
+/**
+ * Sets the planned values in order, reading the value each edit replaces into previous when given,
+ * then runs after. On failure the edits already made are set back, newest first, and the error is
+ * rethrown.
+ */
+async function setEdits(
+  edits: Edit[],
+  resolve: () => object,
+  previous: Required<PropertyValue>[] | null,
+  after?: () => Promise<void>
+) {
+  const root = resolve();
+  const undo: { target: object; prop: PropertyAccessor; value: Required<PropertyValue> }[] = [];
+  try {
+    for (const edit of edits) {
+      const target = locateEditTarget(root, edit);
+      const current = createPropertyValueBuffer();
+      edit.prop.get.call(target, current);
+      // A getter can expose its own arrays, which the setter may then mutate.
+      const snapshot = clonePropertyValue(current);
+      undo.push({ prop: edit.prop, target, value: snapshot });
+      previous?.push(clonePropertyValue(snapshot));
+      await edit.prop.set!.call(target, clonePropertyValue(edit.value));
+    }
+    await after?.();
   } catch (err) {
     const failed: string[] = [];
     for (const edit of undo.reverse()) {
@@ -95,7 +206,7 @@ export async function applyPropertyUpdates(
     if (failed.length) {
       throw new Error(String(err) + '. Could not restore: ' + failed.join(', '));
     }
-    return String(err);
+    throw err;
   }
 }
 
@@ -216,6 +327,7 @@ function setEmbeddedObjectProperty(
   edits: Edit[],
   prop: any,
   target: object,
+  at: Locator,
   rawValue: unknown,
   path: string
 ): string | null {
@@ -225,7 +337,7 @@ function setEmbeddedObjectProperty(
     if (prop.isNullable && !prop.isNullable.call(target, 0)) {
       return `Property "${path}" cannot be null`;
     }
-    edits.push({ prop, target, value: { ...createPropertyValueBuffer(), object: [null] } });
+    edits.push({ prop, target, locator: at, value: { ...createPropertyValueBuffer(), object: [null] } });
     return null;
   }
   if (typeof rawValue !== 'object' || Array.isArray(rawValue)) {
@@ -236,7 +348,8 @@ function setEmbeddedObjectProperty(
     return `Property "${path}": class must be one of ${names}`;
   }
   const current = plannedValue(edits, target, prop);
-  let obj = (current.object[0] as object | null | undefined) ?? null;
+  let obj = (current.value.object[0] as object | null | undefined) ?? null;
+  let objAt = childLocator(at, prop, 0, current.planned);
   const currentClass = obj ? getEngine().resourceManager.getClassByObject(obj) : null;
   if (!obj && className === undefined && classes.length > 1) {
     return `Property "${path}" is empty: give class, one of ${names}`;
@@ -248,12 +361,13 @@ function setEmbeddedObjectProperty(
       return `Property "${path}": unknown class "${wanted}", expected one of ${names}`;
     }
     obj = prop.create ? prop.create.call(target, cls.ctor, 0) : new cls.ctor();
-    edits.push({ prop, target, value: { ...createPropertyValueBuffer(), object: [obj] } });
+    objAt = null;
+    edits.push({ prop, target, locator: at, value: { ...createPropertyValueBuffer(), object: [obj] } });
   }
   if (properties === undefined) {
     return null;
   }
-  const err = setEmbeddedObjectFields(edits, obj!, properties, path, String(wanted));
+  const err = setEmbeddedObjectFields(edits, obj!, objAt, properties, path, String(wanted));
   if (err) {
     return err;
   }
@@ -275,6 +389,7 @@ function setEmbeddedObjectProperty(
 function setEmbeddedObjectFields(
   edits: Edit[],
   obj: object,
+  at: Locator,
   properties: unknown,
   path: string,
   className: string
@@ -290,7 +405,7 @@ function setEmbeddedObjectFields(
         .map((item) => item.name)
         .join(', ')}`;
     }
-    const err = planProperty(edits, obj, nested, value, path + '.' + name);
+    const err = planProperty(edits, obj, at, nested, value, path + '.' + name);
     if (err) {
       return err;
     }
@@ -308,6 +423,7 @@ function setEmbeddedArrayProperty(
   edits: Edit[],
   prop: any,
   target: object,
+  at: Locator,
   rawValue: unknown,
   path: string
 ): string | null {
@@ -333,14 +449,14 @@ function setEmbeddedArrayProperty(
     }
     const obj = prop.create ? prop.create.call(target, cls.ctor, i) : new cls.ctor();
     if (properties !== undefined) {
-      const err = setEmbeddedObjectFields(edits, obj, properties, itemPath, cls.name);
+      const err = setEmbeddedObjectFields(edits, obj, null, properties, itemPath, cls.name);
       if (err) {
         return err;
       }
     }
     objects.push(obj);
   }
-  edits.push({ prop, target, value: { ...createPropertyValueBuffer(), object: objects } });
+  edits.push({ prop, target, locator: at, value: { ...createPropertyValueBuffer(), object: objects } });
   return null;
 }
 
@@ -363,6 +479,7 @@ function updateEmbeddedArrayElements(
   edits: Edit[],
   prop: any,
   target: object,
+  at: Locator,
   rawValue: unknown,
   path: string
 ): string | null {
@@ -371,7 +488,7 @@ function updateEmbeddedArrayElements(
     return `Property "${path}": give properties, the fields to set on the elements`;
   }
   const current = plannedValue(edits, target, prop);
-  const elements = (current.object ?? []) as (object | null)[];
+  const elements = (current.value.object ?? []) as (object | null)[];
   let indices: number[];
   if (index === undefined) {
     indices = elements.map((_, i) => i);
@@ -393,7 +510,14 @@ function updateEmbeddedArrayElements(
       return `Property "${path}[${i}]" is empty`;
     }
     const cls = getEngine().resourceManager.getClassByObject(obj);
-    const err = setEmbeddedObjectFields(edits, obj, properties, `${path}[${i}]`, cls?.name ?? 'object');
+    const err = setEmbeddedObjectFields(
+      edits,
+      obj,
+      childLocator(at, prop, i, current.planned),
+      properties,
+      `${path}[${i}]`,
+      cls?.name ?? 'object'
+    );
     if (err) {
       return err;
     }

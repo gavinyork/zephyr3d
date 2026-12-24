@@ -381,6 +381,7 @@ async function phaseA() {
     );
 
     await agentToolChecks(light?.node_id ?? null);
+    await editHistoryChecks(light?.node_id ?? null);
     await playSessionChecks();
   } finally {
     await stopEditor(instance);
@@ -567,6 +568,152 @@ async function agentToolChecks(lightId) {
   const deleted = structured(await callTool('skills_delete', { name: 'e2e-skill' }));
   const afterDelete = toolText(await callTool('skills_list', {}));
   check('A: skills_delete removes it', deleted?.deleted === true && !afterDelete.includes('e2e-skill'), JSON.stringify(deleted));
+}
+
+// Undo/redo of MCP edits, batches as one undo step, duplicating, selection and focus
+async function editHistoryChecks(lightId) {
+  const position = async (id) =>
+    structured(await callTool('node_get_local_transform', { id }))?.transform?.position?.[0] ?? null;
+  const intensity = async (id) =>
+    structured(await callTool('node_get_properties', { id, properties: ['Intensity'] }))?.values?.[0] ?? null;
+  const findNames = async (name) =>
+    (structured(await callTool('node_find', { name }))?.nodes ?? []).map((node) => node.name).sort();
+
+  const created = structured(await callTool('node_create', { class: 'SceneNode', name: 'UndoNode' }));
+  const nodeId = created?.node_id;
+  await callTool('node_set_local_transform', { id: nodeId, position: [5, 0, 0] });
+  const moved = await position(nodeId);
+  const undo = structured(await callTool('editor_undo', {}));
+  const undone = await position(nodeId);
+  const redo = structured(await callTool('editor_redo', {}));
+  const redone = await position(nodeId);
+  check(
+    'E: editor_undo and editor_redo revert and reapply a transform',
+    moved === 5 && undone === 0 && redone === 5 && /Transform/.test(undo?.done?.[0] ?? '') && redo?.done?.length === 1,
+    JSON.stringify({ moved, undone, redone, undo, redo })
+  );
+
+  if (lightId) {
+    const before = await intensity(lightId);
+    await callTool('node_set_properties', { id: lightId, properties: [{ property_name: 'Intensity', value: 7 }] });
+    const set = await intensity(lightId);
+    await callTool('node_remove', { id: lightId });
+    const removed = await findNames('E2ELight');
+    // Undoing the deletion brings the light back as a new object; undoing the edit must find it
+    await callTool('editor_undo', { steps: 2 });
+    const restored = await findNames('E2ELight');
+    const after = await intensity(lightId);
+    check(
+      'E: a property edit undoes after its node was deleted and restored',
+      set === 7 && removed.length === 0 && restored.length === 1 && after === before,
+      JSON.stringify({ before, set, removed, restored, after })
+    );
+  }
+
+  const history = structured(await callTool('editor_history', { limit: 5 }));
+  check(
+    'E: editor_history lists agent steps newest first',
+    history?.entries?.length > 0 && history.entries.every((entry) => entry.origin === 'agent') && history.total >= history.entries.length,
+    JSON.stringify(history).slice(0, 400)
+  );
+
+  const batch = structured(
+    await callTool('batch', {
+      label: 'Add two groups',
+      calls: [
+        { tool_name: 'node_create', arguments: { class: 'SceneNode', name: 'BatchA' } },
+        { tool_name: 'node_create', arguments: { class: 'SceneNode', name: 'BatchB' } }
+      ]
+    })
+  );
+  const batchAdded = await findNames('Batch');
+  const batchUndo = structured(await callTool('editor_undo', {}));
+  const batchUndone = await findNames('Batch');
+  await callTool('editor_redo', {});
+  const batchRedone = await findNames('Batch');
+  check(
+    'E: a batch is one undo step',
+    batch?.ok === true &&
+      JSON.stringify(batchAdded) === '["BatchA","BatchB"]' &&
+      batchUndo?.done?.[0] === 'Add two groups' &&
+      batchUndone.length === 0 &&
+      batchRedone.length === 2,
+    JSON.stringify({ batch, batchAdded, batchUndo, batchUndone, batchRedone }).slice(0, 600)
+  );
+
+  const failed = structured(
+    await callTool('batch', {
+      calls: [
+        { tool_name: 'node_create', arguments: { class: 'SceneNode', name: 'RollbackNode' } },
+        { tool_name: 'node_set_local_transform', arguments: { id: 'no-such-node', position: [1, 2, 3] } }
+      ]
+    })
+  );
+  const rolledBack = await findNames('RollbackNode');
+  check(
+    'E: a failing batch undoes the calls before the failure',
+    failed?.ok === false && failed.failed_index === 1 && failed.rolled_back === true && rolledBack.length === 0,
+    JSON.stringify({ failed, rolledBack }).slice(0, 600)
+  );
+  const forbidden = structured(await callTool('batch', { calls: [{ tool_name: 'editor_undo' }] }));
+  check('E: a batch refuses undo inside', !!forbidden?.err && /cannot run inside a batch/.test(forbidden.err), JSON.stringify(forbidden));
+
+  const copies = structured(await callTool('node_duplicate', { id: nodeId, count: 2, offset: [0, 0, 3] }));
+  const copyZ = [];
+  for (const copy of copies?.nodes ?? []) {
+    copyZ.push(structured(await callTool('node_get_local_transform', { id: copy.id }))?.transform?.position?.[2]);
+  }
+  const copiesFound = await findNames('UndoNode');
+  await callTool('editor_undo', {});
+  const copiesUndone = await findNames('UndoNode');
+  check(
+    'E: node_duplicate makes offset copies in one undo step',
+    copies?.nodes?.length === 2 &&
+      JSON.stringify(copyZ) === '[3,6]' &&
+      copiesFound.length === 3 &&
+      copiesUndone.length === 1,
+    JSON.stringify({ copies, copyZ, copiesFound, copiesUndone })
+  );
+
+  const selected = structured(await callTool('editor_select', { ids: [nodeId] }));
+  const selection = structured(await callTool('scene_get_selected_nodes', {}));
+  const cleared = structured(await callTool('editor_select', { ids: [nodeId], mode: 'remove' }));
+  check(
+    'E: editor_select sets and trims the selection',
+    JSON.stringify(selected?.selected) === JSON.stringify([nodeId]) &&
+      (selection?.nodes ?? []).includes(nodeId) &&
+      cleared?.selected?.length === 0,
+    JSON.stringify({ selected, selection, cleared })
+  );
+  // Checkpoints journal project files: a restore puts back what files held and removes files
+  // created since, and drops the checkpoints taken after it
+  const readText = async (path) => structured(await callTool('asset_read_file', { path }))?.result ?? null;
+  await callTool('asset_write_file', { path: '/assets/e2e-journal/kept.txt', content: 'before' });
+  const first = structured(await callTool('scene_checkpoint', { label: 'journal' }));
+  await callTool('asset_write_file', { path: '/assets/e2e-journal/kept.txt', content: 'after' });
+  await callTool('asset_write_file', { path: '/assets/e2e-journal/new.txt', content: 'new' });
+  const second = structured(await callTool('scene_checkpoint', { label: 'journal later' }));
+  await callTool('asset_write_file', { path: '/assets/e2e-journal/kept.txt', content: 'later' });
+  const changed = [await readText('/assets/e2e-journal/kept.txt'), await readText('/assets/e2e-journal/new.txt')];
+  const restore = structured(await callTool('scene_restore', { id: first?.checkpoint?.id }));
+  const kept = await readText('/assets/e2e-journal/kept.txt');
+  const removed = structured(await callTool('asset_read_file', { path: '/assets/e2e-journal/new.txt' }));
+  check(
+    'E: scene_restore puts project files back and drops later checkpoints',
+    JSON.stringify(changed) === '["later","new"]' &&
+      kept === 'before' &&
+      !!removed?.err &&
+      JSON.stringify(restore?.discarded_checkpoints) === JSON.stringify([second?.checkpoint?.id]) &&
+      (restore?.files_restored ?? []).length === 2,
+    JSON.stringify({ changed, kept, removed, restore }).slice(0, 600)
+  );
+
+  const focus = structured(await callTool('editor_focus', { ids: [nodeId] }));
+  check(
+    'E: editor_focus frames the node and returns the camera',
+    !focus?.err && JSON.stringify(focus?.focused) === JSON.stringify([nodeId]) && Array.isArray(focus?.view_center),
+    JSON.stringify(focus).slice(0, 400)
+  );
 }
 
 function yawDegrees(q) {

@@ -90,6 +90,15 @@ An agent connected over MCP has neither the engine source nor the project files,
 - **Property lists**: the `node_`, `scene_` and `material_get_property_list` tools take a group, names or keywords to return only part of a long list, and `compact` drops the descriptions; every result lists the property groups there are. Each property comes with its current value, or is marked inactive when it does not apply as things are, such as the shadow settings of a light that casts no shadow.
 - **Scene renders**: `scene_capture_view` renders the scene alone, without panels, gizmos, the grid or the light and camera helpers, from the editor view or from given positions and targets, several views per call, without moving the editor camera. `editor_screenshot` still captures the whole editor window.
 
+### Undo, Batches and Checkpoints
+
+Edits an agent makes through editor tools go into the same undo history as edits made by hand, so **Edit > Undo** reverts them too:
+
+- `editor_undo` and `editor_redo` step through that history. By default they stop before a step the user made in the editor, so an agent rolls back only its own work; `editor_history` lists the steps, with who made each one.
+- `batch` runs several tool calls in order as one undo step. When a call fails, the calls before it are undone, so a batch either applies completely or leaves the scene as it was.
+- `node_duplicate` copies a node a number of times with an offset, as one undo step. `editor_select` selects nodes in the hierarchy and `editor_focus` flies the editor camera to them, so you can follow what the agent is working on.
+- File writes (scripts, materials, imports, saving the scene) are not steps of the undo history. `scene_checkpoint` covers them: after a checkpoint, the first change to each project file keeps a copy of what it held, and `scene_restore` brings back the scene and the project files as they were at the checkpoint, changes made by hand included, and discards the checkpoints taken after it.
+
 ### Running the Game from MCP
 
 The `play` toolset runs a scene the way [Live Preview](./preview.md) does, in a play window that the agent controls, so it can check what its scripts actually do:

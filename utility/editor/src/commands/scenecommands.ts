@@ -32,13 +32,13 @@ function findNodesByPath(parentNode: SceneNode, path: string): SceneNode[] {
   return result;
 }
 
-function findNodeByPath(parentNode: SceneNode, path: string): SceneNode {
+export function findNodeByPath(parentNode: SceneNode, path: string): SceneNode {
   const result = findNodesByPath(parentNode, path);
   ASSERT(result.length === 1);
   return result[0];
 }
 
-function getNodePath(node: SceneNode) {
+export function getNodePath(node: SceneNode) {
   ASSERT(node.attached, 'Node must be attached when calculating node path');
   const parts: string[] = [];
   const root = node.scene!.rootNode;
@@ -57,6 +57,138 @@ function waitForNextFrame(): Promise<void> {
       setTimeout(resolve, 0);
     }
   });
+}
+
+/**
+ * A function that finds a node again by the path of persistent ids it has now. Commands look
+ * their nodes up each time they run rather than holding on to them: undoing a deletion brings a
+ * node back as a new object, which a held reference would miss.
+ */
+export function nodeResolver<T extends SceneNode>(node: T): () => T {
+  const scene = node.scene!;
+  const path = getNodePath(node);
+  return () => findNodeByPath(scene.rootNode, path) as T;
+}
+
+/**
+ * Adds a node that create builds and attaches. Undo stores the node and removes it; redo puts the
+ * stored node back, so create runs only once and whatever it set up comes back with the node.
+ */
+export class NodeCreateCommand<T extends SceneNode = SceneNode> extends Command<T> {
+  private readonly _scene: Scene;
+  private readonly _create: () => Promise<Nullable<T>>;
+  private _nodeId: string;
+  private _parentId: string;
+  private _siblingIndex: number;
+  private _archive: any;
+  constructor(scene: Scene, desc: string, create: () => Promise<Nullable<T>>) {
+    super(desc);
+    this._scene = scene;
+    this._create = create;
+    this._nodeId = '';
+    this._parentId = '';
+    this._siblingIndex = -1;
+    this._archive = null;
+  }
+  async execute(): Promise<T> {
+    if (!this._archive) {
+      const node = await this._create();
+      if (!node) {
+        throw new Error(`${this._desc} failed`);
+      }
+      this._nodeId = getNodePath(node);
+      this._parentId = getNodePath(node.parent!);
+      this._siblingIndex = node.siblingIndex;
+      return node;
+    }
+    const parent = findNodeByPath(this._scene.rootNode, this._parentId);
+    const node = await getEngine().resourceManager.deserializeObject<T>(parent, this._archive);
+    if (!node) {
+      throw new Error(`${this._desc} failed: the node could not be restored`);
+    }
+    node.persistentId = this._nodeId.split('/').at(-1)!;
+    node.parent = parent;
+    node.siblingIndex = this._siblingIndex;
+    this._archive = null;
+    return node;
+  }
+  async undo() {
+    const node = findNodeByPath(this._scene.rootNode, this._nodeId);
+    const parent = node.parent;
+    const ref = new DRef(node);
+    node.remove();
+    try {
+      await waitForNextFrame();
+      this._archive = await getEngine().resourceManager.serializeObject(node, null, null);
+    } catch (err) {
+      node.parent = parent;
+      node.siblingIndex = this._siblingIndex;
+      throw err;
+    } finally {
+      ref.dispose();
+    }
+  }
+}
+
+/**
+ * Makes a change undoable by snapshots: capture reads the state the change touches, before and
+ * after it, and restore writes one of them back. The target is looked up with resolve each time.
+ * release frees a snapshot (the references it retains) once the command is gone.
+ */
+export class SnapshotCommand<H, S> extends Command<void> {
+  private readonly _resolve: () => H;
+  private readonly _capture: (host: H) => S;
+  private readonly _restore: (host: H, state: S) => void | Promise<void>;
+  private readonly _change: (host: H) => void | Promise<void>;
+  private readonly _release: ((state: S) => void) | null;
+  private _before: S | undefined;
+  private _after: S | undefined;
+  private _changed: boolean;
+  constructor(options: {
+    desc: string;
+    resolve: () => H;
+    capture: (host: H) => S;
+    restore: (host: H, state: S) => void | Promise<void>;
+    change: (host: H) => void | Promise<void>;
+    release?: (state: S) => void;
+  }) {
+    super(options.desc);
+    this._resolve = options.resolve;
+    this._capture = options.capture;
+    this._restore = options.restore;
+    this._change = options.change;
+    this._release = options.release ?? null;
+    this._before = undefined;
+    this._after = undefined;
+    this._changed = false;
+  }
+  async execute() {
+    const host = this._resolve();
+    if (this._changed) {
+      await this._restore(host, this._after!);
+      return;
+    }
+    const before = this._capture(host);
+    try {
+      await this._change(host);
+    } catch (err) {
+      await this._restore(host, before);
+      this._release?.(before);
+      throw err;
+    }
+    this._before = before;
+    this._after = this._capture(host);
+    this._changed = true;
+  }
+  async undo() {
+    await this._restore(this._resolve(), this._before!);
+  }
+  dispose() {
+    if (this._changed && this._release) {
+      this._release(this._before!);
+      this._release(this._after!);
+    }
+  }
 }
 
 export class CustomCommand<T> extends Command<T> {
@@ -616,7 +748,12 @@ export class NodeReparentCommand extends Command {
   private _oldParentId: string;
   private _oldSiblingIndex: number;
   private _oldLocalMatrix: Nullable<Matrix4x4>;
-  constructor(node: SceneNode, newParent: SceneNode) {
+  private readonly _keepWorld: boolean;
+  /**
+   * @param keepWorld - Keep the node where it is in the world (the default), or keep its local
+   *   transform, so it moves with its new parent
+   */
+  constructor(node: SceneNode, newParent: SceneNode, keepWorld = true) {
     super('Reparent object');
     this._scene = node.scene!;
     this._nodeId = getNodePath(node);
@@ -624,6 +761,7 @@ export class NodeReparentCommand extends Command {
     this._oldParentId = '';
     this._oldSiblingIndex = -1;
     this._oldLocalMatrix = null;
+    this._keepWorld = keepWorld;
   }
   async execute(): Promise<void> {
     const node = findNodeByPath(this._scene.rootNode, this._nodeId);
@@ -632,8 +770,10 @@ export class NodeReparentCommand extends Command {
       this._oldParentId = getNodePath(node.parent!);
       this._oldSiblingIndex = node.siblingIndex;
       this._oldLocalMatrix = new Matrix4x4(node.localMatrix);
-      const newLocalMatrix = Matrix4x4.invertAffine(newParent.worldMatrix).multiplyRight(node.worldMatrix);
-      newLocalMatrix.decompose(node.scale, node.rotation, node.position);
+      if (this._keepWorld) {
+        const newLocalMatrix = Matrix4x4.invertAffine(newParent.worldMatrix).multiplyRight(node.worldMatrix);
+        newLocalMatrix.decompose(node.scale, node.rotation, node.position);
+      }
       node.parent = newParent;
     }
   }
