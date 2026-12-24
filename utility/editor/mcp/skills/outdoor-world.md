@@ -51,7 +51,6 @@ Why this order:
 - Existing layers are updated in order and cannot be removed or change kind: pass them first. Unknown `settings` keys are rejected.
 - Then `terrain_generate { target: "grass", grass_layer, source }` returning density 0..1 (0 on steep slopes, under water, on rock).
 - The density map has one texel per Resolution unit; `cells_per_texel` (at most 32 with GPU placement, 8 otherwise) caps blades per texel at its square.
-- `terrain_set_detail_layers` and `terrain_set_grass_layers` are not undoable: checkpoint first.
 
 ## Lakes and sea (Water)
 - `node_create { class: "Water" }` at the scene root (no `parent_id`). Its extent is Position +/- Scale x and z (half sizes: the default Scale 1 is only 2 x 2 m). Position y is the water level; the terrain hides the water where the ground is higher.

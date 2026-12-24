@@ -128,12 +128,16 @@ export class ImageList extends makeObservable(Disposable)<{
       ImGui.SetScrollX(Math.max(centeredOffset, 0));
     }
   }
+  get numImages() {
+    return this._images.length;
+  }
   get selected() {
     return this._selectedIndex;
   }
+  /** Index of the selected image, -1 to select none */
   set selected(index: number) {
-    if (index >= 0 && index < this._images.length) {
-      this._selectedIndex = index;
+    if (index < this._images.length) {
+      this._selectedIndex = Math.max(-1, index);
       for (let i = 0; i < this._images.length; i++) {
         this._images[i].selected = i === index;
       }

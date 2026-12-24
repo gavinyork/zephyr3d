@@ -1740,6 +1740,23 @@ export class GrassRenderer extends Disposable {
     return this._layers.length - 1;
   }
   /**
+   * Removes the grass layer at given index, with its blades and density map. The layers after it
+   * move down one index.
+   * @param index - Index of the grass layer to remove
+   */
+  removeLayer(index: number) {
+    const layer = this._layers[index];
+    if (!layer) {
+      console.error(`Invalid grass layer: ${index}`);
+      return;
+    }
+    this._layers.splice(index, 1);
+    layer.setGroundChangedCallback(null);
+    layer.dispose();
+    // What the remaining layers darken the ground by, everywhere
+    this.updateGroundOcclusion(null);
+  }
+  /**
    * Gets the albedo texture of grass blades in the grass layer at given index
    * @param layer - Index of the grass layer to get
    * @returns Albedo texture of grass blades in the grass layer

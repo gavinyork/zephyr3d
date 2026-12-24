@@ -425,6 +425,13 @@ export class ClipmapTerrain extends applyMixins(GraphNode, mixinDrawable) implem
     }
   }
   /**
+   * The options the runtime virtual texture was enabled with, defaults filled in, or null when it
+   * is disabled. See {@link ClipmapTerrain.setRuntimeVirtualTexture}.
+   */
+  get runtimeVirtualTextureOptions(): Nullable<Readonly<Required<TerrainVirtualTextureOptions>>> {
+    return this._virtualTexture?.options ?? null;
+  }
+  /**
    * Refills the runtime virtual texture over a world XZ rectangle, or everywhere without
    * arguments, and recaptures the albedo global illumination reads there. Needed after writing
    * into the splat map or the height map directly (brushes); replacing textures or changing

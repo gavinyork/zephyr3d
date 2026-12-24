@@ -675,6 +675,43 @@ async function editHistoryChecks(lightId) {
     JSON.stringify({ copies, copyZ, copiesFound, copiesUndone })
   );
 
+  // Terrain layer edits are undo steps that put back every layer as it was
+  const terrain = structured(await callTool('node_create', { class: 'ClipmapTerrain', name: 'UndoTerrain' }));
+  const terrainId = terrain?.node_id;
+  const terrainLayers = async () => {
+    const info = structured(await callTool('terrain_get_info', { node_id: terrainId }))?.info;
+    return {
+      detail: (info?.detail_layers ?? []).map((layer) => [layer.uv_scale, layer.roughness]),
+      grass: (info?.grass_layers ?? []).map((layer) => [layer.kind, layer.draw_distance])
+    };
+  };
+  const layersBefore = await terrainLayers();
+  await callTool('terrain_set_detail_layers', {
+    node_id: terrainId,
+    layers: [{ uv_scale: 40 }, { uv_scale: 60, roughness: 0.5 }]
+  });
+  await callTool('terrain_set_grass_layers', { node_id: terrainId, layers: [{ kind: 'card', draw_distance: 90 }] });
+  await callTool('terrain_set_grass_layers', { node_id: terrainId, layers: [{ draw_distance: 120 }, { kind: 'blade' }] });
+  const layersEdited = await terrainLayers();
+  await callTool('editor_undo', {});
+  const layersOneUndone = await terrainLayers();
+  await callTool('editor_undo', { steps: 2 });
+  const layersUndone = await terrainLayers();
+  await callTool('editor_redo', { steps: 3 });
+  const layersRedone = await terrainLayers();
+  check(
+    'E: terrain detail and grass layer edits undo and redo',
+    !!terrainId &&
+      JSON.stringify(layersEdited.detail) === '[[40,1],[60,0.5]]' &&
+      layersEdited.grass.length === 2 &&
+      layersEdited.grass[0][1] === 120 &&
+      JSON.stringify(layersOneUndone.grass) === '[["card",90]]' &&
+      JSON.stringify(layersUndone) === JSON.stringify(layersBefore) &&
+      JSON.stringify(layersRedone) === JSON.stringify(layersEdited),
+    JSON.stringify({ layersBefore, layersEdited, layersOneUndone, layersUndone, layersRedone }).slice(0, 800)
+  );
+  await callTool('node_remove', { id: terrainId });
+
   const selected = structured(await callTool('editor_select', { ids: [nodeId] }));
   const selection = structured(await callTool('scene_get_selected_nodes', {}));
   const cleared = structured(await callTool('editor_select', { ids: [nodeId], mode: 'remove' }));

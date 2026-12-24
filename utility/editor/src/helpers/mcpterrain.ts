@@ -11,6 +11,13 @@ import { CustomCommand } from '../commands/scenecommands';
 import { eventBus } from '../core/eventbus';
 import type { TerrainFieldMessage, TerrainFieldResult, TerrainFieldTarget } from '../workers/terrain_field';
 import { findMcpNode, mcpNodeId } from './mcpnodeid';
+import {
+  detailLayersCommand,
+  grassLayersCommand,
+  GRASS_LAYER_BOOLEAN_KEYS,
+  GRASS_LAYER_COLOR_KEYS,
+  GRASS_LAYER_NUMBER_KEYS
+} from './terrainsnapshots';
 
 const DEFAULT_FIELD_TIMEOUT_MS = 120000;
 
@@ -370,39 +377,6 @@ export async function generateTerrainField(editor: Editor, controller: SceneCont
   };
 }
 
-const GRASS_LAYER_NUMBER_KEYS = [
-  'heightRandomness',
-  'widthRandomness',
-  'tilt',
-  'tiltRandomness',
-  'bend',
-  'bendRandomness',
-  'taper',
-  'tipDetail',
-  'clumpSize',
-  'clumpHeightVariation',
-  'clumpPull',
-  'clumpSameDirection',
-  'clumpFaceAway',
-  'clumpColorVariation',
-  'rootOcclusion',
-  'roundness',
-  'viewThickening',
-  'farNormalStart',
-  'farNormalEnd',
-  'farRoughness',
-  'minScreenWidth',
-  'windFacing',
-  'windLean',
-  'swayAmplitude',
-  'swaySpeed',
-  'lodDistance',
-  'selfShadow',
-  'groundOcclusion'
-];
-const GRASS_LAYER_BOOLEAN_KEYS = ['castShadow'];
-const GRASS_LAYER_COLOR_KEYS = ['rootColor', 'tipColor', 'transmissionColor'];
-
 async function fetchTextureAsset(path: string, linear: boolean): Promise<Texture2D> {
   const tex = await getEngine().resourceManager.fetchTexture<Texture2D>(
     path,
@@ -454,45 +428,54 @@ export async function setTerrainDetailLayers(controller: SceneController | null,
       err: '`rvt` must be true, false, null, or an options object { virtual_size?, page_size?, atlas_size?, alloc_budget? }'
     };
   }
-  material.numDetailMaps = loaded.length;
-  for (let i = 0; i < loaded.length; i++) {
-    const info = layers[i] ?? {};
-    material.setDetailMap(i, loaded[i].albedo);
-    material.setDetailNormalMap(i, loaded[i].normal);
-    material.setDetailMapUVScale(i, loaded[i].uvScale);
-    material.setDetailMapRoughness(i, loaded[i].roughness);
-    if (info.hex_tiling !== undefined) {
-      material.setDetailMapHexTiling(i, !!info.hex_tiling);
-    }
-    if (Array.isArray(info.hex_params) && info.hex_params.length >= 3) {
-      material.setDetailMapHexParams(
-        i,
-        Number(info.hex_params[0]),
-        Number(info.hex_params[1]),
-        Number(info.hex_params[2])
-      );
-    }
-  }
-  // Toggle / configure RVT after layers are set (RVT checks numDetailMaps > 0)
-  if (rvtParam !== undefined) {
-    if (!rvtParam) {
-      terrain.setRuntimeVirtualTexture(null);
-    } else {
-      const opts =
-        typeof rvtParam === 'object'
-          ? {
-              ...(rvtParam.virtual_size !== undefined ? { virtualSize: Number(rvtParam.virtual_size) } : {}),
-              ...(rvtParam.page_size !== undefined ? { pageSize: Number(rvtParam.page_size) } : {}),
-              ...(rvtParam.atlas_size !== undefined ? { atlasSize: Number(rvtParam.atlas_size) } : {}),
-              ...(rvtParam.alloc_budget !== undefined ? { allocBudget: Number(rvtParam.alloc_budget) } : {})
-            }
-          : {};
-      terrain.setRuntimeVirtualTexture(opts);
-    }
-  }
-  terrain.invalidateRuntimeVirtualTexture();
-  eventBus.dispatchEvent('scene_changed');
-  eventBus.dispatchEvent('refresh_properties');
+  await controller!.view.cmdManager.execute(
+    detailLayersCommand(terrain, 'Set terrain detail layers', (t) => {
+      const m = t.material!;
+      m.numDetailMaps = loaded.length;
+      for (let i = 0; i < loaded.length; i++) {
+        const info = layers[i] ?? {};
+        m.setDetailMap(i, loaded[i].albedo);
+        m.setDetailNormalMap(i, loaded[i].normal);
+        m.setDetailMapUVScale(i, loaded[i].uvScale);
+        m.setDetailMapRoughness(i, loaded[i].roughness);
+        if (info.hex_tiling !== undefined) {
+          m.setDetailMapHexTiling(i, !!info.hex_tiling);
+        }
+        if (Array.isArray(info.hex_params) && info.hex_params.length >= 3) {
+          m.setDetailMapHexParams(
+            i,
+            Number(info.hex_params[0]),
+            Number(info.hex_params[1]),
+            Number(info.hex_params[2])
+          );
+        }
+      }
+      // Toggle / configure RVT after layers are set (RVT checks numDetailMaps > 0)
+      if (rvtParam !== undefined) {
+        if (!rvtParam) {
+          t.setRuntimeVirtualTexture(null);
+        } else {
+          const opts =
+            typeof rvtParam === 'object'
+              ? {
+                  ...(rvtParam.virtual_size !== undefined
+                    ? { virtualSize: Number(rvtParam.virtual_size) }
+                    : {}),
+                  ...(rvtParam.page_size !== undefined ? { pageSize: Number(rvtParam.page_size) } : {}),
+                  ...(rvtParam.atlas_size !== undefined ? { atlasSize: Number(rvtParam.atlas_size) } : {}),
+                  ...(rvtParam.alloc_budget !== undefined
+                    ? { allocBudget: Number(rvtParam.alloc_budget) }
+                    : {})
+                }
+              : {};
+          t.setRuntimeVirtualTexture(opts);
+        }
+      }
+      t.invalidateRuntimeVirtualTexture();
+      eventBus.dispatchEvent('scene_changed');
+      eventBus.dispatchEvent('refresh_properties');
+    })
+  );
   return { err: null };
 }
 
@@ -540,56 +523,60 @@ export async function setTerrainGrassLayers(controller: SceneController | null, 
       return { err: `Grass layer ${i}: ${e}` };
     }
   }
-  for (let i = 0; i < layers.length; i++) {
-    const info = layers[i] ?? {};
-    let index = i;
-    if (i >= grass.numLayers) {
-      const kind = info.kind ?? 'card';
-      index = grass.addLayer(
-        Number(info.blade_width ?? (kind === 'blade' ? 0.08 : 1)),
-        Number(info.blade_height ?? (kind === 'blade' ? 1.5 : 1)),
-        textures[i],
-        kind
-      );
-    } else {
-      if (textures[i]) {
-        grass.setGrassTexture(index, textures[i]!);
-      }
-      if (info.blade_width !== undefined || info.blade_height !== undefined) {
-        grass.setBladeSize(
-          index,
-          Number(info.blade_width ?? grass.getBladeWidth(index)),
-          Number(info.blade_height ?? grass.getBladeHeight(index))
-        );
-      }
-    }
-    if (info.draw_distance !== undefined) {
-      grass.setDrawDistance(index, Number(info.draw_distance));
-    }
-    if (info.far_density !== undefined) {
-      grass.setFarDensity(index, Number(info.far_density));
-    }
-    const layer = grass.getLayer(index) as any;
-    if (info.cells_per_texel !== undefined) {
-      layer.cellsPerTexel = Number(info.cells_per_texel);
-    }
-    const settings = info.settings ?? {};
-    for (const key of Object.keys(settings)) {
-      const value = settings[key];
-      if (GRASS_LAYER_COLOR_KEYS.includes(key)) {
-        if (Array.isArray(value) && value.length >= 3) {
-          layer[key] = new Vector4(Number(value[0]), Number(value[1]), Number(value[2]), 1);
+  await controller!.view.cmdManager.execute(
+    grassLayersCommand(terrain, 'Set terrain grass layers', () => {
+      for (let i = 0; i < layers.length; i++) {
+        const info = layers[i] ?? {};
+        let index = i;
+        if (i >= grass.numLayers) {
+          const kind = info.kind ?? 'card';
+          index = grass.addLayer(
+            Number(info.blade_width ?? (kind === 'blade' ? 0.08 : 1)),
+            Number(info.blade_height ?? (kind === 'blade' ? 1.5 : 1)),
+            textures[i],
+            kind
+          );
+        } else {
+          if (textures[i]) {
+            grass.setGrassTexture(index, textures[i]!);
+          }
+          if (info.blade_width !== undefined || info.blade_height !== undefined) {
+            grass.setBladeSize(
+              index,
+              Number(info.blade_width ?? grass.getBladeWidth(index)),
+              Number(info.blade_height ?? grass.getBladeHeight(index))
+            );
+          }
         }
-      } else if (
-        typeof value === 'number' ||
-        (typeof value === 'boolean' && GRASS_LAYER_BOOLEAN_KEYS.includes(key))
-      ) {
-        layer[key] = value;
+        if (info.draw_distance !== undefined) {
+          grass.setDrawDistance(index, Number(info.draw_distance));
+        }
+        if (info.far_density !== undefined) {
+          grass.setFarDensity(index, Number(info.far_density));
+        }
+        const layer = grass.getLayer(index) as any;
+        if (info.cells_per_texel !== undefined) {
+          layer.cellsPerTexel = Number(info.cells_per_texel);
+        }
+        const settings = info.settings ?? {};
+        for (const key of Object.keys(settings)) {
+          const value = settings[key];
+          if (GRASS_LAYER_COLOR_KEYS.includes(key)) {
+            if (Array.isArray(value) && value.length >= 3) {
+              layer[key] = new Vector4(Number(value[0]), Number(value[1]), Number(value[2]), 1);
+            }
+          } else if (
+            typeof value === 'number' ||
+            (typeof value === 'boolean' && GRASS_LAYER_BOOLEAN_KEYS.includes(key))
+          ) {
+            layer[key] = value;
+          }
+        }
       }
-    }
-  }
-  eventBus.dispatchEvent('scene_changed');
-  eventBus.dispatchEvent('refresh_properties');
+      eventBus.dispatchEvent('scene_changed');
+      eventBus.dispatchEvent('refresh_properties');
+    })
+  );
   return { num_layers: grass.numLayers, err: null };
 }
 

@@ -778,7 +778,7 @@ export class EditorPluginManager extends Observable<EditorEventMap> {
     this.addEditToolFactory({
       id: 'zephyr3d.editor.terrain-edit-tool',
       canEdit: (obj) => obj instanceof ClipmapTerrain,
-      create: (obj, ctx) => (obj instanceof ClipmapTerrain ? new TerrainEditTool(ctx.editor, obj) : null)
+      create: (obj, ctx) => (obj instanceof ClipmapTerrain ? new TerrainEditTool(ctx.editor, obj, ctx) : null)
     });
     this.addEditToolFactory({
       id: 'zephyr3d.editor.foliage-edit-tool',

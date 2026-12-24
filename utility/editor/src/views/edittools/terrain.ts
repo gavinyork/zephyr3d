@@ -1,7 +1,7 @@
 import type { ClipmapTerrain } from '@zephyr3d/scene';
 import UPNG from 'upng-js';
 import { ClipmapTerrainMaterial, CopyBlitter, fetchSampler, getDevice, getEngine } from '@zephyr3d/scene';
-import type { EditTool } from './edittool';
+import type { EditTool, EditToolContext } from './edittool';
 import {
   DEPTH_CLEAR_VALUE,
   degree2radian,
@@ -10,6 +10,7 @@ import {
   HttpRequest,
   Vector2,
   Vector4,
+  type Nullable,
   type Vector3
 } from '@zephyr3d/base';
 import type { MenuItemOptions } from '../../components/menubar';
@@ -33,6 +34,7 @@ import { ThermalErosionBrush } from './brushes/thermalerosion';
 import { HydraulicErosionBrush } from './brushes/hydraulicerosion';
 import { WindErosionBrush } from './brushes/winderosion';
 import { TerrainComputeErosionBrush } from './brushes/computeerosionbrush';
+import { detailLayersCommand, grassLayersCommand } from '../../helpers/terrainsnapshots';
 
 const blitter = new CopyBlitter();
 
@@ -63,6 +65,7 @@ function sampleBrushMask(mask: BrushMaskData, u: number, v: number): number {
 export class TerrainEditTool extends Disposable implements EditTool {
   private static readonly defaultBrush: DRef<Texture2D> = new DRef();
   private readonly _editor: Editor;
+  private readonly _ctx: EditToolContext;
   private _terrain: DRef<ClipmapTerrain>;
   private _brushSize: number;
   private _brushAngle: number;
@@ -80,10 +83,11 @@ export class TerrainEditTool extends Disposable implements EditTool {
   private readonly _heightMapCopy: DRef<Texture2D>;
   private _heightDirty: boolean;
   private readonly _brushMaskCache: Map<Texture2D, BrushMaskData | 'pending'>;
-  constructor(editor: Editor, terrain: ClipmapTerrain) {
+  constructor(editor: Editor, terrain: ClipmapTerrain, ctx: EditToolContext) {
     super();
     this._terrain = new DRef(terrain);
     this._editor = editor;
+    this._ctx = ctx;
     this._brushSize = 10;
     this._brushAngle = 0;
     this._brushStrength = 1;
@@ -112,47 +116,70 @@ export class TerrainEditTool extends Disposable implements EditTool {
 
     this.refreshGrassTextures();
     this._grassAlbedo.on('update_image', (asset: string, index: number) => {
-      this._terrain.get().grassRenderer.setGrassTexture(index, this._grassAlbedo.getImage(index));
-      this.refreshGrassTextures();
-      eventBus.dispatchEvent('scene_changed');
+      const texture = this._grassAlbedo.getImage(index);
+      this.editGrassLayers(
+        'Set grass texture',
+        (terrain) => terrain.grassRenderer.setGrassTexture(index, texture),
+        texture
+      );
     });
     this._grassAlbedo.on('add_image', (asset: string, index: number) => {
-      const grassRenderer = this._terrain.get().grassRenderer;
-      grassRenderer.addLayer(1, 1, this._grassAlbedo.getImage(index));
-      this.refreshGrassTextures();
-      eventBus.dispatchEvent('scene_changed');
+      const texture = this._grassAlbedo.getImage(index);
+      this.editGrassLayers(
+        'Add grass layer',
+        (terrain) => {
+          terrain.grassRenderer.addLayer(1, 1, texture);
+        },
+        texture
+      );
     });
 
     this.refreshDetailMaps();
     this._detailAlbedo.on('update_image', (asset: string, index: number) => {
-      this._terrain.get().material.setDetailMap(index, this._detailAlbedo.getImage(index));
-      this.refreshDetailMaps();
-      eventBus.dispatchEvent('scene_changed');
+      const texture = this._detailAlbedo.getImage(index);
+      this.editDetailLayers(
+        'Set detail albedo',
+        (terrain) => terrain.material.setDetailMap(index, texture),
+        texture
+      );
     });
     this._detailAlbedo.on('add_image', (asset: string, index: number) => {
-      const material = this._terrain.get().material;
-      material.numDetailMaps++;
-      for (let i = material.numDetailMaps - 1; i > index; i--) {
-        material.setDetailMap(i, material.getDetailMap(i - 1));
-      }
-      material.setDetailMap(index, this._detailAlbedo.getImage(index));
-      this.refreshDetailMaps();
-      eventBus.dispatchEvent('scene_changed');
+      const texture = this._detailAlbedo.getImage(index);
+      this.editDetailLayers(
+        'Add detail layer',
+        (terrain) => {
+          const material = terrain.material;
+          material.numDetailMaps++;
+          for (let i = material.numDetailMaps - 1; i > index; i--) {
+            material.setDetailMap(i, material.getDetailMap(i - 1));
+          }
+          material.setDetailMap(index, texture);
+        },
+        texture
+      );
     });
     this._detailNormal.on('update_image', (asset: string, index: number) => {
-      this._terrain.get().material.setDetailNormalMap(index, this._detailNormal.getImage(index));
-      this.refreshDetailMaps();
-      eventBus.dispatchEvent('scene_changed');
+      const texture = this._detailNormal.getImage(index);
+      this.editDetailLayers(
+        'Set detail normal',
+        (terrain) => terrain.material.setDetailNormalMap(index, texture),
+        texture
+      );
     });
     this._detailNormal.on('add_image', (asset: string, index: number) => {
-      const material = this._terrain.get().material;
-      material.numDetailMaps++;
-      for (let i = material.numDetailMaps - 1; i > index; i--) {
-        material.setDetailNormalMap(i, material.getDetailNormalMap(i - 1));
-      }
-      material.setDetailNormalMap(index, this._detailNormal.getImage(index));
-      this.refreshDetailMaps();
-      eventBus.dispatchEvent('scene_changed');
+      const texture = this._detailNormal.getImage(index);
+      this.editDetailLayers(
+        'Add detail layer',
+        (terrain) => {
+          const material = terrain.material;
+          material.numDetailMaps++;
+          for (let i = material.numDetailMaps - 1; i > index; i--) {
+            material.setDetailNormalMap(i, material.getDetailNormalMap(i - 1));
+          }
+          material.setDetailNormalMap(index, texture);
+        },
+        texture
+      );
     });
     this._brushList = [
       new TerrainRaiseBrush(),
@@ -833,6 +860,7 @@ export class TerrainEditTool extends Disposable implements EditTool {
     });
   }
   render(): void {
+    this.syncLayerLists();
     if (ImGui.Begin('Terrain Tools', null, ImGui.WindowFlags.AlwaysAutoResize | ImGui.WindowFlags.NoResize)) {
       ImGui.Dummy(new ImGui.ImVec2(300, 0));
       this.renderBrushSection();
@@ -872,11 +900,80 @@ export class TerrainEditTool extends Disposable implements EditTool {
   }
   /** Adds a procedural blade grass layer and selects it */
   addBladeGrassLayer() {
-    const grassRenderer = this._terrain.get().grassRenderer;
-    grassRenderer.addLayer(0.08, 1.5, null, 'blade');
-    this.refreshGrassTextures();
-    this._grassAlbedo.selected = grassRenderer.numLayers - 1;
-    eventBus.dispatchEvent('scene_changed');
+    this.editGrassLayers('Add grass layer', (terrain) => {
+      terrain.grassRenderer.addLayer(0.08, 1.5, null, 'blade');
+    }).then(() => {
+      this._grassAlbedo.selected = this._terrain.get().grassRenderer.numLayers - 1;
+    });
+  }
+  /**
+   * Changes the grass layers as one undoable step, keeping a texture the change puts in alive until
+   * the command runs
+   */
+  private async editGrassLayers(
+    desc: string,
+    change: (terrain: ClipmapTerrain) => void,
+    texture?: Nullable<Texture2D>
+  ) {
+    const keep = new DRef(texture);
+    try {
+      await this._ctx.executeCommand(grassLayersCommand(this._terrain.get(), desc, change));
+    } catch (err) {
+      console.error(`${desc} failed: ${err}`);
+    } finally {
+      keep.dispose();
+    }
+    this.syncLayerLists();
+  }
+  /** Changes the detail layers as one undoable step, see editGrassLayers */
+  private async editDetailLayers(
+    desc: string,
+    change: (terrain: ClipmapTerrain) => void,
+    texture?: Nullable<Texture2D>
+  ) {
+    const keep = new DRef(texture);
+    try {
+      await this._ctx.executeCommand(detailLayersCommand(this._terrain.get(), desc, change));
+    } catch (err) {
+      console.error(`${desc} failed: ${err}`);
+    } finally {
+      keep.dispose();
+    }
+    this.syncLayerLists();
+  }
+  /**
+   * Refreshes the texture lists from the terrain when its layers changed elsewhere: undo, redo,
+   * MCP tools
+   */
+  private syncLayerLists() {
+    const terrain = this._terrain.get();
+    if (!terrain) {
+      return;
+    }
+    const grass = terrain.grassRenderer;
+    let grassChanged = this._grassAlbedo.numImages !== grass.numLayers;
+    for (let i = 0; !grassChanged && i < grass.numLayers; i++) {
+      grassChanged = this._grassAlbedo.getImage(i) !== grass.getGrassTexture(i);
+    }
+    if (grassChanged) {
+      const selected = this._grassAlbedo.selected;
+      this.refreshGrassTextures();
+      this._grassAlbedo.selected = Math.min(selected, grass.numLayers - 1);
+    }
+    const material = terrain.material;
+    let detailChanged =
+      this._detailAlbedo.numImages !== material.numDetailMaps ||
+      this._detailNormal.numImages !== material.numDetailMaps;
+    for (let i = 0; !detailChanged && i < material.numDetailMaps; i++) {
+      detailChanged =
+        this._detailAlbedo.getImage(i) !== material.getDetailMap(i) ||
+        this._detailNormal.getImage(i) !== material.getDetailNormalMap(i);
+    }
+    if (detailChanged) {
+      const selected = this._detailAlbedo.selected;
+      this.refreshDetailMaps();
+      this._detailAlbedo.selected = Math.min(selected, material.numDetailMaps - 1);
+    }
   }
   refreshGrassTextures() {
     const grassRenderer = this._terrain.get().grassRenderer;

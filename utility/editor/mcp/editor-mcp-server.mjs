@@ -4667,7 +4667,7 @@ const BASE_TOOLS = [
   {
     name: 'terrain_set_detail_layers',
     description:
-      'Replace the detail (texture) layers of a ClipmapTerrain, which the splat map blends: up to 8 layers, each with an albedo texture, an optional normal map, the UV scale (texture repeats over the whole terrain, default 100) and roughness. Optionally enable hex tiling per layer (hex_tiling: true, hex_params: [rotation, scale, contrast]) to break UV repetition, and toggle the Runtime Virtual Texture (rvt: true to enable on WebGPU, false to disable, or an options object { virtual_size?, page_size?, atlas_size?, alloc_budget? }) — RVT bakes the blended detail into a virtual texture for much cheaper per-pixel shading and is required for hex tiling. Paint where each layer shows with terrain_generate target splat afterwards. Import textures first with asset_import_from_url. Returns { err }.',
+      'Replace the detail (texture) layers of a ClipmapTerrain, which the splat map blends: up to 8 layers, each with an albedo texture, an optional normal map, the UV scale (texture repeats over the whole terrain, default 100) and roughness. Optionally enable hex tiling per layer (hex_tiling: true, hex_params: [rotation, scale, contrast]) to break UV repetition, and toggle the Runtime Virtual Texture (rvt: true to enable on WebGPU, false to disable, or an options object { virtual_size?, page_size?, atlas_size?, alloc_budget? }) — RVT bakes the blended detail into a virtual texture for much cheaper per-pixel shading and is required for hex tiling. Paint where each layer shows with terrain_generate target splat afterwards. Import textures first with asset_import_from_url. Undoable. Returns { err }.',
     inputSchema: {
       type: 'object',
       required: ['node_id', 'layers'],
@@ -4710,7 +4710,7 @@ const BASE_TOOLS = [
   {
     name: 'terrain_set_grass_layers',
     description:
-      'Add or update the grass layers of a ClipmapTerrain. Existing layers are updated in order (their painted density is kept, their kind cannot change, they cannot be removed); extra entries add new layers. kind "card" draws textured crossed cards (needs a texture with alpha, works everywhere); kind "blade" draws procedural blades (WebGPU only). Paint density with terrain_generate target grass afterwards. settings accepts layer fields such as windLean, swayAmplitude, swaySpeed, groundOcclusion (0..1, how much the ground darkens under full-density grass), and for blades heightRandomness, widthRandomness, tilt, bend, taper, clumpSize, rootOcclusion, selfShadow (0..8, how much the blades keep direct light off their lower parts), castShadow (boolean, cast sun shadows), lodDistance, rootColor/tipColor/transmissionColor ([r,g,b]). Not undoable. Returns { num_layers, err }.',
+      'Add or update the grass layers of a ClipmapTerrain. Existing layers are updated in order (their painted density is kept, their kind cannot change, they cannot be removed); extra entries add new layers. kind "card" draws textured crossed cards (needs a texture with alpha, works everywhere); kind "blade" draws procedural blades (WebGPU only). Paint density with terrain_generate target grass afterwards. settings accepts layer fields such as windLean, swayAmplitude, swaySpeed, groundOcclusion (0..1, how much the ground darkens under full-density grass), and for blades heightRandomness, widthRandomness, tilt, bend, taper, clumpSize, rootOcclusion, selfShadow (0..8, how much the blades keep direct light off their lower parts), castShadow (boolean, cast sun shadows), lodDistance, rootColor/tipColor/transmissionColor ([r,g,b]). Undoable. Returns { num_layers, err }.',
     inputSchema: {
       type: 'object',
       required: ['node_id', 'layers'],
@@ -5719,8 +5719,6 @@ const NOT_UNDOABLE_TOOLS = new Set([
   'scene_checkpoint',
   'skills_save',
   'skills_delete',
-  'terrain_set_detail_layers',
-  'terrain_set_grass_layers',
   'camera_look_at',
   'node_animation_preview',
   'sdf_debug_slice',
