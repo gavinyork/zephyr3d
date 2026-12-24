@@ -925,6 +925,24 @@ const COORDINATE_SYSTEM_SCHEMA_VALUES = ['editor', 'y_up', 'z_up'];
 const COORDINATE_REMAP_SCHEMA_VALUES = ['none', 'z_up_to_y_up', 'y_up_to_z_up'];
 const SURFACE_TYPE_SCHEMA_VALUES = ['bezier_patch'];
 const CURVE_TYPE_SCHEMA_VALUES = ['polyline', 'bezier', 'catmull_rom', 'nurbs'];
+// Asset types of asset_search, as the editor's mcpassetquery.ts classifies files by extension
+const ASSET_TYPE_NAMES = [
+  'texture',
+  'model',
+  'animation',
+  'prefab',
+  'mesh',
+  'material',
+  'blueprint',
+  'scene',
+  'script',
+  'hair',
+  'font',
+  'audio',
+  'video',
+  'data',
+  'other'
+];
 const SCRIPT_TARGET_VALUES = ['selected', 'scene', 'node'];
 const SCRIPT_ATTACH_MODE_VALUES = ['replace_same_path', 'append', 'replace_all'];
 const NODE_REPARENT_TRANSFORM_MODE_VALUES = ['preserve_world', 'preserve_local'];
@@ -2030,6 +2048,69 @@ const BASE_TOOLS = [
       type: 'object',
       properties: {
         timeout_ms: { type: 'number', default: 10000 }
+      }
+    }
+  },
+  {
+    name: 'asset_search',
+    description:
+      "Find project assets. query: words that must all appear in the path (name or folder), case-insensitive, best name matches first. type: one or more of texture, model (source .glb/.gltf/.fbx/.obj/.vrm to import), animation, prefab (placeable .zprefab), mesh (.zmsh), material (.zmtl), blueprint, scene, script, hair, font, audio, video, data, other. path: directory to search (default /assets; built-in assets only when it is under /assets/@builtins). referencing: an asset path; only assets whose content names it (scenes, prefabs, materials, blueprints): who uses this texture/material/mesh. Returns { total, assets: [{ path, type, bytes, modified }], err }; use asset_info for details.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Words to match, e.g. "rock moss".' },
+        type: {
+          description: 'Asset type or list of types.',
+          anyOf: [
+            { type: 'string', enum: ASSET_TYPE_NAMES },
+            { type: 'array', items: { type: 'string', enum: ASSET_TYPE_NAMES } }
+          ]
+        },
+        path: { type: 'string', description: 'Directory to search, default /assets.' },
+        referencing: { type: 'string', description: 'Only assets that reference this asset path.' },
+        limit: { type: 'integer', minimum: 1, maximum: 500, default: 50 },
+        timeout_ms: { type: 'number', default: 30000 }
+      }
+    }
+  },
+  {
+    name: 'asset_info',
+    description:
+      'Describe a project asset: type, bytes, modified, and by type: texture width, height, format, mip levels, import settings (.zmeta); mesh vertex and triangle counts, LODs and bounds; prefab node count and classes, mesh, triangle and material counts, bounds (size in meters, before any scaling: use it to scale and place the prefab) and animation names; material class; script line count. For scenes, prefabs, materials and blueprints, dependencies lists the asset paths it references, each with exists (missing ones are broken references). referencers: true also lists the assets that reference this one (slower: reads every scene, prefab and material). Returns { info, err }.',
+    inputSchema: {
+      type: 'object',
+      required: ['path'],
+      properties: {
+        path: { type: 'string', description: 'VFS path of the asset, e.g. /assets/models/tree.zprefab.' },
+        referencers: { type: 'boolean', default: false, description: 'Also list the assets that reference it.' },
+        timeout_ms: { type: 'number', default: 60000 }
+      }
+    }
+  },
+  {
+    name: 'texture_generate',
+    description:
+      'Write a PNG texture computed by a sandboxed JavaScript function once per pixel, for textures no asset provides (detail and noise masks, gradients, patterns, normal maps). The source defines `function pixel(p, api, input)`; p has x, y (pixel, row 0 at the top), u, v (pixel centre, 0..1), width, height; p is reused, do not keep it. Return a number (grey), [r, g, b] or [r, g, b, a], each 0..1, stored as is in 8 bits: color textures are read as sRGB, so return the color as displayed. api is the model_generate script API: math (clamp, lerp, smoothstep, remap...), rng(seed), noise.value2/fbm2/value3/fbm3, vec3, curve. Seamless textures: tileable: true, and give the 2D noise a period, a whole number of noise cells across the texture: api.noise.fbm2(p.u * 8, p.v * 8, seed, octaves, 2, 0.5, 8) repeats across the texture (keep lacunarity 2). output "normal": pixel returns a height 0..1 instead, and the texture is its tangent space normal map (+Y up, glTF convention), normal_depth being how deep the full height range is as a fraction of the texture width. Returns { path, width, height, bytes, replaced, value_range (per channel [min, max] of what pixel returned), err } and a preview image (at most 256 pixels; preview: false leaves it out). Not undoable: a file write.',
+    inputSchema: {
+      type: 'object',
+      required: ['path', 'source'],
+      properties: {
+        path: { type: 'string', description: 'Where to write the .png, under /assets, e.g. /assets/textures/moss.png.' },
+        source: {
+          type: 'string',
+          description:
+            'JavaScript defining function pixel(p, api, input). Example mossy noise: function pixel(p, api) { const n = api.noise.fbm2(p.u * 8, p.v * 8, 1, 5, 2, 0.5, 8); return [0.2 + 0.2 * n, 0.3 + 0.25 * n, 0.12 + 0.1 * n]; }'
+        },
+        input: { description: 'JSON value passed to pixel as input.' },
+        entry: { type: 'string', default: 'pixel' },
+        width: { type: 'integer', minimum: 1, maximum: 4096, default: 512 },
+        height: { type: 'integer', minimum: 1, maximum: 4096, default: 512 },
+        output: { type: 'string', enum: ['color', 'normal'], default: 'color' },
+        normal_depth: { type: 'number', default: 0.02, description: 'Normal output: depth of the height range per texture width.' },
+        tileable: { type: 'boolean', default: false, description: 'Normal output wraps at the edges; use with periodic noise.' },
+        overwrite: { type: 'boolean', default: false, description: 'Replace the file when it exists.' },
+        preview: { type: 'boolean', default: true },
+        timeout_ms: { type: 'number', default: 120000 }
       }
     }
   },
@@ -4834,6 +4915,8 @@ const READONLY_TOOL_NAMES = new Set([
   'asset_get_builtin_materials',
   'asset_read_directory',
   'asset_read_file',
+  'asset_search',
+  'asset_info',
   'material_get_classes',
   'material_get_property_list',
   'material_get_properties',
@@ -5004,8 +5087,11 @@ const TOOLSETS = [
   {
     name: 'asset',
     description:
-      'Project asset files under /assets: browse directories, read and write files, built-in primitives and materials, import models or files from URLs, export primitives to .glb.',
+      'Project asset files under /assets: search assets by name, type and what references them, asset details (texture size, triangle counts, prefab bounds, dependencies), browse directories, read and write files, generate textures with a script, built-in primitives and materials, import models or files from URLs, export primitives to .glb.',
     tools: [
+      'asset_search',
+      'asset_info',
+      'texture_generate',
       'asset_get_root',
       'asset_get_builtin_primitives',
       'asset_get_builtin_materials',
@@ -5756,6 +5842,7 @@ const BATCH_FORBIDDEN_TOOLS = new Set([
 // Tools whose effects are not steps of the undo history: undoing a batch leaves them in place
 const NOT_UNDOABLE_TOOLS = new Set([
   'asset_write_file',
+  'texture_generate',
   'asset_import_from_url',
   'asset_import_model',
   'asset_create_material',
@@ -6367,6 +6454,33 @@ const handlers = {
   },
   async asset_get_builtin_materials(args) {
     return bridge.send('asset_get_builtin_materials', {}, Number(args.timeout_ms ?? 10000));
+  },
+  async asset_search(args) {
+    const params = {};
+    for (const key of ['query', 'type', 'path', 'referencing', 'limit']) {
+      if (args[key] !== undefined) {
+        params[key] = args[key];
+      }
+    }
+    return bridge.send('asset_search', params, Number(args.timeout_ms ?? 30000));
+  },
+  async asset_info(args) {
+    const path = typeof args.path === 'string' ? args.path.trim() : '';
+    if (!path) {
+      return { info: null, err: 'asset_info requires path' };
+    }
+    return bridge.send('asset_info', { path, referencers: args.referencers === true }, Number(args.timeout_ms ?? 60000));
+  },
+  async texture_generate(args) {
+    const params = {};
+    for (const key of ['path', 'source', 'input', 'entry', 'width', 'height', 'output', 'normal_depth', 'tileable', 'overwrite', 'preview']) {
+      if (args[key] !== undefined) {
+        params[key] = args[key];
+      }
+    }
+    const timeoutMs = Math.max(1000, Math.min(600000, Number(args.timeout_ms) || 120000));
+    params.timeout_ms = timeoutMs;
+    return bridge.send('texture_generate', params, timeoutMs + 15000);
   },
   async asset_read_directory(args) {
     const path = typeof args.path === 'string' ? args.path.trim() : '';
@@ -7648,6 +7762,9 @@ function formatToolResultText(result) {
 
 // Tools whose result can carry a canvas capture as data_url, returned as an image
 const IMAGE_RESULT_TOOLS = new Set(['editor_screenshot', 'play_step', 'play_screenshot', 'scene_capture_view']);
+// Tools that may return an image besides their result: allowed in batches and scripts, which keep
+// the result and drop the image
+const PREVIEW_IMAGE_TOOLS = new Set(['texture_generate']);
 
 /** The filters of a *_get_property_list call, checked: { params } or { err } */
 function propertyListFilters(args, toolName) {
@@ -7706,7 +7823,7 @@ function buildToolResultEnvelope(name, result) {
   }
   // The renderer bridge snake-cases result keys, so the wire key is data_url.
   const screenshotDataUrl = result?.data_url ?? result?.dataUrl;
-  if (IMAGE_RESULT_TOOLS.has(name) && typeof screenshotDataUrl === 'string') {
+  if ((IMAGE_RESULT_TOOLS.has(name) || PREVIEW_IMAGE_TOOLS.has(name)) && typeof screenshotDataUrl === 'string') {
     const comma = screenshotDataUrl.indexOf(',');
     const mime = /^data:([^;]+);base64,/.exec(screenshotDataUrl)?.[1] || 'image/png';
     const data = comma >= 0 ? screenshotDataUrl.slice(comma + 1) : screenshotDataUrl;

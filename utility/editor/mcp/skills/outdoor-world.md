@@ -41,7 +41,7 @@ Why this order:
 - The script runs once per texel in a worker: for 2048+ texels a side raise `timeout_ms` (default 120000, at most 600000).
 
 ## Terrain: texture layers
-- Import textures first (`asset_import_from_url`), then `terrain_set_detail_layers { node_id, layers: [{ albedo, normal?, uv_scale, roughness }] }`: at most 8, replacing all layers.
+- Import textures first (`asset_import_from_url`), or make them with `texture_generate` (seamless: `tileable: true` and noise with a period, see its description; normal maps with `output: "normal"`), then `terrain_set_detail_layers { node_id, layers: [{ albedo, normal?, uv_scale, roughness }] }`: at most 8, replacing all layers.
 - `uv_scale` is repeats across the whole terrain (default 100): terrain size / texture tile size in metres.
 - Then `terrain_generate { target: "splat" }` returning an array of weights, one per layer (normalized), or one layer index; choose from `p.height` and `p.slope` (rock on steep slopes, sand near the water line).
 - `rvt: true` (WebGPU only) blends the layers once into a virtual texture: cheaper shading, required for `hex_tiling`, and lets road shoulders blend into the ground. Same as the terrain property `RuntimeVirtualTexture`.

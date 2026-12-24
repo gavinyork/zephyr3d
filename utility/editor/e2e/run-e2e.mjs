@@ -384,6 +384,7 @@ async function phaseA() {
     await editHistoryChecks(light?.node_id ?? null);
     await grassLayerChecks();
     await scriptChecks();
+    await assetChecks();
     await playSessionChecks();
   } finally {
     await stopEditor(instance);
@@ -891,6 +892,100 @@ async function scriptChecks() {
       !status.err,
     JSON.stringify({ looping, loopNames, status: status?.err ?? 'ok' }).slice(0, 600)
   );
+}
+
+async function assetChecks() {
+  const generated = await callTool('texture_generate', {
+    path: '/assets/e2e-gen/ramp.png',
+    width: 64,
+    height: 32,
+    source: 'function pixel(p) { return [p.u, 1 - p.v, 0.5]; }'
+  });
+  const ramp = structured(generated);
+  const rampInfo = structured(await callTool('asset_info', { path: '/assets/e2e-gen/ramp.png' }))?.info;
+  const refused = structured(
+    await callTool('texture_generate', { path: '/assets/e2e-gen/ramp.png', source: 'function pixel() { return 0; }' })
+  );
+  check(
+    'G: texture_generate writes a PNG with a preview, asset_info reads its size, and it does not overwrite unasked',
+    !ramp?.err &&
+      ramp?.width === 64 &&
+      ramp?.value_range?.[2]?.[0] === 0.5 &&
+      (generated?.content ?? []).some((block) => block.type === 'image') &&
+      rampInfo?.type === 'texture' &&
+      rampInfo?.width === 64 &&
+      rampInfo?.height === 32 &&
+      /overwrite/.test(refused?.err ?? ''),
+    JSON.stringify({ ramp: { ...ramp, data_url: undefined }, rampInfo, refused }).slice(0, 800)
+  );
+
+  // Periodic noise repeats after its period, so a tileable texture has no seam
+  const periodic = structured(
+    await callTool('texture_generate', {
+      path: '/assets/e2e-gen/bumps.png',
+      width: 32,
+      height: 32,
+      output: 'normal',
+      tileable: true,
+      preview: false,
+      source: `function pixel(p, api) {
+  for (const y of [0.3, 2.7, 5.1]) {
+    const a = api.noise.fbm2(0.25, y, 3, 4, 2, 0.5, 4);
+    const b = api.noise.fbm2(4.25, y + 4, 3, 4, 2, 0.5, 4);
+    if (Math.abs(a - b) > 1e-12) throw new Error('fbm2 with a period does not repeat');
+  }
+  return api.noise.fbm2(p.u * 4, p.v * 4, 3, 4, 2, 0.5, 4);
+}`
+    })
+  );
+  check(
+    'G: periodic noise repeats and texture_generate writes a normal map from heights',
+    !periodic?.err && periodic?.output === 'normal' && periodic?.value_range?.length === 1,
+    JSON.stringify(periodic).slice(0, 600)
+  );
+
+  const shape = structured(await callTool('shape_create_node', { shape: 'box', name: 'AssetBox' }));
+  const shapeId = shape?.node?.id ?? shape?.node_id;
+  const saved = structured(
+    await callTool('node_save_prefab', { node_id: shapeId, path: '/assets/e2e-gen/box.zprefab' })
+  );
+  const prefab = structured(await callTool('asset_info', { path: '/assets/e2e-gen/box.zprefab' }))?.info;
+  check(
+    'G: asset_info gives a prefab its nodes, triangles and bounds',
+    !saved?.err &&
+      prefab?.type === 'prefab' &&
+      prefab?.mesh_count === 1 &&
+      prefab?.triangle_count > 0 &&
+      prefab?.bounds?.size?.every((v) => v > 0) &&
+      Array.isArray(prefab?.dependencies),
+    JSON.stringify({ saved, prefab }).slice(0, 800)
+  );
+
+  const byName = structured(await callTool('asset_search', { query: 'ramp', type: 'texture' }));
+  const byType = structured(await callTool('asset_search', { path: '/assets/e2e-gen', type: ['prefab', 'texture'] }));
+  const badType = structured(await callTool('asset_search', { type: 'sound' }));
+  check(
+    'G: asset_search finds assets by words and type',
+    byName?.assets?.[0]?.path === '/assets/e2e-gen/ramp.png' &&
+      JSON.stringify((byType?.assets ?? []).map((a) => a.path).sort()) ===
+        '["/assets/e2e-gen/box.zprefab","/assets/e2e-gen/bumps.png","/assets/e2e-gen/ramp.png"]' &&
+      /Unknown asset type/.test(badType?.err ?? ''),
+    JSON.stringify({ byName, byType, badType }).slice(0, 800)
+  );
+
+  const dependency = (prefab?.dependencies ?? []).find((dep) => dep.exists && dep.type === 'mesh');
+  if (dependency) {
+    const users = structured(await callTool('asset_search', { referencing: dependency.path }));
+    const depInfo = structured(await callTool('asset_info', { path: dependency.path, referencers: true }))?.info;
+    check(
+      'G: asset_search referencing and asset_info referencers find the prefab using an asset',
+      (users?.assets ?? []).some((a) => a.path === '/assets/e2e-gen/box.zprefab') &&
+        (depInfo?.referencers ?? []).includes('/assets/e2e-gen/box.zprefab'),
+      JSON.stringify({ dependency, users, referencers: depInfo?.referencers }).slice(0, 600)
+    );
+  } else {
+    check('G: the saved prefab references an asset to look up', false, JSON.stringify(prefab?.dependencies));
+  }
 }
 
 function yawDegrees(q) {

@@ -79,6 +79,8 @@ import { shapePrimitivePaths, type ShapePrimitiveType } from './shapeprimitives'
 import { buildPrimitiveGlbFromZmshContent } from './primitiveglb';
 import { createGeneratedAssetPrimitive } from './generatedprimitive';
 import { abortToolScript, resumeToolScript, startToolScript } from './mcpscript';
+import { getAssetInfo, searchAssets } from './mcpassetquery';
+import { generateTexture } from './mcptexture';
 import { captureOnNextFrame } from './capture';
 import {
   generateTerrainField,
@@ -3283,6 +3285,12 @@ ${err.stack}`
         };
       }
     }
+    case 'asset_search':
+      return await searchAssets(params);
+    case 'asset_info':
+      return await getAssetInfo(params);
+    case 'texture_generate':
+      return await generateTexture(params);
     case 'asset_read_directory': {
       try {
         const info = await ProjectService.getCurrentProjectInfo();

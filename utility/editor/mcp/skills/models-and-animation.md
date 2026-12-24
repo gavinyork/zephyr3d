@@ -6,9 +6,12 @@ description: Importing 3D models from a URL or a project file into prefabs, plac
 # Models and Animation
 
 ## Tools
-- Toolsets (run with call_tool): `asset` (asset_import_model, asset_import_from_url, asset_read_directory), `mesh` (mesh_load_from_asset, mesh_get_material, mesh_set_material), `node` (node_find, node_get_world_bounds, node_set_local_transform, node_set_properties, node_create, node_set_parent, node_save_prefab), `material` (asset_clone_material, asset_create_material, material_set_properties), `modeling` (model_generate_begin/status/cancel), `animation` (node_animation_list/set/delete/preview), `play`, `script`.
+- Toolsets (run with call_tool): `asset` (asset_search, asset_info, asset_import_model, asset_import_from_url, asset_read_directory), `mesh` (mesh_load_from_asset, mesh_get_material, mesh_set_material), `node` (node_find, node_get_world_bounds, node_set_local_transform, node_set_properties, node_create, node_set_parent, node_save_prefab), `material` (asset_clone_material, asset_create_material, material_set_properties), `modeling` (model_generate_begin/status/cancel), `animation` (node_animation_list/set/delete/preview), `play`, `script`.
 - Read exact schemas first: `describe_toolset { tool_names: [...] }`. Every result carries `err`; check it.
 - Guides (docs_read_guide): `editor/content-browser.md`, `editor/asset-compression.md`, `mesh-lod.md`, `animation-skeleton.md`, `animation-keyframe.md`, `editor/edit-animation.md`.
+
+## Find what the project has
+- `asset_search { query?, type?, referencing? }` before importing: `type: "prefab"` lists placeable objects, `"model"` source files still to import. `asset_info { path }` gives a prefab's `bounds.size` in meters (scale it from that), its triangle count and animation names, and the assets it uses.
 
 ## Import a model
 - `asset_import_model { dest_dir, url | src_path, ... }`. `dest_dir` is required, under /assets and outside /assets/@builtins. `url` must be http(s); `src_path` is a model file already in the project.

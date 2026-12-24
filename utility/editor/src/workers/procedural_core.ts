@@ -1618,16 +1618,42 @@ function scriptSmootherstep01(t: number): number {
   return x * x * x * (x * (x * 6 - 15) + 10);
 }
 
-function scriptValueNoise2(x: number, y: number, seed: number): number {
+/** A lattice coordinate wrapped into [0, period), or as it is without a period */
+function wrapLattice(c: number, period: number): number {
+  return period > 0 ? ((c % period) + period) % period : c;
+}
+
+/**
+ * Value noise in 2D; with periods (whole numbers of lattice cells) the lattice wraps, so the noise
+ * repeats every period along that axis, as the periodic noise of Gustavson and McEwan, "Efficient
+ * computational noise in GLSL" (2012)
+ */
+function scriptValueNoise2(x: number, y: number, seed: number, periodX = 0, periodY = 0): number {
   const xi = Math.floor(x);
   const yi = Math.floor(y);
   const tx = scriptSmootherstep01(x - xi);
   const ty = scriptSmootherstep01(y - yi);
-  const c00 = scriptHashNumbers([xi, yi, seed]);
-  const c10 = scriptHashNumbers([xi + 1, yi, seed]);
-  const c01 = scriptHashNumbers([xi, yi + 1, seed]);
-  const c11 = scriptHashNumbers([xi + 1, yi + 1, seed]);
+  const x0 = wrapLattice(xi, periodX);
+  const x1 = wrapLattice(xi + 1, periodX);
+  const y0 = wrapLattice(yi, periodY);
+  const y1 = wrapLattice(yi + 1, periodY);
+  const c00 = scriptHashNumbers([x0, y0, seed]);
+  const c10 = scriptHashNumbers([x1, y0, seed]);
+  const c01 = scriptHashNumbers([x0, y1, seed]);
+  const c11 = scriptHashNumbers([x1, y1, seed]);
   return lerp(lerp(c00, c10, tx), lerp(c01, c11, tx), ty);
+}
+
+/** The periods of a noise call: none, one for both axes, or [x, y]; whole numbers of cells */
+function noisePeriods(period: unknown): [number, number] {
+  const whole = (value: unknown) => {
+    const n = Math.round(Number(value));
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  };
+  if (Array.isArray(period)) {
+    return [whole(period[0]), whole(period[1])];
+  }
+  return period === undefined || period === null ? [0, 0] : [whole(period), whole(period)];
 }
 
 function scriptValueNoise3(x: number, y: number, z: number, seed: number): number {
@@ -1651,7 +1677,7 @@ function scriptValueNoise3(x: number, y: number, z: number, seed: number): numbe
 }
 
 function scriptFbm(
-  sample: (fx: number, fy: number, fz: number, seed: number) => number,
+  sample: (fx: number, fy: number, fz: number, seed: number, frequency: number) => number,
   x: number,
   y: number,
   z: number,
@@ -1666,7 +1692,7 @@ function scriptFbm(
   let total = 0;
   let norm = 0;
   for (let i = 0; i < steps; i++) {
-    total += amplitude * sample(x * frequency, y * frequency, z * frequency, seed + i * 101);
+    total += amplitude * sample(x * frequency, y * frequency, z * frequency, seed + i * 101, frequency);
     norm += amplitude;
     amplitude *= gain;
     frequency *= lacunarity;
@@ -1801,10 +1827,32 @@ export function createScriptApi(deadlineAt: number) {
     hash: (...values: number[]) => scriptHashNumbers(values)
   });
   const noise = Object.freeze({
-    value2: (x: number, y: number, seed = 0) => scriptValueNoise2(x, y, seed),
+    value2: (x: number, y: number, seed = 0, period?: number | [number, number]) =>
+      scriptValueNoise2(x, y, seed, ...noisePeriods(period)),
     value3: (x: number, y: number, z: number, seed = 0) => scriptValueNoise3(x, y, z, seed),
-    fbm2: (x: number, y: number, seed = 0, octaves = 4, lacunarity = 2, gain = 0.5) =>
-      scriptFbm((fx, fy, _fz, s) => scriptValueNoise2(fx, fy, s), x, y, 0, seed, octaves, lacunarity, gain),
+    fbm2: (
+      x: number,
+      y: number,
+      seed = 0,
+      octaves = 4,
+      lacunarity = 2,
+      gain = 0.5,
+      period?: number | [number, number]
+    ) => {
+      // Each octave repeats over the same distance: its period grows with its frequency
+      const [px, py] = noisePeriods(period);
+      return scriptFbm(
+        (fx, fy, _fz, s, frequency) =>
+          scriptValueNoise2(fx, fy, s, Math.round(px * frequency), Math.round(py * frequency)),
+        x,
+        y,
+        0,
+        seed,
+        octaves,
+        lacunarity,
+        gain
+      );
+    },
     fbm3: (x: number, y: number, z: number, seed = 0, octaves = 4, lacunarity = 2, gain = 0.5) =>
       scriptFbm((fx, fy, fz, s) => scriptValueNoise3(fx, fy, fz, s), x, y, z, seed, octaves, lacunarity, gain)
   });

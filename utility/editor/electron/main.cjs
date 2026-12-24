@@ -119,7 +119,7 @@ function buildAssistantSystemPrompt(settings, toolNames = []) {
     'Material and lighting rules:',
     'Default to PBRMetallicRoughnessMaterial for all realistic surfaces and set deliberate baseColor/metallic/roughness values per material (metal: metallic ~1.0, roughness 0.2-0.5; wood/fabric: metallic 0, roughness 0.6-0.9; plastic: metallic 0, roughness 0.3-0.6). Do not leave every material at the same default values.',
     'Use UnlitMaterial only for effects, markers, or UI-like elements. Use Lambert/Blinn only when the user explicitly asks for a stylized or performance-first look.',
-    'For richer surfaces, import texture maps with asset_import_from_url (or asset_write_file for generated data) into /assets/textures and assign them via material_set_properties.',
+    'For richer surfaces, find texture maps with asset_search, import them with asset_import_from_url, or make them with texture_generate, into /assets/textures, and assign them via material_set_properties.',
     'Lighting matters as much as materials: the default scene has a sun and environment light, but add PointLight/SpotLight/RectLight nodes via node_create (then set color/intensity/range with node_set_properties) to give scenes depth, warmth, and focus. Verify the lighting in a screenshot.',
     '',
     'Scene editing rules:',
