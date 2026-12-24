@@ -314,6 +314,20 @@ export type ZephyrEditorDesktopAPI = {
     /** Closes the play window; `closed` is false when none was open */
     close(): Promise<{ closed: boolean }>;
   };
+  /** Checking builds; absent from desktop builds older than it */
+  build?: {
+    /**
+     * Runs the build in the dist folder of a project in a hidden window until its startup scene
+     * is on screen, it fails to start or `timeoutMs` passes, and reports what it logged.
+     * @param options - `scope` is the file system scope of the project
+     */
+    check(options: {
+      scope: DesktopFSScope;
+      timeoutMs: number;
+      width?: number;
+      height?: number;
+    }): Promise<DesktopBuildCheckResult>;
+  };
   /** Publishing a build or a folder; absent from desktop builds older than it */
   publish?: {
     /**
@@ -393,6 +407,30 @@ export type DesktopR2UploadResult = {
 export type DesktopR2UploadResponse =
   | { ok: true; result: DesktopR2UploadResult }
   | { ok: false; cancelled: boolean; error: string };
+
+/** A message a build logged while it was checked */
+export type DesktopBuildCheckMessage = { message: string; source: string | null; line: number | null };
+
+/** What checking a build found; err is set when it could not be checked */
+export type DesktopBuildCheckResult = {
+  /**
+   * `started`: the startup scene was drawn; `failed`: it threw while starting or the page did
+   * not load; `crashed`: the page's process died; `timeout`: none of these in time
+   */
+  status?: 'started' | 'failed' | 'crashed' | 'timeout';
+  /** Milliseconds from loading the page to the startup scene drawn */
+  startedMs?: number | null;
+  elapsedMs?: number;
+  /** What the splash screen showed when starting failed */
+  startupMessage?: string | null;
+  crashReason?: string | null;
+  loadFailure?: string | null;
+  errors?: DesktopBuildCheckMessage[];
+  warnings?: DesktopBuildCheckMessage[];
+  /** Files of the build the page asked for and did not find */
+  missingFiles?: string[];
+  err: string | null;
+};
 
 /** Result payload reported by the renderer at the end of a one-shot headless run. */
 export type DesktopHeadlessResult =

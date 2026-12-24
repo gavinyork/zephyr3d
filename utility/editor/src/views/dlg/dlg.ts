@@ -20,7 +20,11 @@ import { DlgImport } from './importdlg';
 import { DlgMaterialFunctionEditor } from './materialfunceditor';
 import { DlgImportOptions } from './importoptionsdlg';
 import { DlgOpenFolder } from './openfolderdlg';
-import { DlgCreateProject, type CreateProjectResult } from './createprojectdlg';
+import {
+  DlgCreateProject,
+  type CreateProjectResult,
+  type CreateProjectTemplateChoice
+} from './createprojectdlg';
 import { DlgShapeEditor } from './shapeeditordlg';
 import { ProjectService } from '../../core/services/project';
 
@@ -167,7 +171,8 @@ export class Dialog {
     directoryPlaceholder?: string,
     directoryPickerTitle?: string,
     confirmLabel?: string,
-    width?: number
+    width?: number,
+    templates?: readonly CreateProjectTemplateChoice[]
   ): Promise<CreateProjectResult | null> {
     return DlgCreateProject.createProject(
       title,
@@ -176,7 +181,8 @@ export class Dialog {
       directoryPlaceholder,
       directoryPickerTitle,
       confirmLabel,
-      width
+      width,
+      templates
     );
   }
   public static async rename(title: string, name: string, width?: number): Promise<string> {

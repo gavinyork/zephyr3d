@@ -8,6 +8,7 @@ const {
   net,
   protocol,
   safeStorage,
+  session,
   shell
 } = require('electron');
 const { execFile } = require('child_process');
@@ -39,8 +40,12 @@ function notifyPreviewState() {
 const HEADLESS_CHANNEL = 'zephyr-editor:headless';
 const PUBLISH_CHANNEL = 'zephyr-editor:publish';
 const PLAY_CHANNEL = 'zephyr-editor:play';
+const BUILD_CHANNEL = 'zephyr-editor:build';
 const PUBLISH_EVENT_CHANNEL = 'zephyr-editor:publish-event';
 const EDITOR_PROTOCOL = 'zephyr-editor';
+/** Serves the build being checked by checkBuild, in a session of its own */
+const BUILD_PROTOCOL = 'zephyr-build';
+const BUILD_CHECK_PARTITION = 'zephyr-build-check';
 const MCP_HTTP_PATH = '/mcp';
 const DEFAULT_MCP_SERVICE_PORT = Number(process.env.ZEPHYR_EDITOR_MCP_SERVER_PORT || 47231);
 const MAX_MCP_HTTP_BODY_BYTES = 16 * 1024 * 1024;
@@ -105,6 +110,7 @@ function buildAssistantSystemPrompt(settings, toolNames = []) {
     'Then act with the most direct tool for the job: node/scene property edits, material edits (clone built-ins first, they are read-only), model_generate_begin for modeling, node_create for lights and groups, camera_look_at to frame targets.',
     'Then verify: after completing a batch of mutating scene changes, call editor_screenshot and visually confirm the result before concluding. For assembled or compound scenes, verify from at least two different angles (use camera_look_at to move to a side view and a top view before re-shooting) - a single viewpoint hides depth misalignment such as floating or detached parts.',
     'A scene checkpoint is taken automatically before your first mutating call in each run; if your edits go wrong, call scene_restore to roll the scene back to that checkpoint (or scene_checkpoint to snapshot manually before risky changes).',
+    'For a new game, project_create with template third_person, first_person or showroom gives a playable start (player scripts and a startup scene) to build on. To deliver it, make sure project_get_settings has a startup_scene (project_set_settings), run project_build and report check.ok, check.errors and check.missing_files; publishing is left to the user.',
     'Your scene edits are steps of the editor undo history: editor_undo reverts your last steps (it stops before the user\'s own edits), batch runs related edits as one step that is undone as a whole if a call fails, and editor_run_script runs a script calling tools in loops (many similar edits, arguments computed from earlier results) as one such step.',
     'Screenshot images are delivered to you as follow-up user messages containing the image; inspect them against a quality checklist - silhouette and proportions, material response (does metal look metallic, does roughness vary), lighting depth (not flat), composition - and correct discrepancies instead of assuming the change worked.',
     'Only the most recent screenshots stay in context as images; take a fresh editor_screenshot rather than referring back to an omitted one.',
@@ -3362,6 +3368,16 @@ protocol.registerSchemesAsPrivileged([
       supportFetchAPI: true,
       corsEnabled: true
     }
+  },
+  {
+    scheme: BUILD_PROTOCOL,
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      corsEnabled: true,
+      stream: true
+    }
   }
 ]);
 
@@ -3673,6 +3689,221 @@ ipcMain.handle(PLAY_CHANNEL, async (event, payload) => {
       return { closed: closePlayWindow() };
     default:
       return { ok: false, err: `Unknown play operation ${payload?.operation}` };
+  }
+});
+
+/** The build being checked by checkBuild, at most one: where it is and what it failed to find */
+let buildCheck = null;
+let buildCheckCount = 0;
+/** How long a started build keeps running for errors in its first frames to show */
+const BUILD_CHECK_SETTLE_MS = 2000;
+/** How long a build that threw while starting keeps running for the rest of its errors */
+const BUILD_CHECK_FAIL_GRACE_MS = 500;
+const BUILD_CHECK_MAX_MESSAGES = 50;
+
+/**
+ * Serves the build being checked under zephyr-build://<check>/, from the dist folder on disk,
+ * noting the files it asked for and did not find.
+ */
+function registerBuildProtocol() {
+  session.fromPartition(BUILD_CHECK_PARTITION).protocol.handle(BUILD_PROTOCOL, async (request) => {
+    const check = buildCheck;
+    const url = new URL(request.url);
+    if (!check || url.host !== check.host) {
+      return new Response('', { status: 404, statusText: 'Not Found' });
+    }
+    let vfsPath;
+    let target;
+    try {
+      vfsPath = decodeURIComponent(url.pathname);
+      ({ target } = toPhysicalPath(check.root, vfsPath));
+    } catch {
+      return new Response('', { status: 400, statusText: 'Bad Request' });
+    }
+    const stat = await fs.stat(target).catch(() => null);
+    if (!stat?.isFile()) {
+      // Probes for optional files use HEAD; a GET is something the build needs
+      if (request.method === 'GET' && !check.missing.includes(vfsPath) && check.missing.length < 100) {
+        check.missing.push(vfsPath);
+      }
+      return new Response('', { status: 404, statusText: 'Not Found' });
+    }
+    return net.fetch(pathToFileURL(target).toString());
+  });
+}
+
+/**
+ * Runs the build in the dist folder of a project in a hidden window, in a session of its own,
+ * until its startup scene is on screen, it fails to start or time runs out, and reports the
+ * errors and warnings it logged and the files it did not find. The build marks the page with
+ * data-zephyr-started once the startup scene is drawn.
+ */
+async function checkBuild({ scope, timeoutMs, width, height }) {
+  if (buildCheck) {
+    return { err: 'A build is already being checked' };
+  }
+  const root = path.join(await getScopeRoot(scope), 'dist');
+  if (!(await pathExists(path.join(root, 'index.html')))) {
+    return { err: `There is no build to check: ${path.join(root, 'index.html')} does not exist` };
+  }
+  const check = { root, host: `check${++buildCheckCount}`, missing: [] };
+  buildCheck = check;
+  const errors = [];
+  const warnings = [];
+  let uncaught = false;
+  let crashed = null;
+  let loadFailure = null;
+  const win = new BrowserWindow({
+    width,
+    height,
+    useContentSize: true,
+    show: false,
+    backgroundColor: '#000000',
+    webPreferences: {
+      partition: BUILD_CHECK_PARTITION,
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      // Frames come from requestAnimationFrame, which a background window would throttle further
+      backgroundThrottling: false
+    }
+  });
+  // Both drawing would share the GPU: the editor stops drawing its viewport meanwhile
+  previewWindows.add(win);
+  notifyPreviewState();
+  win.on('closed', () => {
+    previewWindows.delete(win);
+    notifyPreviewState();
+  });
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.on('console-message', (event, legacyLevel, legacyMessage, legacyLine, legacySource) => {
+    const level =
+      typeof event?.level === 'string'
+        ? event.level
+        : (['debug', 'info', 'warning', 'error'][legacyLevel] ?? 'info');
+    if (level !== 'error' && level !== 'warning') {
+      return;
+    }
+    const message = typeof event?.message === 'string' ? event.message : String(legacyMessage ?? '');
+    // Electron's own advice to unpackaged apps, not the build's
+    if (message.includes('Electron Security Warning')) {
+      return;
+    }
+    const source = typeof event?.sourceId === 'string' ? event.sourceId : String(legacySource ?? '');
+    const line = Number(event?.lineNumber ?? legacyLine) || 0;
+    const list = level === 'error' ? errors : warnings;
+    if (list.length < BUILD_CHECK_MAX_MESSAGES) {
+      list.push({
+        message,
+        source: source ? source.replace(`${BUILD_PROTOCOL}://${check.host}`, '') : null,
+        line: line || null
+      });
+    }
+    if (level === 'error' && /^Uncaught\b/.test(message)) {
+      uncaught = true;
+    }
+  });
+  win.webContents.on('did-fail-load', (_event, code, description, url, isMainFrame) => {
+    if (isMainFrame) {
+      loadFailure = `${description} (${code}) loading ${url}`;
+    }
+  });
+  win.webContents.on('render-process-gone', (_event, details) => {
+    crashed = details?.reason ?? 'unknown';
+  });
+  const begin = Date.now();
+  let status = 'timeout';
+  let startedMs = null;
+  let startupMessage = null;
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const evaluate = async (code) => {
+    if (win.isDestroyed() || crashed) {
+      return null;
+    }
+    return await win.webContents.executeJavaScript(code).catch(() => null);
+  };
+  try {
+    void win.loadURL(`${BUILD_PROTOCOL}://${check.host}/index.html`).catch(() => undefined);
+    let failedAt = 0;
+    while (Date.now() - begin < timeoutMs) {
+      await sleep(200);
+      if (crashed) {
+        status = 'crashed';
+        break;
+      }
+      if (loadFailure) {
+        status = 'failed';
+        break;
+      }
+      if (await evaluate(`document.documentElement.hasAttribute('data-zephyr-started')`)) {
+        startedMs = Date.now() - begin;
+        status = 'started';
+        await sleep(BUILD_CHECK_SETTLE_MS);
+        if (crashed) {
+          status = 'crashed';
+        }
+        break;
+      }
+      if (uncaught) {
+        failedAt = failedAt || Date.now();
+        if (Date.now() - failedAt >= BUILD_CHECK_FAIL_GRACE_MS) {
+          status = 'failed';
+          break;
+        }
+      }
+    }
+    if (status !== 'started') {
+      // What the splash screen shows when starting failed
+      startupMessage = await evaluate(`document.querySelector('[role="alert"]')?.textContent?.trim() || null`);
+    }
+  } finally {
+    buildCheck = null;
+    if (!win.isDestroyed()) {
+      win.destroy();
+    }
+    const ses = session.fromPartition(BUILD_CHECK_PARTITION);
+    await ses.clearCache().catch(() => undefined);
+    await ses.clearStorageData().catch(() => undefined);
+  }
+  return {
+    status,
+    startedMs,
+    elapsedMs: Date.now() - begin,
+    startupMessage,
+    crashReason: crashed,
+    loadFailure,
+    errors,
+    warnings,
+    missingFiles: check.missing,
+    err: null
+  };
+}
+
+ipcMain.handle(BUILD_CHANNEL, async (event, payload) => {
+  if (event.sender !== mainWindowRef?.webContents) {
+    return { err: 'Only the editor window checks builds' };
+  }
+  const args = payload?.args ?? {};
+  switch (payload?.operation) {
+    case 'check': {
+      if (typeof args.scope !== 'string' || !args.scope.startsWith('project:')) {
+        return { err: 'Builds are checked in a project directory' };
+      }
+      const clamp = (value, fallback, min, max) =>
+        Math.round(Math.min(max, Math.max(min, Number(value) || fallback)));
+      try {
+        return await checkBuild({
+          scope: args.scope,
+          timeoutMs: clamp(args.timeoutMs, 60000, 1000, 600000),
+          width: clamp(args.width, 1280, 320, 2560),
+          height: clamp(args.height, 720, 240, 1600)
+        });
+      } catch (err) {
+        return { err: `${err?.message ?? err}` };
+      }
+    }
+    default:
+      return { err: `Unknown build operation ${payload?.operation}` };
   }
 });
 
@@ -4505,6 +4736,7 @@ if (headlessConfig?.oneShot && headlessConfig.valid) {
       await loadLlmSecrets();
       await loadAssistantSessions();
       registerEditorProtocol();
+      registerBuildProtocol();
       await startEmbeddedMcpWorker();
       rebuildApplicationMenu();
       createWindow(

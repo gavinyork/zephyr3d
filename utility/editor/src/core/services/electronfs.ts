@@ -29,6 +29,10 @@ export class ElectronFS extends VFS {
     this._disposeFsChangeListener = null;
     this.startWatchingExternalChanges();
   }
+  /** Scope of the desktop file system this reads and writes */
+  get desktopScope(): DesktopFSScope {
+    return this.scope;
+  }
 
   protected async _makeDirectory(path: string, recursive: boolean) {
     await this.api().makeDirectory(this.scope, path, recursive);

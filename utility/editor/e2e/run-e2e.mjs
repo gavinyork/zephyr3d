@@ -386,6 +386,8 @@ async function phaseA() {
     await scriptChecks();
     await assetChecks();
     await playSessionChecks();
+    await projectBuildChecks();
+    await projectTemplateChecks();
   } finally {
     await stopEditor(instance);
   }
@@ -1048,6 +1050,213 @@ async function playSessionChecks() {
   const stopped = structured(await callTool('play_stop', {}));
   const afterStop = structured(await callTool('play_status', {}));
   check('A: play_stop ends the session', stopped?.stopped === true && afterStop?.running === false, JSON.stringify(afterStop));
+}
+
+async function projectBuildChecks() {
+  const before = structured(await callTool('project_get_settings', {}));
+  check(
+    'A: project_get_settings returns the settings',
+    !before?.err && Array.isArray(before?.settings?.preferred_rhi) && typeof before?.settings?.build === 'object',
+    JSON.stringify(before)
+  );
+  const rejected = structured(
+    await callTool('project_set_settings', { title: 'E2E Build', startup_scene: '/assets/missing.zscn' })
+  );
+  const unchanged = structured(await callTool('project_get_settings', {}));
+  check(
+    'A: project_set_settings rejects a missing startup scene and changes nothing',
+    !!rejected?.err && unchanged?.settings?.title === before?.settings?.title,
+    JSON.stringify(rejected)
+  );
+  const set = structured(
+    await callTool('project_set_settings', {
+      title: 'E2E Build',
+      startup_scene: '/assets/play_e2e.zscn',
+      preferred_rhi: ['webgpu', 'WebGL2']
+    })
+  );
+  check(
+    'A: project_set_settings changes the given settings',
+    !set?.err &&
+      set?.settings?.title === 'E2E Build' &&
+      set?.settings?.startup_scene === '/assets/play_e2e.zscn' &&
+      JSON.stringify(set?.settings?.preferred_rhi) === '["WebGPU","WebGL2"]' &&
+      JSON.stringify(set?.changed) === '["title","startup_scene","preferred_rhi"]',
+    JSON.stringify(set)
+  );
+
+  const built = structured(await callTool('project_build', { check_timeout_ms: 90000 }));
+  console.log(`  project_build: ${JSON.stringify(built).slice(0, 2000)}`);
+  check(
+    'A: project_build writes the build and its startup scene comes up without errors',
+    !built?.err &&
+      built?.files > 0 &&
+      fs.existsSync(path.join(built?.dist_path ?? '', 'index.html')) &&
+      built?.check?.ok === true &&
+      built?.check?.status === 'started' &&
+      built?.check?.error_count === 0 &&
+      (built?.check?.missing_files ?? []).length === 0,
+    JSON.stringify(built).slice(0, 1500)
+  );
+
+  // Script errors leave the build running: they are reported as its errors
+  await callTool('script_write_source', {
+    path: '/assets/scripts/e2e_fail_start.ts',
+    content: "throw new Error('e2e startup boom');\nexport default class {}\n"
+  });
+  await callTool('project_set_settings', { startup_script: '/assets/scripts/e2e_fail_start.ts' });
+  const scriptFailed = structured(await callTool('project_build', { check: true, check_timeout_ms: 90000 }));
+  check(
+    'A: project_build reports the errors a build logs while starting',
+    !scriptFailed?.err &&
+      scriptFailed?.check?.status === 'started' &&
+      (scriptFailed?.check?.errors ?? []).some((entry) => entry.message.includes('e2e startup boom')),
+    JSON.stringify(scriptFailed?.check ?? scriptFailed).slice(0, 1500)
+  );
+  const cleared = structured(await callTool('project_set_settings', { startup_script: '' }));
+  check('A: project_set_settings clears a setting with an empty string', cleared?.settings?.startup_script === '', JSON.stringify(cleared));
+
+  // The engine logs a startup scene it cannot load and goes on: the check is not ok
+  await callTool('asset_write_file', { path: '/assets/e2e_broken.zscn', content: 'not a scene' });
+  await callTool('project_set_settings', { startup_scene: '/assets/e2e_broken.zscn' });
+  const broken = structured(await callTool('project_build', { check_timeout_ms: 90000 }));
+  check(
+    'A: project_build reports a startup scene the build cannot load',
+    !broken?.err &&
+      broken?.check?.ok === false &&
+      (broken?.check?.errors ?? []).some((entry) => entry.message.includes('e2e_broken.zscn')),
+    JSON.stringify(broken?.check ?? broken).slice(0, 1500)
+  );
+  await callTool('project_set_settings', { startup_scene: '/assets/play_e2e.zscn' });
+}
+
+/** Each project template: creates a project that builds without errors, and its scripts play */
+async function projectTemplateChecks() {
+  const playerAfterWalking = async (seconds) => {
+    const query = async () => structured(await callTool('play_query', { nodes: ['Player'] }))?.nodes?.[0] ?? null;
+    const before = await query();
+    await callTool('play_input', { events: [{ type: 'key_down', code: 'KeyW' }] });
+    await callTool('play_step', { seconds });
+    await callTool('play_input', { events: [{ type: 'key_up', code: 'KeyW' }] });
+    const after = await query();
+    return before && after ? after.world_position.map((v, i) => v - before.world_position[i]) : null;
+  };
+  for (const template of ['third_person', 'first_person', 'showroom']) {
+    const dir = path.join(tmpRoot, `template-${template}`);
+    rmrf(dir);
+    const created = structured(
+      await callTool('project_create', {
+        name: `E2E ${template}`,
+        path: dir,
+        template,
+        discard_scene_changes: true,
+        timeout_ms: 120000
+      })
+    );
+    check(
+      `T: project_create from the ${template} template opens its startup scene`,
+      !created?.err &&
+        created?.startup_scene === '/assets/scenes/main.zscn' &&
+        created?.scene_path === '/assets/scenes/main.zscn',
+      JSON.stringify(created)
+    );
+    const nodeId = async (name) => structured(await callTool('node_find', { name }))?.nodes?.[0]?.id ?? null;
+    const sunId = await nodeId('Sun');
+    const readCasters = async () => {
+      const names = ['ShadowStaticCasters', 'ShadowDynamicCasters', 'ShadowRegionLimit'];
+      const read = sunId ? structured(await callTool('node_get_properties', { id: sunId, properties: names })) : null;
+      const values = read?.values ?? [];
+      const ids = (value) => (Array.isArray(value) ? value.map((item) => item?.properties?.Node ?? null) : null);
+      return { read, static: ids(values[0]), dynamic: ids(values[1]), limit: values[2] ?? null };
+    };
+    const expected = {
+      third_person: { static: ['Level'], dynamic: ['Player', 'Crates'] },
+      first_person: { static: ['Level'], dynamic: ['Crates'] },
+      showroom: { static: ['Pedestal'], dynamic: ['Turntable'] }
+    }[template];
+    const expectedIds = {
+      static: await Promise.all(expected.static.map(nodeId)),
+      dynamic: await Promise.all(expected.dynamic.map(nodeId))
+    };
+    const casters = await readCasters();
+    check(
+      `T: the ${template} template sun keeps its shadow casters and limit through saving and loading`,
+      JSON.stringify(casters.static) === JSON.stringify(expectedIds.static) &&
+        JSON.stringify(casters.dynamic) === JSON.stringify(expectedIds.dynamic) &&
+        expectedIds.static.every(Boolean) &&
+        expectedIds.dynamic.every(Boolean) &&
+        !!casters.limit,
+      JSON.stringify({ expectedIds, read: casters.read }).slice(0, 1500)
+    );
+    if (template === 'third_person') {
+      const ledge = await nodeId('Ledge');
+      const set = structured(
+        await callTool('node_set_properties', {
+          id: sunId,
+          properties: [
+            {
+              property_name: 'ShadowStaticCasters',
+              value: [{ properties: { Node: expectedIds.static[0] } }, { properties: { Node: ledge } }]
+            }
+          ]
+        })
+      );
+      const afterSet = await readCasters();
+      await callTool('editor_undo', {});
+      const afterUndo = await readCasters();
+      check(
+        "T: node_set_properties sets a light's shadow caster list, and editor_undo puts it back",
+        !set?.err &&
+          JSON.stringify(afterSet.static) === JSON.stringify([expectedIds.static[0], ledge]) &&
+          JSON.stringify(afterUndo.static) === JSON.stringify(expectedIds.static),
+        JSON.stringify({ set, afterSet: afterSet.static, afterUndo: afterUndo.static })
+      );
+    }
+    const scripts = {
+      third_person: ['thirdpersonplayer.ts'],
+      first_person: ['firstpersonplayer.ts'],
+      showroom: ['orbitviewer.ts', 'turntable.ts']
+    }[template];
+    for (const script of scripts) {
+      const diagnostics = structured(
+        await callTool('script_diagnostics', { path: `/assets/scripts/${script}`, timeout_ms: 60000 })
+      );
+      check(
+        `T: ${script} of the ${template} template type-checks`,
+        !diagnostics?.err && diagnostics?.summary?.error_count === 0,
+        JSON.stringify(diagnostics).slice(0, 1500)
+      );
+    }
+    const built = structured(await callTool('project_build', { check_timeout_ms: 90000 }));
+    check(
+      `T: the ${template} template builds and starts without errors`,
+      !built?.err && built?.check?.ok === true,
+      JSON.stringify(built?.check ?? built).slice(0, 1500)
+    );
+    const started = structured(await callTool('play_start', { mode: 'step', timeout_ms: 90000 }));
+    check(`T: the ${template} template plays`, started?.running === true && !started?.err, JSON.stringify(started));
+    if (template === 'showroom') {
+      const query = async () =>
+        structured(await callTool('play_query', { nodes: ['Turntable'] }))?.nodes?.[0] ?? null;
+      const before = await query();
+      await callTool('play_step', { seconds: 1 });
+      const after = await query();
+      const turned = before && after ? yawDegrees(after.world_rotation) - yawDegrees(before.world_rotation) : null;
+      check('T: the showroom turntable turns 20 degrees a second', turned !== null && Math.abs(turned - 20) < 1, `turned=${turned}`);
+    } else {
+      // W walks away from the camera, toward -Z where both players start facing
+      const moved = await playerAfterWalking(1);
+      const speed = template === 'third_person' ? 3 : 3.5;
+      check(
+        `T: the ${template} player walks forward with W`,
+        moved !== null && Math.abs(moved[2] + speed) < 0.3 && Math.abs(moved[0]) < 0.1 && Math.abs(moved[1]) < 0.1,
+        `moved=${JSON.stringify(moved)}`
+      );
+    }
+    const logs = structured(await callTool('play_logs', { level: 'error' }));
+    check(`T: the ${template} template logs no errors in play`, (logs?.entries ?? []).length === 0, JSON.stringify(logs).slice(0, 800));
+    await callTool('play_stop', {});
+  }
 }
 
 async function phaseB() {

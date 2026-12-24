@@ -9,7 +9,7 @@ Tools are in the `project`, `scene`, `node`, `mesh`, `material`, `camera` and `e
 
 ## Session start
 1. `editor_wait_ready`, then `editor_status` (project, `currentModule`, `sceneChanged`, scene stats).
-2. `project_get_current` / `project_list`, then `project_open { id }` or `project_create { name }`. Project tools refuse while the open scene has unsaved changes unless you pass `save_scene_changes` (needs a scene path) or `discard_scene_changes`.
+2. `project_get_current` / `project_list`, then `project_open { id }` or `project_create { name }`. Project tools refuse while the open scene has unsaved changes unless you pass `save_scene_changes` (needs a scene path) or `discard_scene_changes`. For a new game, `project_create { name, template }` with `third_person`, `first_person` or `showroom` starts from a playable scene (see the `runtime-scripts` skill) instead of an empty one.
 3. `editor_create_scene { path: "/assets/scenes/main.zscn" }` or `editor_open_scene { path }`. Always create with a `path`: the scene is saved at once, and `editor_save_scene` only saves to an existing path.
 4. Both scene tools replace the open scene without asking: save it first if it matters.
 5. A new scene already holds a DirectionalLight and a PerspectiveCamera (the scene camera, at (0, 8, 18) looking at the origin). Run `scene_outline` before adding lights or cameras.

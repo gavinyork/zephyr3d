@@ -50,6 +50,7 @@ If the project has recorded pipelines (the record button next to Play in the sce
 
 - **Local preview**: serve the `dist` folder or the extracted directory with a static file server (such as `http-server` or `live-server`) and open its URL in the browser. Do not open `index.html` by double-clicking it: from a `file://` URL, the browser does not load module scripts and assets.
 - **Deploying online**: upload all the files to a static hosting environment, such as an Nginx/Apache static directory, GitHub Pages / GitLab Pages, or an object storage static website (S3 + CloudFront and so on), and make sure `index.html` can be reached directly. The server must send the right Content-Type for `.js` and `.wasm`, or the browser refuses module scripts and WebAssembly.
+- **Embedding**: once the startup scene has been drawn, the page sets the `data-zephyr-started` attribute on its `<html>` element, so a page or test that embeds the build can tell when it is up.
 
 ---
 

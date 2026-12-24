@@ -57,6 +57,7 @@ import { getDesktopAPI, isDesktopApp } from './services/desktop';
 import type { DesktopPluginSecretStatus } from './services/desktop';
 import type { SceneView } from '../views/sceneview';
 import { clearScriptPropertyAccessorCache } from '../helpers/scriptprops';
+import { applyProjectTemplate, findProjectTemplate, projectTemplates } from '../helpers/projecttemplates';
 import type {
   EditorProjectAssetChange,
   EditorPluginSettingsSchema,
@@ -920,8 +921,11 @@ export class Editor {
     directory?: string,
     options?: {
       showErrorDialog?: boolean;
+      /** Id of a project template to start from (see projectTemplates); none starts empty */
+      template?: string;
     }
   ) {
+    let templateId = options?.template ?? '';
     if (!name && isDesktopApp()) {
       const result = await Dialog.createProject(
         'Create Project',
@@ -930,18 +934,26 @@ export class Editor {
         'Select or enter a parent directory',
         'Select Project Parent Directory',
         undefined,
-        560
+        560,
+        projectTemplates
       );
       if (!result) {
         return null;
       }
       name = result.name;
       directory = result.directory;
+      templateId = result.template ?? '';
     } else {
       name = name || (await Dialog.promptName('Create Project', 'Project Name', 'New Project', 400));
     }
     if (name) {
       try {
+        const template = templateId ? findProjectTemplate(templateId) : null;
+        if (templateId && !template) {
+          throw new Error(
+            `Unknown project template ${templateId}; one of ${projectTemplates.map((t) => t.id).join(', ')}`
+          );
+        }
         const uuid = await ProjectService.createProject(name, directory);
         if (!uuid) {
           return null;
@@ -949,8 +961,19 @@ export class Editor {
         const project = await ProjectService.openProject(uuid);
         this._currentProject = project;
         await this.loadSystemPlugins();
+        let scenePath = '';
+        if (template) {
+          ({ scenePath } = await applyProjectTemplate(template, ProjectService.VFS));
+          const settings = await ProjectService.getCurrentProjectSettings();
+          await this.saveProjectSettings({ ...settings, title: name, startupScene: scenePath });
+        }
         this.notifyProjectOpened(project);
-        this._moduleManager.activate('Scene', '');
+        if (scenePath) {
+          // Opened before returning, so what comes next sees the template's scene
+          await this._moduleManager.activate('Scene', scenePath);
+        } else {
+          this._moduleManager.activate('Scene', '');
+        }
         return this._currentProject.uuid;
       } catch (err) {
         if (options?.showErrorDialog === false) {

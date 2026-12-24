@@ -1701,7 +1701,7 @@ const PROPERTY_LIST_FILTER_PROPERTIES = {
   }
 };
 const PROPERTY_LIST_RESULT =
-  'Each entry has name, type, value (the current value, as the matching *_get_properties reads it) or inactive: true when the property does not apply as things are now (shadow settings of a light that casts no shadow, the sampler of an empty texture slot), plus description, limits, enum and group. Returns { property_list, total, groups, unknown_names?, err }: total counts the properties before filtering.';
+  'Each entry has name, type, value (the current value, as the matching *_get_properties reads it) or inactive: true when the property does not apply as things are now (shadow settings of a light that casts no shadow, the sampler of an empty texture slot), plus description, limits, enum and group; node_reference: true marks a string holding a node_id (\'\' for none). Returns { property_list, total, groups, unknown_names?, err }: total counts the properties before filtering.';
 
 const BASE_TOOLS = [
   {
@@ -1910,12 +1910,18 @@ const BASE_TOOLS = [
   {
     name: 'project_create',
     description:
-      'Create a new editor project with the given name and open it. Returns id with the new project id on success, or null id and err on failure.',
+      'Create a new editor project with the given name and open it, empty or from a template: third_person (a character with a follow camera in a small yard), first_person (walk and look through your own eyes, push crates) or showroom (a model on a turntable with an orbit viewer). A template writes its player scripts under /assets/scripts, saves /assets/scenes/main.zscn as the startup scene and opens it, ready for project_build or play_start. Returns { id, template, startup_scene, scene_path, err }.',
     inputSchema: {
       type: 'object',
       required: ['name'],
       properties: {
         name: { type: 'string', description: 'Name for the new project.' },
+        template: {
+          type: 'string',
+          enum: ['empty', 'third_person', 'first_person', 'showroom'],
+          default: 'empty',
+          description: 'What the project starts as.'
+        },
         path: {
           type: 'string',
           description:
@@ -2016,6 +2022,95 @@ const BASE_TOOLS = [
           description: 'Discard current dirty scene changes before deleting the project.'
         },
         timeout_ms: { type: 'number', default: 30000 }
+      }
+    }
+  },
+  {
+    name: 'project_get_settings',
+    description:
+      'Get the settings of the open project that its builds use: page title, favicon, startup scene and script, splash screen, rendering backends (preferred_rhi), MSAA, render scale, pipeline precompiling, morph target and skin influence limits, build options (minify, debug_overlay_hotkey) and installed packages. Returns { settings, err }.',
+    inputSchema: { type: 'object', properties: {} }
+  },
+  {
+    name: 'project_set_settings',
+    description:
+      'Change settings of the open project; settings not given stay as they are, and nothing changes when one is invalid. A build starts from startup_scene (a saved .zscn) and/or startup_script, so set one before project_build. Asset paths must exist. Returns { settings, changed, err } with all settings after the change. Not undoable.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', description: "Page title of the build; '' for the project name." },
+        favicon: { type: 'string', description: "Icon of the build page, an image under /assets; '' for none." },
+        startup_scene: {
+          type: 'string',
+          description: "Scene (.zscn under /assets) the build opens; '' for none."
+        },
+        startup_script: {
+          type: 'string',
+          description:
+            "Script (.ts or .js under /assets) the build runs before loading the startup scene, for game-wide logic; '' for none."
+        },
+        default_splash: {
+          type: 'boolean',
+          description: 'Show the engine splash screen with the loading progress while the build starts.'
+        },
+        splash_background: { type: 'string', description: 'Splash screen color as #rrggbb.' },
+        preferred_rhi: {
+          type: 'array',
+          items: { type: 'string', enum: ['WebGPU', 'WebGL2'] },
+          description:
+            'Rendering backends the build may use. WebGPU is tried first when listed, then WebGL2 where WebGPU is missing.'
+        },
+        enable_msaa: { type: 'boolean', description: 'Multisample antialiasing of the canvas.' },
+        render_scale: {
+          type: 'number',
+          enum: [0, 1, 1.25, 1.5, 2],
+          description: 'Canvas pixels per CSS pixel; 0 follows the device pixel ratio.'
+        },
+        precompile_pipelines: {
+          type: 'boolean',
+          description:
+            'Compile the pipelines recorded for the startup scene before it starts (WebGPU), so its first frames do not stall.'
+        },
+        morph_target_limit: { type: 'integer', minimum: 0 },
+        active_morph_target_limit: { type: 'integer', minimum: 0 },
+        skin_influence_limit: { type: 'integer', minimum: 0 },
+        build: {
+          type: 'object',
+          description: 'Default options of project_build.',
+          properties: {
+            minify: { type: 'boolean', description: 'Minify the JavaScript of the build.' },
+            debug_overlay_hotkey: {
+              type: 'string',
+              description:
+                "KeyboardEvent.key that shows the frame time overlay in the build, e.g. 'F3'; '' for none."
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    name: 'project_build',
+    description:
+      'Build the open project as a web page into its dist folder (dist_path, <project directory>/dist on the desktop), from the startup scene and script of project_set_settings. The open scene is saved first when it has unsaved changes. Then, in the desktop editor, runs the build in a hidden window until it has started and drawn its first frame, and reports check.ok, check.status (started, failed: threw while starting, crashed, timeout), check.errors and check.warnings it logged, and check.missing_files it asked for and did not find. The engine logs scripts and scenes it cannot load and goes on, so a build can start and still be broken: check.ok is true only when it started without errors or missing files. Publishing is left to the user. Returns { dist_path, files, bytes, build_ms, asset_summary, script_summary, check, check_skipped, err }.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        minify: {
+          type: 'boolean',
+          description: 'Minify the JavaScript of the build; defaults to the build options of the project settings.'
+        },
+        check: {
+          type: 'boolean',
+          default: true,
+          description: 'Run the build afterwards to check that it starts.'
+        },
+        check_timeout_ms: {
+          type: 'number',
+          default: 60000,
+          description: 'How long the check waits for the startup scene to be drawn.'
+        },
+        timeout_ms: { type: 'number', default: 600000 }
       }
     }
   },
@@ -4910,6 +5005,7 @@ const READONLY_TOOL_NAMES = new Set([
   'editor_console_logs',
   'project_list',
   'project_get_current',
+  'project_get_settings',
   'asset_get_root',
   'asset_get_builtin_primitives',
   'asset_get_builtin_materials',
@@ -5073,7 +5169,8 @@ const TOOLSETS = [
   },
   {
     name: 'project',
-    description: 'Editor projects: list, get the current one, create, open, close, export, delete.',
+    description:
+      'Editor projects: list, get the current one, create, open, close, export, delete; project settings (startup scene, title, rendering backends); build the project as a web page and check that the build starts.',
     tools: [
       'project_list',
       'project_get_current',
@@ -5081,7 +5178,10 @@ const TOOLSETS = [
       'project_open',
       'project_close',
       'project_export',
-      'project_delete'
+      'project_delete',
+      'project_get_settings',
+      'project_set_settings',
+      'project_build'
     ]
   },
   {
@@ -5834,6 +5934,7 @@ const BATCH_FORBIDDEN_TOOLS = new Set([
   'project_open',
   'project_close',
   'project_delete',
+  'project_build',
   'editor_wait_ready',
   'editor_call',
   'editor_eval'
@@ -5842,6 +5943,7 @@ const BATCH_FORBIDDEN_TOOLS = new Set([
 // Tools whose effects are not steps of the undo history: undoing a batch leaves them in place
 const NOT_UNDOABLE_TOOLS = new Set([
   'asset_write_file',
+  'project_set_settings',
   'texture_generate',
   'asset_import_from_url',
   'asset_import_model',
@@ -6399,7 +6501,12 @@ const handlers = {
     if (typeof args.path === 'string' && args.path.trim()) {
       params.path = args.path.trim();
     }
-    return bridge.send('createProject', params, Number(args.timeout_ms ?? 30000));
+    if (typeof args.template === 'string' && args.template.trim()) {
+      params.template = args.template.trim();
+    }
+    // A template builds and saves its scene before the call returns
+    const timeout = Number(args.timeout_ms ?? (params.template ? 60000 : 30000));
+    return bridge.send('createProject', params, timeout);
   },
   async project_open(args) {
     const id = typeof args.id === 'string' ? args.id.trim() : '';
@@ -6445,6 +6552,43 @@ const handlers = {
       },
       Number(args.timeout_ms ?? 30000)
     );
+  },
+  async project_get_settings() {
+    return bridge.send('project_get_settings', {}, 10000);
+  },
+  async project_set_settings(args) {
+    const params = {};
+    for (const key of [
+      'title',
+      'favicon',
+      'startup_scene',
+      'startup_script',
+      'default_splash',
+      'splash_background',
+      'preferred_rhi',
+      'enable_msaa',
+      'render_scale',
+      'precompile_pipelines',
+      'morph_target_limit',
+      'active_morph_target_limit',
+      'skin_influence_limit',
+      'build'
+    ]) {
+      if (args[key] !== undefined) {
+        params[key] = args[key];
+      }
+    }
+    return bridge.send('project_set_settings', params, 10000);
+  },
+  async project_build(args) {
+    const checkTimeout = Number(args.check_timeout_ms) > 0 ? Number(args.check_timeout_ms) : 60000;
+    const params = { check: args.check !== false, check_timeout_ms: checkTimeout };
+    if (typeof args.minify === 'boolean') {
+      params.minify = args.minify;
+    }
+    // The check runs within the call: leave it its time on top of the build
+    const timeout = Math.max(Number(args.timeout_ms ?? 600000), checkTimeout + 60000);
+    return bridge.send('project_build', params, timeout);
   },
   async asset_get_root(args) {
     return bridge.send('asset_get_root_directory', {}, Number(args.timeout_ms ?? 10000));

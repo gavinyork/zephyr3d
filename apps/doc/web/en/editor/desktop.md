@@ -115,6 +115,16 @@ The `runtime-scripts` skill walks an agent through writing a script and checking
 
 The play window connects to the MCP service with a token issued for its session and can only answer play requests: the editor's own token is never given to a page that runs project scripts. In a headless editor the play window stays hidden.
 
+### Templates, Project Settings and Builds
+
+An agent can start a game and take it as far as a build without the user opening a dialog:
+
+- `project_create` takes a `template`: `third_person`, `first_person` or `showroom` start the project as the playable templates of the [Create Project dialog](en/editor/getting-started.md#starting-from-a-template), with their scene open and set as the startup scene, ready for `play_start`; `empty`, the default, starts it empty.
+- `project_get_settings` and `project_set_settings` read and change the settings of **Project > Project Settings...**: the startup scene and script, page title, splash screen, rendering backends, render scale and the default build options. Only the settings given change, and nothing changes when one of them is invalid, such as a startup scene that does not exist.
+- `project_build` builds the project into its `dist` folder as **Project > Build Project** does, saving the open scene first when it has unsaved changes. Publishing the build is left to the user.
+
+After building, `project_build` checks the build: it loads it in a hidden window, in a browser session of its own, until its startup scene has been drawn, and reports the errors and warnings the page logged and the files it asked for and did not find. The engine logs a script or scene it cannot load and keeps going, so a page that starts can still be broken; the check counts as passed only when the page started without errors or missing files. The check runs in the desktop editor only; while it runs, the editor stops drawing its viewport, as it does for a preview window.
+
 ### Codex Example
 
 ```toml

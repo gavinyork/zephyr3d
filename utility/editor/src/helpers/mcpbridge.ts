@@ -81,6 +81,7 @@ import { createGeneratedAssetPrimitive } from './generatedprimitive';
 import { abortToolScript, resumeToolScript, startToolScript } from './mcpscript';
 import { getAssetInfo, searchAssets } from './mcpassetquery';
 import { generateTexture } from './mcptexture';
+import { buildProjectTool, getProjectSettingsTool, setProjectSettingsTool } from './mcpproject';
 import { captureOnNextFrame } from './capture';
 import {
   generateTerrainField,
@@ -326,6 +327,10 @@ function describeEditableProperties(props: any[], target: Nullable<object>) {
     if (Array.isArray(options.mimeTypes) && options.mimeTypes.length > 0) {
       info.mime_types = options.mimeTypes;
     }
+    if (options.sceneNode) {
+      // The value is a node_id, '' for none
+      info.node_reference = true;
+    }
     if (options.group) {
       info.group = options.group;
     }
@@ -473,6 +478,9 @@ function describeEmbeddedClassProperties(props: any[], ancestors: Set<unknown>) 
       }
       if (options.maxValue !== undefined) {
         info.max = options.maxValue;
+      }
+      if (options.sceneNode) {
+        info.node_reference = true;
       }
       const classes = getEmbeddedObjectClasses(prop);
       if (classes) {
@@ -4303,8 +4311,20 @@ ${err.stack}`
             return { id: null, err };
           }
         }
-        const id = await editor.newProject(name, path, { showErrorDialog: false });
-        return id ? { id, err: null } : { id: null, err: 'Project was not created' };
+        const template =
+          typeof params?.template === 'string' && params.template !== 'empty' ? params.template : '';
+        const id = await editor.newProject(name, path, { showErrorDialog: false, template });
+        if (!id) {
+          return { id: null, err: 'Project was not created' };
+        }
+        const settings = await ProjectService.getCurrentProjectSettings();
+        return {
+          id,
+          template: template || 'empty',
+          startupScene: settings?.startupScene ?? null,
+          scenePath: getCurrentScenePath(editor) || null,
+          err: null
+        };
       } catch (err) {
         return {
           id: null,
@@ -4356,6 +4376,26 @@ ${err.stack}`
           err: `${err}`
         };
       }
+    }
+    case 'project_get_settings':
+      return await getProjectSettingsTool(editor);
+    case 'project_set_settings':
+      return await setProjectSettingsTool(editor, params);
+    case 'project_build': {
+      if (!editor.currentProject) {
+        return { err: 'No project is open; open or create a project first' };
+      }
+      // The build reads the saved scene files: the open scene goes in with its changes
+      let savedScene: string | null = null;
+      const scenePath = getCurrentScenePath(editor);
+      if (scenePath && editor.sceneChanged) {
+        const status = await saveCurrentScene(editor);
+        if (status?.err) {
+          return { err: `Saving the scene before building failed: ${status.err}` };
+        }
+        savedScene = scenePath;
+      }
+      return await buildProjectTool(editor, params, savedScene);
     }
     case 'deleteProject': {
       try {

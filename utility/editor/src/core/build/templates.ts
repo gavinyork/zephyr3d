@@ -321,11 +321,13 @@ application.ready().then(async () => {
   }await Promise.all(loading);
   application.run();
   await getEngine().startup(${JSON.stringify(startupScene)}, ${JSON.stringify(settings.startupScript ?? '')});
-  ${startupScene ? 'assets?.release();\n  ' : ''}${
-    splash
-      ? `// Up until the startup scene is on screen: the first frame compiles the shaders not precompiled
+  ${startupScene ? 'assets?.release();\n  ' : ''}// Up until the startup scene is on screen: the first frame compiles the shaders not precompiled
   await application.nextFrame();
-  sceneStage?.done();
+  // Tells a page embedding the build, or the editor checking it, that the startup scene is drawn
+  document.documentElement.setAttribute('data-zephyr-started', '');
+  ${
+    splash
+      ? `sceneStage?.done();
   await splash?.finish();`
       : ''
   }

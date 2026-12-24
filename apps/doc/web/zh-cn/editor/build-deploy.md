@@ -50,6 +50,7 @@
 
 - **本地预览**：用静态文件服务器（如 `http-server`、`live-server`）打开 `dist` 文件夹或解压后的目录，在浏览器中访问对应地址。不要直接双击打开 `index.html`：以 `file://` 打开时，浏览器不允许加载模块脚本和资源。
 - **部署到线上**：把全部文件上传到静态网站托管环境，例如 Nginx/Apache 的静态目录、GitHub Pages / GitLab Pages、对象存储的静态网站托管（S3 + CloudFront 等），确保 `index.html` 可以直接访问。服务器需要为 `.js` 和 `.wasm` 返回正确的 Content-Type，否则浏览器会拒绝加载模块脚本和 WebAssembly。
+- **嵌入页面**：启动场景画出第一帧后，页面会在 `<html>` 元素上设置 `data-zephyr-started` 属性，嵌入构建结果的页面或测试可以据此判断它已启动。
 
 ---
 

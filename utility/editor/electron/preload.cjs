@@ -11,6 +11,7 @@ const PREVIEW_STATE_CHANNEL = 'zephyr-editor:preview-state';
 const PUBLISH_CHANNEL = 'zephyr-editor:publish';
 const PUBLISH_EVENT_CHANNEL = 'zephyr-editor:publish-event';
 const PLAY_CHANNEL = 'zephyr-editor:play';
+const BUILD_CHANNEL = 'zephyr-editor:build';
 
 function invokeFS(operation, args) {
   return ipcRenderer.invoke(FS_CHANNEL, { operation, args });
@@ -122,6 +123,9 @@ contextBridge.exposeInMainWorld('zephyrEditorDesktop', {
   play: {
     open: (options) => ipcRenderer.invoke(PLAY_CHANNEL, { operation: 'open', args: options }),
     close: () => ipcRenderer.invoke(PLAY_CHANNEL, { operation: 'close' })
+  },
+  build: {
+    check: (options) => ipcRenderer.invoke(BUILD_CHANNEL, { operation: 'check', args: options })
   },
   publish: {
     uploadToR2: (jobId, options, onProgress) => {

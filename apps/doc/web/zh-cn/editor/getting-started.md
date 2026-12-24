@@ -21,6 +21,16 @@
 
 <img src="https://cdn.zephyr3d.org/doc/assets/images/editor-main.png" width="1024"/>
 
+### 从模板开始
+
+桌面版的 **Create Project** 对话框还会让你选择项目的起点。**Empty** 是只有一个空场景的项目；模板则让项目一开始就是一个能直接运行的小游戏：
+
+- **Third Person**（第三人称）：在一个有台阶、坡道和可推箱子的小院子里走、跑、跳的角色，摄像机跟随角色且不会穿墙。
+- **First Person**（第一人称）：同样的院子，以第一人称视角游玩，点击鼠标可以把一堆箱子推倒。
+- **Showroom**（展厅）：转台上展示的模型，拖动鼠标环绕观看，用来展示你自己的模型：把 **Turntable** 下的 **Display Model** 换成你的模型即可。
+
+模板只用编辑器内置的网格和材质，不需要下载任何资源。它把脚本写到 `/assets/scripts`，把场景保存为 `/assets/scenes/main.zscn`，并把这个场景设为启动场景后打开；点击工具栏上的运行按钮即可游玩。此后这些脚本就是项目自己的了，行走速度、摄像机距离等设置在节点上该脚本的 Config 区中调整。
+
 ### 最快的上手方式：示例场景
 
 新建项目后，选择菜单 `Scene > Create Example Scene...`，从 **Cornell Box**、**Buildings**、**Terrain** 中选一个，按需调整参数后确定，编辑器会生成一个完整的示例场景。保存场景后点击工具栏上的运行按钮，就能看到它在浏览器中运行。Cornell Box 演示的全局光照需要 WebGPU。

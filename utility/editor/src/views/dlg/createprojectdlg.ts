@@ -6,6 +6,15 @@ import { customTextInput } from '../../components/textinput';
 export type CreateProjectResult = {
   name: string;
   directory: string;
+  /** Id of the template chosen to start from; '' to start empty */
+  template?: string;
+};
+
+/** A template a new project can start from */
+export type CreateProjectTemplateChoice = {
+  id: string;
+  label: string;
+  description: string;
 };
 
 export class DlgCreateProject extends DialogRenderer<CreateProjectResult | null> {
@@ -13,6 +22,7 @@ export class DlgCreateProject extends DialogRenderer<CreateProjectResult | null>
   private readonly _directory: [string];
   private _firstOpen: boolean;
   private _pickingDirectory: boolean;
+  private readonly _template: [number];
 
   public static async createProject(
     title: string,
@@ -21,7 +31,8 @@ export class DlgCreateProject extends DialogRenderer<CreateProjectResult | null>
     directoryPlaceholder?: string,
     directoryPickerTitle?: string,
     confirmLabel?: string,
-    width?: number
+    width?: number,
+    templates?: readonly CreateProjectTemplateChoice[]
   ): Promise<CreateProjectResult | null> {
     let resolvedDirectory = defaultDirectory ?? '';
     if (!resolvedDirectory) {
@@ -41,7 +52,8 @@ export class DlgCreateProject extends DialogRenderer<CreateProjectResult | null>
       directoryPlaceholder,
       directoryPickerTitle,
       confirmLabel,
-      width
+      width,
+      templates
     ).showModal();
   }
 
@@ -52,13 +64,15 @@ export class DlgCreateProject extends DialogRenderer<CreateProjectResult | null>
     private readonly _directoryPlaceholder = 'Select or enter a project directory',
     private readonly _directoryPickerTitle = 'Select Project Directory',
     private readonly _confirmLabel = 'Create',
-    width = 560
+    width = 560,
+    private readonly _templates: readonly CreateProjectTemplateChoice[] = []
   ) {
     super(id, width, 0, true, true);
     this._name = [defaultName];
     this._directory = [defaultDirectory];
     this._firstOpen = true;
     this._pickingDirectory = false;
+    this._template = [0];
   }
 
   doRender(): void {
@@ -80,11 +94,24 @@ export class DlgCreateProject extends DialogRenderer<CreateProjectResult | null>
       this.pickDirectory();
     }
 
+    if (this._templates.length > 0) {
+      // The first choice starts empty
+      const labels = ['Empty', ...this._templates.map((t) => t.label)];
+      ImGui.PushItemWidth(ImGui.GetContentRegionAvail().x);
+      ImGui.Combo('##ProjectTemplate', this._template, labels);
+      ImGui.PopItemWidth();
+      const chosen = this._templates[this._template[0] - 1];
+      ImGui.PushTextWrapPos(0);
+      ImGui.TextDisabled(chosen ? chosen.description : 'An empty project with an empty scene.');
+      ImGui.PopTextWrapPos();
+    }
+
     const canCreate = !!this._name[0].trim() && !!this._directory[0].trim();
     if (ImGui.Button(this._confirmLabel) && canCreate) {
       this.close({
         name: this._name[0].trim(),
-        directory: this._directory[0].trim()
+        directory: this._directory[0].trim(),
+        template: this._templates[this._template[0] - 1]?.id ?? ''
       });
     }
     ImGui.SameLine();
