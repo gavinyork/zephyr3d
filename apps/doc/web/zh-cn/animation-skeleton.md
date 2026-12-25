@@ -166,3 +166,30 @@ scene.physicsWorld.on('fixedupdate', () => {
 - 这里的 `rootMotion` 与遮罩、重定向中的同名选项不是一回事：那两处决定复制哪些轨道，这里决定播放时是否取出位移。重定向时不要把 `rootMotion` 设为 `none` 或 `locked`，否则没有位移可取。
 - 开了根运动的播放不走 `gpuAnimation` 的烘焙姿态路径。
 - 只取平移，不取旋转。
+
+### 扭曲到目标
+
+动作里的位移是按固定场景做的：爬上墙沿的片段只爬得上那一个高度，翻越的片段只能从那一个距离起跳。`RootMotionWarp` 在片段的一个时间窗口内扭曲根运动，让角色在窗口结束时正好到达指定位置，同一个片段就能爬上不同高度的墙沿、翻过不同距离的矮墙：
+
+```javascript
+const playback = animSet.play('climb_up', { repeat: 1, rootMotion: 'xyz' });
+// 片段 0.2–1.1 秒内对准目标，1.1 秒时角色站到墙沿顶上
+const warp = new RootMotionWarp(playback, 0.2, 1.1, ledgeTop);
+warp.ignoreVertical = false;
+
+const delta = new Vector3();
+scene.physicsWorld.on('fixedupdate', () => {
+  animSet.consumeRootMotion(delta);
+  warp.process(delta, character.getWorldPosition());
+  controller.move(delta);
+});
+```
+
+窗口内，片段到窗口末尾还剩的位移沿原路线伸缩，并朝目标切变：路线形状不变，终点落在目标上。如果片段在窗口内本身不动，角色就沿直线移到目标，先加速后减速。窗口之前的位移原样通过，窗口之后接着按片段走。
+
+- 目标是窗口结束时角色位置（根运动移动的那个点，通常在脚底）应在的世界坐标。窗口内修改 `warp.target`，剩下的部分会转而对准新目标。
+- `ignoreVertical` 默认为 true：只在水平方向对准，目标取角色自身的高度，窗口内片段的上下位移会被压平，适合在地面上移动的动作。爬上、跳下这类动作要设为 false，才会到达目标的高度。
+- `maxSpeedClampRatio` 限制扭曲后的速度最多是片段原速度的几倍，0（默认）表示不限。目标远超片段时，宁可晚到也不猛冲。
+- 扭曲作用于窗口内片段实际走的路线。原地晃动的片段（例如根运动取自髋部的待机动作）开着根运动时，晃动会朝目标放大，角色被拉着来回摆。原地动作用 `rootMotion: 'none'` 播放，扭曲会把它当作窗口内不动，沿直线把角色移到目标。
+- 每次 `consumeRootMotion()` 读出的位移都要交给 `process()`，它按上次调用以来播放经过的区间算出这一段扭曲。播放过了窗口起点后，从下一次读取开始生效，生效期间替换所有播放的根运动；过了窗口末尾、播放停止或时间倒退（循环回到开头、往回跳）时结束，之后原样通过。`warp.state` 给出当前处在 `waiting`、`active` 还是 `ended`。
+- 只扭曲平移，转向由脚本处理。

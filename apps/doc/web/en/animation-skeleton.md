@@ -171,3 +171,30 @@ Notes:
 - This `rootMotion` is not the option of the same name for masks and retargeting: those decide which tracks are copied, this decides whether the movement is taken out when playing. When retargeting, do not set `rootMotion` to `none` or `locked`, or there is no movement left to take.
 - Playbacks with root motion do not take the baked pose path of `gpuAnimation`.
 - Only translation is taken out, not rotation.
+
+### Warping to a Target
+
+The movement in an action is made for one setting: a climb-up clip climbs onto a ledge of one height, a vault clip takes off from one distance. `RootMotionWarp` warps the root motion over a window of the clip so that the character arrives exactly at a given position when the window ends, and the same clip climbs onto ledges of other heights and vaults walls at other distances:
+
+```javascript
+const playback = animSet.play('climb_up', { repeat: 1, rootMotion: 'xyz' });
+// Aim at the target from 0.2 to 1.1 s into the clip; at 1.1 s the character stands on the ledge
+const warp = new RootMotionWarp(playback, 0.2, 1.1, ledgeTop);
+warp.ignoreVertical = false;
+
+const delta = new Vector3();
+scene.physicsWorld.on('fixedupdate', () => {
+  animSet.consumeRootMotion(delta);
+  warp.process(delta, character.getWorldPosition());
+  controller.move(delta);
+});
+```
+
+Within the window, the movement the clip has left until the window's end is stretched along its way and sheared toward the target: the path keeps its shape and ends at the target. If the clip itself stays in place in the window, the character moves to the target in a straight line, easing in and out. Movement before the window passes through as is, and after it the clip carries on.
+
+- The target is where the character's position (the point root motion moves, usually at the feet) should be when the window ends, in world space. Change `warp.target` within the window and the rest of it aims at the new target.
+- `ignoreVertical` defaults to true: the warp aims across the ground only, at the target's spot at the character's own height, which flattens any rise or fall of the clip within the window. That suits movement on the ground; set it to false for climbing up or dropping down, to reach the target's height.
+- `maxSpeedClampRatio` limits the warped movement to that many times the clip's speed, 0 (the default) for no limit. A target much farther than the clip goes is then reached late rather than with a lunge.
+- The warp bends the path the clip actually takes within the window. A clip that sways in place (such as an idle whose root motion comes from the hips) played with root motion has its sway stretched toward the target, pulling the character back and forth. Play actions that stay in place with `rootMotion: 'none'`: the warp then counts the clip as staying in place, and moves the character straight to the target.
+- Pass every movement read with `consumeRootMotion()` to `process()`; it works out its part of the warp from the clip times played since the last call. It takes effect from the first read after the playback passed the window's start, and replaces the root motion of all playbacks while in effect. It ends once past the window's end, or when the playback stops or goes back in time (looping back to the start, seeking back), and passes movement through after that. `warp.state` tells whether it is `waiting`, `active` or `ended`.
+- Only translation is warped; turning is up to the script.

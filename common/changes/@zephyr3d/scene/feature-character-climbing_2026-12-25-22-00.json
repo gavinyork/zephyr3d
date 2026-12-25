@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "RootMotionWarp warps a playback's root motion over a window of its clip so that the character ends the window at a target: the same climb or vault clip then reaches ledges of other heights and walls at other distances. Pass each movement read with AnimationSet.consumeRootMotion through RootMotionWarp.process before moving the character by it.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}
