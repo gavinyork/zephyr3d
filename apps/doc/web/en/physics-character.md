@@ -67,7 +67,8 @@ In the example the 0.25 m steps can be walked up; the 0.5 m ledge is higher than
 - `move` sees the world as the last simulation step left it, like queries; several calls within one step each start from the latest position.
 - The character's node receives `triggerenter` on its `node.physics` when it walks into a trigger. It raises no `collisionenter` against static objects (kinematic and static bodies have no contact events between them); what it ran into is in the result of `move`.
 - The capsule turns with its node: turn the node about the vertical axis only, tilting it tilts the capsule.
-- Do not move a character by setting its node's position except to teleport it.
+- Setting the node's position teleports the character (respawning, portals): it is there at once, whether set in `onUpdate` or `onFixedUpdate`, having collided with nothing on the way; making sure it overlaps nothing where it lands is up to you (an `overlap` query tells). Walk it with `move` as usual.
+- After a teleport, `isGrounded` and `groundNormal` keep what the last `move` found until the next one.
 - Setting `node.physics` to `null` disposes the old `NodePhysics` along with its character controller, which cannot be reused afterwards; create a new one to enable it again.
 
 ---

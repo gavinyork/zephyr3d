@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/physics",
+      "comment": "Fixed character controllers snapping back after a script set their node's position on a frame or physics step without a move, such as when respawning or teleporting at a high frame rate: setting the position now always teleports the character there.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/physics"
+}
