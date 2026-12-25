@@ -54,16 +54,17 @@ animSet.stopAnimation('walk', { fadeOut: 0.2 });
 
 ### Options
 
-| Option                                     | Default           | Effect                                                                                                                                                                 |
-| ------------------------------------------ | ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `repeat`                                   | 0                 | Number of loops; 0 loops forever                                                                                                                                       |
-| `speedRatio`                               | 1                 | Speed multiplier; negative plays backwards, starting from the end                                                                                                      |
-| `fadeIn`                                   | 0                 | Fade-in time in seconds                                                                                                                                                |
-| `completionFadeOut`                        | 0                 | Fade-out after finishing on its own: `complete` fires at the end, then the playback stays this long while fading out, so the next action can blend from the final pose |
-| `weight`                                   | The clip's weight | Blend weight when several animations drive the same property; see [Animation Blending](en/animation-blending.md)                                                       |
-| `range`                                    | Whole clip        | Play part of it: `{ start, end }`, in seconds, frames or markers (see below)                                                                                           |
-| `sync`                                     | None              | Start at the phase of another playing animation (see below)                                                                                                            |
-| `id`, `layer`, `priority`, `interruptible` |                   | Identity, layering and interruption rules for higher-level logic such as the animation controller                                                                      |
+| Option                                     | Default           | Effect                                                                                                                                                                               |
+| ------------------------------------------ | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `repeat`                                   | 0                 | Number of loops; 0 loops forever                                                                                                                                                     |
+| `speedRatio`                               | 1                 | Speed multiplier; negative plays backwards, starting from the end                                                                                                                    |
+| `fadeIn`                                   | 0                 | Fade-in time in seconds                                                                                                                                                              |
+| `completionFadeOut`                        | 0                 | Fade-out after finishing on its own: `complete` fires at the end, then the playback stays this long while fading out, so the next action can blend from the final pose               |
+| `weight`                                   | The clip's weight | Blend weight when several animations drive the same property; see [Animation Blending](en/animation-blending.md)                                                                     |
+| `range`                                    | Whole clip        | Play part of it: `{ start, end }`, in seconds, frames or markers (see below)                                                                                                         |
+| `sync`                                     | None              | Start at the phase of another playing animation (see below)                                                                                                                          |
+| `rootMotion`                               | `'none'`          | Take the root joint's movement out of the pose to move the character with: `'xz'` across the ground only, `'xyz'` all of it; see [Root Motion](en/animation-skeleton.md#root-motion) |
+| `id`, `layer`, `priority`, `interruptible` |                   | Identity, layering and interruption rules for higher-level logic such as the animation controller                                                                                    |
 
 ---
 
@@ -92,8 +93,10 @@ animSet.getPlayback('idle');
 | --------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
 | `state`                           | `'scheduled'` (created, not started), `'playing'`, `'paused'`, `'stopping'` (fading out), `'stopped'`, `'completed'` |
 | `time` / `normalizedTime`         | Current time in seconds / as a fraction of the clip's duration; writing either seeks                                 |
+| `previousTime`                    | The time before the last update; the same as `time` after a seek                                                     |
 | `weight`, `speedRatio`            | Current weight and speed, writable                                                                                   |
 | `clip`, `id`, `layer`, `priority` | The clip being played and the identity given in the options                                                          |
+| `rootMotion`                      | The root motion mode given in the options                                                                            |
 
 By default `seek(time, { emitEvents, apply })` neither raises events for markers it jumps over nor applies the pose at once; pass `emitEvents: true` and `apply: true` for that.
 

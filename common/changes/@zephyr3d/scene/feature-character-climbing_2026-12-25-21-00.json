@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Animations can drive a character with root motion: play with rootMotion 'xz' or 'xyz' to take the root joint's movement (the hips in Mixamo clips) out of the pose, blended across playbacks as their poses are, and read it in world space with AnimationSet.consumeRootMotion to move the character controller by. AnimationSet.extractRootMotion reads a clip's root motion between two times, and AnimationPlayback.previousTime gives the time before the last update.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}

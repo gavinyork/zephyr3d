@@ -135,3 +135,39 @@ if (retargeted) {
 `rootMotionScale` can be `legLength`, `none`, or a number. `lockRootMotionAxes` can lock any of `x`, `y`, and `z`. If an asset really needs non-root joint translation tracks, set `jointTranslations: 'preserve'`.
 
 <div class="showcase" case="tut-55"></div>
+
+## Root Motion
+
+Many actions carry their movement in the animation: the body moves forward when vaulting, and up when climbing onto a ledge. Played as is, that movement only shows on the skeleton; the character's node and its character controller stay put, and the body snaps back when the action ends. Set `rootMotion` when playing, and the root joint's movement is taken out of the pose and handed to you to move the character with:
+
+```javascript
+const animSet = model.animationSet;
+animSet.play('climb_up', { repeat: 1, rootMotion: 'xyz' });
+
+// Each physics step, move the character controller by what was taken out
+const delta = new Vector3();
+scene.physicsWorld.on('fixedupdate', () => {
+  controller.move(animSet.consumeRootMotion(delta));
+});
+```
+
+- `'xyz'`: all of it; the root joint stays where the clip's first frame puts it. Suits one-off actions such as vaulting and climbing up.
+- `'xz'`: only the movement across the ground (world X and Z); bobbing up and down stays in the pose, and gravity is still yours. Suits walking and running.
+- `'none'`: the default; nothing is taken out.
+
+The root joint is the rig's root joint when the clip has a translation track for it, otherwise the humanoid hips, as in Mixamo animations.
+
+`consumeRootMotion()` returns the world space movement taken out since the last call, and starts over. Unread movement keeps adding up, so call it regularly while root motion is on, and drop what you don't need. The movement is worked out when the `AnimationSet` updates, before the frame's physics steps, so read it in the fixed update and pass it to `move()`: a frame's movement is then made in that frame's first physics step.
+
+When several clips play at once, root motion is blended with the weights their poses are blended with. A clip without root motion that drives the same joint takes part with no movement, so root motion fades in and out with cross fades.
+
+Two more methods:
+
+- `animSet.extractRootMotion(name, startTime, endTime)`: a clip's root motion between two of its times, put into world space through the current world transform of the root joint's parent. Use it to work out where an action ends up, or its average speed, in advance.
+- `playback.previousTime`: the time before the last update; with `playback.time`, the part of the clip played this frame.
+
+Notes:
+
+- This `rootMotion` is not the option of the same name for masks and retargeting: those decide which tracks are copied, this decides whether the movement is taken out when playing. When retargeting, do not set `rootMotion` to `none` or `locked`, or there is no movement left to take.
+- Playbacks with root motion do not take the baked pose path of `gpuAnimation`.
+- Only translation is taken out, not rotation.

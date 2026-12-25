@@ -70,6 +70,19 @@ export type AnimationPlaybackSyncOptions = {
 };
 
 /**
+ * How much of its root joint's movement a playback takes out of the pose as root motion, for the
+ * character to be moved by instead.
+ *
+ * - `'none'`: none; the pose keeps it.
+ * - `'xz'`: the movement across the ground (world X and Z). Across the ground the pose keeps the
+ *   root joint where the clip starts it; up and down it still moves.
+ * - `'xyz'`: all of it. The pose keeps the root joint where the clip starts it.
+ *
+ * @public
+ */
+export type AnimationRootMotionMode = 'none' | 'xz' | 'xyz';
+
+/**
  * Options for playing an animation.
  *
  * Controls looping, playback speed (including reverse), and fade-in blending.
@@ -145,6 +158,17 @@ export type PlayAnimationOptions = {
    * referenced active playback.
    */
   sync?: AnimationPlaybackSyncOptions;
+  /**
+   * Root motion taken out of the pose, see {@link AnimationRootMotionMode}. Default `'none'`.
+   *
+   * @remarks
+   * The root joint is the rig's root joint when the clip moves it, otherwise the humanoid hips, as
+   * in clips from Mixamo. What is taken out adds up in world space until read with
+   * {@link AnimationSet.consumeRootMotion}, blended across playbacks with the weights the pose is
+   * blended with: a playback without root motion that moves the same joint takes part with no
+   * movement, so root motion fades in and out with cross fades.
+   */
+  rootMotion?: AnimationRootMotionMode;
 };
 
 /**
@@ -250,6 +274,8 @@ export class AnimationPlayback extends Observable<AnimationPlaybackEventMap> {
   /** @internal */
   private _time: number;
   /** @internal */
+  private _previousTime: number;
+  /** @internal */
   private _weight: number;
   /** @internal */
   private _speedRatio: number;
@@ -270,6 +296,7 @@ export class AnimationPlayback extends Observable<AnimationPlaybackEventMap> {
     this._speedRatio = this._options.speedRatio ?? 1;
     this._weight = this._options.weight ?? clip.weight ?? 1;
     this._time = this._speedRatio < 0 ? clip.timeDuration : 0;
+    this._previousTime = this._time;
     this._layer = this._options.layer ?? 'default';
     this._priority = this._options.priority ?? 0;
     this._interruptible = this._options.interruptible ?? true;
@@ -292,6 +319,17 @@ export class AnimationPlayback extends Observable<AnimationPlaybackEventMap> {
   }
   set time(value: number) {
     this.seek(value);
+  }
+  /**
+   * The time before the last {@link AnimationSet.update} advanced it; the same as
+   * {@link AnimationPlayback.time} when that did not advance it, and after a seek.
+   */
+  get previousTime() {
+    return this._previousTime;
+  }
+  /** Root motion the playback takes out of the pose, see {@link PlayAnimationOptions.rootMotion}. */
+  get rootMotion(): AnimationRootMotionMode {
+    return this._options.rootMotion ?? 'none';
   }
   get normalizedTime() {
     return this._clip.timeDuration > 0 ? this._time / this._clip.timeDuration : 0;
@@ -417,6 +455,10 @@ export class AnimationPlayback extends Observable<AnimationPlaybackEventMap> {
   /** @internal */
   _setTime(time: number) {
     this._time = time;
+  }
+  /** @internal */
+  _setPreviousTime(time: number) {
+    this._previousTime = time;
   }
   /** @internal */
   _setWeight(weight: number) {
@@ -1309,9 +1351,98 @@ function bakeHumanoidRotationTracks(
   }
 }
 
+/** Where a playback's root motion comes from. */
+type RootMotionSource = {
+  mode: 'xz' | 'xyz';
+  /** The root joint */
+  node: SceneNode;
+  /** The clip's translation track of the root joint */
+  track: NodeTranslationTrack;
+};
+
+const tmpRootA = new Vector3();
+const tmpRootB = new Vector3();
+const tmpRootC = new Vector3();
+
+/** Where a root motion track puts its joint at clip time `time`, in the joint's parent space. */
+function sampleRootTrack(track: NodeTranslationTrack, clip: AnimationClip, time: number, out: Vector3) {
+  const duration = clip.timeDuration;
+  track.interpolator.interpolate(duration > 0 ? (time / duration) * track.getDuration() : 0, out);
+  return out;
+}
+
+/**
+ * How far a root motion track moves its joint, in the joint's parent space, as a playback goes from
+ * `from` to `to`, passing the clip's end `wraps` times going forward, or its start going backward:
+ * the movement up to each boundary and on from the other end of the clip add up.
+ */
+function rootTrackDelta(
+  track: NodeTranslationTrack,
+  clip: AnimationClip,
+  from: number,
+  to: number,
+  wraps: number,
+  backward: boolean,
+  out: Vector3
+) {
+  const a = sampleRootTrack(track, clip, from, tmpRootA);
+  const b = sampleRootTrack(track, clip, to, tmpRootB);
+  Vector3.sub(b, a, out);
+  if (wraps > 0) {
+    const start = sampleRootTrack(track, clip, 0, tmpRootA);
+    const end = sampleRootTrack(track, clip, clip.timeDuration, tmpRootB);
+    // Each boundary passed adds the clip's end-to-start gap in the playing direction
+    const cycle = backward ? Vector3.sub(start, end, tmpRootC) : Vector3.sub(end, start, tmpRootC);
+    out.addBy(cycle.scaleBy(wraps));
+  }
+  return out;
+}
+
+/** A root joint's movement `delta` in its parent space, as root motion in world space. */
+function worldRootMotion(source: RootMotionSource, delta: Vector3, out: Vector3) {
+  const parent = source.node.parent;
+  if (parent) {
+    parent.worldMatrix.transformVectorAffine(delta, out);
+  } else {
+    out.set(delta);
+  }
+  if (source.mode === 'xz') {
+    out.y = 0;
+  }
+  return out;
+}
+
+/**
+ * Takes root motion out of the root joint's position `state`, in place: the joint stays where the
+ * clip's first frame puts it, across the ground only in `'xz'` mode.
+ */
+function lockRootState(source: RootMotionSource, clip: AnimationClip, state: Vector3) {
+  const first = sampleRootTrack(source.track, clip, 0, tmpRootA);
+  if (source.mode === 'xyz') {
+    state.set(first);
+    return;
+  }
+  const parent = source.node.parent;
+  const moved = Vector3.sub(state, first, tmpRootB);
+  if (parent) {
+    parent.worldMatrix.transformVectorAffine(moved, moved);
+    moved.y = 0;
+    parent.invWorldMatrix.transformVectorAffine(moved, moved);
+  } else {
+    moved.y = 0;
+  }
+  state.subBy(moved);
+}
+
 type ActiveAnimationInfo = {
   playback: AnimationPlayback;
   currentTime: number;
+  /** The time before this update advanced it */
+  previousTime: number;
+  /** Root motion taken out of the pose, or null */
+  rootMotion: RootMotionSource | null;
+  /** Root motion of this playback alone over the last update, world space */
+  rootDelta: Vector3;
   repeat: number;
   repeatCounter: number;
   weight: number;
@@ -1382,6 +1513,8 @@ export class AnimationSet extends makeObservable(Disposable)<AnimationSetEventMa
   private readonly _timelineTickers: Set<(deltaInSeconds: number) => void>;
   private _gpuAnimation: boolean;
   private _gpuDriver: Nullable<GpuAnimationDriver>;
+  /** Root motion not yet read, world space */
+  private readonly _rootMotion: Vector3;
   /**
    * Create an AnimationSet controlling the provided model.
    *
@@ -1400,6 +1533,7 @@ export class AnimationSet extends makeObservable(Disposable)<AnimationSetEventMa
     this._timelineTickers = new Set();
     this._gpuAnimation = false;
     this._gpuDriver = null;
+    this._rootMotion = new Vector3();
   }
   /**
    * Whether skeletal animation may be played from baked poses, evaluated on the GPU where
@@ -1412,9 +1546,10 @@ export class AnimationSet extends makeObservable(Disposable)<AnimationSetEventMa
    * instances, the poses are evaluated in a compute pass on WebGPU, and the meshes stay batchable.
    *
    * Frames that do not meet those conditions are posed on the regular path, without a visible jump:
-   * cross fades and other blends of clips, skeleton modifiers such as IK and joint dynamics, GPU
-   * cloth, and nodes attached below joints (which follow the joint nodes). In the editor, outside
-   * of play mode, animation always takes the regular path.
+   * cross fades and other blends of clips, playbacks taking root motion out of the pose, skeleton
+   * modifiers such as IK and joint dynamics, GPU cloth, and nodes attached below joints (which
+   * follow the joint nodes). In the editor, outside of play mode, animation always takes the regular
+   * path.
    *
    * Since joint nodes are not moved while baked poses are played, code reading joint transforms sees
    * them as they were when the baked poses took over.
@@ -1560,7 +1695,18 @@ export class AnimationSet extends makeObservable(Disposable)<AnimationSetEventMa
    * @param deltaInSeconds - Time step in seconds since last update.
    */
   update(deltaInSeconds: number) {
+    // The playbacks as they are before any of them ends, to blend their root motion
+    let rootMotionPlaybacks: [AnimationClip, ActiveAnimationInfo][] | null = null;
+    for (const info of this._activeAnimations.values()) {
+      if (info.rootMotion) {
+        rootMotionPlaybacks = [...this._activeAnimations];
+        break;
+      }
+    }
     this._activeAnimations.forEach((v, k) => {
+      v.previousTime = v.currentTime;
+      v.playback._setPreviousTime(v.currentTime);
+      v.rootDelta.setXYZ(0, 0, 0);
       if (!v.started) {
         v.started = true;
         const event = this.createPlaybackEvent(v, k);
@@ -1589,28 +1735,36 @@ export class AnimationSet extends makeObservable(Disposable)<AnimationSetEventMa
         v.currentTime += timeAdvance;
         v.animateTime += timeAdvance;
         const direction: 1 | -1 = timeAdvance >= 0 ? 1 : -1;
+        // Times the clip's end (or start, backward) is passed, for root motion
+        let wraps = 0;
         if (k.timeDuration > 0) {
           if (v.rangeEnd !== null && v.speedRatio >= 0 && v.currentTime >= v.rangeEnd) {
             v.currentTime = v.rangeEnd;
             v.playback._setTime(v.currentTime);
+            this.takeRootMotion(k, v, 0, direction);
             this.completePlayback(k, v);
             return;
           } else if (v.rangeStart !== null && v.speedRatio < 0 && v.currentTime <= v.rangeStart) {
             v.currentTime = v.rangeStart;
             v.playback._setTime(v.currentTime);
+            this.takeRootMotion(k, v, 0, direction);
             this.completePlayback(k, v);
             return;
           } else if (v.currentTime > k.timeDuration) {
             const loops = Math.max(1, Math.floor(v.currentTime / k.timeDuration));
             if (v.repeat !== 0 && v.repeatCounter + loops >= v.repeat) {
+              // It passes the end only between the repetitions it had left
+              const passes = Math.max(0, v.repeat - v.repeatCounter - 1);
               v.repeatCounter += loops;
               v.currentTime = k.timeDuration;
               v.playback._setTime(v.currentTime);
+              this.takeRootMotion(k, v, passes, direction);
               this.emitCrossedMarkers(v, k, previousTime, v.currentTime, direction);
               this.emitCrossedFrames(v, k, previousTime, v.currentTime, direction);
               this.completePlayback(k, v);
               return;
             }
+            wraps = loops;
             v.repeatCounter += loops;
             v.currentTime %= k.timeDuration;
             const event = this.createPlaybackEvent(v, k);
@@ -1619,14 +1773,17 @@ export class AnimationSet extends makeObservable(Disposable)<AnimationSetEventMa
           } else if (v.currentTime < 0) {
             const loops = Math.max(1, Math.ceil(-v.currentTime / k.timeDuration));
             if (v.repeat !== 0 && v.repeatCounter + loops >= v.repeat) {
+              const passes = Math.max(0, v.repeat - v.repeatCounter - 1);
               v.repeatCounter += loops;
               v.currentTime = 0;
               v.playback._setTime(v.currentTime);
+              this.takeRootMotion(k, v, passes, direction);
               this.emitCrossedMarkers(v, k, previousTime, v.currentTime, direction);
               this.emitCrossedFrames(v, k, previousTime, v.currentTime, direction);
               this.completePlayback(k, v);
               return;
             }
+            wraps = loops;
             v.repeatCounter += loops;
             v.currentTime = ((v.currentTime % k.timeDuration) + k.timeDuration) % k.timeDuration;
             const event = this.createPlaybackEvent(v, k);
@@ -1635,6 +1792,7 @@ export class AnimationSet extends makeObservable(Disposable)<AnimationSetEventMa
           }
         }
         v.playback._setTime(v.currentTime);
+        this.takeRootMotion(k, v, wraps, direction);
         this.emitCrossedMarkers(v, k, previousTime, v.currentTime, direction);
         this.emitCrossedFrames(v, k, previousTime, v.currentTime, direction);
         if (v.repeat !== 0 && v.repeatCounter >= v.repeat) {
@@ -1654,14 +1812,20 @@ export class AnimationSet extends makeObservable(Disposable)<AnimationSetEventMa
         }
       }
     });
+    if (rootMotionPlaybacks) {
+      this.blendRootMotion(rootMotionPlaybacks);
+    }
     if (this._gpuAnimation) {
       const activeCount = this._activeAnimations.size;
       let clip: Nullable<AnimationClip> = null;
       let time = 0;
       if (activeCount === 1) {
         const [[k, v]] = this._activeAnimations;
-        clip = k;
-        time = v.currentTime;
+        // Baked poses keep the root motion a playback takes out of the pose
+        if (!v.rootMotion) {
+          clip = k;
+          time = v.currentTime;
+        }
       }
       this._gpuDriver ??= new GpuAnimationDriver(this);
       if (this._gpuDriver.update(clip, time, activeCount === 0)) {
@@ -1678,20 +1842,17 @@ export class AnimationSet extends makeObservable(Disposable)<AnimationSetEventMa
           (track) => track.animation && this.isPlayingAnimation(track.animation.name)
         );
         if (tracks.length > 0) {
-          const weights = tracks.map((track) => {
-            const info = this._activeAnimations.get(track.animation!)!;
-            const weight = info.weight;
-            const fadeIn = info.fadeIn === 0 ? 1 : Math.min(1, info.animateTime / info.fadeIn);
-            let fadeOut = 1;
-            if (info.fadeOut !== 0) {
-              fadeOut = 1 - (info.animateTime - info.fadeOutStart) / info.fadeOut;
-            }
-            return weight * fadeIn * fadeOut;
-          });
+          const weights = tracks.map((track) =>
+            this.playbackBlendWeight(this._activeAnimations.get(track.animation!)!)
+          );
           const states = tracks.map((track) => {
             const info = this._activeAnimations.get(track.animation!)!;
             const t = (info.currentTime / track.animation!.timeDuration) * track.getDuration();
-            return track.calculateState(k, t);
+            const state = track.calculateState(k, t);
+            if (info.rootMotion?.track === track) {
+              lockRootState(info.rootMotion, track.animation!, state as Vector3);
+            }
+            return state;
           });
           const state = weightedAverage(weights, states, (a, b, t) => {
             return tracks[0].mixState(a, b, t);
@@ -1711,6 +1872,144 @@ export class AnimationSet extends makeObservable(Disposable)<AnimationSetEventMa
     // so they stay in sync with playback and pause/scale with the game clock.
     if (this._timelineTickers.size > 0) {
       this._timelineTickers.forEach((ticker) => ticker(deltaInSeconds));
+    }
+  }
+  /**
+   * Returns the root motion taken out of the pose since the last call, and starts over.
+   *
+   * @remarks
+   * World space movement for the character, from the playbacks playing with
+   * {@link PlayAnimationOptions.rootMotion}, blended as their poses are. It adds up over updates
+   * until read, so read it regularly while such playbacks play, and drop what is not wanted. It is
+   * worked out each {@link AnimationSet.update}, which runs before the frame's physics steps:
+   * reading it in the first fixed update of a frame and moving the character controller by it
+   * takes the frame's movement in that step.
+   *
+   * @param out - Receives the movement; a new vector when omitted.
+   * @returns `out`
+   */
+  consumeRootMotion(out?: Vector3): Vector3 {
+    out = out ?? new Vector3();
+    out.set(this._rootMotion);
+    this._rootMotion.setXYZ(0, 0, 0);
+    return out;
+  }
+  /**
+   * The root motion of a clip between two of its times, in world space as its root joint stands
+   * now: how far the root joint moves from `startTime` to `endTime`, put through the current world
+   * transform of the joint's parent. Zero when the clip does not move its root joint.
+   *
+   * @remarks
+   * Reads the clip, not a playback, and does not loop: times outside the clip read its ends, and a
+   * `startTime` after `endTime` reads the movement backward.
+   *
+   * @param name - Name of the clip.
+   * @param startTime - Clip time it starts from, in seconds.
+   * @param endTime - Clip time it ends at, in seconds.
+   * @param out - Receives the movement; a new vector when omitted.
+   * @param mode - Which part of the movement, as with {@link PlayAnimationOptions.rootMotion}.
+   *   Default `'xyz'`.
+   * @returns `out`
+   */
+  extractRootMotion(
+    name: string,
+    startTime: number,
+    endTime: number,
+    out?: Vector3,
+    mode: AnimationRootMotionMode = 'xyz'
+  ): Vector3 {
+    out = out ?? new Vector3();
+    const clip = this._animations[name];
+    const source = clip ? this.resolveRootMotionSource(clip, mode) : null;
+    if (!clip || !source) {
+      return out.setXYZ(0, 0, 0);
+    }
+    const duration = clip.timeDuration;
+    const from = Math.max(0, Math.min(duration, startTime));
+    const to = Math.max(0, Math.min(duration, endTime));
+    rootTrackDelta(source.track, clip, from, to, 0, false, out);
+    return worldRootMotion(source, out, out);
+  }
+  /**
+   * The joint a clip's root motion comes from: the rig's root joint when the clip moves it, the
+   * humanoid hips otherwise; null for no root motion, or a clip moving neither.
+   */
+  private resolveRootMotionSource(
+    clip: AnimationClip,
+    mode: AnimationRootMotionMode | undefined
+  ): RootMotionSource | null {
+    if (mode !== 'xz' && mode !== 'xyz') {
+      return null;
+    }
+    const rig = this.resolveClipRig(clip);
+    if (!rig) {
+      return null;
+    }
+    for (const node of [rig.rootJoint, rig.humanoidJointMapping?.body[HumanoidBodyRig.Hips]]) {
+      const track = node ? clip.tracks?.get(node)?.find((t) => t instanceof NodeTranslationTrack) : null;
+      if (track) {
+        return { mode, node: node!, track: track as NodeTranslationTrack };
+      }
+    }
+    return null;
+  }
+  /** Blend weight of a playback: its weight, faded in and out. */
+  private playbackBlendWeight(info: ActiveAnimationInfo) {
+    const fadeIn = info.fadeIn === 0 ? 1 : Math.min(1, info.animateTime / info.fadeIn);
+    let fadeOut = 1;
+    if (info.fadeOut !== 0) {
+      fadeOut = 1 - (info.animateTime - info.fadeOutStart) / info.fadeOut;
+    }
+    return info.weight * fadeIn * fadeOut;
+  }
+  /** Works out a playback's root motion over the update that took it from its previous time. */
+  private takeRootMotion(clip: AnimationClip, info: ActiveAnimationInfo, wraps: number, direction: 1 | -1) {
+    const source = info.rootMotion;
+    if (source) {
+      rootTrackDelta(
+        source.track,
+        clip,
+        info.previousTime,
+        info.currentTime,
+        wraps,
+        direction < 0,
+        info.rootDelta
+      );
+      worldRootMotion(source, info.rootDelta, info.rootDelta);
+    }
+  }
+  /**
+   * Adds the playbacks' root motion over the update to what {@link consumeRootMotion} returns.
+   *
+   * @remarks
+   * Per root joint, every playback moving it shares in it by the weight its pose is blended with,
+   * normalized as the pose is; those without root motion share with no movement. Playbacks that
+   * ended during the update take part with their last movement.
+   */
+  private blendRootMotion(playbacks: [AnimationClip, ActiveAnimationInfo][]) {
+    for (let i = 0; i < playbacks.length; i++) {
+      const source = playbacks[i][1].rootMotion;
+      // Each root joint once
+      if (!source || playbacks.findIndex(([, info]) => info.rootMotion?.node === source.node) !== i) {
+        continue;
+      }
+      const blendId = source.track.getBlendId();
+      const sum = tmpRootC.setXYZ(0, 0, 0);
+      let total = 0;
+      for (const [clip, info] of playbacks) {
+        const own = info.rootMotion?.node === source.node;
+        if (!own && !clip.tracks?.get(source.node)?.some((track) => track.getBlendId() === blendId)) {
+          continue;
+        }
+        const weight = Math.max(0, this.playbackBlendWeight(info));
+        total += weight;
+        if (own) {
+          sum.addBy(Vector3.scale(info.rootDelta, weight, tmpRootA));
+        }
+      }
+      if (total > 0) {
+        this._rootMotion.addBy(sum.scaleBy(1 / total));
+      }
     }
   }
   /**
@@ -1840,6 +2139,7 @@ export class AnimationSet extends makeObservable(Disposable)<AnimationSetEventMa
     }
     playback._setState('playing');
     playback._setTime(initialTime);
+    playback._setPreviousTime(initialTime);
     this._activeAnimations.set(ani, {
       playback,
       repeat,
@@ -1850,6 +2150,9 @@ export class AnimationSet extends makeObservable(Disposable)<AnimationSetEventMa
       fadeOut: 0,
       repeatCounter: 0,
       currentTime: initialTime,
+      previousTime: initialTime,
+      rootMotion: this.resolveRootMotionSource(ani, options?.rootMotion),
+      rootDelta: new Vector3(),
       animateTime: 0,
       fadeOutStart: 0,
       fadeToStart: 0,
@@ -2035,8 +2338,11 @@ export class AnimationSet extends makeObservable(Disposable)<AnimationSetEventMa
     const clampedTime = duration > 0 ? Math.max(0, Math.min(duration, time)) : Math.max(0, time);
     const previousTime = info?.currentTime ?? playback.time;
     playback._setTime(clampedTime);
+    // A seek moves nothing: root motion goes on from where it lands
+    playback._setPreviousTime(clampedTime);
     if (info?.playback === playback) {
       info.currentTime = clampedTime;
+      info.previousTime = clampedTime;
       if (options?.emitEvents) {
         const direction: 1 | -1 = clampedTime >= previousTime ? 1 : -1;
         this.emitCrossedMarkers(info, clip, previousTime, clampedTime, direction);

@@ -130,3 +130,39 @@ if (retargeted) {
 `rootMotionScale` 可以设置为 `legLength`、`none` 或具体数字；`lockRootMotionAxes` 可以锁定 `x`、`y`、`z` 中的任意轴；如果确实需要保留非根关节平移轨道，可设置 `jointTranslations: 'preserve'`。
 
 <div class="showcase" case="tut-55"></div>
+
+## 根运动
+
+很多动作的位移做在动画里：翻越时身体前移，爬上墙沿时身体上升。直接播放时，这段位移只出现在骨骼上，角色节点和它的角色控制器都留在原地，动作一结束身体就弹回去。播放时设置 `rootMotion`，根关节的位移就从姿态里取出来，交给你去移动角色：
+
+```javascript
+const animSet = model.animationSet;
+animSet.play('climb_up', { repeat: 1, rootMotion: 'xyz' });
+
+// 每个物理步把取出的位移交给角色控制器
+const delta = new Vector3();
+scene.physicsWorld.on('fixedupdate', () => {
+  controller.move(animSet.consumeRootMotion(delta));
+});
+```
+
+- `'xyz'`：全部取出，根关节停在片段首帧的位置。适合翻越、爬上这类一次性动作。
+- `'xz'`：只取水平方向（世界 X、Z），上下起伏留在姿态里，重力仍由你处理。适合走、跑。
+- `'none'`：默认值，不取出。
+
+根关节指骨架的根关节（片段对它有平移轨道时），否则是人形骨架的髋部（Hips），例如 Mixamo 的动画。
+
+`consumeRootMotion()` 返回自上次调用以来取出的世界空间位移，然后清零。不读取时位移会一直累积，所以开着根运动时要定期调用，用不上的丢掉即可。位移在 `AnimationSet` 更新时算出，早于当帧的物理步，因此在固定步里读取并交给 `move()`，一帧的位移会在该帧第一个物理步里走完。
+
+多个片段同时播放时，根运动按姿态的混合权重混合。没开根运动、但也驱动同一关节的片段按零位移参与，所以交叉淡化时根运动随权重渐入渐出。
+
+另外两个接口：
+
+- `animSet.extractRootMotion(name, startTime, endTime)`：片段中两个时刻之间的根运动，按根关节父节点当前的世界变换换算到世界空间。可用来预先算出动作的落点或平均速度。
+- `playback.previousTime`：上一次更新前的播放时间，和 `playback.time` 一起就是这一帧经过的片段区间。
+
+注意：
+
+- 这里的 `rootMotion` 与遮罩、重定向中的同名选项不是一回事：那两处决定复制哪些轨道，这里决定播放时是否取出位移。重定向时不要把 `rootMotion` 设为 `none` 或 `locked`，否则没有位移可取。
+- 开了根运动的播放不走 `gpuAnimation` 的烘焙姿态路径。
+- 只取平移，不取旋转。
