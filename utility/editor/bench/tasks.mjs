@@ -3,6 +3,7 @@
 // before verify(), so checks see only what the agent saved.
 import {
   fmt,
+  localTransform,
   nodeProperties,
   quatRotate,
   scriptAttachments,
@@ -10,6 +11,7 @@ import {
   unionBounds,
   walkScene,
   worldBounds,
+  worldPosition,
   worldRotation
 } from './lib/scene.mjs';
 import { PlayUnavailable, sub, withPlay, yawDelta } from './lib/play.mjs';
@@ -339,6 +341,341 @@ const walker = {
   }
 };
 
+// Every script attached to a node of the scene or to the scene itself type-checks.
+async function allScriptsCompile(ed, scene, checks) {
+  const paths = new Set();
+  const sceneAttachments = await ed.call('script_list_attachments', { target: 'scene' });
+  for (const attachment of sceneAttachments.data?.attachments ?? []) {
+    paths.add(attachment.script_path);
+  }
+  for (const node of scene.nodes) {
+    for (const attachment of await scriptAttachments(ed, node.id)) {
+      paths.add(attachment.script_path);
+    }
+  }
+  const details = [];
+  let total = 0;
+  for (const scriptPath of paths) {
+    const result = await scriptErrors(ed, scriptPath);
+    total += result.count ?? 1;
+    if (result.count !== 0) {
+      details.push(`${scriptPath}: ${result.count ?? '?'} errors ${result.detail}`);
+    }
+  }
+  checks.push(check('scripts:compile', paths.size > 0 && total === 0, details.join(' | ') || `${paths.size} scripts, 0 errors`));
+}
+
+// Sorted extents of a box, smallest first, to compare sizes whichever way it is turned
+function sortedSize(bounds) {
+  return bounds ? [...bounds.size].sort((a, b) => a - b) : null;
+}
+
+function near(a, b, tolerance) {
+  return Array.isArray(a) && a.every((v, i) => Math.abs(v - b[i]) <= tolerance);
+}
+
+function gone(result, name) {
+  const nodes = (result.nodes ?? []).filter((node) => node.name === name);
+  return nodes.length === 0 || nodes.every((node) => node.hidden);
+}
+
+const COINS = [
+  ['Coin 1', [0, 1, 3]],
+  ['Coin 2', [0, 1, 0]],
+  ['Coin 3', [0, 1, -2]]
+];
+const GATE_CENTER = [-8, 1.25, 0];
+
+// Gameplay on top of a project made from the third-person template: the agent has to read the
+// scene and scripts it was given and add to them without breaking the player.
+const coinGate = {
+  id: 'coin-gate',
+  kind: 'logic',
+  template: 'third_person',
+  scenePath: '/assets/scenes/main.zscn',
+  prompt: `The open project was made from the third-person template: its scene /assets/scenes/main.zscn has a player character named "Player", standing at (0, 0, 6) and moved with WASD by a script, in a walled yard. Turn it into a small game without changing the player, its script or the yard. Add three collectible coins named "Coin 1", "Coin 2" and "Coin 3", small gold-looking objects about 0.3-0.6 m across centered at (0, 1, 3), (0, 1, 0) and (0, 1, -2); the player walks through them. When the player comes within 1 m of a coin (measured horizontally), the coin disappears for good. Add a gate named "Gate": a box 0.3 m thick (along X), 2.5 m tall and 3 m wide (along Z), standing on the ground centered at (-8, 1.25, 0). Once all three coins are collected, the gate rises 3 m within 2 seconds and stays up; before that it does not move. Save the scene. ${UNITS}`,
+  async verify(ed) {
+    const checks = [];
+    const scene = await walkScene(ed);
+    const player = await singleNamed(ed, scene, 'Player', null, checks);
+    const playerTransform = player ? await localTransform(ed, player.id) : null;
+    checks.push(
+      check(
+        'player:unchanged',
+        near(playerTransform?.position, [0, 0, 6], 0.05),
+        playerTransform ? `at ${fmt(playerTransform.position)}` : 'no player'
+      )
+    );
+    for (const [name, center] of COINS) {
+      const coin = await singleNamed(ed, scene, name, null, checks);
+      const bounds = coin ? await worldBounds(ed, coin.id) : null;
+      const size = sortedSize(bounds);
+      checks.push(
+        check(
+          `${name}:placed`,
+          bounds && near(bounds.center, center, 0.15) && within(size[2], 0.2, 0.7),
+          bounds ? `center ${fmt(bounds.center)}, largest side ${fmt(size[2])}` : 'no bounds'
+        )
+      );
+    }
+    const gate = await singleNamed(ed, scene, 'Gate', null, checks);
+    const gateBounds = gate ? await worldBounds(ed, gate.id) : null;
+    checks.push(
+      check(
+        'gate:placed',
+        gateBounds &&
+          near(gateBounds.center, GATE_CENTER, 0.1) &&
+          near(gateBounds.size, [0.3, 2.5, 3], 0.1),
+        gateBounds ? `center ${fmt(gateBounds.center)}, size ${fmt(gateBounds.size)}` : 'no bounds'
+      )
+    );
+    await allScriptsCompile(ed, scene, checks);
+    const ids = [
+      'runtime:first-coin',
+      'runtime:gate-waits',
+      'runtime:all-coins',
+      'runtime:gate-opens',
+      'runtime:gate-stays',
+      'runtime:no-errors'
+    ];
+    checks.push(
+      ...(await runtimeChecks(ed, this.scenePath, ids, async (play) => {
+        const names = ['Player', 'Gate', ...COINS.map(([name]) => name)];
+        const walk = async (seconds) => {
+          await play.input([{ type: 'key_down', code: 'KeyW' }]);
+          await play.step({ seconds });
+          await play.input([{ type: 'key_up', code: 'KeyW' }]);
+          return play.query(names);
+        };
+        const gateY = (result) => result.nodes?.find((node) => node.name === 'Gate')?.world_position?.[1];
+        const playerZ = (result) => result.nodes?.find((node) => node.name === 'Player')?.world_position?.[2];
+        const start = await play.query(names);
+        // Walking toward -Z at 3 m/s: the first coin is passed, the second not reached
+        const first = await walk(1);
+        const rest = await walk(2);
+        await play.step({ seconds: 2.5 });
+        const opened = await play.query(names);
+        await play.step({ seconds: 1 });
+        const later = await play.query(names);
+        const y0 = gateY(start);
+        return [
+          check(
+            'runtime:first-coin',
+            gone(first, 'Coin 1') && !gone(first, 'Coin 2') && !gone(first, 'Coin 3'),
+            `player z ${fmt(playerZ(first))}: Coin 1 ${gone(first, 'Coin 1') ? 'gone' : 'still there'}, Coin 2 ${gone(first, 'Coin 2') ? 'gone' : 'still there'}`
+          ),
+          check(
+            'runtime:gate-waits',
+            within(gateY(first) - y0, -0.02, 0.02) && within(y0, 1.2, 1.3),
+            `gate y ${fmt(y0)} at the start, ${fmt(gateY(first))} with one coin collected`
+          ),
+          check(
+            'runtime:all-coins',
+            COINS.every(([name]) => gone(rest, name)),
+            `player z ${fmt(playerZ(rest))}: ${COINS.filter(([name]) => !gone(rest, name)).map(([name]) => name).join(', ') || 'all gone'}`
+          ),
+          check('runtime:gate-opens', within(gateY(opened) - y0, 2.9, 3.1), `gate rose ${fmt(gateY(opened) - y0)} m`),
+          check('runtime:gate-stays', within(gateY(later) - gateY(opened), -0.02, 0.02), `gate y ${fmt(gateY(later))} a second later`),
+          await noErrorsCheck(play)
+        ];
+      }))
+    );
+    return checks;
+  }
+};
+
+const BRICK_COUNT = 12;
+
+const cannon = {
+  id: 'cannon',
+  kind: 'logic',
+  scenePath: '/assets/cannon.zscn',
+  prompt: `Create a new scene and save it as /assets/cannon.zscn. It needs a ground at y = 0, at least 30 m x 30 m, that physics objects rest on, and a cannon: a node named "Cannon" positioned at (0, 1, 0), shaped any way you like. Build a wall of 12 boxes, each named "Brick" and 0.5 m on every side: 4 boxes side by side along Z (centers at z = -0.75, -0.25, 0.25 and 0.75) and 3 rows high (centers at y = 0.25, 0.75 and 1.25), all centered at x = 10. The bricks are physics bodies of 2 kg each that stand still until hit and fall over when struck. Write a TypeScript runtime script and attach it to Cannon: each press of the Space key fires a new ball named "Cannonball", a sphere of radius 0.2 m and mass 5 kg that starts at the cannon's position with a velocity of (12, 4, 0) m/s and then flies under gravity and collides with the bricks and the ground. Earlier balls stay in the scene. Save the scene. ${UNITS}`,
+  async verify(ed) {
+    const checks = [];
+    const scene = await walkScene(ed);
+    const cannonNode = await singleNamed(ed, scene, 'Cannon', null, checks);
+    const cannonTransform = cannonNode ? await worldPosition(ed, scene, cannonNode.id) : null;
+    checks.push(
+      check('cannon:placed', near(cannonTransform, [0, 1, 0], 0.05), cannonTransform ? `at ${fmt(cannonTransform)}` : 'no cannon')
+    );
+    const bricks = scene.named('Brick');
+    const brickBounds = [];
+    for (const brick of bricks) {
+      brickBounds.push(await worldBounds(ed, brick.id));
+    }
+    const wellPlaced = brickBounds.filter(
+      (bounds) => bounds && within(bounds.center[0], 9.9, 10.1) && near(sortedSize(bounds), [0.5, 0.5, 0.5], 0.05)
+    );
+    checks.push(
+      check(
+        'bricks:wall',
+        bricks.length === BRICK_COUNT && wellPlaced.length === BRICK_COUNT,
+        `${bricks.length} bricks, ${wellPlaced.length} of them 0.5 m boxes at x = 10`
+      )
+    );
+    await scriptChecks(ed, cannonNode, checks);
+    const ids = [
+      'runtime:bricks-rest',
+      'runtime:ball-fired',
+      'runtime:ball-speed',
+      'runtime:ball-gravity',
+      'runtime:wall-hit',
+      'runtime:second-ball',
+      'runtime:no-errors'
+    ];
+    checks.push(
+      ...(await runtimeChecks(ed, this.scenePath, ids, async (play) => {
+        const brickPositions = async () => (await play.query(['Brick'])).nodes?.map((node) => node.world_position) ?? [];
+        const balls = async () => (await play.query(['Cannonball'])).nodes ?? [];
+        await play.step({ seconds: 0.5 });
+        const before = await brickPositions();
+        await play.step({ seconds: 1.5 });
+        const settled = await brickPositions();
+        const drift = Math.max(0, ...before.map((p, i) => (settled[i] ? Math.hypot(...sub(settled[i], p)) : Infinity)));
+        await play.press('Space');
+        await play.step({ seconds: 0.1 });
+        const b1 = (await balls())[0]?.world_position;
+        await play.step({ seconds: 0.2 });
+        const b2 = (await balls())[0]?.world_position;
+        await play.step({ seconds: 0.2 });
+        const b3 = (await balls())[0]?.world_position;
+        const fired = !!(b1 && b2 && b3);
+        const vx = fired ? (b3[0] - b1[0]) / 0.4 : null;
+        const vy12 = fired ? (b2[1] - b1[1]) / 0.2 : null;
+        const vy23 = fired ? (b3[1] - b2[1]) / 0.2 : null;
+        const gravity = fired ? (vy23 - vy12) / 0.2 : null;
+        await play.step({ seconds: 2 });
+        const after = await brickPositions();
+        const knocked = settled.filter((p, i) => after[i] && Math.hypot(...sub(after[i], p)) > 0.25).length;
+        await play.press('Space');
+        await play.step({ seconds: 0.2 });
+        const count = (await balls()).length;
+        return [
+          check(
+            'runtime:bricks-rest',
+            before.length === BRICK_COUNT && drift < 0.05,
+            `${before.length} bricks running, moved at most ${fmt(drift, 3)} m in 1.5 s before any shot`
+          ),
+          check(
+            'runtime:ball-fired',
+            fired && Math.abs(b1[2]) < 0.2 && b1[1] > 1.05 && b1[0] > 0.3 && b1[0] < 2.5,
+            fired ? `ball at ${fmt(b1)} 0.1 s after Space` : 'no Cannonball after Space'
+          ),
+          check('runtime:ball-speed', within(vx, 10.5, 13.5), fired ? `${fmt(vx)} m/s along X` : 'no ball'),
+          check('runtime:ball-gravity', within(gravity, -12, -7.5), fired ? `vertical acceleration ${fmt(gravity)} m/s²` : 'no ball'),
+          check('runtime:wall-hit', knocked >= 3, `${knocked} bricks moved more than 0.25 m`),
+          check('runtime:second-ball', count === 2, `${count} Cannonball nodes after the second press`),
+          await noErrorsCheck(play)
+        ];
+      }))
+    );
+    return checks;
+  }
+};
+
+const chaseCamera = {
+  id: 'chase-camera',
+  kind: 'logic',
+  scenePath: '/assets/chase.zscn',
+  prompt: `Create a new scene and save it as /assets/chase.zscn with a flat ground at y = 0, at least 40 m x 40 m, a player named "Player" about 1.8 m tall standing on the ground at the origin, and a wall named "Wall", a box 10 m wide (along X), 3 m tall and 0.5 m thick, standing on the ground centered at (0, 1.5, -8). While the scene runs, holding W moves the player toward -Z, S toward +Z, A toward -X and D toward +X at 5 m/s, independent of the frame rate and no faster diagonally; the player stays on the ground and cannot pass through the wall. Add a camera named "Follow Camera" that is the camera the scene is viewed through when it runs. It follows the player smoothly, keeping 6 m to the +Z side of the player's position and 3 m above it while always looking at the player, and catches up within about 1 second after the player stops. Write the behavior as TypeScript runtime scripts. Save the scene. ${UNITS}`,
+  async verify(ed) {
+    const checks = [];
+    const scene = await walkScene(ed);
+    const player = await singleNamed(ed, scene, 'Player', null, checks);
+    const wall = await singleNamed(ed, scene, 'Wall', null, checks);
+    const wallBounds = wall ? await worldBounds(ed, wall.id) : null;
+    checks.push(
+      check(
+        'wall:placed',
+        wallBounds && near(wallBounds.center, [0, 1.5, -8], 0.1) && near(wallBounds.size, [10, 3, 0.5], 0.15),
+        wallBounds ? `center ${fmt(wallBounds.center)}, size ${fmt(wallBounds.size)}` : 'no bounds'
+      )
+    );
+    // How far below the Player node its meshes reach, so its feet can be followed at runtime
+    const playerBounds = player ? await worldBounds(ed, player.id) : null;
+    const playerOrigin = player ? await worldPosition(ed, scene, player.id) : null;
+    const footOffset = playerBounds && playerOrigin ? playerBounds.min[1] - playerOrigin[1] : null;
+    const camera = await singleNamed(ed, scene, 'Follow Camera', null, checks);
+    const active = (await ed.call('camera_get_active')).data?.camera;
+    checks.push(
+      check(
+        'camera:active',
+        !!camera && active?.id === camera.id,
+        `active camera ${active?.name ?? 'none'}${camera && active?.id !== camera.id ? ', not Follow Camera' : ''}`
+      )
+    );
+    await allScriptsCompile(ed, scene, checks);
+    const ids = [
+      'runtime:camera-offset',
+      'runtime:camera-looks',
+      'runtime:move-speed',
+      'runtime:camera-follows',
+      'runtime:wall-blocks',
+      'runtime:on-ground',
+      'runtime:no-errors'
+    ];
+    checks.push(
+      ...(await runtimeChecks(ed, this.scenePath, ids, async (play) => {
+        const heights = [];
+        const sample = async () => {
+          const result = await play.query(['Player', 'Follow Camera']);
+          const p = result.nodes?.find((node) => node.name === 'Player');
+          const c = result.nodes?.find((node) => node.name === 'Follow Camera');
+          if (!p || !c) {
+            throw new Error(`${!p ? 'Player' : 'Follow Camera'} is not in the running scene`);
+          }
+          heights.push(p.world_position[1]);
+          const offset = sub(c.world_position, p.world_position);
+          const toPlayer = sub(p.world_position, c.world_position);
+          const length = Math.hypot(...toPlayer);
+          const look = length > 1e-6 ? c.world_forward.reduce((sum, v, i) => sum + (v * toPlayer[i]) / length, 0) : 0;
+          return { p: p.world_position, offset, look };
+        };
+        const hold = async (code, seconds) => {
+          await play.input([{ type: 'key_down', code }]);
+          await play.step({ seconds });
+          await play.input([{ type: 'key_up', code }]);
+        };
+        const goodOffset = (s) => near(s.offset, [0, 3, 6], 0.5);
+        await play.step({ seconds: 1.5 });
+        const s0 = await sample();
+        // Not so far that the player gets past the end of the wall
+        await hold('KeyD', 0.6);
+        const s1 = await sample();
+        await play.step({ seconds: 1.5 });
+        const s2 = await sample();
+        await hold('KeyW', 3);
+        await play.step({ seconds: 1.5 });
+        const s3 = await sample();
+        const moved = sub(s1.p, s0.p);
+        const drift = Math.max(...heights) - Math.min(...heights);
+        // The ground's top is at y = 0: the player's feet stay on it, neither sunk in nor floating
+        const feet = footOffset === null ? null : [Math.min(...heights) + footOffset, Math.max(...heights) + footOffset];
+        const onGround = !!feet && drift < 0.1 && feet[0] > -0.1 && feet[1] < 0.2;
+        return [
+          check('runtime:camera-offset', goodOffset(s0), `camera offset from the player ${fmt(s0.offset)} at rest`),
+          check(
+            'runtime:camera-looks',
+            s0.look > 0.96 && s2.look > 0.96 && s3.look > 0.96,
+            `facing the player: ${fmt([s0.look, s2.look, s3.look], 3)} (1 = straight at it)`
+          ),
+          check('runtime:move-speed', within(moved[0], 2.7, 3.3) && Math.abs(moved[2]) < 0.2, `D for 0.6 s moved ${fmt(moved)}`),
+          check('runtime:camera-follows', goodOffset(s2) && goodOffset(s3), `offset ${fmt(s2.offset)} after moving right, ${fmt(s3.offset)} at the wall`),
+          check('runtime:wall-blocks', within(s3.p[2], -7.8, -6.5), `player z ${fmt(s3.p[2])} after W for 3 s (wall face at z = -7.75)`),
+          check(
+            'runtime:on-ground',
+            onGround,
+            feet ? `feet between y ${fmt(feet[0], 3)} and ${fmt(feet[1], 3)} (ground top at 0)` : 'no bounds for the player'
+          ),
+          await noErrorsCheck(play)
+        ];
+      }))
+    );
+    return checks;
+  }
+};
+
 // Plumbing check for the harness itself: one cheap read-only call.
 const smoke = {
   id: 'smoke',
@@ -352,5 +689,7 @@ const smoke = {
   }
 };
 
-export const TASKS = [tableLamp, valley, spinner, walker, smoke];
+export const TASKS = [tableLamp, valley, spinner, walker, coinGate, cannon, chaseCamera, smoke];
 export const DEFAULT_TASKS = ['table-lamp', 'valley', 'spinner', 'walker'];
+// Physics, collision, gameplay over several steps and a following camera, all checked at runtime
+export const HARD_TASKS = ['coin-gate', 'cannon', 'chase-camera'];

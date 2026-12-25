@@ -224,11 +224,49 @@ export async function runClaude({ prompt, mcpUrl, workDir, logPrefix, timeoutMs,
   };
 }
 
+function readCodexConfig() {
+  const home = process.env.CODEX_HOME || path.join(process.env.USERPROFILE || process.env.HOME || '', '.codex');
+  return fs.readFileSync(path.join(home, 'config.toml'), 'utf8');
+}
+
+// Names of the MCP servers the user config defines, as [mcp_servers.<name>]
+// tables or as <name> = { ... } keys of an [mcp_servers] table.
+function userCodexMcpServers() {
+  let text;
+  try {
+    text = readCodexConfig();
+  } catch {
+    return [];
+  }
+  const names = new Set();
+  let inServers = false;
+  for (const line of text.split(/\r?\n/)) {
+    const header = line.match(/^\s*\[\s*([^\]]+?)\s*\]\s*(?:#.*)?$/);
+    if (header) {
+      const table = header[1].match(/^mcp_servers\.(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_-]+))/);
+      if (table) {
+        names.add(table[1] ?? table[2] ?? table[3]);
+      }
+      inServers = header[1] === 'mcp_servers';
+      continue;
+    }
+    const key = inServers && line.match(/^\s*(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_-]+))\s*(?:=|\.)/);
+    if (key) {
+      names.add(key[1] ?? key[2] ?? key[3]);
+    }
+  }
+  return [...names];
+}
+
+// A TOML key, quoted unless it is a bare key
+function tomlKey(name) {
+  return /^[A-Za-z0-9_-]+$/.test(name) ? name : JSON.stringify(name);
+}
+
 // The model Codex will use when none is passed: the user config's `model`.
 function codexConfiguredModel() {
   try {
-    const home = process.env.CODEX_HOME || path.join(process.env.USERPROFILE || process.env.HOME || '', '.codex');
-    const text = fs.readFileSync(path.join(home, 'config.toml'), 'utf8');
+    const text = readCodexConfig();
     const head = text.split(/^\s*\[/m)[0];
     const model = head.match(/^\s*model\s*=\s*"([^"]+)"/m)?.[1] ?? null;
     const effort = head.match(/^\s*model_reasoning_effort\s*=\s*"([^"]+)"/m)?.[1] ?? null;
@@ -257,10 +295,13 @@ export async function runCodex({ prompt, mcpUrl, workDir, logPrefix, timeoutMs, 
     'unified_exec',
     '-c',
     'approval_policy="never"',
-    // The user config may register the editor's stdio server; keep the
-    // agent on the isolated benchmark instance only.
-    '-c',
-    'mcp_servers.zephyr-editor.enabled=false',
+    // Keep the agent on the isolated benchmark instance only: the user config
+    // may register the editor's stdio server, or other servers. Only servers
+    // the config defines are turned off; an override naming one it lacks
+    // would define a server without a transport, and Codex would not start.
+    ...userCodexMcpServers()
+      .filter((name) => name !== MCP_SERVER_NAME)
+      .flatMap((name) => ['-c', `mcp_servers.${tomlKey(name)}.enabled=false`]),
     '-c',
     `mcp_servers.${MCP_SERVER_NAME}.url="${mcpUrl}"`,
     // Codex asks before every MCP tool not marked read-only, and approval

@@ -98,6 +98,24 @@ export async function worldRotation(ed, scene, id) {
   return rotation;
 }
 
+// World position of a node: its parents' transforms applied to its local position
+export async function worldPosition(ed, scene, id) {
+  let position = null;
+  let current = scene.byId.get(id);
+  while (current) {
+    const transform = await localTransform(ed, current.id);
+    if (!transform) {
+      return null;
+    }
+    const scale = transform.scale ?? [1, 1, 1];
+    const local = position ? position.map((v, i) => v * scale[i]) : [0, 0, 0];
+    const rotated = quatRotate(transform.rotation ?? [0, 0, 0, 1], local);
+    position = rotated.map((v, i) => v + (transform.position?.[i] ?? 0));
+    current = current.parentId ? scene.byId.get(current.parentId) : null;
+  }
+  return position;
+}
+
 export async function nodeProperties(ed, id, names) {
   const result = await ed.call('node_get_properties', { id, properties: names });
   if (result.isError || result.data?.err || !Array.isArray(result.data?.values)) {

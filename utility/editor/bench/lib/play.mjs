@@ -22,6 +22,14 @@ export async function withPlay(ed, scenePath, fn) {
       started: started.data,
       step: async (args) => ed.must('play_step', args),
       input: async (events) => ed.must('play_input', { events }),
+      // Every node with one of the names or ids: { nodes, missing }
+      query: async (names) => ed.must('play_query', { nodes: names }),
+      // Presses a key for one frame
+      press: async (code) => {
+        await ed.must('play_input', { events: [{ type: 'key_down', code }] });
+        await ed.must('play_step', { frames: 1 });
+        await ed.must('play_input', { events: [{ type: 'key_up', code }] });
+      },
       node: async (name) => {
         const result = await ed.must('play_query', { nodes: [name] });
         const node = result.nodes?.[0];

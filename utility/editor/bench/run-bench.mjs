@@ -12,6 +12,9 @@
 //        [--repeat 1] [--timeout-min 30] [--claude-model opus]
 //        [--codex-model <id>] [--codex-effort high] [--out <dir>] [--port 47881]
 //        [--hide-toolsets play]   keep toolsets out of the agent's reach (A/B runs)
+//        [--tasks hard]           the physics, gameplay and camera tasks
+//        [--reference]            build each task's reference solution instead of running an
+//                                 agent, to check that the task can be done and its checks hold
 //   node bench/run-bench.mjs --reverify <out dir>   re-run the checks on saved trials
 //   node bench/run-bench.mjs --list
 import { execFileSync } from 'node:child_process';
@@ -22,7 +25,8 @@ import path from 'node:path';
 import process from 'node:process';
 import { AGENTS } from './lib/agents.mjs';
 import { EditorInstance, editorRoot } from './lib/editor.mjs';
-import { DEFAULT_TASKS, TASKS, check } from './tasks.mjs';
+import { REFERENCES } from './reference.mjs';
+import { DEFAULT_TASKS, HARD_TASKS, TASKS, check } from './tasks.mjs';
 
 function parseArgs(argv) {
   const options = {
@@ -37,6 +41,7 @@ function parseArgs(argv) {
     codexEffort: null,
     reverify: null,
     hideToolsets: [],
+    reference: false,
     list: false
   };
   for (let i = 0; i < argv.length; i++) {
@@ -53,7 +58,13 @@ function parseArgs(argv) {
         options.agents = value().split(',').filter(Boolean);
         break;
       case '--tasks':
-        options.tasks = value().split(',').filter(Boolean);
+        options.tasks = value()
+          .split(',')
+          .filter(Boolean)
+          .flatMap((id) => (id === 'hard' ? HARD_TASKS : id === 'default' ? DEFAULT_TASKS : [id]));
+        break;
+      case '--reference':
+        options.reference = true;
         break;
       case '--repeat':
         options.repeat = Math.max(1, Number.parseInt(value(), 10) || 1);
@@ -90,7 +101,7 @@ function parseArgs(argv) {
     }
   }
   for (const agent of options.agents) {
-    if (!AGENTS[agent]) {
+    if (!AGENTS[agent] && !options.reference) {
       throw new Error(`unknown agent ${agent}; expected ${Object.keys(AGENTS).join(', ')}`);
     }
   }
@@ -98,6 +109,12 @@ function parseArgs(argv) {
     if (!TASKS.some((task) => task.id === id)) {
       throw new Error(`unknown task ${id}; see --list`);
     }
+    if (options.reference && !REFERENCES[id]) {
+      throw new Error(`task ${id} has no reference solution`);
+    }
+  }
+  if (options.reference) {
+    options.agents = ['reference'];
   }
   return options;
 }
@@ -186,6 +203,18 @@ function scoreChecks(checks) {
   };
 }
 
+async function runReference(ed, task) {
+  const startedAt = Date.now();
+  let agentError = null;
+  try {
+    await REFERENCES[task.id](ed);
+  } catch (err) {
+    agentError = String(err?.message ?? err).slice(0, 2000);
+    console.log(`    reference failed: ${agentError}`);
+  }
+  return { durationMs: Date.now() - startedAt, toolCalls: 0, agentError, finalMessage: '' };
+}
+
 async function runTrial({ task, agent, rep, options, runDir, token }) {
   const trialId = `${task.id}-${agent}-${rep}`;
   const trialDir = path.join(runDir, trialId);
@@ -203,20 +232,28 @@ async function runTrial({ task, agent, rep, options, runDir, token }) {
   try {
     ed.start();
     await ed.waitReady();
-    const created = await ed.must('project_create', { name: projectName, path: trialDir, discard_scene_changes: true });
+    const created = await ed.must('project_create', {
+      name: projectName,
+      path: trialDir,
+      discard_scene_changes: true,
+      ...(task.template ? { template: task.template, timeout_ms: 120000 } : {})
+    });
     result.projectId = created.id;
     result.publishedTools = ((await ed.rpc('tools/list', {}))?.tools ?? []).length;
     const prompt = buildPrompt(task, projectName);
     fs.writeFileSync(path.join(trialDir, 'prompt.txt'), prompt);
-    const metrics = await AGENTS[agent]({
-      prompt,
-      mcpUrl: ed.url,
-      workDir,
-      logPrefix: path.join(trialDir, 'agent'),
-      timeoutMs: options.timeoutMin * 60000,
-      model: agent === 'claude' ? options.claudeModel : options.codexModel,
-      effort: options.codexEffort
-    });
+    const metrics =
+      agent === 'reference'
+        ? await runReference(ed, task)
+        : await AGENTS[agent]({
+            prompt,
+            mcpUrl: ed.url,
+            workDir,
+            logPrefix: path.join(trialDir, 'agent'),
+            timeoutMs: options.timeoutMin * 60000,
+            model: agent === 'claude' ? options.claudeModel : options.codexModel,
+            effort: options.codexEffort
+          });
     result.metrics = metrics;
     console.log(
       `    agent done in ${(metrics.durationMs / 1000).toFixed(0)} s, ${metrics.toolCalls} tool calls` +
