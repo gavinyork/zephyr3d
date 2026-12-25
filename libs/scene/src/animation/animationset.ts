@@ -1720,7 +1720,7 @@ export class AnimationSet extends makeObservable(Disposable)<AnimationSetEventMa
         v.fadeOutStart = v.animateTime;
       }
       if (v.completed) {
-        v.animateTime += Math.abs(deltaInSeconds * v.speedRatio);
+        v.animateTime += deltaInSeconds;
         if (v.fadeOut > 0 && v.animateTime - v.fadeOutStart >= v.fadeOut) {
           this.stopAnimation(k.name, { reason: v.stopReason });
         }
@@ -1733,7 +1733,8 @@ export class AnimationSet extends makeObservable(Disposable)<AnimationSetEventMa
         const previousTime = v.currentTime;
         const timeAdvance = deltaInSeconds * v.speedRatio;
         v.currentTime += timeAdvance;
-        v.animateTime += timeAdvance;
+        // Fades take seconds, whatever the speed the clip plays at, backward or paused by speed 0
+        v.animateTime += deltaInSeconds;
         const direction: 1 | -1 = timeAdvance >= 0 ? 1 : -1;
         // Times the clip's end (or start, backward) is passed, for root motion
         let wraps = 0;
