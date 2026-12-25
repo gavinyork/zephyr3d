@@ -1305,6 +1305,10 @@ async function projectTemplateChecks() {
       !built?.err && built?.check?.ok === true,
       JSON.stringify(built?.check ?? built).slice(0, 1500)
     );
+    if (template !== 'showroom') {
+      // In line with the steps up to the platform, a second's walk before them: play saves the move
+      await callTool('node_set_local_transform', { id: await nodeId('Player'), position: [6, 0, 5] });
+    }
     const started = structured(await callTool('play_start', { mode: 'step', timeout_ms: 90000 }));
     check(`T: the ${template} template plays`, started?.running === true && !started?.err, JSON.stringify(started));
     if (template === 'showroom') {
@@ -1323,6 +1327,14 @@ async function projectTemplateChecks() {
         `T: the ${template} player walks forward with W`,
         moved !== null && Math.abs(moved[2] + speed) < 0.3 && Math.abs(moved[0]) < 0.1 && Math.abs(moved[1]) < 0.1,
         `moved=${JSON.stringify(moved)}`
+      );
+      // Walking on, up the 0.25 m steps onto the 1.25 m platform
+      await playerAfterWalking(2.5);
+      const at = structured(await callTool('play_query', { nodes: ['Player'] }))?.nodes?.[0]?.world_position ?? null;
+      check(
+        `T: the ${template} player walks up the steps onto the platform`,
+        at !== null && at[1] > 1.2 && at[1] < 1.35 && at[2] < -4.7,
+        `at=${JSON.stringify(at)}`
       );
     }
     const logs = structured(await callTool('play_logs', { level: 'error' }));

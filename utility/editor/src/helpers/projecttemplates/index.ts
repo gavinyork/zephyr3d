@@ -7,6 +7,7 @@
  */
 import { AABB, Quaternion, Vector3, type VFS } from '@zephyr3d/base';
 import {
+  CapsuleShape,
   CharacterController,
   Collider,
   DirectionalLight,
@@ -34,18 +35,21 @@ import {
   TURNTABLE_SCRIPT
 } from './scripts';
 
-const BUILTIN_CAPSULE = '/assets/@builtins/primitives/capsule.zmsh';
 const BUILTIN_CYLINDER = '/assets/@builtins/primitives/cylinder.zmsh';
 const BUILTIN_TORUS = '/assets/@builtins/primitives/torus.zmsh';
 
 /** Startup scene of every template */
 export const TEMPLATE_SCENE_PATH = '/assets/scenes/main.zscn';
+/** The third person player's body */
+const PLAYER_BODY_PATH = '/assets/meshes/player_body.zmsh';
 
 export interface ProjectTemplateContext {
   /** The startup scene being built */
   scene: Scene;
   /** Writes a script of the template into the project */
   writeScript(path: string, source: string): Promise<void>;
+  /** Writes any other file of the template into the project */
+  writeFile(path: string, content: string): Promise<void>;
 }
 
 export interface ProjectTemplate {
@@ -57,6 +61,25 @@ export interface ProjectTemplate {
 }
 
 type Vec3 = [number, number, number];
+
+/**
+ * Writes a capsule mesh asset `height` tall in all, ends included, with a radius of `radius`. It
+ * stays a capsule shape, whose size can be changed in the editor.
+ */
+async function writeCapsule(ctx: ProjectTemplateContext, path: string, height: number, radius: number) {
+  const shape = new CapsuleShape({ radius, height: Math.max(0, height - 2 * radius) });
+  try {
+    const data = await getEngine().resourceManager.serializeObject(shape);
+    await ctx.writeFile(path, JSON.stringify({ type: 'Default', data }, null, 2));
+  } finally {
+    shape.dispose();
+  }
+  const primitive = await getEngine().resourceManager.fetchPrimitive(path);
+  if (!primitive) {
+    throw new Error(`The capsule was written but could not be loaded: ${path}`);
+  }
+  return primitive;
+}
 
 /** Places meshes made of the built-in meshes, with colliders for the ones to walk on and push */
 class LevelBuilder {
@@ -262,12 +285,13 @@ export const thirdPersonTemplate: ProjectTemplate = {
     character.radius = 0.3;
     player.physics = new NodePhysics({ character });
     player.scripts = [new ScriptAttachment(scriptPath, null)];
-    // The built-in capsule is 3 m tall with a radius of 1: stretched to 1.8 m and 0.3
-    const body = new Mesh(scene, await fetchBuiltinPrimitive(BUILTIN_CAPSULE), m.body);
+    // A capsule of its own the size of the character: the built-in one scaled to that size would
+    // have pointed ends
+    const bodyShape = await writeCapsule(ctx, PLAYER_BODY_PATH, character.height, character.radius);
+    const body = new Mesh(scene, bodyShape, m.body);
     body.name = 'Body';
     body.parent = player;
-    body.position = new Vector3(0, 0.9, 0);
-    body.scale = new Vector3(0.3, 0.6, 0.3);
+    body.position = new Vector3(0, character.height / 2, 0);
     // Shows which way it faces: its front is +Z
     const visor = new Mesh(scene, await fetchBuiltinPrimitive(BUILTIN_BOX), m.visor);
     visor.name = 'Visor';
@@ -409,7 +433,7 @@ export async function applyProjectTemplate(template: ProjectTemplate, vfs: VFS) 
   // The same defaults as a new empty scene
   scene.env.sky.fogType = 'height_fog';
   try {
-    await template.build({ scene, writeScript: writeFile });
+    await template.build({ scene, writeScript: writeFile, writeFile });
     const dir = vfs.dirname(TEMPLATE_SCENE_PATH);
     if (!(await vfs.exists(dir))) {
       await vfs.makeDirectory(dir, true);

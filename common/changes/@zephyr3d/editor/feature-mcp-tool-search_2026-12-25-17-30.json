@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/editor",
+      "comment": "The Third Person template's player now has a rounded capsule body of its own, the size of its character controller, instead of the built-in capsule squashed into pointed ends.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/editor"
+}

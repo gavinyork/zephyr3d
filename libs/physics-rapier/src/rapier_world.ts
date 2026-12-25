@@ -56,6 +56,10 @@ function quat(q: Quaternion) {
   return { x: q.x, y: q.y, z: q.z, w: q.w };
 }
 
+function isDynamic(collider: RCollider) {
+  return collider.parent()?.isDynamic() ?? false;
+}
+
 /**
  * Origins to cast a ray from so that it cannot slip between height field cells.
  *
@@ -298,6 +302,13 @@ const FACING_UP = 1e-3;
 const FAR = 1e4;
 /** Beyond the skin, how far above a surface facing up a character still has footing on it. */
 const FOOTING_EXTRA = 0.05;
+/**
+ * Beyond the skin the controller keeps from a step's face, how far forward a step up moves the
+ * character at least, however slowly it walks: less leaves its rounded bottom below the step's edge.
+ */
+const STEP_MIN_FORWARD = 0.02;
+/** Cosine of the most a step up turns from the way the character walks, toward the contact it walks into: 75 degrees. */
+const STEP_TURN_COS = Math.cos((75 * Math.PI) / 180);
 const DOWN = { x: 0, y: -1, z: 0 };
 const UP = { x: 0, y: 1, z: 0 };
 
@@ -339,11 +350,8 @@ class RapierCharacter implements BackendCharacter {
     c.setOffset(s.skinWidth);
     c.setMaxSlopeClimbAngle(s.slopeLimit);
     c.setMinSlopeSlideAngle(s.slideSlope);
-    if (s.stepHeight > 0) {
-      c.enableAutostep(s.stepHeight, s.stepMinWidth, false);
-    } else {
-      c.disableAutostep();
-    }
+    // Steps are walked up in move()
+    c.disableAutostep();
     c.setApplyImpulsesToDynamicBodies(s.pushBodies);
     c.setCharacterMass(s.characterMass);
   }
@@ -384,6 +392,12 @@ class RapierCharacter implements BackendCharacter {
           });
         }
       }
+      if (hadFooting && !rising && this._settings.stepHeight > 0) {
+        const step = this.stepUp(self, desired, moved, predicate);
+        if (step) {
+          moved.addBy(step);
+        }
+      }
     }
     let footing = this.footingUnder(self, moved, predicate);
     // Snapped when it had footing as the move began and does not rise: down a step or a slope, or
@@ -406,6 +420,161 @@ class RapierCharacter implements BackendCharacter {
     this._world.removeCharacterController(this._controller);
   }
 
+  /**
+   * Walks the character up a step the controller stopped it at, after the controller's move: up by
+   * as much as the step height, forward by what the move fell short of, and down onto the step,
+   * which must be no lower than where it started and not too steep to stand on. Returns how much
+   * further it moves, or null when it does not step.
+   *
+   * @remarks
+   * Follows the stair walk of Jolt Physics' CharacterVirtual (MIT). The controller's own step moves
+   * the character forward by no more than what is left of the move, so at a walk the rounded bottom
+   * lands on the step's edge and slides back off it. Here it steps forward at least
+   * {@link STEP_MIN_FORWARD} past the skin it keeps from the step's face, and where it lands on the
+   * edge, the floor is read the step's least width further on, which it is let to stand on when that
+   * floor is not too steep. The forward pass is a straight cast, where Jolt's slides.
+   */
+  private stepUp(
+    self: RCollider,
+    desired: Vector3,
+    moved: Vector3,
+    predicate: (other: RCollider) => boolean
+  ): Vector3 | null {
+    const s = this._settings;
+    const skin = s.skinWidth;
+    const wanted = Math.hypot(desired.x, desired.z);
+    if (wanted < NO_MOVE) {
+      return null;
+    }
+    const forward = { x: desired.x / wanted, z: desired.z / wanted };
+    // Only what it moved the way it wanted to counts: sliding down a slope while it walks up it does not
+    const achieved = Math.max(0, moved.x * forward.x + moved.z * forward.z);
+    if (achieved + 1e-4 >= wanted) {
+      return null;
+    }
+    // The contacts too steep to stand on that it walks into, as the horizontal way into each; the
+    // step goes toward the one most against the way it walks, so it steps up stairs it walks along
+    // at an angle. Dynamic bodies are pushed, not stepped onto. A slope it slides down is too steep
+    // to stand on even where it can walk up it: on a step's edge the rounded bottom rests on such a
+    // slope, and walking slowly it slides back off it
+    const minUp = Math.cos(Math.min(s.slopeLimit, s.slideSlope));
+    const into: { x: number; z: number }[] = [];
+    let dir = forward;
+    let best = STEP_TURN_COS;
+    const c = this._controller;
+    for (let i = 0; i < c.numComputedCollisions(); i++) {
+      const hit = c.computedCollision(i);
+      const n = hit?.normal1;
+      if (!n || !hit.collider || n.y >= minUp || n.x * forward.x + n.z * forward.z >= 0) {
+        continue;
+      }
+      const len = Math.hypot(n.x, n.z);
+      if (len < 1e-6 || isDynamic(hit.collider)) {
+        continue;
+      }
+      const way = { x: -n.x / len, z: -n.z / len };
+      into.push(way);
+      const dot = way.x * forward.x + way.z * forward.z;
+      if (dot > best) {
+        best = dot;
+        dir = way;
+      }
+    }
+    if (into.length === 0) {
+      return null;
+    }
+    const start = self.translation();
+    const at = { x: start.x + moved.x, y: start.y + moved.y, z: start.z + moved.z };
+    let lift = s.stepHeight;
+    const above = this.castAlong(self, at, UP, lift, predicate);
+    if (above) {
+      lift = above.time_of_impact - skin;
+      if (lift < 1e-6) {
+        return null;
+      }
+    }
+    const raised = { x: at.x, y: at.y + lift, z: at.z };
+    const length = Math.max(skin + STEP_MIN_FORWARD, wanted - achieved);
+    const ahead = this.advance(self, raised, dir, length, predicate);
+    if (ahead * ahead < 1e-8) {
+      return null;
+    }
+    // Moving toward none of the contacts is sliding along them, which the move already did
+    const progress = into.some((way) => {
+      const dot = way.x * dir.x + way.z * dir.z;
+      return dot > Math.SQRT1_2 && dot * ahead > 0.05 * length;
+    });
+    if (!progress) {
+      return null;
+    }
+    const over = { x: raised.x + dir.x * ahead, y: raised.y, z: raised.z + dir.z * ahead };
+    const land = this.castDown(self, over, lift, predicate);
+    if (!land || land.time_of_impact <= 0 || isDynamic(land.collider)) {
+      return null;
+    }
+    let normal = land.normal1;
+    if (normal.y < minUp) {
+      // Landed on the edge: the floor further on must hold it, and lie further than the step
+      if (s.stepMinWidth <= 0) {
+        return null;
+      }
+      const further = this.advance(self, raised, dir, s.stepMinWidth, predicate);
+      if (further * further <= ahead * ahead + 1e-8) {
+        return null;
+      }
+      const test = this.castDown(
+        self,
+        { x: raised.x + dir.x * further, y: raised.y, z: raised.z + dir.z * further },
+        lift,
+        predicate
+      );
+      if (!test || test.normal1.y < minUp) {
+        return null;
+      }
+      normal = test.normal1;
+    }
+    // Resting twice the skin above it, as on any ground
+    const step = new Vector3(dir.x * ahead, lift - land.time_of_impact + skin * 2, dir.z * ahead);
+    // A step that gains no height against what it lands on is no step
+    if (step.x * normal.x + step.y * normal.y + step.z * normal.z < 1e-4) {
+      return null;
+    }
+    return step;
+  }
+  /** How far the collider moves from `from` along `dir`, up to `length`, keeping the skin to what it hits. */
+  private advance(
+    self: RCollider,
+    from: { x: number; y: number; z: number },
+    dir: { x: number; z: number },
+    length: number,
+    predicate: (other: RCollider) => boolean
+  ) {
+    const hit = this.castAlong(self, from, { x: dir.x, y: 0, z: dir.z }, length, predicate);
+    return hit ? Math.max(0, hit.time_of_impact - this._settings.skinWidth) : length;
+  }
+  /** The collider cast from `from` along `dir`, keeping no distance to what it hits; what it starts inside and moves out of is not hit. */
+  private castAlong(
+    self: RCollider,
+    from: { x: number; y: number; z: number },
+    dir: { x: number; y: number; z: number },
+    length: number,
+    predicate: (other: RCollider) => boolean
+  ) {
+    return this._world.castShape(
+      from,
+      self.rotation(),
+      dir,
+      self.shape,
+      0,
+      length,
+      false,
+      this.R.QueryFilterFlags.EXCLUDE_SENSORS,
+      undefined,
+      self,
+      undefined,
+      predicate
+    );
+  }
   /** Whether something facing up is within reach under the character where `moved` leaves it. */
   private hasFooting(self: RCollider, moved: Vector3, predicate: (other: RCollider) => boolean) {
     const footing = this.footingUnder(self, moved, predicate);

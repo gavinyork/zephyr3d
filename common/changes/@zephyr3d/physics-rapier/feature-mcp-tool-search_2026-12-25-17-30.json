@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/physics-rapier",
+      "comment": "Fixed characters stopping in front of steps they should walk up: the engine now walks a character up a step after the controller stops it there, as Jolt Physics' character does, at any walking speed and frame rate, where Rapier's own autostep left a walking character stuck at a 0.25 m step.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/physics-rapier"
+}
