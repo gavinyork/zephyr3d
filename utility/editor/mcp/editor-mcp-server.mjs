@@ -3353,7 +3353,7 @@ const BASE_TOOLS = [
   {
     name: 'play_start',
     description:
-      'Run a scene in play mode, the way Live Preview runs it (scripts, physics, animation), in a play window that the play tools control. The scene is loaded from its file: when it is the current scene and has unsaved changes it is saved first. mode step (default) renders frames only when play_step asks, on a fixed clock, so a run is reproducible and keys held with play_input stay down across steps; mode realtime runs on its own for a person to watch. A session already running is stopped first. Returns the session status after the first frame, with startup errors, or err.',
+      'Run a scene in play mode, the way Live Preview runs it (scripts, physics, animation), in a play window that the play tools control. The scene is loaded from its file: when it is the current scene and has unsaved changes it is saved first. mode step (default) renders frames only when play_step asks, on a fixed clock, so a run is reproducible and keys held with play_input stay down across steps; mode realtime runs on its own for a person to watch. A session already running is stopped first. Before the play window opens, the editor waits for its viewport to finish compiling the shaders of a scene just opened or changed (settle in the result). Returns the session status after the first frame, with startup errors, or err.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -3368,6 +3368,11 @@ const BASE_TOOLS = [
         },
         width: { type: 'number', default: 960, description: 'Canvas width in pixels.' },
         height: { type: 'number', default: 540, description: 'Canvas height in pixels.' },
+        settle_timeout_ms: {
+          type: 'number',
+          default: 30000,
+          description: 'Longest wait for the editor viewport to finish compiling shaders; the play window opens anyway after it.'
+        },
         timeout_ms: { type: 'number', default: 60000 }
       }
     }
@@ -7848,6 +7853,7 @@ const handlers = {
   },
   async play_start(args) {
     const timeoutMs = Number(args.timeout_ms ?? 60000);
+    const settleTimeoutMs = Number(args.settle_timeout_ms ?? 30000);
     const token = crypto.randomBytes(16).toString('hex');
     bridge.beginPlaySession(token);
     const opened = await bridge.send(
@@ -7858,10 +7864,11 @@ const handlers = {
         fixed_dt_ms: args.fixed_dt_ms,
         width: args.width,
         height: args.height,
+        settle_timeout_ms: settleTimeoutMs,
         play_token: token,
         play_port: bridge.port
       },
-      30000
+      settleTimeoutMs + 30000
     );
     if (opened?.err) {
       bridge.endPlaySession();
@@ -7872,13 +7879,14 @@ const handlers = {
     } catch (err) {
       bridge.endPlaySession();
       await bridge.send('play_close', {}, 10000).catch(() => {});
-      return { err: `${err instanceof Error ? err.message : String(err)}` };
+      return { settle: opened.settle ?? null, err: `${err instanceof Error ? err.message : String(err)}` };
     }
     const status = await bridge.send('play_wait_started', {}, timeoutMs, 'play');
     return {
       running: true,
       ...status,
       saved_scene: !!opened.saved_scene,
+      settle: opened.settle ?? null,
       err: status?.err ?? (status?.startup_error ? `The scene failed to start: ${status.startup_error}` : null)
     };
   },

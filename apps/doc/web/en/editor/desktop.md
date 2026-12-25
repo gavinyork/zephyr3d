@@ -105,7 +105,7 @@ Edits an agent makes through editor tools go into the same undo history as edits
 
 The `play` toolset runs a scene the way [Live Preview](./preview.md) does, in a play window that the agent controls, so it can check what its scripts actually do:
 
-- `play_start` opens the play window on a scene: the current scene by default, saved first when it has unsaved changes. In `step` mode, the default, nothing moves until `play_step` advances frames on a fixed clock, so a run is reproducible. `realtime` mode runs on its own, for a person to watch.
+- `play_start` opens the play window on a scene: the current scene by default, saved first when it has unsaved changes. In `step` mode, the default, nothing moves until `play_step` advances frames on a fixed clock, so a run is reproducible. `realtime` mode runs on its own, for a person to watch. Before the window opens, the editor waits until its viewport has finished compiling the shaders of a scene just opened or changed, at most `settle_timeout_ms` (30 s by default); the result reports the wait in `settle`.
 - `play_step` advances a number of frames or seconds and can return the last frame as an image. `dt_ms` runs a step at another frame rate, to check that a script does not depend on it.
 - `play_input` sends keyboard and pointer events to the game's canvas, where scripts read them through `getInput()`. A key pressed with `key_down` stays down across steps until `key_up`.
 - `play_query` reads the transforms and properties of the running nodes, `play_logs` the game's console output and errors with their stacks, `play_screenshot` the canvas, and `play_status` the state of the session.

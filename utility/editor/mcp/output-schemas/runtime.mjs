@@ -110,7 +110,16 @@ export default {
     running: bool('Whether the session is running'),
     ...PLAY_STATUS,
     errors: arr(PLAY_ERROR, 'Errors logged while the scene started, at most 5'),
-    saved_scene: bool('Whether the scene had unsaved changes and was saved before playing')
+    saved_scene: bool('Whether the scene had unsaved changes and was saved before playing'),
+    settle: obj(
+      {
+        settled: bool('Whether the editor viewport finished compiling shaders before the play window opened'),
+        waited_ms: int('How long the editor waited for it'),
+        frames: int('Viewport frames drawn while waiting'),
+        pipelines_compiled: int('Pipelines the viewport compiled while waiting')
+      },
+      'The wait for the editor viewport to finish compiling shaders before the play window opened'
+    )
   }),
   play_stop: result({
     stopped: bool('Whether a session was running or its window was closed')

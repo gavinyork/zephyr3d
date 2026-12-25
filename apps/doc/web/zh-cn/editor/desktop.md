@@ -105,7 +105,7 @@ Agent 通过编辑器工具所做的修改，与手工修改进入同一个撤�
 
 `play` 工具集以 [Live Preview](./preview.md) 的方式运行场景，运行在一个由 Agent 控制的 play 窗口中，让 Agent 能检查脚本实际的运行效果：
 
-- `play_start` 在 play 窗口中打开场景，默认打开当前场景；当前场景有未保存的改动时先保存。默认的 `step` 模式下画面不会自己推进，只有 `play_step` 按固定时钟推进帧，因此每次运行结果可复现。`realtime` 模式自行运行，供人观看。
+- `play_start` 在 play 窗口中打开场景，默认打开当前场景；当前场景有未保存的改动时先保存。默认的 `step` 模式下画面不会自己推进，只有 `play_step` 按固定时钟推进帧，因此每次运行结果可复现。`realtime` 模式自行运行，供人观看。打开窗口前，编辑器会等视口把刚打开或刚改动的场景的着色器编译完，最多等 `settle_timeout_ms`（默认 30 秒）；等待情况写在结果的 `settle` 中。
 - `play_step` 推进若干帧或若干秒，可以返回最后一帧的截图。`dt_ms` 可以让单次推进使用另一个帧率，用来检查脚本是否依赖帧率。
 - `play_input` 向游戏的 canvas 发送键盘和指针事件，脚本通过 `getInput()` 读取。用 `key_down` 按下的键会在多次推进之间一直保持按下，直到 `key_up`。
 - `play_query` 读取运行中节点的变换和属性，`play_logs` 读取游戏的控制台输出以及带堆栈的错误，`play_screenshot` 截取 canvas，`play_status` 返回会话状态。

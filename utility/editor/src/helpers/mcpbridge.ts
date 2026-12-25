@@ -1438,6 +1438,70 @@ async function saveCurrentScene(editor: Editor): Promise<any> {
   return getStatus(editor);
 }
 
+/** Frames, and at least this long, the viewport draws without asking for a new pipeline before it counts as settled */
+const SETTLE_QUIET_FRAMES = 10;
+const SETTLE_QUIET_MS = 500;
+
+/**
+ * Waits until the editor viewport has stopped compiling pipelines: it draws a run of frames
+ * without asking for a pipeline it lacks, and the GPU then finishes everything submitted, which
+ * includes the compiles. A scene just opened compiles its shaders over its first frames, which
+ * can take seconds; a play window started meanwhile has hung the GPU.
+ */
+async function waitForViewportSettled(
+  editor: Editor,
+  timeoutMs: number
+): Promise<{ settled: boolean; waited_ms: number; frames: number; pipelines_compiled: number }> {
+  const device = getDevice();
+  const start = performance.now();
+  const first = device.getPipelineCacheStats().onDemand;
+  let frames = 0;
+  let settled = false;
+  const view =
+    editor.moduleManager.currentModule?.name === 'Scene' ? getSceneController(editor)?.getView() : null;
+  if (view) {
+    settled = await new Promise<boolean>((resolve) => {
+      let last = first;
+      let quietFrames = 0;
+      let quietSince = start;
+      const timer = window.setTimeout(() => resolve(false), timeoutMs);
+      view.addFrameRenderHook(() => {
+        if (performance.now() - start >= timeoutMs) {
+          return true;
+        }
+        frames++;
+        const now = performance.now();
+        const compiled = device.getPipelineCacheStats().onDemand;
+        if (compiled !== last) {
+          last = compiled;
+          quietFrames = 0;
+          quietSince = now;
+          return false;
+        }
+        quietFrames++;
+        if (quietFrames >= SETTLE_QUIET_FRAMES && now - quietSince >= SETTLE_QUIET_MS) {
+          window.clearTimeout(timer);
+          resolve(true);
+          return true;
+        }
+        return false;
+      });
+    });
+  }
+  // The compiles asked for so far finish before the work submitted after them
+  const left = Math.max(0, timeoutMs - (performance.now() - start));
+  const drained = await Promise.race([
+    new Promise<boolean>((resolve) => device.nextFrame(() => resolve(true))),
+    new Promise<boolean>((resolve) => window.setTimeout(() => resolve(false), left))
+  ]);
+  return {
+    settled: (settled || !view) && drained,
+    waited_ms: Math.round(performance.now() - start),
+    frames,
+    pipelines_compiled: device.getPipelineCacheStats().onDemand - first
+  };
+}
+
 /**
  * Opens the play window for the play_start tool: saves the scene to play when it has unsaved
  * changes (the preview loads it from disk), then has the desktop host open a preview page in play
@@ -1504,11 +1568,15 @@ async function openPlayWindow(editor: Editor, params: any): Promise<any> {
     // A window that is never shown gets rAF about once a second
     url.searchParams.set('timers', '1');
   }
+  const settleTimeout = Number(params.settle_timeout_ms) > 0 ? Number(params.settle_timeout_ms) : 30000;
+  // Still unsettled when the time is up, the play window opens anyway: a scene that keeps
+  // compiling would otherwise never play
+  const settle = await waitForViewportSettled(editor, settleTimeout);
   const opened = await play.open({ url: url.toString(), width, height, show: !hidden });
   if (!opened.ok) {
     return { err: opened.err ?? 'The play window could not be opened' };
   }
-  return { scene, mode, savedScene: saved, width, height, err: null };
+  return { scene, mode, savedScene: saved, width, height, settle, err: null };
 }
 
 const MAX_SCENE_CHECKPOINTS = 3;
