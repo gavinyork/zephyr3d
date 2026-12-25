@@ -31,7 +31,7 @@ import { ClimbDebug } from './debug';
 
 /** Where the animation clips are: `?assets=<url>`, such as `?assets=assets/` for copies beside the page */
 const ASSET_BASE =
-  new URL(location.href).searchParams.get('assets') ?? 'https://cdn.zephyr3d.com/misc/animations/';
+  new URL(location.href).searchParams.get('assets') ?? 'https://cdn.zephyr3d.org/misc/animations/';
 
 const app = new Application({
   backend: (await backendWebGPU.supported()) ? backendWebGPU : backendWebGL2,
