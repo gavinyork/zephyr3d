@@ -10,6 +10,7 @@ export type {
   SkeletalAnimationMaskUnsupportedTrackMode
 } from './animationmask';
 export * from './animationset';
+export * from './root_motion_warp';
 export * from './animationtimeline';
 export * from './animationcontroller';
 export * from './animationtrack';

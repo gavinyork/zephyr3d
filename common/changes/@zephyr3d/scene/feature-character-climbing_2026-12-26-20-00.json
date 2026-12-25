@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Fade-ins, fade-outs and cross fades of animation playbacks take their duration in seconds whatever the playback speed: a playback slowed to speed 0 no longer keeps its full weight when stopped with a fade, and one playing backward no longer flashes as it fades.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}

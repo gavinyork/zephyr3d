@@ -130,3 +130,66 @@ if (retargeted) {
 `rootMotionScale` 可以设置为 `legLength`、`none` 或具体数字；`lockRootMotionAxes` 可以锁定 `x`、`y`、`z` 中的任意轴；如果确实需要保留非根关节平移轨道，可设置 `jointTranslations: 'preserve'`。
 
 <div class="showcase" case="tut-55"></div>
+
+## 根运动
+
+很多动作的位移做在动画里：翻越时身体前移，爬上墙沿时身体上升。直接播放时，这段位移只出现在骨骼上，角色节点和它的角色控制器都留在原地，动作一结束身体就弹回去。播放时设置 `rootMotion`，根关节的位移就从姿态里取出来，交给你去移动角色：
+
+```javascript
+const animSet = model.animationSet;
+animSet.play('climb_up', { repeat: 1, rootMotion: 'xyz' });
+
+// 每个物理步把取出的位移交给角色控制器
+const delta = new Vector3();
+scene.physicsWorld.on('fixedupdate', () => {
+  controller.move(animSet.consumeRootMotion(delta));
+});
+```
+
+- `'xyz'`：全部取出，根关节停在片段首帧的位置。适合翻越、爬上这类一次性动作。
+- `'xz'`：只取水平方向（世界 X、Z），上下起伏留在姿态里，重力仍由你处理。适合走、跑。
+- `'none'`：默认值，不取出。
+
+根关节指骨架的根关节（片段对它有平移轨道时），否则是人形骨架的髋部（Hips），例如 Mixamo 的动画。
+
+`consumeRootMotion()` 返回自上次调用以来取出的世界空间位移，然后清零。不读取时位移会一直累积，所以开着根运动时要定期调用，用不上的丢掉即可。位移在 `AnimationSet` 更新时算出，早于当帧的物理步，因此在固定步里读取并交给 `move()`，一帧的位移会在该帧第一个物理步里走完。
+
+多个片段同时播放时，根运动按姿态的混合权重混合。没开根运动、但也驱动同一关节的片段按零位移参与，所以交叉淡化时根运动随权重渐入渐出。
+
+另外两个接口：
+
+- `animSet.extractRootMotion(name, startTime, endTime)`：片段中两个时刻之间的根运动，按根关节父节点当前的世界变换换算到世界空间。可用来预先算出动作的落点或平均速度。
+- `playback.previousTime`：上一次更新前的播放时间，和 `playback.time` 一起就是这一帧经过的片段区间。
+
+注意：
+
+- 这里的 `rootMotion` 与遮罩、重定向中的同名选项不是一回事：那两处决定复制哪些轨道，这里决定播放时是否取出位移。重定向时不要把 `rootMotion` 设为 `none` 或 `locked`，否则没有位移可取。
+- 开了根运动的播放不走 `gpuAnimation` 的烘焙姿态路径。
+- 只取平移，不取旋转。
+
+### 扭曲到目标
+
+动作里的位移是按固定场景做的：爬上墙沿的片段只爬得上那一个高度，翻越的片段只能从那一个距离起跳。`RootMotionWarp` 在片段的一个时间窗口内扭曲根运动，让角色在窗口结束时正好到达指定位置，同一个片段就能爬上不同高度的墙沿、翻过不同距离的矮墙：
+
+```javascript
+const playback = animSet.play('climb_up', { repeat: 1, rootMotion: 'xyz' });
+// 片段 0.2–1.1 秒内对准目标，1.1 秒时角色站到墙沿顶上
+const warp = new RootMotionWarp(playback, 0.2, 1.1, ledgeTop);
+warp.ignoreVertical = false;
+
+const delta = new Vector3();
+scene.physicsWorld.on('fixedupdate', () => {
+  animSet.consumeRootMotion(delta);
+  warp.process(delta, character.getWorldPosition());
+  controller.move(delta);
+});
+```
+
+窗口内，片段到窗口末尾还剩的位移沿原路线伸缩，并朝目标切变：路线形状不变，终点落在目标上。如果片段在窗口内本身不动，角色就沿直线移到目标，先加速后减速。窗口之前的位移原样通过，窗口之后接着按片段走。
+
+- 目标是窗口结束时角色位置（根运动移动的那个点，通常在脚底）应在的世界坐标。窗口内修改 `warp.target`，剩下的部分会转而对准新目标。
+- `ignoreVertical` 默认为 true：只在水平方向对准，目标取角色自身的高度，窗口内片段的上下位移会被压平，适合在地面上移动的动作。爬上、跳下这类动作要设为 false，才会到达目标的高度。
+- `maxSpeedClampRatio` 限制扭曲后的速度最多是片段原速度的几倍，0（默认）表示不限。目标远超片段时，宁可晚到也不猛冲。
+- 扭曲作用于窗口内片段实际走的路线。原地晃动的片段（例如根运动取自髋部的待机动作）开着根运动时，晃动会朝目标放大，角色被拉着来回摆。原地动作用 `rootMotion: 'none'` 播放，扭曲会把它当作窗口内不动，沿直线把角色移到目标。
+- 每次 `consumeRootMotion()` 读出的位移都要交给 `process()`，它按上次调用以来播放经过的区间算出这一段扭曲。播放过了窗口起点后，从下一次读取开始生效，生效期间替换所有播放的根运动；过了窗口末尾、播放停止或时间倒退（循环回到开头、往回跳）时结束，之后原样通过。`warp.state` 给出当前处在 `waiting`、`active` 还是 `ended`。
+- 只扭曲平移，转向由脚本处理。

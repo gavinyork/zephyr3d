@@ -512,6 +512,10 @@
       "projectFolder": "apps/ik"
     },
     {
+      "packageName": "@zephyr3d/climbing-demo",
+      "projectFolder": "apps/climbing-demo"
+    },
+    {
       "packageName": "@zephyr3d/depth-viz-demo",
       "projectFolder": "apps/depth-viz-demo"
     },
