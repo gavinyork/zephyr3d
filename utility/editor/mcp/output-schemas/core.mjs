@@ -117,8 +117,8 @@ export default {
     client: obj(
       {
         href: str('URL of the connected editor page'),
-        userAgent: str('User agent of the connected editor page'),
-        connectedAt: str('When the page connected, as an ISO 8601 time')
+        user_agent: str('User agent of the connected editor page'),
+        connected_at: str('When the page connected, as an ISO 8601 time')
       },
       'The connected editor page'
     )
@@ -174,7 +174,7 @@ export default {
         fov: num('Vertical field of view in degrees, or null for an orthographic camera'),
         width: int('Width of the image in pixels'),
         height: int('Height of the image in pixels'),
-        mimeType: str('MIME type of the image content block of this view')
+        mime_type: str('MIME type of the image content block of this view')
       }),
       'The captured views, in the order asked; each image is a content block of its own'
     )

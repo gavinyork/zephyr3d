@@ -295,8 +295,15 @@ async function phaseA() {
       toolText(evalViaCallTool).slice(0, 200)
     );
 
-    await callTool('editor_wait_ready', { timeout_ms: 120000 });
-    check('A: editor_wait_ready succeeded', true);
+    const ready = structured(await callTool('editor_wait_ready', { timeout_ms: 120000 }));
+    check(
+      'A: editor_wait_ready describes the page with snake_case keys',
+      ready?.connected === true &&
+        typeof ready.client?.user_agent === 'string' &&
+        typeof ready.client.connected_at === 'string' &&
+        !('userAgent' in ready.client),
+      JSON.stringify(ready?.client ?? ready)
+    );
 
     const projectDir = path.join(tmpRoot, 'project-a');
     rmrf(projectDir);
@@ -523,6 +530,31 @@ async function agentToolChecks(lightId) {
     (foundLights?.nodes ?? []).some((node) => node.id === lightId && node.class === 'PointLight'),
     JSON.stringify(foundLights)
   );
+  // A chain of groups nested deeper than other tool results go comes back whole
+  const chain = [];
+  for (let i = 0; i < 8; i++) {
+    const group = structured(
+      await callTool('node_create', {
+        class: 'SceneNode',
+        name: `Deep${i}`,
+        ...(chain.length ? { parent_id: chain[chain.length - 1] } : {})
+      })
+    );
+    chain.push(group?.node_id ?? null);
+  }
+  const deepOutline = structured(await callTool('scene_outline', { format: 'json', detail: 'compact' }));
+  let deepNode = (deepOutline?.nodes?.children ?? []).find((node) => node?.name === 'Deep0');
+  for (let i = 1; i < chain.length && deepNode; i++) {
+    deepNode = (deepNode.children ?? []).find((node) => node?.name === `Deep${i}`);
+  }
+  check(
+    'A: scene_outline json keeps a deep tree whole',
+    deepNode?.name === 'Deep7' && deepNode.id === chain[7] && deepOutline.result_truncated === undefined,
+    JSON.stringify(deepOutline).slice(0, 600)
+  );
+  if (chain[0]) {
+    await callTool('node_remove', { id: chain[0] });
+  }
   if (lightId) {
     const lightChildren = structured(await callTool('node_get_children', { parent: lightId }));
     check(
@@ -593,11 +625,15 @@ async function agentToolChecks(lightId) {
   } else {
     check('A: property list shows current values and marks inactive properties', false, JSON.stringify(sun));
   }
+  await callTool('pipeline_recorder', { action: 'begin' });
   const capture = await callTool('scene_capture_view', { width: 320, height: 180, warmup_frames: 2 });
   const captureImages = (capture.content ?? []).filter((block) => block.type === 'image');
   check(
     'A: scene_capture_view renders the scene alone',
-    !capture.isError && captureImages.length === 1 && structured(capture)?.views?.[0]?.width === 320,
+    !capture.isError &&
+      captureImages.length === 1 &&
+      structured(capture)?.views?.[0]?.width === 320 &&
+      structured(capture).views[0].mime_type === captureImages[0].mimeType,
     toolText(capture).slice(0, 300)
   );
   const multi = await callTool('scene_capture_view', {
@@ -618,8 +654,65 @@ async function agentToolChecks(lightId) {
       multiViews[0]?.position?.[0] === 4,
     toolText(multi).slice(0, 300)
   );
+  // The pipeline cache JSON comes back whole: every shader and layout its pipelines name
+  await callTool('pipeline_recorder', { action: 'end' });
+  const recorder = structured(await callTool('pipeline_recorder', { action: 'status' }));
+  let exportedPipelines = 0;
+  let exportedSources = 0;
+  const exportProblems = [];
+  for (const tag of recorder?.tags ?? []) {
+    const exported = structured(await callTool('pipeline_recorder', { action: 'export', tag }));
+    const data = exported?.data;
+    if (!data || exported.err || exported.result_truncated) {
+      exportProblems.push(`tag ${tag}: ${JSON.stringify(exported).slice(0, 200)}`);
+      continue;
+    }
+    for (const record of [...data.render, ...data.compute]) {
+      for (const hash of [record.vs, record.fs, record.cs].filter(Boolean)) {
+        if (typeof data.sources[hash] !== 'string') {
+          exportProblems.push(`tag ${tag}: no source ${hash}`);
+        }
+      }
+      for (const hash of record.layouts ?? []) {
+        if (!data.layouts[hash]) {
+          exportProblems.push(`tag ${tag}: no layout ${hash}`);
+        }
+      }
+    }
+    exportedPipelines += data.render.length + data.compute.length;
+    exportedSources += Object.keys(data.sources).length;
+  }
+  console.log(`  pipeline_recorder export: ${exportedPipelines} pipelines, ${exportedSources} sources`);
+  check(
+    'A: pipeline_recorder export holds every source and layout its pipelines use',
+    recorder?.available === true &&
+      exportedPipelines > 0 &&
+      exportedPipelines >= recorder.count &&
+      exportProblems.length === 0,
+    `${exportedPipelines}/${recorder?.count} pipelines, ${exportedSources} sources; ${exportProblems.slice(0, 3).join('; ')}`
+  );
   const guides = toolText(await callTool('docs_search_guides', { query: 'terrain brush' }));
   check('A: docs_search_guides finds the terrain guide', guides.includes('editor/terrain-tools.md'), guides.slice(0, 300));
+  const typeSearch = structured(await callTool('docs_search_types', { query: 'SceneNode', limit: 3 }));
+  const typeMatch = typeSearch?.matches?.[0];
+  check(
+    'A: docs_search_types answers with snake_case keys',
+    typeSearch?.total_entries > 0 &&
+      typeof typeMatch?.start_line === 'number' &&
+      typeof typeMatch.container_symbol === 'string' &&
+      !('startLine' in typeMatch),
+    JSON.stringify(typeSearch).slice(0, 400)
+  );
+  const typeSymbol = structured(await callTool('docs_get_type_symbol', { symbol: 'SceneNode' }));
+  check(
+    'A: docs_get_type_symbol answers with snake_case keys',
+    typeSymbol?.entry?.symbol === 'SceneNode' &&
+      typeof typeSymbol.excerpt?.total_lines === 'number' &&
+      typeof typeSymbol.excerpt.start_line === 'number' &&
+      typeof typeSymbol.related_symbols?.[0]?.end_line === 'number' &&
+      typeof typeSymbol.excerpt_truncated === 'boolean',
+    JSON.stringify(typeSymbol).slice(0, 400)
+  );
   const guide = await callTool('docs_read_guide', { path: 'editor/scripting', section: 'lifecycle' });
   check(
     'A: docs_read_guide reads a section',
@@ -1541,6 +1634,41 @@ async function pluginToolsetChecks() {
   );
 }
 
+// Results past the caps of tool results (needs the unsafe tools): the pipeline cache JSON comes
+// back whole, and an object cut to its first keys says so
+async function largeResultChecks() {
+  const merged = await evalInEditor(`
+    const recorder = getDevice().getPipelineRecorder();
+    const base = recorder.export(null);
+    const data = { ...base, tag: 'e2e-large', sources: {}, layouts: {}, render: [], compute: [] };
+    for (let i = 0; i < 150; i++) {
+      data.sources['e2e-cs-' + i] = '@compute @workgroup_size(1) fn main() {} // ' + i;
+      data.layouts['e2e-layout-' + i] = { key: 'e2e-layout-' + i, desc: { entries: [] } };
+      data.compute.push({ program: 'e2e-program-' + i, cs: 'e2e-cs-' + i, layouts: ['e2e-layout-' + i] });
+    }
+    recorder.merge(data);
+    return { backend: base.backend, big: Object.fromEntries(Array.from({ length: 150 }, (_, i) => ['k' + i, i])) };
+  `);
+  const exported = structured(await callTool('pipeline_recorder', { action: 'export', tag: 'e2e-large' }));
+  const data = exported?.data;
+  check(
+    'B: pipeline_recorder export returns over 100 shaders whole',
+    merged?.backend === 'webgpu' &&
+      Object.keys(data?.sources ?? {}).length === 150 &&
+      Object.keys(data.layouts).length === 150 &&
+      data.compute.length === 150 &&
+      data.compute.every((record) => typeof data.sources[record.cs] === 'string' && !!data.layouts[record.layouts[0]]) &&
+      exported.result_truncated === undefined,
+    `backend=${merged?.backend} sources=${Object.keys(data?.sources ?? {}).length} layouts=${Object.keys(data?.layouts ?? {}).length} compute=${data?.compute?.length} truncated=${JSON.stringify(exported?.result_truncated)}`
+  );
+  check(
+    'B: a tool result cut to its first 100 keys says so',
+    Object.keys(merged?.big ?? {}).length === 100 &&
+      (merged?.result_truncated ?? []).some((note) => note.includes('150 keys')),
+    JSON.stringify(merged?.result_truncated ?? merged).slice(0, 300)
+  );
+}
+
 async function phaseB() {
   console.log('\n=== Phase B: embedded assistant loop against mock LLM ===');
   const userDataDir = path.join(tmpRoot, 'userdata-b');
@@ -1660,6 +1788,7 @@ async function phaseB() {
     check('B: box actually exists in the scene', hasBox, JSON.stringify(children?.sub_nodes ?? children?.subNodes));
 
     await pluginToolsetChecks();
+    await largeResultChecks();
   } finally {
     await stopEditor(instance);
     mock.server.close();

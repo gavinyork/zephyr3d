@@ -82,13 +82,13 @@ const TYPE_ENTRY = obj(
     package: str('Package the declaration belongs to, such as scene or base'),
     path: str('Declaration file path, for docs_read_type_file'),
     symbol: str('Full symbol name, such as SceneNode or RuntimeScript.onStart'),
-    containerSymbol: str('Class, interface or enum holding the declaration; empty for top-level ones'),
+    container_symbol: str('Class, interface or enum holding the declaration; empty for top-level ones'),
     kind: str('function, class, constructor, member, interface, type, enum, enum_member or variable'),
     signature: str('Start of the declaration source'),
     docs: str('Documentation comment as plain text; empty when it has none'),
-    jsDoc: str('Raw documentation comment with its tags; empty when it has none'),
-    startLine: int('First line of the declaration in its file, 1-based'),
-    endLine: int('Last line of the declaration in its file, 1-based'),
+    js_doc: str('Raw documentation comment with its tags; empty when it has none'),
+    start_line: int('First line of the declaration in its file, 1-based'),
+    end_line: int('Last line of the declaration in its file, 1-based'),
     score: num('How well the entry matches the query; absent outside search results')
   },
   'A declaration of the bundled type index'
@@ -97,10 +97,10 @@ const TYPE_ENTRY = obj(
 const TYPE_FILE_EXCERPT = {
   package: str('Package of the declaration file'),
   path: str('Declaration file path, as asked for'),
-  filePath: str('Absolute path of the file on disk'),
-  totalLines: int('Lines in the file'),
-  startLine: num('First line of the excerpt, 1-based'),
-  endLine: num('Last line of the excerpt, 1-based'),
+  file_path: str('Absolute path of the file on disk'),
+  total_lines: int('Lines in the file'),
+  start_line: num('First line of the excerpt, 1-based'),
+  end_line: num('Last line of the excerpt, 1-based'),
   truncated: bool('Whether the excerpt stops short of the line range asked for'),
   content: str('Source text of the excerpt')
 };
@@ -322,25 +322,25 @@ export default {
   docs_search_types: result({
     query: str('The query searched for'),
     package: str('Package the search was limited to, or null'),
-    totalEntries: int('Declarations in the index'),
+    total_entries: int('Declarations in the index'),
     matches: arr(TYPE_ENTRY, 'Best matching declarations, best first')
   }),
   docs_get_type_symbol: result({
     symbol: str('Symbol name of the declaration, or what was asked for when not found'),
     entry: TYPE_ENTRY,
     excerpt: obj(TYPE_FILE_EXCERPT, 'Source of the declaration'),
-    relatedSymbols: arr(
+    related_symbols: arr(
       obj({
         id: str('Entry id, for docs_get_type_symbol'),
         symbol: str('Full symbol name'),
         kind: str('Declaration kind, such as member or constructor'),
-        startLine: int('First line in the declaration file, 1-based'),
-        endLine: int('Last line in the declaration file, 1-based'),
+        start_line: int('First line in the declaration file, 1-based'),
+        end_line: int('Last line in the declaration file, 1-based'),
         signature: str('Start of the declaration source')
       }),
       'Members declared inside it, at most 64'
     ),
-    excerptTruncated: bool('Whether the excerpt stops before the end of the declaration')
+    excerpt_truncated: bool('Whether the excerpt stops before the end of the declaration')
   }),
   docs_read_type_file: result(TYPE_FILE_EXCERPT),
 

@@ -351,7 +351,7 @@ export default plugin;
 - **结果**：handler 返回一个可存为 JSON 的值，Agent 原样收到；不是对象的值以 `{ result }` 的形式送达。`outputSchema` 同样是一个对象的 Schema，告诉 Agent 结果里有什么。要表示失败，抛出错误或返回带 `err` 的对象，Agent 会收到这条信息。
 - **撤销**：handler 经编辑器命令（`toolCtx.scene.commands`，包括 `executeCommand` 和 `executeUserCallback`）所做的修改合成撤销历史中的一步，标记为 Agent 所做，`editor_undo` 或 **Edit > Undo** 会整体撤回这次调用；handler 失败时这些修改会被撤销。在 `batch` 或 `editor_run_script` 中调用时，它们并入批处理或脚本的那一步。直接改场景对象的修改不在撤销历史里，改完要调用 `toolCtx.scene.notifySceneChanged()`，场景才会被保存。
 - **只读工具**：不做任何修改的工具设 `readOnly: true`，内置助手运行它们时不再请求批准。
-- **图片**：设 `image: true`，返回的对象在 `dataUrl` 里放一个 data URL（例如 `canvas.toDataURL()` 的结果）。Agent 会看到这张图，其余字段连同 `mimeType` 作为结果；在批处理或脚本中只保留这些字段。
+- **图片**：设 `image: true`，返回的对象在 `dataUrl` 里放一个 data URL（例如 `canvas.toDataURL()` 的结果）。Agent 会看到这张图，其余字段连同 `mime_type` 作为结果；在批处理或脚本中只保留这些字段。
 - **时限**：一次调用最长运行 `timeoutMs`，默认 60 秒，最多 600 秒。
 - `toolCtx.scene` 是当前打开的场景及其命令，没有打开场景时为 `null`。
 

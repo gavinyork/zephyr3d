@@ -96,14 +96,15 @@ function summarizeTypeEntry(entry, score = undefined) {
     package: entry.package,
     path: entry.path,
     symbol: entry.symbol,
-    containerSymbol: entry.containerSymbol,
+    container_symbol: entry.containerSymbol,
     kind: entry.kind,
     signature: entry.signature,
     docs: entry.docs,
-    jsDoc: entry.jsDoc,
-    startLine: entry.startLine,
-    endLine: entry.endLine,
-    score
+    js_doc: entry.jsDoc,
+    start_line: entry.startLine,
+    end_line: entry.endLine,
+    // Only search results have a score: an undefined one would not match the output schema
+    ...(score === undefined ? {} : { score })
   };
 }
 
@@ -451,10 +452,10 @@ async function readBundledTypeFileExcerpt(packageName, relativePath, startLine, 
   return {
     package: packageName,
     path: relativePath,
-    filePath,
-    totalLines: maxLine,
-    startLine: normalizedStart,
-    endLine: actualEnd,
+    file_path: filePath,
+    total_lines: maxLine,
+    start_line: normalizedStart,
+    end_line: actualEnd,
     truncated: actualEnd < normalizedEnd,
     content: lines.slice(normalizedStart - 1, actualEnd).join('\n')
   };
@@ -699,7 +700,7 @@ class EditorBridgeServer {
         this.playClient.end();
       }
       this.playClient = socket;
-      this.playInfo = { href: msg.href ?? null, connectedAt: new Date().toISOString() };
+      this.playInfo = { href: msg.href ?? null, connected_at: new Date().toISOString() };
       for (const waiter of this.playWaiters.splice(0)) {
         waiter();
       }
@@ -717,8 +718,8 @@ class EditorBridgeServer {
       this.client = socket;
       this.clientInfo = {
         href: msg.href ?? null,
-        userAgent: msg.userAgent ?? null,
-        connectedAt: new Date().toISOString()
+        user_agent: msg.userAgent ?? null,
+        connected_at: new Date().toISOString()
       };
       // A new page sends the toolsets of its own plugins next
       updatePluginCatalog(null);
@@ -6489,7 +6490,7 @@ const handlers = {
     return {
       query,
       package: packageName || null,
-      totalEntries: index.entries.length,
+      total_entries: index.entries.length,
       matches
     };
   },
@@ -6522,16 +6523,16 @@ const handlers = {
         id: candidate.id,
         symbol: candidate.symbol,
         kind: candidate.kind,
-        startLine: candidate.startLine,
-        endLine: candidate.endLine,
+        start_line: candidate.startLine,
+        end_line: candidate.endLine,
         signature: candidate.signature
       }));
     return {
       symbol: entry.symbol,
       entry: summarizeTypeEntry(entry),
       excerpt,
-      relatedSymbols,
-      excerptTruncated: excerpt.truncated || entry.endLine > excerpt.endLine
+      related_symbols: relatedSymbols,
+      excerpt_truncated: excerpt.truncated || entry.endLine > excerpt.end_line
     };
   },
   async docs_read_type_file(args) {
@@ -6735,7 +6736,7 @@ const handlers = {
     }
     return {
       ...bridge.getInfo(),
-      editorUrl: url.toString()
+      editor_url: url.toString()
     };
   },
   async editor_wait_ready(args) {
@@ -8246,7 +8247,7 @@ function buildToolResultEnvelopeContent(name, result) {
         const comma = dataUrl.indexOf(',');
         const mime = /^data:([^;]+);base64,/.exec(dataUrl)?.[1] || 'image/png';
         images.push({ type: 'image', data: comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl, mimeType: mime });
-        return { ...fields, mimeType: mime };
+        return { ...fields, mime_type: mime };
       }
       return fields;
     });
@@ -8267,7 +8268,7 @@ function buildToolResultEnvelopeContent(name, result) {
     const mime = /^data:([^;]+);base64,/.exec(screenshotDataUrl)?.[1] || 'image/png';
     const data = comma >= 0 ? screenshotDataUrl.slice(comma + 1) : screenshotDataUrl;
     const { data_url: _dataUrl, dataUrl: _legacyDataUrl, ...fields } = result;
-    const structured = { ...fields, mimeType: mime };
+    const structured = { ...fields, mime_type: mime };
     return {
       structuredContent: structured,
       content: [

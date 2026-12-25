@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/editor",
+      "comment": "MCP tool results no longer lose data without saying so: pipeline_recorder export returns the whole pipeline cache JSON however many shaders it holds, scene_outline in JSON returns the whole node tree however deep, and other results list in result_truncated the objects they cut. The docs_search_types, docs_get_type_symbol, docs_read_type_file, editor_wait_ready and editor_connect_info results and the MIME type beside returned images now use snake_case keys like the other tools (start_line, related_symbols, user_agent, editor_url, mime_type).",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/editor"
+}

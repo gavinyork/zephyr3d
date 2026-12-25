@@ -195,10 +195,19 @@ interface ConsoleEntry {
 const MAX_LOGS = 400;
 const MAX_SERIALIZE_DEPTH = 10;
 const MAX_SERIALIZE_ARRAY = 1000;
+const MAX_SERIALIZE_KEYS = 100;
 /** Longest array in a tool result: the largest batch a tool takes (points to sample or query) */
 const MAX_RESULT_ARRAY = 10000;
 const DEFAULT_MCP_PORT = '47231';
 const DEFAULT_GENERATED_MODEL_TIMEOUT_MS = 60000;
+
+/**
+ * JSON data a tool returns whole, such as a file it exports: it goes over the bridge as it is,
+ * without the depth, key and array limits of tool results and with its keys unchanged
+ */
+class VerbatimJson {
+  constructor(readonly value: JsonValue) {}
+}
 
 type GeneratedModelJobStatus =
   | 'running'
@@ -558,6 +567,9 @@ const VERBATIM_RESULT_KEYS = new Set([
 ]);
 
 export function normalizeResultKeysToSnakeCase(value: any): any {
+  if (value instanceof VerbatimJson) {
+    return value;
+  }
   if (Array.isArray(value)) {
     return value.map((item) => normalizeResultKeysToSnakeCase(item));
   }
@@ -611,7 +623,14 @@ function toJson(
   if (t === 'function') {
     return `[Function ${value.name || 'anonymous'}]`;
   }
+  if (value instanceof VerbatimJson) {
+    return value.value;
+  }
   if (depth <= 0) {
+    const note = `Values nested deeper than ${MAX_SERIALIZE_DEPTH} levels were replaced by their type names`;
+    if (truncations && !truncations.includes(note)) {
+      truncations.push(note);
+    }
     return `[${value?.constructor?.name ?? 'Object'}]`;
   }
   if (typeof value === 'object') {
@@ -657,7 +676,11 @@ function toJson(
       };
     }
     const out: { [key: string]: JsonValue } = {};
-    for (const key of Object.keys(value).slice(0, 100)) {
+    const keys = Object.keys(value);
+    if (keys.length > MAX_SERIALIZE_KEYS) {
+      truncations?.push(`An object of ${keys.length} keys was cut to its first ${MAX_SERIALIZE_KEYS}`);
+    }
+    for (const key of keys.slice(0, MAX_SERIALIZE_KEYS)) {
       if (key.startsWith('_')) {
         continue;
       }
@@ -5186,8 +5209,13 @@ ${err.stack}`
       }
       return { closed: (await play.close()).closed, err: null };
     }
-    case 'scene_outline':
-      return sceneOutline(getScene(editor), getSceneController(editor)?.scenePath ?? null, params);
+    case 'scene_outline': {
+      const outline = sceneOutline(getScene(editor), getSceneController(editor)?.scenePath ?? null, params);
+      // The JSON node tree whole: it nests deeper than tool results go, and its keys are snake_case
+      return 'nodes' in outline
+        ? { ...outline, nodes: new VerbatimJson(outline.nodes as unknown as JsonValue) }
+        : outline;
+    }
     case 'node_find':
       return findNodes(getScene(editor), params);
     case 'skills_project_read':
@@ -5352,7 +5380,10 @@ function runPipelineRecorder(params: { action?: string; tag?: string | null }) {
     recording: recorder.recording,
     count: recorder.count,
     tags: recorder.tags(),
-    ...(params.action === 'export' ? { data: recorder.export(params.tag ?? null) } : {}),
+    // The pipeline cache JSON whole: its maps by content hash hold hundreds of shaders
+    ...(params.action === 'export'
+      ? { data: new VerbatimJson(recorder.export(params.tag ?? null) as unknown as JsonValue) }
+      : {}),
     err: null
   };
 }

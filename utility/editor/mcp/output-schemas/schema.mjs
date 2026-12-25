@@ -61,7 +61,7 @@ export const wrapped = (schema, description) =>
  * the structured content holds the other fields and the MIME type of the image.
  */
 export const image = (properties, description) =>
-  result({ ...properties, mimeType: str('MIME type of the image content block') }, description);
+  result({ ...properties, mime_type: str('MIME type of the image content block') }, description);
 
 const JSON_TYPES = {
   string: (value) => typeof value === 'string',

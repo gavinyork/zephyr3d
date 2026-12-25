@@ -351,7 +351,7 @@ export default plugin;
 - **Results**: the handler returns a value that can be stored as JSON, which the agent receives as it is; a value other than an object reaches it as `{ result }`. `outputSchema`, also the schema of an object, tells agents what the result holds. To fail, throw an error or return an object with `err`; the agent receives the message.
 - **Undo**: the edits a handler makes through the editor commands (`toolCtx.scene.commands`, including `executeCommand` and `executeUserCallback`) are one step of the undo history, marked as the agent's, so `editor_undo` or **Edit > Undo** reverts the whole call. When the handler fails, they are undone. Inside `batch` or `editor_run_script` they join the step of the batch or script. Changes made to scene objects directly are not in the undo history; call `toolCtx.scene.notifySceneChanged()` after them so the scene is saved.
 - **Read-only tools**: set `readOnly: true` on tools that change nothing, which the embedded assistant then runs without asking.
-- **Images**: set `image: true` and return an object with a data URL in `dataUrl`, for example from `canvas.toDataURL()`. The agent sees the image, and the other fields with `mimeType` as the result. Inside a batch or a script only the fields are kept.
+- **Images**: set `image: true` and return an object with a data URL in `dataUrl`, for example from `canvas.toDataURL()`. The agent sees the image, and the other fields with `mime_type` as the result. Inside a batch or a script only the fields are kept.
 - **Time limit**: a call may run for `timeoutMs`, 60 seconds by default and up to 600.
 - `toolCtx.scene` is the open scene with its commands, or `null` when no scene is open.
 
