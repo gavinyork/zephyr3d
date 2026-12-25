@@ -2480,6 +2480,9 @@ export function getSceneClass(manager: ResourceManager): SerializableClass {
           name: 'MainCamera',
           description: 'Main camera node of this scene',
           type: 'string',
+          // Properties of one phase load together, so the camera is looked up only once the node
+          // tree of the earlier phase is in place
+          phase: 3,
           isHidden() {
             return true;
           },
@@ -2487,7 +2490,11 @@ export function getSceneClass(manager: ResourceManager): SerializableClass {
             value.str[0] = this.mainCamera?.persistentId ?? '';
           },
           set(this: Scene, value) {
-            this.mainCamera = value.str[0] ? this.findNodeById<Camera>(value.str[0]) : null;
+            // A camera that cannot be found leaves the one the scene picked while loading
+            const camera = value.str[0] ? this.findNodeById<Camera>(value.str[0]) : null;
+            if (camera) {
+              this.mainCamera = camera;
+            }
           }
         },
         {

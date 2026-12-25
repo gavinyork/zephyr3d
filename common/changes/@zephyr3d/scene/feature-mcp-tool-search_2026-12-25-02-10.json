@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Fixed scenes losing their saved main camera when reloaded: the camera is now looked up after the node tree has loaded, and a camera id that cannot be found keeps the camera picked while loading.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}
