@@ -602,6 +602,8 @@ export class PhysicsSimulation
     for (let i = 0; i < steps; i++) {
       this._setKinematicTargets((i + 1) / steps);
       this._fixedUpdate(fixed);
+      // Characters put somewhere by the fixed update are there for the step
+      this._syncCharacters();
       for (const entry of this._bodies.values()) {
         entry.component._applyStepInputs(entry.body);
       }
@@ -1853,10 +1855,11 @@ export class PhysicsSimulation
    *   an update that takes no steps; otherwise they get there over the steps.
    */
   private _syncFromNodes(snap: boolean) {
+    this._syncCharacters();
     for (const entry of this._bodies.values()) {
       const host = entry.component.node!;
       if (entry.component.motionType === 'kinematic') {
-        // Followed every step: see _setKinematicTargets.
+        // Followed every step: see _setKinematicTargets. Characters were teleported above.
         continue;
       }
       if (!matrixEquals(entry.lastMatrix, host)) {
@@ -1889,6 +1892,28 @@ export class PhysicsSimulation
     }
     if (this._dirtyColliders.size > 0) {
       this._resolve();
+    }
+  }
+
+  /**
+   * Teleports characters whose node was put somewhere else since the
+   * simulation last placed it: by a script, or by a parent moving it.
+   *
+   * @remarks
+   * Their bodies otherwise stay where the last move left them, and the
+   * position interpolated between steps is written over their nodes, so a
+   * position set on a frame without a step, or on a step without a move, is
+   * lost for good. A move teleports too (see _moveCharacter); this covers the
+   * frames and steps with none.
+   */
+  private _syncCharacters() {
+    for (const [component, controller] of this._characters) {
+      const entry = this._bodies.get(component._ownedBody);
+      if (!entry || translationEquals(entry.lastMatrix, component.node!)) {
+        continue;
+      }
+      this._teleport(entry, readWorldPose(component.node!, tmpPose));
+      controller?.reset?.();
     }
   }
 

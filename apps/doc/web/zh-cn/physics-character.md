@@ -67,7 +67,8 @@ controller.move(new Vector3(vx * dt, vy * dt, vz * dt));
 - `move` 看到的世界是上一次物理步之后的（与查询相同）；同一步内多次调用都基于最新的位置。
 - 角色进入触发区时，它节点的 `node.physics` 会收到 `triggerenter`。角色撞到静态物体不产生 `collisionenter`（运动学物体与静态物体之间没有接触事件），撞到了什么从 `move` 的结果里取。
 - 胶囊跟随节点的朝向：转向时只绕竖直轴旋转节点，让节点倾斜会让胶囊也倾斜。
-- 不要直接设置节点位置来移动角色，除非是传送（瞬移到新地点）。
+- 直接设置节点位置就是瞬移（传送、重生）：角色立刻出现在新位置，在 `onUpdate`、`onFixedUpdate` 里设置都可以，途中不做碰撞，落点是否与别的东西重叠由你保证（可先用 `overlap` 查询）。平时移动仍然要用 `move`。
+- 瞬移后 `isGrounded`、`groundNormal` 仍是上一次 `move` 的结果，要到下一次 `move` 才更新。
 - 把 `node.physics` 设为 `null` 会销毁原来的 `NodePhysics` 及其中的角色控制器，之后不能再复用；要重新启用就新建一个。
 
 ---

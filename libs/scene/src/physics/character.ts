@@ -51,6 +51,12 @@ export interface CharacterSettings {
  * from `onUpdate` works too, but follows the frame rate. Like every query, a
  * move sees other objects as the last simulation step left them.
  *
+ * Setting the node's position teleports the character: it is there at once,
+ * from any update, having collided with nothing on the way, and it is up to the
+ * caller that it overlaps nothing where it lands. {@link
+ * CharacterController.isGrounded} and {@link CharacterController.groundNormal}
+ * keep what the last move found until the next one.
+ *
  * It pushes dynamic bodies it walks into, and raises trigger events like any
  * physics object. Contacts between it and static things may not be reported,
  * depending on the physics implementation (`@zephyr3d/physics-rapier` reports
