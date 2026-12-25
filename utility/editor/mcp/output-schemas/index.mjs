@@ -10,4 +10,4 @@ import world from './world.mjs';
 
 export const TOOL_OUTPUT_SCHEMAS = { ...core, ...scene, ...nodes, ...world, ...runtime };
 
-export { validateOutput } from './schema.mjs';
+export { validateInput, validateOutput } from './schema.mjs';

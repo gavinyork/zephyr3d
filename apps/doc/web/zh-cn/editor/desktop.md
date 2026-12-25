@@ -68,6 +68,8 @@ MCP 服务只绑定到 `127.0.0.1`，并且要求一个**访问令牌**：每次
 
 公布的工具列表固定不变，新版本编辑器增加或修改的工具无需重连客户端即可找到。`tools/call` 仍可直接按名字调用任何工具。改过名的工具仍认旧名，例如 `shape_create_node`（现为 `mesh_create_shape`）、`asset_create_material` 与 `asset_clone_material`（现为 `material_create` 与 `material_clone`），以及 `editor_create_scene`、`editor_open_scene`、`editor_save_scene`（现为 `scene_create`、`scene_open`、`scene_save`）。如需在 `tools/list` 中公布全部工具，可用环境变量 `EDITOR_MCP_TOOL_SEARCH=0` 启动编辑器。
 
+编辑器插件可以添加自己的工具集和技能，插件启用期间 Agent 能像使用编辑器自带的一样列出、搜索和运行它们，见[编辑器插件](zh-cn/editor/plugins.md)。
+
 推荐的外部 Agent 连接顺序：
 
 1. `initialize`

@@ -6,7 +6,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { isMainThread, parentPort, workerData } from 'node:worker_threads';
-import { TOOL_OUTPUT_SCHEMAS, validateOutput } from './output-schemas/index.mjs';
+import { TOOL_OUTPUT_SCHEMAS, validateInput, validateOutput } from './output-schemas/index.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -375,8 +375,9 @@ async function loadBuiltinSkills() {
   return await builtinSkillsPromise;
 }
 
-// The shipped skills and those of the open project, a project skill replacing a shipped one of
-// the same name; the project ones are left out, with a note why, when no project is open
+// The shipped skills, those of enabled editor plugins and those of the open project, each replacing
+// one of the same name before it (a plugin skill a shipped one, a project skill either); the project
+// ones are left out, with a note why, when no project is open
 async function loadSkills() {
   const builtin = await loadBuiltinSkills();
   let project = [];
@@ -396,7 +397,7 @@ async function loadSkills() {
     projectNote = `Project skills are unavailable: ${err instanceof Error ? err.message : String(err)}`;
   }
   const byName = new Map(builtin.map((skill) => [skill.name, skill]));
-  for (const skill of project) {
+  for (const skill of [...pluginSkills, ...project]) {
     byName.set(skill.name, skill);
   }
   return { skills: [...byName.values()].sort((a, b) => a.name.localeCompare(b.name)), projectNote };
@@ -560,6 +561,8 @@ class EditorBridgeServer {
         this.client = null;
         this.clientInfo = null;
         this.rejectPending(socket, 'Editor bridge disconnected');
+        // The plugins that registered them went with the page
+        updatePluginCatalog(null);
       }
       if (this.playClient === socket) {
         this.playClient = null;
@@ -717,8 +720,16 @@ class EditorBridgeServer {
         userAgent: msg.userAgent ?? null,
         connectedAt: new Date().toISOString()
       };
+      // A new page sends the toolsets of its own plugins next
+      updatePluginCatalog(null);
       for (const waiter of this.waiters.splice(0)) {
         waiter();
+      }
+      return;
+    }
+    if (msg.type === 'plugin_catalog') {
+      if (socket === this.client) {
+        updatePluginCatalog(msg.catalog);
       }
       return;
     }
@@ -1857,7 +1868,7 @@ const BASE_TOOLS = [
   {
     name: 'skills_list',
     description:
-      'List the skills: working instructions for kinds of tasks (runtime scripts and play testing, assembling scenes, lighting and the look, outdoor worlds, physics, models and animation, and those the project adds). Read the skill for a task with skills_get before starting it. Returns the name, source (builtin or project) and description of each skill as text.',
+      'List the skills: working instructions for kinds of tasks (runtime scripts and play testing, assembling scenes, lighting and the look, outdoor worlds, physics, models and animation, and those editor plugins and the project add). Read the skill for a task with skills_get before starting it. Returns the name, source (builtin, plugin or project) and description of each skill as text.',
     inputSchema: { type: 'object', properties: {} }
   },
   {
@@ -5518,11 +5529,204 @@ const HIDDEN_TOOLSETS = new Set(
   String(process.env.EDITOR_MCP_HIDDEN_TOOLSETS ?? '')
     .split(',')
     .map((name) => name.trim())
-    .filter((name) => TOOLSET_BY_NAME.has(name))
+    .filter(Boolean)
 );
 const AGENT_TOOLSETS = TOOLSETS.filter((toolset) => !HIDDEN_TOOLSETS.has(toolset.name));
 const AGENT_TOOLS = TOOLS.filter((tool) => !HIDDEN_TOOLSETS.has(TOOLSET_BY_TOOL.get(tool.name)));
 const AGENT_TOOL_NAMES = new Set(AGENT_TOOLS.map((tool) => tool.name));
+
+// Toolsets and skills that editor plugins register in the editor page. The page sends them when it
+// connects and whenever they change, and runs their tools when called. A plugin toolset whose name
+// or tool names are taken by the editor is left out, and the page is told why.
+const PLUGIN_TOOLSET_NAME = /^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$/;
+const PLUGIN_TOOL_NAME = /^[a-z][a-z0-9_]*$/;
+const PLUGIN_SKILL_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const PLUGIN_TOOL_TIMEOUT_MS = 60000;
+let pluginToolsets = [];
+// Tool name -> { tool (as the editor's own tools are listed), toolset, pluginId, image, timeoutMs }
+let pluginToolByName = new Map();
+let pluginSkills = [];
+
+function pluginToolsetError(toolset, taken) {
+  const name = toolset?.name;
+  if (typeof name !== 'string' || !PLUGIN_TOOLSET_NAME.test(name) || name.length > 32) {
+    return 'its name is not 1-32 lowercase letters, digits and underscores starting with a letter';
+  }
+  if (TOOLSET_BY_NAME.has(name)) {
+    return `the editor has a toolset named ${name}`;
+  }
+  if (taken.toolsets.has(name)) {
+    return `plugin ${taken.toolsets.get(name)} registered a toolset named ${name} first`;
+  }
+  if (!Array.isArray(toolset.tools) || toolset.tools.length === 0) {
+    return 'it has no tools';
+  }
+  const names = new Set();
+  for (const tool of toolset.tools) {
+    const toolName = tool?.name;
+    if (typeof toolName !== 'string' || !PLUGIN_TOOL_NAME.test(toolName) || toolName.length > 64) {
+      return `tool name ${JSON.stringify(toolName)} is not 1-64 lowercase letters, digits and underscores starting with a letter`;
+    }
+    if (!toolName.startsWith(`${name}_`) || toolName.length === name.length + 1) {
+      return `tool ${toolName} does not start with the toolset name and an underscore (${name}_)`;
+    }
+    if (
+      TOOL_BY_NAME.has(toolName) ||
+      TOOL_ALIASES.has(toolName) ||
+      META_TOOL_NAMES.has(toolName) ||
+      Object.hasOwn(handlers, toolName)
+    ) {
+      return `the editor has a tool named ${toolName}`;
+    }
+    if (names.has(toolName) || taken.tools.has(toolName)) {
+      return `tool ${toolName} is registered twice`;
+    }
+    const input = tool.inputSchema;
+    if (!input || typeof input !== 'object' || Array.isArray(input) || input.type !== 'object') {
+      return `the input schema of ${toolName} is not an object schema ({ type: 'object', ... })`;
+    }
+    const output = tool.outputSchema;
+    if (output != null && (typeof output !== 'object' || Array.isArray(output) || output.type !== 'object')) {
+      return `the output schema of ${toolName} is not an object schema ({ type: 'object', ... })`;
+    }
+    names.add(toolName);
+  }
+  return null;
+}
+
+/** Replaces the plugin toolsets and skills with those the page sent, or clears them given null */
+function updatePluginCatalog(catalog) {
+  const toolsets = [];
+  const toolByName = new Map();
+  const taken = { toolsets: new Map(), tools: toolByName };
+  const rejected = [];
+  for (const raw of Array.isArray(catalog?.toolsets) ? catalog.toolsets : []) {
+    const pluginId = typeof raw?.pluginId === 'string' ? raw.pluginId : '';
+    const reason = pluginToolsetError(raw, taken);
+    if (reason) {
+      rejected.push({ plugin_id: pluginId, toolset: typeof raw?.name === 'string' ? raw.name : null, reason });
+      continue;
+    }
+    const toolset = {
+      name: raw.name,
+      description: String(raw.description ?? '').trim() || `Tools of the editor plugin ${pluginId}`,
+      tools: raw.tools.map((tool) => tool.name),
+      pluginId
+    };
+    for (const tool of raw.tools) {
+      const timeoutMs = Number(tool.timeoutMs);
+      toolByName.set(tool.name, {
+        tool: {
+          name: tool.name,
+          description: String(tool.description ?? ''),
+          inputSchema: cloneSchema(tool.inputSchema),
+          ...(tool.outputSchema ? { outputSchema: cloneSchema(tool.outputSchema) } : {}),
+          annotations: { readOnlyHint: tool.readOnly === true }
+        },
+        toolset,
+        pluginId,
+        image: tool.image === true,
+        timeoutMs: Number.isFinite(timeoutMs) ? Math.max(1000, Math.min(600000, timeoutMs)) : PLUGIN_TOOL_TIMEOUT_MS
+      });
+    }
+    taken.toolsets.set(toolset.name, pluginId);
+    toolsets.push(toolset);
+  }
+  const skills = [];
+  for (const raw of Array.isArray(catalog?.skills) ? catalog.skills : []) {
+    const name = typeof raw?.name === 'string' ? raw.name : '';
+    if (!PLUGIN_SKILL_NAME.test(name) || skills.some((skill) => skill.name === name)) {
+      rejected.push({ plugin_id: raw?.pluginId ?? '', skill: name || null, reason: 'its name is invalid or taken' });
+      continue;
+    }
+    skills.push({
+      name,
+      description: String(raw.description ?? '').replace(/\s+/g, ' ').trim(),
+      body: String(raw.instructions ?? '').trim(),
+      source: 'plugin',
+      pluginId: typeof raw.pluginId === 'string' ? raw.pluginId : ''
+    });
+  }
+  pluginToolsets = toolsets;
+  pluginToolByName = toolByName;
+  pluginSkills = skills;
+  toolSearchIndex = null;
+  if (rejected.length) {
+    log(`Editor plugin contributions left out: ${JSON.stringify(rejected)}`);
+    void bridge.send('plugin_catalog_rejected', { rejected }, 10000).catch(() => {});
+  }
+}
+
+function isAgentToolset(toolset) {
+  return !HIDDEN_TOOLSETS.has(toolset.name);
+}
+
+/** The toolsets an agent reaches: the editor's and those of enabled plugins */
+function agentToolsets() {
+  return [...AGENT_TOOLSETS, ...pluginToolsets.filter(isAgentToolset)];
+}
+
+/** The tools an agent reaches, the editor's then those of plugins */
+function agentTools() {
+  return [
+    ...AGENT_TOOLS,
+    ...[...pluginToolByName.values()].filter((entry) => isAgentToolset(entry.toolset)).map((entry) => entry.tool)
+  ];
+}
+
+/** Whether an agent may run a tool: a tool of the editor or of a plugin, outside hidden toolsets */
+function isAgentTool(name) {
+  const entry = pluginToolByName.get(name);
+  return AGENT_TOOL_NAMES.has(name) || (!!entry && isAgentToolset(entry.toolset));
+}
+
+/** A listed tool, of the editor or of a plugin, by its current name */
+function lookupTool(name) {
+  return TOOL_BY_NAME.get(name) ?? pluginToolByName.get(name)?.tool ?? null;
+}
+
+/** The name of the toolset a tool is in */
+function toolsetOfTool(name) {
+  return TOOLSET_BY_TOOL.get(name) ?? pluginToolByName.get(name)?.toolset.name ?? null;
+}
+
+function lookupToolset(name) {
+  return TOOLSET_BY_NAME.get(name) ?? pluginToolsets.find((toolset) => toolset.name === name) ?? null;
+}
+
+/**
+ * Runs a plugin tool in the editor page after checking its arguments against its input schema. The
+ * edits it makes through editor commands are one undo step, undone when it fails.
+ */
+async function invokePluginTool(name, args) {
+  const entry = pluginToolByName.get(name);
+  if (!entry) {
+    return new ToolTextResult(`Tool ${name} is gone: the plugin that registered it was disabled or removed`, true);
+  }
+  const problems = validateInput(entry.tool.inputSchema, args);
+  if (problems.length) {
+    return new ToolTextResult(
+      `Invalid arguments for ${name}: ${problems.slice(0, 8).join('; ')}. Read its input schema with describe_toolset.`,
+      true
+    );
+  }
+  const reply = await bridge.send('plugin_tool_call', { name, arguments_json: JSON.stringify(args) }, entry.timeoutMs);
+  if (!reply?.ok) {
+    const text = [
+      `${name} failed: ${reply?.error || 'no reply'}`,
+      reply?.rolled_back ? 'The edits it made were undone.' : null,
+      typeof reply?.result_json === 'string' ? `Result: ${reply.result_json}` : null
+    ];
+    return new ToolTextResult(text.filter(Boolean).join('\n'), true);
+  }
+  let result = null;
+  try {
+    result = JSON.parse(reply.result_json ?? 'null');
+  } catch {
+    result = null;
+  }
+  return result ?? {};
+}
 
 const META_TOOLS = [
   {
@@ -5588,13 +5792,19 @@ const META_TOOL_NAMES = new Set(META_TOOLS.map((tool) => tool.name));
 
 const PUBLISHED_TOOLS = TOOL_SEARCH_ENABLED
   ? [...META_TOOLS, ...AGENT_TOOLS.filter((tool) => CORE_TOOL_NAMES.has(tool.name))]
-  : AGENT_TOOLS;
+  : null;
+
+/** The tools of tools/list; without tool search, every tool including those of plugins */
+function publishedTools() {
+  return PUBLISHED_TOOLS ?? agentTools();
+}
 
 const SERVER_INSTRUCTIONS = TOOL_SEARCH_ENABLED
   ? [
       `Zephyr3D editor. tools/list publishes only ${[...CORE_TOOL_NAMES].join(', ')} and four tool-search tools; the other ${AGENT_TOOLS.length - CORE_TOOL_NAMES.size} editor tools are grouped into ${AGENT_TOOLSETS.length} toolsets.`,
       'Find a tool with search_tools (keywords) or list_toolsets, read its input schema with describe_toolset, then run it with call_tool(tool_name, arguments). Tools already known by name can be run with call_tool directly.',
       'Tools change between editor versions without a reconnect: search again rather than assuming a tool exists.',
+      'Editor plugins can add toolsets of their own, listed and searched with the others while the plugin is enabled.',
       'Call editor_wait_ready before the first editor call.',
       'Before a task, read the skill that covers it (skills_list, skills_get); the guides to the editor and engine are searchable with docs_search_guides.'
     ].join('\n')
@@ -5693,8 +5903,8 @@ let toolSearchIndex = null;
 
 function getToolSearchIndex() {
   if (!toolSearchIndex) {
-    const entries = AGENT_TOOLS.map((tool) => {
-      const toolset = TOOLSET_BY_NAME.get(TOOLSET_BY_TOOL.get(tool.name));
+    const entries = agentTools().map((tool) => {
+      const toolset = lookupToolset(toolsetOfTool(tool.name));
       return {
         tool,
         toolset: toolset.name,
@@ -5810,7 +6020,7 @@ function levenshteinDistance(a, b) {
 function suggestToolNames(name, count = 5) {
   const normalized = String(name).trim().toLowerCase();
   const maxDistance = Math.max(2, Math.floor(normalized.length / 4));
-  const close = AGENT_TOOLS.map((tool) => ({ name: tool.name, distance: levenshteinDistance(normalized, tool.name) }))
+  const close = agentTools().map((tool) => ({ name: tool.name, distance: levenshteinDistance(normalized, tool.name) }))
     .filter((item) => item.distance <= maxDistance)
     .sort((a, b) => a.distance - b.distance || a.name.localeCompare(b.name))
     .map((item) => item.name);
@@ -5827,7 +6037,8 @@ function suggestToolNames(name, count = 5) {
 function describeToolEntry(tool) {
   return {
     name: tool.name,
-    toolset: TOOLSET_BY_TOOL.get(tool.name),
+    toolset: toolsetOfTool(tool.name),
+    ...(pluginToolByName.has(tool.name) ? { plugin: pluginToolByName.get(tool.name).pluginId } : {}),
     read_only: !!tool.annotations?.readOnlyHint,
     description: tool.description ?? '',
     inputSchema: tool.inputSchema,
@@ -5837,11 +6048,13 @@ function describeToolEntry(tool) {
 
 const metaHandlers = {
   async list_toolsets() {
+    const toolsets = agentToolsets();
     const lines = [
-      `${AGENT_TOOLSETS.length} toolsets, ${AGENT_TOOLS.length} tools. Find a tool here or with search_tools, read its input schema with describe_toolset, then run it with call_tool.`
+      `${toolsets.length} toolsets, ${agentTools().length} tools. Find a tool here or with search_tools, read its input schema with describe_toolset, then run it with call_tool.`
     ];
-    for (const toolset of AGENT_TOOLSETS) {
-      lines.push(`- ${toolset.name}: ${toolset.description}`, `  tools: ${toolset.tools.join(', ')}`);
+    for (const toolset of toolsets) {
+      const owner = toolset.pluginId ? ` (from editor plugin ${toolset.pluginId})` : '';
+      lines.push(`- ${toolset.name}${owner}: ${toolset.description}`, `  tools: ${toolset.tools.join(', ')}`);
     }
     return new ToolTextResult(lines.join('\n'));
   },
@@ -5854,7 +6067,7 @@ const metaHandlers = {
     const matches = searchTools(query, limit);
     if (!matches.length) {
       return new ToolTextResult(
-        `No tools match "${query}". Use English keywords, or browse with list_toolsets. Toolsets: ${AGENT_TOOLSETS.map((toolset) => toolset.name).join(', ')}.`
+        `No tools match "${query}". Use English keywords, or browse with list_toolsets. Toolsets: ${agentToolsets().map((toolset) => toolset.name).join(', ')}.`
       );
     }
     return new ToolTextResult(
@@ -5874,10 +6087,10 @@ const metaHandlers = {
       : [];
     let toolset = null;
     if (toolsetName) {
-      toolset = HIDDEN_TOOLSETS.has(toolsetName) ? null : (TOOLSET_BY_NAME.get(toolsetName) ?? null);
+      toolset = HIDDEN_TOOLSETS.has(toolsetName) ? null : lookupToolset(toolsetName);
       if (!toolset) {
         return new ToolTextResult(
-          `Toolset '${toolsetName}' not found. Available toolsets: ${AGENT_TOOLSETS.map((item) => item.name).join(', ')}`,
+          `Toolset '${toolsetName}' not found. Available toolsets: ${agentToolsets().map((item) => item.name).join(', ')}`,
           true
         );
       }
@@ -5886,10 +6099,10 @@ const metaHandlers = {
     }
     let tools;
     if (toolNames.length) {
-      const unknown = toolNames.filter((name) => !AGENT_TOOL_NAMES.has(name) || (toolset && !toolset.tools.includes(name)));
+      const unknown = toolNames.filter((name) => !isAgentTool(name) || (toolset && !toolset.tools.includes(name)));
       if (unknown.length) {
         const hints = unknown.map((name) => {
-          const owner = AGENT_TOOL_NAMES.has(name) ? TOOLSET_BY_TOOL.get(name) : null;
+          const owner = isAgentTool(name) ? toolsetOfTool(name) : null;
           if (owner) {
             return `${name} is in toolset ${owner}`;
           }
@@ -5898,12 +6111,17 @@ const metaHandlers = {
         });
         return new ToolTextResult(`Unknown tool names: ${hints.join('; ')}`, true);
       }
-      tools = toolNames.map((name) => TOOL_BY_NAME.get(name));
+      tools = toolNames.map((name) => lookupTool(name));
     } else {
-      tools = toolset.tools.map((name) => TOOL_BY_NAME.get(name));
+      tools = toolset.tools.map((name) => lookupTool(name));
     }
     const result = toolset
-      ? { toolset: toolset.name, description: toolset.description, tools: tools.map(describeToolEntry) }
+      ? {
+          toolset: toolset.name,
+          ...(toolset.pluginId ? { plugin: toolset.pluginId } : {}),
+          description: toolset.description,
+          tools: tools.map(describeToolEntry)
+        }
       : { tools: tools.map(describeToolEntry) };
     return new ToolTextResult(JSON.stringify(result));
   },
@@ -5929,7 +6147,7 @@ const metaHandlers = {
     if (!toolArgs || typeof toolArgs !== 'object' || Array.isArray(toolArgs)) {
       return new ToolTextResult(`call_tool arguments for ${toolName} must be an object`, true);
     }
-    if (!findToolHandler(toolName) || (TOOL_BY_NAME.has(toolName) && !AGENT_TOOL_NAMES.has(toolName))) {
+    if (!findToolHandler(toolName) || (lookupTool(toolName) && !isAgentTool(toolName))) {
       const suggestions = suggestToolNames(toolName);
       return new ToolTextResult(
         `Unknown tool: ${toolName}.${suggestions.length ? ` Closest matches: ${suggestions.join(', ')}.` : ''} Find tools with search_tools or list_toolsets.`,
@@ -5951,7 +6169,10 @@ function findToolHandler(name) {
   if (Object.hasOwn(handlers, name)) {
     return handlers[name];
   }
-  return Object.hasOwn(metaHandlers, name) ? metaHandlers[name] : null;
+  if (Object.hasOwn(metaHandlers, name)) {
+    return metaHandlers[name];
+  }
+  return pluginToolByName.has(name) ? (args) => invokePluginTool(name, args) : null;
 }
 
 // Tools a batch or a script may not run: they walk or clear the undo history the batch is writing
@@ -6101,7 +6322,7 @@ function nestedToolError(name, where) {
   if (BATCH_FORBIDDEN_TOOLS.has(name) || IMAGE_RESULT_TOOLS.has(name)) {
     return `${name} cannot run inside ${where}`;
   }
-  if (!findToolHandler(name) || !AGENT_TOOL_NAMES.has(name)) {
+  if (!findToolHandler(name) || !isAgentTool(name)) {
     const suggestions = suggestToolNames(name);
     return `Unknown tool ${name}.${suggestions.length ? ` Closest matches: ${suggestions.join(', ')}.` : ''}`;
   }
@@ -6436,7 +6657,10 @@ const handlers = {
         skills.length
           ? 'Skills (read one with skills_get before a task it covers):'
           : 'No skills are available.',
-        ...skills.map((skill) => `- ${skill.name} [${skill.source}]: ${skill.description || '(no description)'}`)
+        ...skills.map(
+          (skill) =>
+            `- ${skill.name} [${skill.source === 'plugin' ? `plugin ${skill.pluginId}` : skill.source}]: ${skill.description || '(no description)'}`
+        )
       ];
       if (projectNote) {
         lines.push('', `Project skills not listed: ${projectNote}`);
@@ -7982,7 +8206,7 @@ function buildToolResultEnvelope(name, result) {
     return result.envelope;
   }
   const envelope = buildToolResultEnvelopeContent(name, result);
-  const schema = TOOL_BY_NAME.get(name)?.outputSchema;
+  const schema = lookupTool(name)?.outputSchema;
   if (schema) {
     // A tool with an output schema has to return structured content unless it failed
     if (envelope.structuredContent === undefined && !envelope.isError) {
@@ -8035,7 +8259,10 @@ function buildToolResultEnvelopeContent(name, result) {
   }
   // The renderer bridge snake-cases result keys, so the wire key is data_url.
   const screenshotDataUrl = result?.data_url ?? result?.dataUrl;
-  if ((IMAGE_RESULT_TOOLS.has(name) || PREVIEW_IMAGE_TOOLS.has(name)) && typeof screenshotDataUrl === 'string') {
+  if (
+    (IMAGE_RESULT_TOOLS.has(name) || PREVIEW_IMAGE_TOOLS.has(name) || pluginToolByName.get(name)?.image) &&
+    typeof screenshotDataUrl === 'string'
+  ) {
     const comma = screenshotDataUrl.indexOf(',');
     const mime = /^data:([^;]+);base64,/.exec(screenshotDataUrl)?.[1] || 'image/png';
     const data = comma >= 0 ? screenshotDataUrl.slice(comma + 1) : screenshotDataUrl;
@@ -8240,16 +8467,16 @@ async function dispatchRpc(method, params) {
         instructions: SERVER_INSTRUCTIONS
       };
     case 'tools/list':
-      return { tools: PUBLISHED_TOOLS };
+      return { tools: publishedTools() };
     // Not part of MCP: the embedded assistant reads which tools only read
     // state from here, since tools/list publishes only a few tools.
     case 'zephyr/toolCatalog':
       return {
-        tools: [...META_TOOLS, ...TOOLS].map((tool) => ({
+        tools: [...META_TOOLS, ...TOOLS, ...[...pluginToolByName.values()].map((entry) => entry.tool)].map((tool) => ({
           name: tool.name,
-          toolset: TOOLSET_BY_TOOL.get(tool.name) ?? null,
+          toolset: toolsetOfTool(tool.name),
           readOnly: !!tool.annotations?.readOnlyHint,
-          ...(HIDDEN_TOOLSETS.has(TOOLSET_BY_TOOL.get(tool.name)) ? { hidden: true } : {})
+          ...(HIDDEN_TOOLSETS.has(toolsetOfTool(tool.name)) ? { hidden: true } : {})
         }))
       };
     case 'resources/list':

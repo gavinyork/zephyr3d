@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/editor",
+      "comment": "Editor plugins can give agents tools over MCP with ctx.registerToolset: while the plugin is enabled, its toolset is listed, searched and run with the editor's own, each call is one undo step undone when it fails, arguments are checked against the tool's input schema, and a tool can return an image. ctx.registerSkill adds instructions agents read before a kind of task, listed with the editor's skills and offered as an MCP prompt.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@zephyr3d/editor"
+}

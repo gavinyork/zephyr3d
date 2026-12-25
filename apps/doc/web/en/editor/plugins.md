@@ -8,6 +8,7 @@ Editor plugins extend the Zephyr3d Editor itself. A plugin can add:
 - Toolbar buttons
 - Custom edit tools
 - Custom property accessors
+- Tools and skills for agents that work in the editor over MCP
 - Plugin settings and persistent state
 
 The current UI entry is `Project -> Plugin Manager...`. Despite the name, this panel manages externally installed editor plugins stored in the editor's global database and shared by all local projects in the same browser profile.
@@ -231,6 +232,7 @@ Common capabilities:
 - `ctx.registerToolbarItem(...)`: contribute toolbar buttons
 - `ctx.registerEditTool(...)`: register custom scene edit tools
 - `ctx.registerPropertyAccessors(...)`: extend the property panel
+- `ctx.registerToolset(...)` and `ctx.registerSkill(...)`: give agents tools and instructions over MCP, see [Tools for Agents](#tools-for-agents)
 - `ctx.on(...)`: listen to editor events such as scene open, selection change, and node updates
 - `ctx.log(...)`: write plugin logs
 
@@ -282,6 +284,90 @@ await menuCtx.scene.commands.executeUserCallback(
   }
 );
 ```
+
+---
+
+## Tools for Agents
+
+Agents such as Claude Code and Codex work in the desktop editor through its [MCP service](en/editor/desktop.md). A plugin can give them tools of its own with `ctx.registerToolset(...)`. While the plugin is active, its toolset is listed by `list_toolsets`, found by `search_tools` and described by `describe_toolset` with the editor's own, and its tools run through `call_tool`, `batch` and `editor_run_script` like theirs.
+
+```ts
+import type { EditorPluginDefinition } from '@zephyr3d/editor/editor-plugin';
+import { Vector3 } from '@zephyr3d/base';
+import type { Scene } from '@zephyr3d/scene';
+
+const plugin: EditorPluginDefinition = {
+  activate(ctx) {
+    ctx.registerToolset({
+      name: 'city',
+      description: 'Lay out city blocks: rows of box buildings on a grid.',
+      tools: [
+        {
+          name: 'city_add_block',
+          description:
+            'Add a block of rows x columns box buildings 12 m apart, starting at origin. Returns the ids of the buildings.',
+          inputSchema: {
+            type: 'object',
+            required: ['rows', 'columns'],
+            properties: {
+              rows: { type: 'integer', minimum: 1, maximum: 10 },
+              columns: { type: 'integer', minimum: 1, maximum: 10 },
+              origin: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 }
+            },
+            additionalProperties: false
+          },
+          outputSchema: {
+            type: 'object',
+            properties: { ids: { type: 'array', items: { type: 'string' } } }
+          },
+          async handler(args, toolCtx) {
+            const scene = toolCtx.scene;
+            if (!scene?.scene) {
+              throw new Error('Open a scene first');
+            }
+            const [x, y, z] = args.origin ?? [0, 0, 0];
+            const ids: string[] = [];
+            for (let row = 0; row < args.rows; row++) {
+              for (let column = 0; column < args.columns; column++) {
+                const position = new Vector3(x + column * 12, y, z + row * 12);
+                const box = await scene.commands.addShapeNode(scene.scene as Scene, 'box', position);
+                ids.push(box.persistentId);
+              }
+            }
+            return { ids };
+          }
+        }
+      ]
+    });
+  }
+};
+
+export default plugin;
+```
+
+- **Names**: a toolset name is up to 32 lowercase letters, digits and underscores, starting with a letter, and each tool name starts with the toolset name and an underscore, as `city_add_block` in `city`. A toolset with the name of one of the editor's toolsets, or with a tool named as one of the editor's tools, is left out, and the editor console says why.
+- **Descriptions**: agents choose and call tools from the toolset and tool descriptions alone, so say what a tool does, what it needs and what it returns.
+- **Arguments**: `inputSchema` is the JSON Schema of an object. The editor checks the arguments against it before running the handler and sends the agent the problems instead, covering `type`, `enum`, `const`, `required`, `properties`, `additionalProperties`, `items`, `minItems`, `maxItems`, `minimum`, `maximum`, `minLength`, `maxLength`, `anyOf` and `oneOf`. A tool without one is described as taking no arguments.
+- **Results**: the handler returns a value that can be stored as JSON, which the agent receives as it is; a value other than an object reaches it as `{ result }`. `outputSchema`, also the schema of an object, tells agents what the result holds. To fail, throw an error or return an object with `err`; the agent receives the message.
+- **Undo**: the edits a handler makes through the editor commands (`toolCtx.scene.commands`, including `executeCommand` and `executeUserCallback`) are one step of the undo history, marked as the agent's, so `editor_undo` or **Edit > Undo** reverts the whole call. When the handler fails, they are undone. Inside `batch` or `editor_run_script` they join the step of the batch or script. Changes made to scene objects directly are not in the undo history; call `toolCtx.scene.notifySceneChanged()` after them so the scene is saved.
+- **Read-only tools**: set `readOnly: true` on tools that change nothing, which the embedded assistant then runs without asking.
+- **Images**: set `image: true` and return an object with a data URL in `dataUrl`, for example from `canvas.toDataURL()`. The agent sees the image, and the other fields with `mimeType` as the result. Inside a batch or a script only the fields are kept.
+- **Time limit**: a call may run for `timeoutMs`, 60 seconds by default and up to 600.
+- `toolCtx.scene` is the open scene with its commands, or `null` when no scene is open.
+
+`ctx.registerSkill(...)` adds a skill: instructions in Markdown that agents read before a kind of task, such as when to use the plugin's tools and in what order.
+
+```ts
+ctx.registerSkill({
+  name: 'city-layout',
+  description: 'Laying out a city with the city tools',
+  instructions: 'Block out the streets first, then fill each block with city_add_block...'
+});
+```
+
+The skill is listed by `skills_list`, read with `skills_get` and offered as an MCP prompt like the skills shipped with the editor. Its name is 1-64 lowercase letters, digits and hyphens. A plugin skill with the name of a shipped skill takes its place, and a skill saved in the project's `/skills` folder takes the place of either.
+
+Toolsets and skills go away when the plugin is disabled or removed. With tool search, the default, agents find a newly registered toolset at once. When the editor is started with `EDITOR_MCP_TOOL_SEARCH=0`, `tools/list` includes the plugin tools, but a client that has already listed the tools sees new ones only after reconnecting.
 
 ---
 

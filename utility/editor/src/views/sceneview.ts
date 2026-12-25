@@ -1418,7 +1418,8 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
     };
   }
 
-  private createSceneContext(): RuntimeEditorSceneContext {
+  /** The scene, selection and commands as plugins see them */
+  public createSceneContext(): RuntimeEditorSceneContext {
     return {
       editor: this.editor,
       scene: this.controller.model.scene,
@@ -1429,7 +1430,7 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
       commandManager: this._cmdManager,
       executeCommand: (command) => this._cmdManager.execute(command),
       notifySceneChanged: () => eventBus.dispatchEvent('scene_changed'),
-      refreshProperties: () => this._propGrid.refresh(),
+      refreshProperties: () => this.handleRefreshProperties(),
       getCamera: () => this.controller.model.scene?.mainCamera ?? null,
       getViewportRect: () => this._editToolContext.getViewportRect()
     };

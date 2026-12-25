@@ -36,7 +36,12 @@ import type {
   EditorEventMap,
   EditorPlugin,
   EditorPluginContext,
-  EditorPluginSettingsSchema
+  EditorPluginSettingsSchema,
+  EditorJsonSchema,
+  EditorMcpTool,
+  EditorMcpToolContext,
+  EditorMcpToolset,
+  EditorMcpSkill
 } from './pluginapi';
 import { Dialog } from '../views/dlg/dlg';
 import { SceneController } from '../controllers/scenecontroller';
@@ -80,7 +85,12 @@ export type {
   EditorPlugin,
   EditorPluginContext,
   EditorPluginSetting,
-  EditorPluginSettingsSchema
+  EditorPluginSettingsSchema,
+  EditorJsonSchema,
+  EditorMcpTool,
+  EditorMcpToolContext,
+  EditorMcpToolset,
+  EditorMcpSkill
 } from './pluginapi';
 
 type Override<T, R> = Omit<T, keyof R> & R;
@@ -263,6 +273,137 @@ type EditorPluginEntry = {
   context: Nullable<EditorPluginContext>;
 };
 
+type RuntimeEditorMcpToolset = EditorMcpToolset & { pluginId: string };
+type RuntimeEditorMcpSkill = EditorMcpSkill & { pluginId: string };
+
+/** The plugin toolsets and skills as the MCP service receives them, without the handlers */
+export type EditorMcpCatalog = {
+  toolsets: {
+    pluginId: string;
+    name: string;
+    description: string;
+    tools: {
+      name: string;
+      description: string;
+      inputSchema: EditorJsonSchema;
+      outputSchema: EditorJsonSchema | null;
+      readOnly: boolean;
+      image: boolean;
+      timeoutMs: number;
+    }[];
+  }[];
+  skills: (EditorMcpSkill & { pluginId: string })[];
+};
+
+/** How a plugin tool call ended */
+export type EditorMcpToolOutcome = {
+  ok: boolean;
+  /** What the handler returned, when it returned */
+  result?: unknown;
+  /** Why it failed */
+  error?: string;
+  /** Whether edits it made through editor commands were undone because it failed */
+  rolledBack: boolean;
+};
+
+const MCP_TOOLSET_NAME = /^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$/;
+const MCP_TOOL_NAME = /^[a-z][a-z0-9_]*$/;
+const MCP_SKILL_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const MCP_TOOL_TIMEOUT_MS = 60000;
+
+function copyJsonSchema(schema: unknown, what: string): EditorJsonSchema {
+  if (!schema || typeof schema !== 'object' || Array.isArray(schema)) {
+    throw new Error(`${what} must be a JSON Schema object`);
+  }
+  let copy: EditorJsonSchema;
+  try {
+    copy = JSON.parse(JSON.stringify(schema));
+  } catch (err) {
+    throw new Error(`${what} cannot be stored as JSON: ${err}`);
+  }
+  if (copy.type !== 'object') {
+    throw new Error(`${what} must describe an object ({ type: 'object', ... })`);
+  }
+  return copy;
+}
+
+/** A copy of a toolset as registered, checked; throws on what the MCP service would refuse */
+function checkMcpToolset(toolset: EditorMcpToolset): EditorMcpToolset {
+  const name = toolset?.name;
+  if (typeof name !== 'string' || !MCP_TOOLSET_NAME.test(name) || name.length > 32) {
+    throw new Error(
+      `Invalid toolset name ${JSON.stringify(name)}: use 1-32 lowercase letters, digits and underscores, starting with a letter`
+    );
+  }
+  if (typeof toolset.description !== 'string' || !toolset.description.trim()) {
+    throw new Error(`Toolset '${name}' needs a description`);
+  }
+  if (!Array.isArray(toolset.tools) || toolset.tools.length === 0) {
+    throw new Error(`Toolset '${name}' has no tools`);
+  }
+  const names = new Set<string>();
+  const tools = toolset.tools.map((tool): EditorMcpTool => {
+    const toolName = tool?.name;
+    if (typeof toolName !== 'string' || !MCP_TOOL_NAME.test(toolName) || toolName.length > 64) {
+      throw new Error(
+        `Invalid tool name ${JSON.stringify(toolName)}: use 1-64 lowercase letters, digits and underscores, starting with a letter`
+      );
+    }
+    if (!toolName.startsWith(`${name}_`) || toolName.length === name.length + 1) {
+      throw new Error(`Tool '${toolName}' must be named after its toolset: '${name}_...'`);
+    }
+    if (names.has(toolName)) {
+      throw new Error(`Tool '${toolName}' is listed twice in toolset '${name}'`);
+    }
+    names.add(toolName);
+    if (typeof tool.description !== 'string' || !tool.description.trim()) {
+      throw new Error(`Tool '${toolName}' needs a description`);
+    }
+    if (typeof tool.handler !== 'function') {
+      throw new Error(`Tool '${toolName}' needs a handler function`);
+    }
+    if (
+      tool.timeoutMs !== undefined &&
+      !(typeof tool.timeoutMs === 'number' && tool.timeoutMs >= 1000 && tool.timeoutMs <= 600000)
+    ) {
+      throw new Error(`The timeoutMs of tool '${toolName}' must be from 1000 to 600000`);
+    }
+    return {
+      ...tool,
+      inputSchema:
+        tool.inputSchema === undefined
+          ? { type: 'object', properties: {} }
+          : copyJsonSchema(tool.inputSchema, `The input schema of tool '${toolName}'`),
+      outputSchema:
+        tool.outputSchema === undefined
+          ? undefined
+          : copyJsonSchema(tool.outputSchema, `The output schema of tool '${toolName}'`)
+    };
+  });
+  return { name, description: toolset.description.trim(), tools };
+}
+
+function checkMcpSkill(skill: EditorMcpSkill): EditorMcpSkill {
+  const name = skill?.name;
+  if (typeof name !== 'string' || !MCP_SKILL_NAME.test(name)) {
+    throw new Error(
+      `Invalid skill name ${JSON.stringify(name)}: use 1-64 lowercase letters, digits and hyphens, starting with a letter or digit`
+    );
+  }
+  if (typeof skill.description !== 'string' || !skill.description.trim()) {
+    throw new Error(`Skill '${name}' needs a description`);
+  }
+  if (typeof skill.instructions !== 'string' || !skill.instructions.trim()) {
+    throw new Error(`Skill '${name}' needs instructions`);
+  }
+  return { name, description: skill.description.trim(), instructions: skill.instructions };
+}
+
+function failureOf(result: unknown): string | null {
+  const err = result && typeof result === 'object' ? (result as { err?: unknown }).err : null;
+  return err ? String(err) : null;
+}
+
 export class EditorPluginManager extends Observable<EditorEventMap> {
   private readonly _editor: Editor;
   private readonly _plugins = new Map<string, EditorPluginEntry>();
@@ -278,6 +419,9 @@ export class EditorPluginManager extends Observable<EditorEventMap> {
     string,
     RuntimeEditorScriptInspectorAccessorProvider
   >();
+  private readonly _mcpToolsets = new Map<string, RuntimeEditorMcpToolset>();
+  private readonly _mcpTools = new Map<string, { tool: EditorMcpTool; toolset: RuntimeEditorMcpToolset }>();
+  private readonly _mcpSkills = new Map<string, RuntimeEditorMcpSkill>();
 
   constructor(editor: Editor) {
     super();
@@ -447,6 +591,127 @@ export class EditorPluginManager extends Observable<EditorEventMap> {
         this.dispatchContributionChanged();
       }
     };
+  }
+
+  /**
+   * Registers a toolset agents reach over MCP. The editor's own toolsets and tools are not known
+   * here: the MCP service leaves out a toolset that takes one of their names, and the page logs why.
+   */
+  addMcpToolset(pluginId: string, toolset: EditorMcpToolset) {
+    const checked = checkMcpToolset(toolset);
+    const owner = this._mcpToolsets.get(checked.name);
+    if (owner) {
+      throw new Error(`Plugin '${owner.pluginId}' already registered a toolset named '${checked.name}'`);
+    }
+    for (const tool of checked.tools) {
+      const other = this._mcpTools.get(tool.name);
+      if (other) {
+        throw new Error(`Toolset '${other.toolset.name}' already has a tool named '${tool.name}'`);
+      }
+    }
+    const entry: RuntimeEditorMcpToolset = { ...checked, pluginId };
+    this._mcpToolsets.set(entry.name, entry);
+    for (const tool of entry.tools) {
+      this._mcpTools.set(tool.name, { tool, toolset: entry });
+    }
+    this.dispatchContributionChanged();
+    return () => {
+      if (this._mcpToolsets.get(entry.name) !== entry) {
+        return;
+      }
+      this._mcpToolsets.delete(entry.name);
+      for (const tool of entry.tools) {
+        this._mcpTools.delete(tool.name);
+      }
+      this.dispatchContributionChanged();
+    };
+  }
+
+  /** Registers a skill agents read over MCP */
+  addMcpSkill(pluginId: string, skill: EditorMcpSkill) {
+    const checked = checkMcpSkill(skill);
+    const owner = this._mcpSkills.get(checked.name);
+    if (owner) {
+      throw new Error(`Plugin '${owner.pluginId}' already registered a skill named '${checked.name}'`);
+    }
+    const entry: RuntimeEditorMcpSkill = { ...checked, pluginId };
+    this._mcpSkills.set(entry.name, entry);
+    this.dispatchContributionChanged();
+    return () => {
+      if (this._mcpSkills.get(entry.name) === entry) {
+        this._mcpSkills.delete(entry.name);
+        this.dispatchContributionChanged();
+      }
+    };
+  }
+
+  /** The plugin toolsets and skills, as the MCP service is told about them */
+  getMcpCatalog(): EditorMcpCatalog {
+    return {
+      toolsets: [...this._mcpToolsets.values()].map((toolset) => ({
+        pluginId: toolset.pluginId,
+        name: toolset.name,
+        description: toolset.description,
+        tools: toolset.tools.map((tool) => ({
+          name: tool.name,
+          description: tool.description,
+          inputSchema: tool.inputSchema!,
+          outputSchema: tool.outputSchema ?? null,
+          readOnly: !!tool.readOnly,
+          image: !!tool.image,
+          timeoutMs: tool.timeoutMs ?? MCP_TOOL_TIMEOUT_MS
+        }))
+      })),
+      skills: [...this._mcpSkills.values()].map((skill) => ({ ...skill }))
+    };
+  }
+
+  /**
+   * Runs a plugin tool for an agent. The commands it executes form one undo step, undone when it
+   * throws or returns an err; inside a batch or a script, which collect their own undo step, they
+   * join that one.
+   */
+  async callMcpTool(name: string, args: Record<string, unknown>): Promise<EditorMcpToolOutcome> {
+    const entry = this._mcpTools.get(name);
+    if (!entry) {
+      return {
+        ok: false,
+        error: `Tool ${name} is gone: the plugin that registered it was disabled or removed`,
+        rolledBack: false
+      };
+    }
+    const scene = this.getSceneContext();
+    const commands = entry.tool.readOnly ? null : (scene?.commandManager ?? null);
+    const group = commands && commands.openGroup === null ? commands.beginGroup(name) : null;
+    const ctx: EditorMcpToolContext = {
+      toolName: name,
+      scene: scene as unknown as EditorSceneContext | null
+    };
+    let result: unknown;
+    let error: string | null = null;
+    try {
+      result = await entry.tool.handler(args, ctx);
+      error = failureOf(result);
+    } catch (err) {
+      error = err instanceof Error ? err.message || String(err) : String(err);
+      result = undefined;
+    }
+    let rolledBack = false;
+    if (commands && group !== null) {
+      try {
+        const count = await commands.endGroup(group, !error);
+        if (count > 0) {
+          rolledBack = !!error;
+          eventBus.dispatchEvent('scene_changed');
+          if (rolledBack) {
+            eventBus.dispatchEvent('refresh_properties');
+          }
+        }
+      } catch (err) {
+        error = `${error}; undoing the edits it made failed: ${err}`;
+      }
+    }
+    return error ? { ok: false, error, result, rolledBack } : { ok: true, result, rolledBack };
   }
 
   async getPropertyAccessors(object: unknown) {
@@ -677,26 +942,7 @@ export class EditorPluginManager extends Observable<EditorEventMap> {
             defaultName
           )
       },
-      getSceneContext: () => {
-        const controller = this._editor.moduleManager.currentModule?.controller;
-        if (controller instanceof SceneController) {
-          const scene = controller.model.scene;
-          const view = controller.view as SceneView;
-          return {
-            editor: this._editor,
-            scene,
-            selectedNodes: view.getSelectedSceneNodes(),
-            commands: view.createEditorCommands(),
-            proxy: view.createEditorProxy(),
-            commandManager: view.cmdManager,
-            executeCommand: (command) => view.cmdManager.execute(command),
-            notifySceneChanged: () => eventBus.dispatchEvent('scene_changed'),
-            refreshProperties: () => view.handleRefreshProperties(),
-            getCamera: () => scene.mainCamera ?? null,
-            getViewportRect: () => view.editToolContext.getViewportRect()
-          };
-        }
-      },
+      getSceneContext: () => this.getSceneContext() ?? undefined,
       refreshProperties: () => eventBus.dispatchEvent('refresh_properties'),
       notifySceneChanged: () => eventBus.dispatchEvent('scene_changed'),
       registerPanel: (panel: EditorPluginPanelContribution) => {
@@ -740,6 +986,16 @@ export class EditorPluginManager extends Observable<EditorEventMap> {
         context.subscriptions.push(new EditorPluginSubscription(dispose));
         return dispose;
       },
+      registerToolset: (toolset: EditorMcpToolset) => {
+        const dispose = this.addMcpToolset(plugin.id, toolset);
+        context.subscriptions.push(new EditorPluginSubscription(dispose));
+        return dispose;
+      },
+      registerSkill: (skill: EditorMcpSkill) => {
+        const dispose = this.addMcpSkill(plugin.id, skill);
+        context.subscriptions.push(new EditorPluginSubscription(dispose));
+        return dispose;
+      },
       on: (type, listener, listenerContext) => {
         const eventContext = listenerContext ?? context;
         this.on(type, listener, eventContext);
@@ -751,6 +1007,12 @@ export class EditorPluginManager extends Observable<EditorEventMap> {
       log: (...args) => console.info(`[editor-plugin:${plugin.id}]`, ...args)
     } as EditorPluginContext;
     return context;
+  }
+
+  /** The open scene with its commands, or null when the scene editor is not active */
+  private getSceneContext(): Nullable<RuntimeEditorSceneContext> {
+    const controller = this._editor.moduleManager.currentModule?.controller;
+    return controller instanceof SceneController ? (controller.view as SceneView).createSceneContext() : null;
   }
 
   private resolveMenuItems(

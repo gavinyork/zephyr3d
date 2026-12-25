@@ -255,6 +255,76 @@ export type EditorPluginSetting =
 
 export type EditorPluginSettingsSchema = Record<string, EditorPluginSetting>;
 
+/** A JSON Schema, as MCP tools describe their arguments and results */
+export type EditorJsonSchema = Record<string, unknown>;
+
+/** What a plugin tool receives besides its arguments when an agent runs it */
+export type EditorMcpToolContext = {
+  /** Name of the tool being run */
+  toolName: string;
+  /** The open scene with its commands, or null when no scene is open */
+  scene: EditorSceneContext | null;
+};
+
+/**
+ * A tool an agent runs over MCP, in a toolset registered with
+ * {@link EditorPluginContext.registerToolset}.
+ */
+export type EditorMcpTool = {
+  /**
+   * Name agents call the tool by: lowercase letters, digits and underscores, starting with the name
+   * of its toolset and an underscore, such as `city_add_block` in the toolset `city`.
+   */
+  name: string;
+  /** What the tool does, what it needs and what it returns, written for the agent */
+  description: string;
+  /**
+   * JSON Schema of the arguments, an object schema. The editor checks the arguments against it
+   * before running the tool. Defaults to no arguments.
+   */
+  inputSchema?: EditorJsonSchema;
+  /** JSON Schema of the result, an object schema, which agents read with the tool's description */
+  outputSchema?: EditorJsonSchema;
+  /** True when the tool only reads, so assistants can run it without asking */
+  readOnly?: boolean;
+  /**
+   * True when the result carries an image: the handler returns an object whose `dataUrl` holds a
+   * data URL, which reaches the agent as an image, the other fields as the result.
+   */
+  image?: boolean;
+  /** Longest the tool may run, in milliseconds (1000 to 600000, default 60000) */
+  timeoutMs?: number;
+  /**
+   * Runs the tool. Returns the result, a value that can be stored as JSON; throw an error or return
+   * an object with `err` to fail. Edits made through editor commands are one undo step, undone when
+   * the tool fails.
+   */
+  handler: (args: Record<string, any>, ctx: EditorMcpToolContext) => unknown | Promise<unknown>;
+};
+
+/** Tools a plugin offers agents over MCP, see {@link EditorPluginContext.registerToolset} */
+export type EditorMcpToolset = {
+  /**
+   * Name of the toolset: lowercase letters, digits and underscores, starting with a letter, at most
+   * 32 characters, other than the names of the editor's own toolsets.
+   */
+  name: string;
+  /** What the toolset covers, shown to agents when they list the toolsets */
+  description: string;
+  /** The tools, each named after the toolset */
+  tools: EditorMcpTool[];
+};
+
+/** Working instructions for agents, see {@link EditorPluginContext.registerSkill} */
+export type EditorMcpSkill = {
+  /** Name of the skill: 1-64 lowercase letters, digits and hyphens, starting with a letter or digit */
+  name: string;
+  /** One line saying what kind of task the skill is for */
+  description: string;
+  /** The instructions, in Markdown */
+  instructions: string;
+};
+
 export type EditorPluginContext = {
   editor: EditorHost;
   events: EditorEventSource;
@@ -316,6 +386,17 @@ export type EditorPluginContext = {
   registerNodeProxyFactory(factory: EditorNodeProxyFactory): () => void;
   registerPropertyAccessors(id: string, provider: EditorPropertyAccessorProvider): () => void;
   registerScriptInspectorExtension(id: string, provider: EditorScriptInspectorAccessorProvider): () => void;
+  /**
+   * Offers tools to agents connected to the editor over MCP. They are listed, searched and run
+   * with the editor's own tools while the plugin is active. Returns a function that removes them.
+   */
+  registerToolset(toolset: EditorMcpToolset): () => void;
+  /**
+   * Adds working instructions agents read before a kind of task, listed with the editor's skills
+   * and offered as an MCP prompt. A plugin skill with the name of a shipped one takes its place, and
+   * a project skill takes the place of both. Returns a function that removes it.
+   */
+  registerSkill(skill: EditorMcpSkill): () => void;
   on<K extends keyof EditorEventMap>(
     type: K,
     listener: (...args: EditorEventMap[K]) => void,

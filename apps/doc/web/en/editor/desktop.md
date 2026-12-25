@@ -68,6 +68,8 @@ For automation (headless runs, CI agents), set the `ZEPHYR_EDITOR_MCP_TOKEN` env
 
 The published list never changes, so tools added or changed in a later editor version are found without reconnecting the client. `tools/call` still accepts every tool name directly. A renamed tool keeps answering to its former name, for example `shape_create_node` (now `mesh_create_shape`), `asset_create_material` and `asset_clone_material` (now `material_create` and `material_clone`), and `editor_create_scene`, `editor_open_scene` and `editor_save_scene` (now `scene_create`, `scene_open` and `scene_save`). Start the editor with the environment variable `EDITOR_MCP_TOOL_SEARCH=0` to publish every tool in `tools/list` instead.
 
+Editor plugins can add toolsets and skills of their own, which agents list, search and run with the editor's while the plugin is enabled; see [Editor Plugins](en/editor/plugins.md).
+
 Recommended startup order for external agents:
 
 1. `initialize`

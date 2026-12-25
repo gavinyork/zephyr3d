@@ -10,7 +10,8 @@
 // enabled plus a mock OpenAI-compatible LLM server, drives the embedded
 // chat assistant through editor_eval, and asserts the full loop:
 // tool calls executed, screenshot fed back to the model as an image,
-// tool_calls/toolCallId persisted, run finishing cleanly.
+// tool_calls/toolCallId persisted, run finishing cleanly. It then registers
+// a test editor plugin and checks its toolset and skill over MCP.
 //
 // Usage: node e2e/run-e2e.mjs   (from utility/editor, after npm run build:app)
 import { spawn } from 'node:child_process';
@@ -1330,6 +1331,204 @@ async function projectTemplateChecks() {
   }
 }
 
+const ONE_PIXEL_PNG =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+
+// Toolsets and skills of editor plugins, registered through editor_eval (needs the unsafe tools)
+async function pluginToolsetChecks() {
+  const registered = await evalInEditor(`
+    const plugins = window.__zephyrEditor.plugins;
+    plugins.registerPlugin({
+      id: 'e2e.tools',
+      activate(ctx) {
+        ctx.registerToolset({
+          name: 'e2etools',
+          description: 'E2E plugin tools that add marker boxes to the scene.',
+          tools: [
+            {
+              name: 'e2etools_add_boxes',
+              description: 'Add count marker boxes named PluginBox to the scene; fail_after throws once they are added.',
+              inputSchema: {
+                type: 'object',
+                required: ['count'],
+                properties: {
+                  count: { type: 'integer', minimum: 1, maximum: 5 },
+                  fail_after: { type: 'boolean' }
+                },
+                additionalProperties: false
+              },
+              outputSchema: { type: 'object', properties: { names: { type: 'array', items: { type: 'string' } } } },
+              async handler(args, toolCtx) {
+                const names = [];
+                for (let i = 0; i < args.count; i++) {
+                  const mesh = await toolCtx.scene.commands.addShapeNode(toolCtx.scene.scene, 'box');
+                  mesh.name = 'PluginBox';
+                  names.push(mesh.name);
+                }
+                if (args.fail_after) {
+                  throw new Error('planned failure');
+                }
+                return { names };
+              }
+            },
+            {
+              name: 'e2etools_preview',
+              description: 'Return a one pixel preview image.',
+              readOnly: true,
+              image: true,
+              handler: () => ({ dataUrl: ${JSON.stringify(ONE_PIXEL_PNG)}, width: 1 })
+            }
+          ]
+        });
+        ctx.registerSkill({
+          name: 'e2e-plugin-skill',
+          description: 'How to add marker boxes with the e2e plugin',
+          instructions: 'Call e2etools_add_boxes with a count of boxes.'
+        });
+      }
+    });
+    await plugins.activatePlugin('e2e.tools');
+    // Accepted by the page, left out by the MCP service: the editor has a toolset named node
+    plugins.registerPlugin({
+      id: 'e2e.clash',
+      activate(ctx) {
+        ctx.registerToolset({
+          name: 'node',
+          description: 'Clashes with the editor',
+          tools: [{ name: 'node_create', description: 'Clash', handler: () => ({}) }]
+        });
+      }
+    });
+    await plugins.activatePlugin('e2e.clash');
+    // Refused by the page: the tool is not named after its toolset
+    plugins.registerPlugin({
+      id: 'e2e.bad',
+      activate(ctx) {
+        ctx.registerToolset({
+          name: 'e2ebad',
+          description: 'Badly named tool',
+          tools: [{ name: 'other_tool', description: 'Bad', handler: () => ({}) }]
+        });
+      }
+    });
+    let badError = null;
+    try {
+      await plugins.activatePlugin('e2e.bad');
+    } catch (err) {
+      badError = String(err?.message ?? err);
+    }
+    plugins.unregisterPlugin('e2e.bad');
+    return { refused: badError };
+  `);
+  check(
+    'P: the page refuses a plugin tool not named after its toolset',
+    /must be named after its toolset/.test(registered?.refused ?? ''),
+    JSON.stringify(registered)
+  );
+
+  const listed = toolText(await callTool('list_toolsets', {}));
+  check(
+    'P: list_toolsets lists a plugin toolset with its plugin',
+    /- e2etools \(from editor plugin e2e\.tools\)/.test(listed) && listed.includes('e2etools_add_boxes'),
+    listed.slice(-600)
+  );
+  check('P: a plugin toolset named after an editor toolset is left out', !listed.includes('Clashes with the editor'), '');
+  const logs = structured(await callTool('editor_console_logs', { limit: 200 }));
+  check(
+    'P: the page logs why the MCP service left a toolset out',
+    JSON.stringify(logs ?? {}).includes("left out toolset 'node'"),
+    JSON.stringify(logs).slice(-600)
+  );
+  const found = toolText(await callTool('search_tools', { query: 'marker boxes' }));
+  check('P: search_tools finds a plugin tool', found.includes('e2etools_add_boxes'), found.slice(0, 400));
+  const described = JSON.parse(toolText(await callTool('describe_toolset', { toolset_name: 'e2etools' })) || '{}');
+  const addTool = (described.tools ?? []).find((tool) => tool.name === 'e2etools_add_boxes');
+  check(
+    'P: describe_toolset gives a plugin tool its schemas',
+    described.plugin === 'e2e.tools' && addTool?.inputSchema?.required?.[0] === 'count' && !!addTool?.outputSchema,
+    JSON.stringify(described).slice(0, 600)
+  );
+
+  const countBoxes = async () => (structured(await callTool('node_find', { name: 'PluginBox' }))?.nodes ?? []).length;
+  const invalid = await callTool('call_tool', { tool_name: 'e2etools_add_boxes', arguments: { count: 'two' } });
+  check(
+    'P: arguments are checked against the input schema before the tool runs',
+    invalid?.isError === true && /arguments\.count: expected integer/.test(toolText(invalid)) && (await countBoxes()) === 0,
+    toolText(invalid)
+  );
+  const added = await callTool('call_tool', { tool_name: 'e2etools_add_boxes', arguments: { count: 2 } });
+  const history = structured(await callTool('editor_history', { limit: 1 }));
+  const afterAdd = await countBoxes();
+  await callTool('editor_undo', {});
+  const afterUndo = await countBoxes();
+  check(
+    'P: a plugin tool call is one agent undo step',
+    structured(added)?.names?.length === 2 &&
+      afterAdd === 2 &&
+      afterUndo === 0 &&
+      history?.entries?.[0]?.desc === 'e2etools_add_boxes' &&
+      history?.entries?.[0]?.origin === 'agent',
+    JSON.stringify({ added: structured(added), afterAdd, afterUndo, history: history?.entries })
+  );
+  const failed = await callTool('call_tool', { tool_name: 'e2etools_add_boxes', arguments: { count: 2, fail_after: true } });
+  check(
+    'P: a plugin tool that throws has its edits undone',
+    failed?.isError === true && /planned failure/.test(toolText(failed)) && /undone/.test(toolText(failed)) && (await countBoxes()) === 0,
+    toolText(failed)
+  );
+  const batch = structured(
+    await callTool('batch', {
+      calls: [
+        { tool_name: 'node_create', arguments: { class: 'SceneNode', name: 'PluginBatchNode' } },
+        { tool_name: 'e2etools_add_boxes', arguments: { count: 1 } }
+      ]
+    })
+  );
+  const batchBoxes = await countBoxes();
+  await callTool('editor_undo', {});
+  const batchNodes = (structured(await callTool('node_find', { name: 'PluginBatchNode' }))?.nodes ?? []).length;
+  check(
+    'P: a plugin tool inside a batch joins its undo step',
+    batch?.ok === true && batchBoxes === 1 && (await countBoxes()) === 0 && batchNodes === 0,
+    JSON.stringify({ batch, batchBoxes, batchNodes }).slice(0, 600)
+  );
+  const preview = await callTool('call_tool', { tool_name: 'e2etools_preview', arguments: {} });
+  check(
+    'P: a plugin image tool returns an image block',
+    (preview?.content ?? []).some((block) => block.type === 'image') && structured(preview)?.width === 1,
+    JSON.stringify(preview).slice(0, 400)
+  );
+
+  const skills = toolText(await callTool('skills_list', {}));
+  const skill = toolText(await callTool('skills_get', { names: ['e2e-plugin-skill'] }));
+  const prompts = await mcp('prompts/list');
+  check(
+    'P: a plugin skill is listed, read and offered as a prompt',
+    skills.includes('e2e-plugin-skill [plugin e2e.tools]') &&
+      skill.includes('Call e2etools_add_boxes') &&
+      (prompts?.prompts ?? []).some((prompt) => prompt.name === 'e2e-plugin-skill'),
+    skills.slice(-400)
+  );
+
+  await evalInEditor(`
+    const plugins = window.__zephyrEditor.plugins;
+    for (const id of ['e2e.tools', 'e2e.clash']) {
+      await plugins.deactivatePlugin(id);
+      plugins.unregisterPlugin(id);
+    }
+    return true;
+  `);
+  const relisted = toolText(await callTool('list_toolsets', {}));
+  const gone = await callTool('call_tool', { tool_name: 'e2etools_add_boxes', arguments: { count: 1 } });
+  check(
+    'P: a deactivated plugin takes its toolset and skill with it',
+    !relisted.includes('e2etools') &&
+      gone?.isError === true &&
+      !toolText(await callTool('skills_list', {})).includes('e2e-plugin-skill'),
+    toolText(gone)
+  );
+}
+
 async function phaseB() {
   console.log('\n=== Phase B: embedded assistant loop against mock LLM ===');
   const userDataDir = path.join(tmpRoot, 'userdata-b');
@@ -1447,6 +1646,8 @@ async function phaseB() {
     const children = structured(await callTool('node_get_children', { parent: box?.node?.id }));
     const hasBox = ((children?.sub_nodes ?? children?.subNodes) ?? []).some((node) => /box/i.test(node.name ?? ''));
     check('B: box actually exists in the scene', hasBox, JSON.stringify(children?.sub_nodes ?? children?.subNodes));
+
+    await pluginToolsetChecks();
   } finally {
     await stopEditor(instance);
     mock.server.close();

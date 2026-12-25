@@ -1904,6 +1904,21 @@ export function installEditorMCPBridge(editor: Editor): void {
   const token = url.searchParams.get('mcpToken') ?? '';
   installConsoleCapture();
 
+  // The MCP service lists the toolsets and skills of plugins with its own: tell it what they are
+  // when connecting and whenever plugins add or remove some
+  let sentCatalog = '';
+  const sendPluginCatalog = () => {
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      return;
+    }
+    const catalog = JSON.stringify(editor.plugins.getMcpCatalog());
+    if (catalog !== sentCatalog) {
+      sentCatalog = catalog;
+      ws.send(`{"type":"plugin_catalog","catalog":${catalog}}`);
+    }
+  };
+  editor.plugins.on('pluginContributionsChanged', sendPluginCatalog);
+
   const connect = () => {
     if (closed) {
       return;
@@ -1918,6 +1933,8 @@ export function installEditorMCPBridge(editor: Editor): void {
           userAgent: navigator.userAgent
         })
       );
+      sentCatalog = '';
+      sendPluginCatalog();
     });
     ws.addEventListener('message', (event) => {
       void handleMessage(editor, ws!, event.data);
@@ -1953,6 +1970,45 @@ export function encodeBridgeResult(result: unknown): JsonValue {
     (json as Record<string, JsonValue>).result_truncated = truncations;
   }
   return json;
+}
+
+/**
+ * Runs a tool a plugin registered for an agent. Its result goes back as JSON text, so its keys
+ * stay as the plugin wrote them rather than being snake-cased as editor results are.
+ */
+async function callPluginTool(editor: Editor, params: any) {
+  const name = typeof params?.name === 'string' ? params.name : '';
+  let args: Record<string, unknown>;
+  try {
+    args = JSON.parse(typeof params?.arguments_json === 'string' ? params.arguments_json : '{}') ?? {};
+  } catch (err) {
+    return { ok: false, error: `The arguments are not JSON: ${err}`, rolled_back: false };
+  }
+  const outcome = await editor.plugins.callMcpTool(name, args);
+  let resultJson: string | undefined;
+  try {
+    resultJson = outcome.result === undefined ? undefined : JSON.stringify(outcome.result);
+  } catch (err) {
+    return {
+      ok: false,
+      error: outcome.ok ? `${name} returned a result that cannot be stored as JSON: ${err}` : outcome.error,
+      rolled_back: outcome.rolledBack
+    };
+  }
+  return outcome.ok
+    ? { ok: true, result_json: resultJson ?? 'null', rolled_back: false }
+    : { ok: false, error: outcome.error, result_json: resultJson, rolled_back: outcome.rolledBack };
+}
+
+/** Logs the plugin toolsets and skills the MCP service left out, for the plugin's author */
+function reportRejectedPluginContributions(params: any) {
+  for (const item of Array.isArray(params?.rejected) ? params.rejected : []) {
+    const what = item?.toolset ? `toolset '${item.toolset}'` : `skill '${item?.skill ?? ''}'`;
+    console.error(
+      `[editor-plugin:${item?.plugin_id ?? ''}] The MCP service left out ${what}: ${item?.reason}`
+    );
+  }
+  return { err: null };
 }
 
 /**
@@ -5221,6 +5277,10 @@ ${err.stack}`
       return await resumeToolScript(params);
     case 'script_abort':
       return abortToolScript();
+    case 'plugin_tool_call':
+      return await callPluginTool(editor, params);
+    case 'plugin_catalog_rejected':
+      return reportRejectedPluginContributions(params);
     case 'node_duplicate':
       return await duplicateNode(getSceneController(editor), params);
     case 'editor_select':

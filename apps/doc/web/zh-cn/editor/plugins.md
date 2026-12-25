@@ -8,6 +8,7 @@
 - 工具栏按钮
 - 自定义编辑工具
 - 自定义属性面板访问器
+- 供通过 MCP 操作编辑器的 Agent 使用的工具与技能
 - 插件设置与持久化状态
 
 当前界面入口是 `Project -> Plugin Manager...`，用于管理安装的所有编辑器插件；这些插件保存在编辑器的全局数据库中，并在同一浏览器配置下对所有本地项目可见。
@@ -231,6 +232,7 @@ export default plugin;
 - `ctx.registerToolbarItem(...)`：注册工具栏按钮
 - `ctx.registerEditTool(...)`：注册自定义场景编辑工具
 - `ctx.registerPropertyAccessors(...)`：扩展属性面板
+- `ctx.registerToolset(...)` 与 `ctx.registerSkill(...)`：经 MCP 给 Agent 提供工具和说明，见下文"面向 Agent 的工具"
 - `ctx.on(...)`：监听编辑器事件，例如场景打开、选择变化、节点变化
 - `ctx.log(...)`：输出插件日志
 
@@ -282,6 +284,90 @@ await menuCtx.scene.commands.executeUserCallback(
   }
 );
 ```
+
+---
+
+## 面向 Agent 的工具
+
+Claude Code、Codex 这类 Agent 通过桌面版编辑器的 [MCP 服务](zh-cn/editor/desktop.md) 操作编辑器。插件可以用 `ctx.registerToolset(...)` 给它们提供自己的工具。插件启用期间，它的工具集与编辑器自带的工具集一样，出现在 `list_toolsets` 的列表里，能被 `search_tools` 搜到、用 `describe_toolset` 查看，其中的工具也同样经 `call_tool`、`batch` 和 `editor_run_script` 运行。
+
+```ts
+import type { EditorPluginDefinition } from '@zephyr3d/editor/editor-plugin';
+import { Vector3 } from '@zephyr3d/base';
+import type { Scene } from '@zephyr3d/scene';
+
+const plugin: EditorPluginDefinition = {
+  activate(ctx) {
+    ctx.registerToolset({
+      name: 'city',
+      description: 'Lay out city blocks: rows of box buildings on a grid.',
+      tools: [
+        {
+          name: 'city_add_block',
+          description:
+            'Add a block of rows x columns box buildings 12 m apart, starting at origin. Returns the ids of the buildings.',
+          inputSchema: {
+            type: 'object',
+            required: ['rows', 'columns'],
+            properties: {
+              rows: { type: 'integer', minimum: 1, maximum: 10 },
+              columns: { type: 'integer', minimum: 1, maximum: 10 },
+              origin: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 }
+            },
+            additionalProperties: false
+          },
+          outputSchema: {
+            type: 'object',
+            properties: { ids: { type: 'array', items: { type: 'string' } } }
+          },
+          async handler(args, toolCtx) {
+            const scene = toolCtx.scene;
+            if (!scene?.scene) {
+              throw new Error('Open a scene first');
+            }
+            const [x, y, z] = args.origin ?? [0, 0, 0];
+            const ids: string[] = [];
+            for (let row = 0; row < args.rows; row++) {
+              for (let column = 0; column < args.columns; column++) {
+                const position = new Vector3(x + column * 12, y, z + row * 12);
+                const box = await scene.commands.addShapeNode(scene.scene as Scene, 'box', position);
+                ids.push(box.persistentId);
+              }
+            }
+            return { ids };
+          }
+        }
+      ]
+    });
+  }
+};
+
+export default plugin;
+```
+
+- **命名**：工具集名最多 32 个字符，由小写字母、数字和下划线组成，以字母开头；每个工具名都以"工具集名加下划线"开头，例如工具集 `city` 里的 `city_add_block`。与编辑器自带工具集同名、或含有与编辑器自带工具同名的工具的工具集不会被收录，编辑器控制台会说明原因。
+- **描述**：Agent 只凭工具集和工具的描述来选用、调用工具，所以要写清工具做什么、需要什么、返回什么。
+- **参数**：`inputSchema` 是一个对象的 JSON Schema。编辑器在运行 handler 之前按它检查参数，不符时把问题返回给 Agent，不进 handler；检查的关键字有 `type`、`enum`、`const`、`required`、`properties`、`additionalProperties`、`items`、`minItems`、`maxItems`、`minimum`、`maximum`、`minLength`、`maxLength`、`anyOf` 和 `oneOf`。不提供时，工具被描述为没有参数。
+- **结果**：handler 返回一个可存为 JSON 的值，Agent 原样收到；不是对象的值以 `{ result }` 的形式送达。`outputSchema` 同样是一个对象的 Schema，告诉 Agent 结果里有什么。要表示失败，抛出错误或返回带 `err` 的对象，Agent 会收到这条信息。
+- **撤销**：handler 经编辑器命令（`toolCtx.scene.commands`，包括 `executeCommand` 和 `executeUserCallback`）所做的修改合成撤销历史中的一步，标记为 Agent 所做，`editor_undo` 或 **Edit > Undo** 会整体撤回这次调用；handler 失败时这些修改会被撤销。在 `batch` 或 `editor_run_script` 中调用时，它们并入批处理或脚本的那一步。直接改场景对象的修改不在撤销历史里，改完要调用 `toolCtx.scene.notifySceneChanged()`，场景才会被保存。
+- **只读工具**：不做任何修改的工具设 `readOnly: true`，内置助手运行它们时不再请求批准。
+- **图片**：设 `image: true`，返回的对象在 `dataUrl` 里放一个 data URL（例如 `canvas.toDataURL()` 的结果）。Agent 会看到这张图，其余字段连同 `mimeType` 作为结果；在批处理或脚本中只保留这些字段。
+- **时限**：一次调用最长运行 `timeoutMs`，默认 60 秒，最多 600 秒。
+- `toolCtx.scene` 是当前打开的场景及其命令，没有打开场景时为 `null`。
+
+`ctx.registerSkill(...)` 用来添加技能：Agent 在做某类任务前阅读的 Markdown 说明，例如何时用插件的工具、按什么顺序用。
+
+```ts
+ctx.registerSkill({
+  name: 'city-layout',
+  description: 'Laying out a city with the city tools',
+  instructions: 'Block out the streets first, then fill each block with city_add_block...'
+});
+```
+
+技能与编辑器自带的技能一样，出现在 `skills_list` 里，用 `skills_get` 读取，并作为 MCP prompt 提供。技能名由 1-64 个小写字母、数字和连字符组成。与自带技能同名的插件技能会取代自带技能，项目 `/skills` 目录里保存的同名技能又会取代这两者。
+
+插件被禁用或移除时，它的工具集和技能随之消失。默认开启工具搜索时，Agent 能立即找到新注册的工具集；以 `EDITOR_MCP_TOOL_SEARCH=0` 启动编辑器时，`tools/list` 会包含插件工具，但已经列过工具的客户端要重新连接后才能看到新的工具。
 
 ---
 
