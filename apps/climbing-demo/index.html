@@ -67,6 +67,17 @@
         width: 64px;
       }
 
+      #bottom {
+        left: 12px;
+        bottom: 12px;
+        max-width: calc(100% - 48px);
+        overflow-x: auto;
+      }
+
+      #bottom pre {
+        white-space: pre;
+      }
+
       pre {
         margin: 0;
         font:
@@ -98,6 +109,13 @@
     </div>
     <div id="right" class="panel">
       <label
+        >show
+        <select id="view">
+          <option value="character">character</option>
+          <option value="capsule">capsule</option>
+        </select>
+      </label>
+      <label
         >climbing moves by
         <select id="mode">
           <option value="move">move()</option>
@@ -105,6 +123,13 @@
         </select>
       </label>
       <div id="tunables"></div>
+    </div>
+    <div id="bottom" class="panel">
+      <pre id="facts">Loading the character…</pre>
+      <details>
+        <summary>climb clip, sampled</summary>
+        <pre id="climb-table"></pre>
+      </details>
     </div>
     <script type="module" src="js/main.js"></script>
   </body>

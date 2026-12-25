@@ -18,13 +18,20 @@ import {
   NodePhysics,
   PBRMetallicRoughnessMaterial,
   PerspectiveCamera,
-  Scene
+  Scene,
+  SceneNode
 } from '@zephyr3d/scene';
+import { CharacterAnimator, look as fit } from './character/animator';
+import { loadCharacter } from './character/character';
 import { Climber } from './climb/climber';
 import type { ClimbMoveMode } from './climb/settings';
 import { LAYER_PROPS, settings } from './climb/settings';
 import { buildCourse } from './course';
 import { ClimbDebug } from './debug';
+
+/** Where the animation clips are: `?assets=<url>`, such as `?assets=assets/` for copies beside the page */
+const ASSET_BASE =
+  new URL(location.href).searchParams.get('assets') ?? 'https://cdn.zephyr3d.com/misc/animations/';
 
 const app = new Application({
   backend: (await backendWebGPU.supported()) ? backendWebGPU : backendWebGL2,
@@ -56,52 +63,70 @@ const actions = new InputActionMap('climb', {
 });
 getInput().addActionMap(actions);
 
-/** Number inputs of the settings panel: key, label, step */
-const TUNABLES: [keyof typeof settings, string, number][] = [
-  ['jumpSpeed', 'jump speed', 0.1],
-  ['forwardReach', 'forward reach', 0.05],
-  ['mantleMin', 'climb onto, min', 0.05],
-  ['mantleMax', 'climb onto, max', 0.05],
-  ['hangMax', 'grab standing, max', 0.05],
-  ['catchMin', 'grab in air, below hands', 0.05],
-  ['catchMax', 'grab in air, above hands', 0.05],
-  ['hangDrop', 'hands above feet', 0.05],
-  ['shimmySpeed', 'shimmy speed', 0.1],
-  ['shimmyMaxStep', 'shimmy max step', 0.01],
-  ['shimmyMaxAngle', 'shimmy max angle', 1],
-  ['ladderSpeed', 'ladder speed', 0.1],
-  ['climbUpRise', 'climb up: rise', 0.05],
-  ['climbUpForward', 'climb up: forward', 0.05]
+type Tunable = [Record<string, unknown>, string, string, number];
+/** Number inputs of the settings panel: object, key, label, step */
+const TUNABLES: Tunable[] = [
+  [settings, 'walkSpeed', 'walk speed', 0.1],
+  [settings, 'jumpSpeed', 'jump speed', 0.1],
+  [settings, 'forwardReach', 'forward reach', 0.05],
+  [settings, 'mantleMin', 'climb onto, min', 0.05],
+  [settings, 'mantleMax', 'climb onto, max', 0.05],
+  [settings, 'hangMax', 'grab standing, max', 0.05],
+  [settings, 'catchMin', 'grab in air, below hands', 0.05],
+  [settings, 'catchMax', 'grab in air, above hands', 0.05],
+  [settings, 'hangDrop', 'hands above feet', 0.05],
+  [settings, 'shimmySpeed', 'shimmy speed', 0.1],
+  [settings, 'shimmyMaxStep', 'shimmy max step', 0.01],
+  [settings, 'shimmyMaxAngle', 'shimmy max angle', 1],
+  [settings, 'ladderSpeed', 'ladder speed', 0.1],
+  [settings, 'ladderTop', 'ladder: feet stop below top', 0.05],
+  [settings, 'climbUpRise', 'capsule climb up: rise', 0.05],
+  [settings, 'climbUpForward', 'capsule climb up: forward', 0.05],
+  [fit, 'wristAbove', 'wrists above the top', 0.01],
+  [fit, 'wristOut', 'wrists out from the wall', 0.01],
+  [fit, 'bodyClear', 'hips off the wall, at least', 0.01],
+  [fit, 'fade', 'cross fade', 0.05],
+  [fit, 'climbFade', 'cross fade, climbing up', 0.05]
 ];
 
+/** Builds the settings panel; returns a function that shows values changed by code. */
 function buildPanel() {
   const list = document.querySelector('#tunables')!;
-  for (const [key, label, step] of TUNABLES) {
+  const inputs: [HTMLInputElement, Tunable][] = [];
+  for (const tunable of TUNABLES) {
+    const [target, key, label, step] = tunable;
     const row = document.createElement('label');
     row.textContent = label;
     const input = document.createElement('input');
     input.type = 'number';
     input.step = String(step);
-    input.value = String(settings[key]);
     input.addEventListener('input', () => {
       const value = Number(input.value);
       if (Number.isFinite(value)) {
-        (settings as Record<string, unknown>)[key] = value;
+        target[key] = value;
       }
     });
     row.appendChild(input);
     list.appendChild(row);
+    inputs.push([input, tunable]);
   }
   const mode = document.querySelector<HTMLSelectElement>('#mode')!;
   mode.value = settings.moveMode;
   mode.addEventListener('change', () => {
     settings.moveMode = mode.value as ClimbMoveMode;
   });
+  const refresh = () => {
+    for (const [input, [target, key]] of inputs) {
+      input.value = String(Math.round((target[key] as number) * 1000) / 1000);
+    }
+  };
+  refresh();
+  return refresh;
 }
 
 app.ready().then(async () => {
   await initPhysics(rapierPhysics);
-  buildPanel();
+  const refreshPanel = buildPanel();
 
   const scene = new Scene();
   const sun = new DirectionalLight(scene);
@@ -110,15 +135,18 @@ app.ready().then(async () => {
   const spawn = buildCourse(scene, sun);
   const world = scene.physicsWorld!;
 
-  // The character: an upright capsule standing on its node's origin, with a nose showing where it faces
+  // The character node stands on its origin and faces -z. It shows either an upright capsule with
+  // a nose, or the animated character.
+  const hero = new SceneNode(scene);
+  hero.position.set(spawn);
   const bodyMaterial = new PBRMetallicRoughnessMaterial();
   bodyMaterial.albedoColor = new Vector4(0.3, 0.75, 0.35, 1);
   bodyMaterial.metallic = 0;
-  const hero = new Mesh(scene, new CapsuleShape({ radius: 0.3, height: 1.2, anchor: 0 }), bodyMaterial);
-  hero.position.set(spawn);
-  sun.shadow.shadowRegion.addDynamicCaster(hero);
+  const capsule = new Mesh(scene, new CapsuleShape({ radius: 0.3, height: 1.2, anchor: 0 }), bodyMaterial);
+  capsule.parent = hero;
+  sun.shadow.shadowRegion.addDynamicCaster(capsule);
   const nose = new Mesh(scene, new BoxShape({ size: 0.16, sizeY: 0.1, sizeZ: 0.24 }), bodyMaterial);
-  nose.parent = hero;
+  nose.parent = capsule;
   nose.position.setXYZ(0, 1.5, -0.3);
   const controller = new CharacterController();
   controller.height = 1.8;
@@ -172,7 +200,20 @@ app.ready().then(async () => {
     jump = false;
   });
 
+  // Capsule or character
+  let animator: CharacterAnimator | null = null;
+  const view = document.querySelector<HTMLSelectElement>('#view')!;
+  const showView = () => {
+    const character = view.value === 'character' && !!animator;
+    capsule.showState = character ? 'hidden' : 'inherit';
+    if (animator) {
+      animator.enabled = character;
+    }
+  };
+  view.addEventListener('change', showView);
+
   const status = document.querySelector('#status')!;
+  const facts = document.querySelector('#facts')!;
   let statusTimer = 0;
   app.on('tick', (dt) => {
     const seconds = dt / 1000;
@@ -180,7 +221,9 @@ app.ready().then(async () => {
     statusTimer += seconds;
     if (statusTimer >= 0.1) {
       statusTimer = 0;
-      status.textContent = debug.text(climber);
+      status.textContent = animator?.enabled
+        ? `${debug.text(climber)}\n${animator.debugText()}`
+        : debug.text(climber);
     }
   });
 
@@ -192,4 +235,22 @@ app.ready().then(async () => {
 
   getEngine().setRenderable(scene, 0);
   app.run();
+
+  try {
+    const character = await loadCharacter(scene, hero, sun, ASSET_BASE, (text) => {
+      facts.textContent = text;
+    });
+    animator = new CharacterAnimator(scene, climber, character);
+    // Fitted to the clips: hands where the hanging clip has them, walking at the walk's own pace
+    settings.hangDrop = animator.hangDrop;
+    settings.ladderTop = animator.ladderTop;
+    settings.walkSpeed = animator.walkSpeed;
+    refreshPanel();
+    facts.textContent = animator.factsText();
+    document.querySelector('#climb-table')!.textContent = animator.climbText();
+    showView();
+  } catch (err) {
+    facts.textContent = `The character could not be loaded, showing the capsule: ${err instanceof Error ? err.message : err}`;
+    console.error(err);
+  }
 });

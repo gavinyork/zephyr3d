@@ -41,6 +41,11 @@ export const settings = {
   /** Shimmying stops where the wall turns more than this */
   shimmyMaxAngle: 30,
   ladderSpeed: 1.5,
+  /**
+   * How far below the top of a ladder the feet stop: where the hands are, above the feet, when
+   * climbing off its top
+   */
+  ladderTop: 0.9,
   /** Climbing up: time to rise to the top, then to move onto it */
   climbUpRise: 0.5,
   climbUpForward: 0.3,

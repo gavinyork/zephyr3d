@@ -58,6 +58,7 @@
     "@zephyr3d/scene": "workspace:^0.14.0",
     "@zephyr3d/backend-webgl": "workspace:^0.2.2",
     "@zephyr3d/backend-webgpu": "workspace:^0.3.0",
+    "@zephyr3d/loaders": "workspace:^0.3.1",
     "@zephyr3d/physics": "workspace:^0.2.1",
     "@zephyr3d/physics-rapier": "workspace:^0.1.5"
   }

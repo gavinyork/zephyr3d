@@ -112,8 +112,9 @@ export function buildCourse(scene: Scene, sun: DirectionalLight) {
     ledge(new Vector3(x1 - x0, height, 1), new Vector3((x0 + x1) / 2, height / 2, -20.5));
   }
 
-  // Ladders: against a 3 m platform, standing free, and leaning 15 degrees against a 2.9 m platform
-  const ladder = (foot: Vector3, rotation: Quaternion, length: number) => {
+  // Ladders: against a 3 m platform, standing free (climbed from either side), and leaning 15
+  // degrees against a 2.9 m platform
+  const ladder = (foot: Vector3, rotation: Quaternion, length: number, twoSided = false) => {
     const node = new SceneNode(scene);
     node.position.set(foot);
     node.rotation = rotation;
@@ -133,15 +134,17 @@ export function buildCourse(scene: Scene, sun: DirectionalLight) {
     const trigger = new Collider();
     trigger.isTrigger = true;
     trigger.layer = LAYER_LADDER;
-    trigger.size = new Vector3(0.9, length + 0.4, 0.9);
-    trigger.offset = new Vector3(0, length / 2, 0.45 + LADDER_HALF_THICKNESS);
+    // 0.9 deep in front of it, and behind it too for one climbed from both sides
+    const depth = 0.9 + LADDER_HALF_THICKNESS;
+    trigger.size = new Vector3(0.9, length + 0.4, twoSided ? 2 * depth : depth);
+    trigger.offset = new Vector3(0, length / 2, twoSided ? 0 : depth / 2);
     node.physics = new NodePhysics({ colliders: [solid, trigger] });
-    registerLadder({ node, length, halfThickness: LADDER_HALF_THICKNESS, trigger });
+    registerLadder({ node, length, halfThickness: LADDER_HALF_THICKNESS, twoSided, trigger });
   };
   const upright = Quaternion.identity();
   ledge(new Vector3(3, 3, 3), new Vector3(20, 1.5, -4));
   ladder(new Vector3(20, 0, -2.5 + LADDER_HALF_THICKNESS + 0.01), upright, 3);
-  ladder(new Vector3(26, 0, -3), upright, 3);
+  ladder(new Vector3(26, 0, -3), upright, 3, true);
   const lean = (15 * Math.PI) / 180;
   ledge(new Vector3(3, 2.9, 3), new Vector3(20, 1.45, -12));
   ladder(
