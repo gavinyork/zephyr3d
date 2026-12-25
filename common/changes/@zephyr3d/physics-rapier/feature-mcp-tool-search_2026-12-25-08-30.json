@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/physics-rapier",
+      "comment": "Fixed character controllers sinking into large box floors, sticking on them, or falling through them: the ground under a character is now found and snapped to by the engine rather than by Rapier's controller, whose casts misread large boxes (dimforge/rapier#1066). A character now stands at twice its skin width above the ground.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/physics-rapier"
+}

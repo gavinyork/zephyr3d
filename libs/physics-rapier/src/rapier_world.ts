@@ -279,20 +279,63 @@ class RapierVehicle implements BackendVehicle {
   }
 }
 
+/** What holds a character up where a move leaves it: a surface facing up. */
+interface Footing {
+  /** How far above it the character's feet are; negative when sunk into it. */
+  gap: number;
+  key: number;
+  point: Vector3;
+  normal: Vector3;
+}
+
+/** How far above where a character moved the probe for its ground starts: ground it sank into no deeper than this lifts it back out. */
+const PROBE_LIFT = 0.25;
+/** A desired move shorter than this is none. */
+const NO_MOVE = 1e-5;
+/** The least upward lean of a normal that faces up, about 89.94 degrees from up: the controller's own test for a contact it stands on. */
+const FACING_UP = 1e-3;
+/** Farther than any collider reaches from its centre. */
+const FAR = 1e4;
+/** Beyond the skin, how far above a surface facing up a character still has footing on it. */
+const FOOTING_EXTRA = 0.05;
+const DOWN = { x: 0, y: -1, z: 0 };
+const UP = { x: 0, y: 1, z: 0 };
+
+/**
+ * Rapier's character controller, with the ground found and snapped to here.
+ *
+ * @remarks
+ * Rapier's own snap to the ground, and its push out of whatever a character overlaps when it asks
+ * for no move, cast with the skin as the distance to keep. A cast that starts within that distance
+ * of a large box misses it or hits it far too low (dimforge/rapier#1066, dimforge/parry#476), so a
+ * character sinks into a large floor, or sticks on it. Here the controller only slides, steps and
+ * climbs; the ground under the character is then read with a cast that keeps no distance, which
+ * reads a large box right, and the character rests on it at twice the skin, since at the skin
+ * itself the controller's casts along the floor graze it. The approach follows chichex/waica (MIT),
+ * which works around the same fault.
+ */
 class RapierCharacter implements BackendCharacter {
   private readonly _controller: RController;
+  private _settings: CharacterSettings;
+  /** Whether the character had footing after its last move; null until it moves, and after a teleport. */
+  private _footing: boolean | null;
   constructor(
     private readonly R: RapierAPI,
     private readonly _world: RWorld,
     settings: CharacterSettings
   ) {
     this._controller = _world.createCharacterController(settings.skinWidth);
-    this._controller.setUp({ x: 0, y: 1, z: 0 });
+    this._controller.setUp(UP);
     this._controller.setSlideEnabled(true);
+    // The ground is snapped to in move()
+    this._controller.disableSnapToGround();
+    this._settings = settings;
+    this._footing = null;
     this.configure(settings);
   }
   configure(s: CharacterSettings) {
     const c = this._controller;
+    this._settings = s;
     c.setOffset(s.skinWidth);
     c.setMaxSlopeClimbAngle(s.slopeLimit);
     c.setMinSlopeSlideAngle(s.slideSlope);
@@ -301,40 +344,207 @@ class RapierCharacter implements BackendCharacter {
     } else {
       c.disableAutostep();
     }
-    if (s.snapToGround > 0) {
-      c.enableSnapToGround(s.snapToGround);
-    } else {
-      c.disableSnapToGround();
-    }
     c.setApplyImpulsesToDynamicBodies(s.pushBodies);
     c.setCharacterMass(s.characterMass);
   }
+  reset() {
+    this._footing = null;
+  }
   move(collider: BackendCollider, desired: Vector3, filter: QueryPredicate): CharacterMove {
-    const c = this._controller;
-    c.computeColliderMovement(
-      collider as RCollider,
-      vec(desired),
-      // Triggers are walked through, not around.
-      this.R.QueryFilterFlags.EXCLUDE_SENSORS,
-      undefined,
-      (other) => filter(other.handle)
-    );
-    const m = c.computedMovement();
-    const hits = [];
-    for (let i = 0; i < c.numComputedCollisions(); i++) {
-      const hit = c.computedCollision(i);
-      if (hit?.collider) {
-        hits.push({
-          key: hit.collider.handle,
-          point: new Vector3(hit.witness1.x, hit.witness1.y, hit.witness1.z),
-          normal: new Vector3(hit.normal1.x, hit.normal1.y, hit.normal1.z)
-        });
+    const self = collider as RCollider;
+    const predicate = (other: RCollider) => filter(other.handle);
+    const skin = this._settings.skinWidth;
+    const restGap = skin * 2;
+    const footingReach = skin + FOOTING_EXTRA;
+    const rising = desired.y > 0;
+    const hadFooting = this._footing ?? this.hasFooting(self, Vector3.zero(), predicate);
+    const hits: CharacterMove['hits'] = [];
+    const moved = new Vector3();
+    // With no move, the controller pushes the character out of what it overlaps, and beside a
+    // large box it reads overlap where there is a hair of gap
+    if (desired.magnitude > NO_MOVE) {
+      const c = this._controller;
+      c.computeColliderMovement(
+        self,
+        vec(desired),
+        // Triggers are walked through, not around.
+        this.R.QueryFilterFlags.EXCLUDE_SENSORS,
+        undefined,
+        predicate
+      );
+      const m = c.computedMovement();
+      moved.setXYZ(m.x, m.y, m.z);
+      for (let i = 0; i < c.numComputedCollisions(); i++) {
+        const hit = c.computedCollision(i);
+        if (hit?.collider) {
+          hits.push({
+            key: hit.collider.handle,
+            point: new Vector3(hit.witness1.x, hit.witness1.y, hit.witness1.z),
+            normal: new Vector3(hit.normal1.x, hit.normal1.y, hit.normal1.z)
+          });
+        }
       }
     }
-    return { movement: new Vector3(m.x, m.y, m.z), grounded: c.computedGrounded(), hits };
+    let footing = this.footingUnder(self, moved, predicate);
+    // Snapped when it had footing as the move began and does not rise: down a step or a slope, or
+    // off an edge it walks over, as far as the snap reaches, or up out of ground it sank into
+    if (hadFooting && !rising && footing && footing.gap - restGap <= this._settings.snapToGround) {
+      moved.y += restGap - footing.gap;
+      footing = { ...footing, gap: restGap };
+    }
+    this._footing = !!footing && footing.gap <= footingReach;
+    // Grounded as the controller counts it, on anything facing up within reach, steep or not: a
+    // character on a slope too steep to stand on keeps a small downward speed and slides off it.
+    // A character rising from a jump is not
+    const grounded = !rising && this._footing;
+    if (grounded && !hits.some((hit) => hit.key === footing!.key)) {
+      hits.push({ key: footing!.key, point: footing!.point, normal: footing!.normal });
+    }
+    return { movement: moved, grounded, hits };
   }
   dispose() {
     this._world.removeCharacterController(this._controller);
+  }
+
+  /** Whether something facing up is within reach under the character where `moved` leaves it. */
+  private hasFooting(self: RCollider, moved: Vector3, predicate: (other: RCollider) => boolean) {
+    const footing = this.footingUnder(self, moved, predicate);
+    return !!footing && footing.gap <= this._settings.skinWidth + FOOTING_EXTRA;
+  }
+  /**
+   * The surface facing up under the character where `moved` leaves it, or null when none is within
+   * reach: its own collider cast straight down from {@link PROBE_LIFT} above, as far as it may snap.
+   * When that cast finds nothing or starts inside something, the character may have sunk into its
+   * ground deeper than the lift; when it has not, what the lifted collider starts inside is above
+   * it (a low ceiling), and the cast starts where the character is instead.
+   */
+  private footingUnder(
+    self: RCollider,
+    moved: Vector3,
+    predicate: (other: RCollider) => boolean
+  ): Footing | null {
+    const at = self.translation();
+    const next = { x: at.x + moved.x, y: at.y + moved.y, z: at.z + moved.z };
+    const skin = this._settings.skinWidth;
+    const reach = Math.max(skin + FOOTING_EXTRA, this._settings.snapToGround + skin * 2);
+    const lifted = this.castDown(
+      self,
+      { x: next.x, y: next.y + PROBE_LIFT, z: next.z },
+      PROBE_LIFT + reach,
+      predicate
+    );
+    // A hit at the very start is the lifted collider overlapping something, which a cast misreads
+    if (lifted && lifted.time_of_impact > skin) {
+      return this.footingOn(
+        lifted.time_of_impact - PROBE_LIFT,
+        lifted.collider.handle,
+        lifted.witness1,
+        lifted.normal1
+      );
+    }
+    const sunk = this.sunkInto(self, next, predicate);
+    if (sunk || !lifted) {
+      return sunk;
+    }
+    const unlifted = this.castDown(self, next, reach, predicate);
+    return unlifted
+      ? this.footingOn(unlifted.time_of_impact, unlifted.collider.handle, unlifted.witness1, unlifted.normal1)
+      : null;
+  }
+  /**
+   * The ground a character at `next` sank into, or null when its feet are above what lies under its
+   * centre: read with rays along the vertical through its centre, which read a large box right where
+   * a cast that starts inside it does not. A box it overlaps from the side is not under its centre,
+   * so it is not lifted onto it.
+   */
+  private sunkInto(
+    self: RCollider,
+    next: { x: number; y: number; z: number },
+    predicate: (other: RCollider) => boolean
+  ): Footing | null {
+    const R = this.R;
+    // From inside its own collider, a ray down leaves it at its bottom
+    const below = self.castRay(new R.Ray(self.translation(), DOWN), FAR, false);
+    if (below < 0) {
+      return null;
+    }
+    const flags = R.QueryFilterFlags.EXCLUDE_SENSORS;
+    const down = this._world.castRayAndGetNormal(
+      new R.Ray(next, DOWN),
+      below,
+      true,
+      flags,
+      undefined,
+      self,
+      undefined,
+      predicate
+    );
+    if (!down) {
+      return null;
+    }
+    if (down.timeOfImpact > 0) {
+      const point = { x: next.x, y: next.y - down.timeOfImpact, z: next.z };
+      return this.footingOn(down.timeOfImpact - below, down.collider.handle, point, down.normal);
+    }
+    // The centre is inside the ground: a ray leaving a solid has the normal of the face it leaves by, turned inward
+    const up = this._world.castRayAndGetNormal(
+      new R.Ray(next, UP),
+      below,
+      false,
+      flags,
+      undefined,
+      self,
+      undefined,
+      predicate
+    );
+    if (!up) {
+      return null;
+    }
+    const point = { x: next.x, y: next.y + up.timeOfImpact, z: next.z };
+    return this.footingOn(-(below + up.timeOfImpact), up.collider.handle, point, {
+      x: -up.normal.x,
+      y: -up.normal.y,
+      z: -up.normal.z
+    });
+  }
+  /** The collider cast straight down from `from`, keeping no distance to what it hits. */
+  private castDown(
+    self: RCollider,
+    from: { x: number; y: number; z: number },
+    reach: number,
+    predicate: (other: RCollider) => boolean
+  ) {
+    return this._world.castShape(
+      from,
+      self.rotation(),
+      DOWN,
+      self.shape,
+      0,
+      reach,
+      true,
+      this.R.QueryFilterFlags.EXCLUDE_SENSORS,
+      undefined,
+      self,
+      undefined,
+      predicate
+    );
+  }
+  /** What holds the character up `gap` above a surface, or null when the surface does not face up. */
+  private footingOn(
+    gap: number,
+    key: number,
+    point: { x: number; y: number; z: number },
+    normal: { x: number; y: number; z: number }
+  ): Footing | null {
+    if (normal.y < FACING_UP) {
+      return null;
+    }
+    return {
+      gap,
+      key,
+      point: new Vector3(point.x, point.y, point.z),
+      normal: new Vector3(normal.x, normal.y, normal.z)
+    };
   }
 }
 

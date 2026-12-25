@@ -893,6 +893,7 @@ export class PhysicsSimulation
     if (!translationEquals(bodyEntry.lastMatrix, host)) {
       // Moved by something else since: start from where the node is.
       this._teleport(bodyEntry, pose);
+      controller.reset?.();
     } else {
       // The node shows a position between steps: go on from the simulated one.
       // Its rotation is the node's, set by scripts as they like.

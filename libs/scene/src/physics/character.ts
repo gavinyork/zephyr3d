@@ -122,7 +122,8 @@ export class CharacterController extends PhysicsPart {
   }
   /**
    * Gap kept between the character and what it walks against. Too small and it
-   * gets stuck in corners, too large and it visibly hovers. Default 0.02.
+   * gets stuck in corners, too large and it visibly hovers. On the ground it
+   * stands twice this high. Default 0.02.
    */
   get skinWidth() {
     return this._skinWidth;

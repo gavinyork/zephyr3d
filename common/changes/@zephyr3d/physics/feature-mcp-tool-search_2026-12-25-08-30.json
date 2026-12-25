@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/physics",
+      "comment": "A character controller moved to a new place by its node, not by a move, now starts over on the ground there.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/physics"
+}

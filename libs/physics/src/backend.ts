@@ -231,6 +231,8 @@ export interface BackendCharacter {
   configure(settings: CharacterSettings): void;
   /** Works out how far a collider can go towards `desired`, sliding and stepping. */
   move(collider: BackendCollider, desired: Vector3, filter: QueryPredicate): CharacterMove;
+  /** Forgets what the character stood on: it was put somewhere else, not moved there. */
+  reset?(): void;
   dispose(): void;
 }
 
