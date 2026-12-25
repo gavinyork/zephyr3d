@@ -1,0 +1,25 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Add Engine.getRenderable and Engine.renderLayers to read what each render layer draws. Errors thrown while loading or running scripts are logged as the error itself rather than its message, so the console shows where they were thrown.",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "ShadowRegion works out its region when the region is read, so changing the box returned by manualRegion or limit in place takes effect.",
+      "type": "patch"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Grass layers can be removed with GrassRenderer.removeLayer, which takes their blades and painted density with them, and GrassRenderer.addLayer can insert a layer at a given index. Each layer keeps the seed of its blade placement (GrassLayer.seed) and saves it with the scene, so removing a layer leaves the blades of the others where they were; scenes saved before load with the blades they had.",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "GrassLayer.getSettings and applySettings read and change every setting saved with a grass layer in one call (GrassLayerSettings), and ClipmapTerrain.runtimeVirtualTextureOptions returns the options the runtime virtual texture was enabled with.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}

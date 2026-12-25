@@ -1,0 +1,60 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/editor",
+      "comment": "The MCP service publishes seven tools in tools/list: editor_wait_ready, editor_status, editor_screenshot and four tool-search tools (list_toolsets, search_tools, describe_toolset, call_tool) through which agents find, read and run the other tools, grouped into toolsets. The published list stays the same across editor versions, so tools added later are found without reconnecting. tools/call still takes every tool name, and starting the editor with EDITOR_MCP_TOOL_SEARCH=0 publishes every tool as before.",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/editor",
+      "comment": "The MCP service brings the English guides of the documentation (docs_list_guides, docs_search_guides, docs_read_guide) and skills, instructions an agent reads before a kind of task: writing and play testing runtime scripts, assembling scenes, lighting and the look of a scene, outdoor worlds, physics, and models and animation. skills_save adds skills of the project's own, kept in its /skills folder, and every skill is also offered as an MCP prompt, which clients such as Claude Code show as a slash command.",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/editor",
+      "comment": "New MCP tools to see a scene: scene_outline returns the whole node tree in one call with transforms, bounds, materials and scripts, node_find finds nodes by name, class, script or material, and scene_capture_view renders the scene alone, without panels or gizmos, from the editor view or given viewpoints without moving the editor camera. The property list tools take a group, names or keywords to return part of a long list.",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/editor",
+      "comment": "Add the MCP play toolset to run a scene in a play window the agent controls: play_start opens it, play_step advances it frame by frame on a fixed clock, play_input sends keyboard and pointer input, play_query reads the running nodes, play_logs the console output and script errors with their stacks, and play_screenshot the canvas. The window has a token of its own that only answers play requests, and it opens once the editor view has finished compiling the shaders of a scene just opened.",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/editor",
+      "comment": "Edits made through MCP tools go on the editor's undo history, so Edit > Undo reverts them too. New MCP tools: editor_undo, editor_redo and editor_history step through it, by default stopping before the user's own edits; batch runs several tool calls as one undo step, undone when one fails; editor_run_script runs a script that calls editor tools with loops and conditions as one undo step, undone when it fails or runs out of time; node_duplicate copies a node with an offset; editor_select and editor_focus select nodes and fly the editor camera to them. scene_restore now also puts back the project files changed after the checkpoint.",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/editor",
+      "comment": "Changes to terrain detail layers and grass layers can be undone, from the terrain panel and from MCP alike. The terrain panel gains Remove Layer for grass layers, and MCP gains terrain_remove_grass_layer; removing a layer leaves the blades of the others where they were.",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/editor",
+      "comment": "New MCP asset tools: asset_search finds project assets by words in their paths, by type and by what they reference, asset_info describes one (a texture's size, a mesh's triangles and LODs, the assets a scene uses with the missing ones marked), and texture_generate writes a texture computed by a script for each pixel, such as noise masks or seamless detail textures. The noise functions of procedural scripts take an optional period, so the noise repeats seamlessly.",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/editor",
+      "comment": "The Create Project dialog of the desktop app can start a project from a template that runs at once: Third Person, First Person or Showroom, made of built-in meshes and materials with scripts the project can change. project_create over MCP takes the same templates.",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/editor",
+      "comment": "New MCP tools project_get_settings and project_set_settings read and change the project settings, and project_build builds the project and then loads the build in a hidden window to report the errors it logged and the files it could not find. A built page marks its <html> element with data-zephyr-started once its startup scene has been drawn.",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/editor",
+      "comment": "MCP tools describe the fields of their results with output schemas, read through describe_toolset. Six tools are renamed after their toolsets (material_create, material_clone, scene_create, scene_open, scene_save, mesh_create_shape) and still answer to their former names. A result with an array too long to return in full keeps the array as it is and says beside it what was left out.",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/editor",
+      "comment": "MCP property lists show the current value of each property instead of its default, and mark the ones that do not apply as things are. A property edit over MCP that creates an object, such as the shadow region of a light, now applies the fields set with it. Scenes edited over MCP are marked as changed, and screenshots of a headless editor no longer time out.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/editor"
+}
