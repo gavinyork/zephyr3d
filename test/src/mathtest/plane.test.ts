@@ -1,4 +1,4 @@
-import { Plane, Ray, Vector3 } from '@zephyr3d/base';
+import { AABB, Plane, Ray, Vector3 } from '@zephyr3d/base';
 import { rand, numberEquals } from './common';
 
 /** Build a normalised Ray from origin and direction components. */
@@ -110,5 +110,33 @@ describe('Ray.intersectionTestPlane', () => {
       );
       expect(Math.abs(plane.distanceToPoint(hit))).toBeLessThan(1e-4);
     }
+  });
+});
+
+describe('Plane box corner selection', () => {
+  // x >= 0 is in front; the box crosses the plane with its center behind it.
+  const crossing = new AABB(new Vector3(-1, -1, -1), new Vector3(0.5, 1, 1));
+  const behind = new AABB(new Vector3(-3, -1, -1), new Vector3(-2, 1, 1));
+
+  test('a copied plane classifies boxes like the original', () => {
+    const plane = new Plane(1, 0, 0, 0);
+    const copy = new Plane(plane);
+    expect(plane.px).toBe(1);
+    expect(copy.px).toBe(plane.px);
+    expect(copy.nx).toBe(plane.nx);
+    expect(crossing.behindPlane(copy)).toBe(false);
+    expect(behind.behindPlane(copy)).toBe(true);
+  });
+
+  test('set and assign refresh the corner selection', () => {
+    const plane = new Plane(-1, 0, 0, 0);
+    expect(crossing.behindPlane(plane)).toBe(false);
+    plane.set([1, 0, 0, 0]);
+    expect(plane.px).toBe(1);
+    expect(behind.behindPlane(plane)).toBe(true);
+    plane.assign([-1, 0, 0, -5]);
+    expect(plane.px).toBe(-1);
+    expect(behind.behindPlane(plane)).toBe(true);
+    expect(crossing.behindPlane(plane)).toBe(true);
   });
 });
