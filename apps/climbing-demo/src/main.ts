@@ -143,6 +143,11 @@ app.ready().then(async () => {
   const sun = new DirectionalLight(scene);
   sun.lookAt(new Vector3(-8, 12, 6), Vector3.zero(), Vector3.axisPY());
   sun.castShadow = true;
+  sun.shadow.shadowMapSize = 2048;
+  sun.shadow.numShadowCascades = 4;
+  sun.shadow.shadowCaching = true;
+  sun.shadow.depth16 = true;
+  sun.shadow.shadowDistance = 100;
   const spawn = buildCourse(scene, sun);
   const world = scene.physicsWorld!;
 
