@@ -12,7 +12,7 @@ import {
   ScenePhysicsSettings
 } from '@zephyr3d/scene';
 import { registerLadder } from './climb/ladder';
-import { LAYER_CLIMBABLE, LAYER_LADDER, LAYER_PROPS } from './climb/settings';
+import { LAYER_CLIMBABLE, LAYER_LADDER, LAYER_PROPS } from './layers';
 
 /** Half the thickness of a ladder's solid collider */
 const LADDER_HALF_THICKNESS = 0.03;

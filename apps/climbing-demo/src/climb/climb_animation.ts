@@ -1,17 +1,43 @@
 import { Quaternion, Vector3 } from '@zephyr3d/base';
-import type {
-  AnimationPlayback,
-  AnimationRootMotionMode,
-  PlayAnimationOptions,
-  Scene,
-  SceneNode
-} from '@zephyr3d/scene';
-import { getDevice, RootMotionWarp } from '@zephyr3d/scene';
-import type { ClimbAnimator, ClimbFrom, Climber } from '../climb/climber';
-import type { Ledge } from '../climb/probe';
-import { ladderFrame } from '../climb/ladder';
-import { LAYER_CLIMBABLE } from '../climb/settings';
-import type { ClipFacts, ClipName, LimbLengths, LoadedCharacter } from './character';
+import type { AnimationPlayback, AnimationRootMotionMode, SceneNode } from '@zephyr3d/scene';
+import { RootMotionWarp } from '@zephyr3d/scene';
+import type { ClimbAnimator, ClimbFrom, Climber } from './climber';
+import type { Ledge } from './probe';
+import { ladderFrame } from './ladder';
+import type { ClimbClipSlot, ClimbClips } from './climb_clips';
+import type { ClipChannel } from './clip_channel';
+import type { ClipFacts, LimbLengths } from './clip_tools';
+import type { GripGoal } from './grip_ik';
+import { GripIK } from './grip_ik';
+
+/** How the character is fitted to what it holds */
+export interface ClimbFit {
+  /** Wrists above the top of a ledge they grip */
+  wristAbove: number;
+  /** Wrists out from the face of the wall */
+  wristOut: number;
+  /** Least distance from the model's origin, the middle of its hips, to a wall or ladder in front */
+  bodyClear: number;
+  /** Cross fade between looping clips, seconds */
+  fade: number;
+  /** Cross fade into and out of climbing up, seconds */
+  climbFade: number;
+}
+
+export function createClimbFit(overrides: Partial<ClimbFit> = {}): ClimbFit {
+  return { wristAbove: 0.04, wristOut: 0.04, bodyClear: 0.18, fade: 0.2, climbFade: 0.15, ...overrides };
+}
+
+/** Picks the clips while the character is not climbing, and where its model sits then. */
+export interface FootAnimator {
+  /**
+   * Called each frame the climbing clips leave the model to it: `onFoot` when the character moves
+   * on its own, otherwise it hangs or is on a ladder and nothing is to be played.
+   */
+  update(dt: number, onFoot: boolean): void;
+  /** Offset of the model from the character node, in the node's space, wanted on foot */
+  readonly offset: Vector3;
+}
 
 /** Where a climb up starts in the climb clip */
 interface ClimbStartAt {
@@ -19,22 +45,6 @@ interface ClimbStartAt {
   /** The wrists then, with the hips held where the clip starts them */
   hands: [Vector3, Vector3];
 }
-import type { GripGoal } from './grip_ik';
-import { GripIK } from './grip_ik';
-
-/** How the character is fitted to what it holds; tunable from the panel */
-export const look = {
-  /** Wrists above the top of a ledge they grip */
-  wristAbove: 0.04,
-  /** Wrists out from the face of the wall */
-  wristOut: 0.04,
-  /** Least distance from the model's origin, the middle of its hips, to a wall or ladder in front */
-  bodyClear: 0.18,
-  /** Cross fade between looping clips, seconds */
-  fade: 0.2,
-  /** Cross fade into and out of climbing up, seconds */
-  climbFade: 0.15
-};
 
 /** Time constant the model's offset and lean follow their goals with, seconds */
 const FOLLOW_TIME = 0.1;
@@ -44,16 +54,6 @@ const CLIMB_FIT_TIME = 0.05;
 const GRIP_TIME = 0.08;
 /** Keeps the shimmy clip on this long after the last step along the ledge, seconds */
 const SHIMMY_HOLD = 0.25;
-/** Off the ground without a jump, longer than this is a fall rather than a step down, seconds */
-const AIR_GRACE = 0.15;
-/** A jump stays a jump this long even if the capsule has not left the ground, seconds */
-const MIN_AIR = 0.1;
-/** Landing faster than this plays the landing clip, m/s */
-const LAND_SPEED = 2;
-/** Cross fade into the landing clip, seconds */
-const LAND_FADE = 0.08;
-/** Walking on, the landing clip plays this long before walking takes over, seconds */
-const LAND_MOVING_HOLD = 0.15;
 const DOWN = new Vector3(0, -1, 0);
 
 interface Climb {
@@ -76,21 +76,36 @@ function heightOf(hands: [Vector3, Vector3]) {
 function vec(v: Vector3) {
   return `(${v.x.toFixed(2)}, ${v.y.toFixed(2)}, ${v.z.toFixed(2)})`;
 }
-/**
- * How far forward to move a model playing a clip, for its wrists `hands` to reach a wall `wall` in
- * front of the character node, without its body going nearer the wall than the clearance.
- */
-function fitForward(wall: number, hands: [Vector3, Vector3], wristOut: number) {
-  return Math.min(wall - wristOut - forwardOf(hands), wall - look.bodyClear);
+
+/** A line of what was measured of a clip, for the screen */
+export function clipFactsText(name: string, f: ClipFacts) {
+  const deg = (radians: number) => `${Math.round((radians * 180) / Math.PI)}°`;
+  return `${name.padEnd(12)}${f.duration.toFixed(2)}s  moves ${vec(f.total)}  hands up ${heightOf(f.hands).toFixed(2)} fwd ${forwardOf(f.hands).toFixed(2)}  ankles ${vec(f.feetStart)} → ${vec(f.feetEnd)}  made facing ${deg(f.squared.yaw)} hips at ${vec(f.squared.hips)}, turned ${deg(f.squared.turn)}`;
 }
 
 /**
- * Plays the character's clips for what the climber does: loops for walking, hanging, shimmying and
- * ladders, sped to the climber's speed, and the clips for climbing up, whose root motion, warped to
- * where the capsule stands at the end, moves the character.
+ * Plays the climbing clips for what the climber does: loops for hanging, shimmying and ladders,
+ * sped to the climber's speed, and the clip for climbing up, whose root motion, warped to where the
+ * capsule stands at the end, moves the character. Fits the hands to what they hold with IK, and
+ * the model to the ledge or ladder.
+ *
+ * @remarks
+ * The model is turned by `baseRotation` to face -z as the character node does, and moved and
+ * leaned by this; the node is turned by its owner to face where the climber faces. Clips on foot
+ * are left to {@link ClimbAnimation.foot}, sharing the channel so that either fades from the other.
+ * {@link ClimbAnimation.update} is to be called once a frame after physics has stepped.
  */
-export class CharacterAnimator implements ClimbAnimator {
-  readonly character: LoadedCharacter;
+export class ClimbAnimation implements ClimbAnimator {
+  readonly clips: ClimbClips;
+  readonly channel: ClipChannel;
+  readonly fit: ClimbFit;
+  /** The model's turn about the vertical, from how it was made to facing -z as the node does */
+  readonly baseRotation: Quaternion;
+  /** Picks the clips on foot, and where the model sits then */
+  foot: FootAnimator | null;
+  /** Speeds of the clips' own movement: m/s right, and up */
+  readonly shimmySpeed: number;
+  readonly ladderSpeed: number;
   private readonly _climber: Climber;
   private readonly _node: SceneNode;
   private readonly _grips: [GripIK, GripIK];
@@ -104,29 +119,23 @@ export class CharacterAnimator implements ClimbAnimator {
   /** Height of the top of the ladder climbed last, which the hands go no higher than */
   private _ladderTop: number;
   private _enabled: boolean;
-  private _current: { name: ClipName; playback: AnimationPlayback } | null;
   private _pending: { from: ClimbFrom; start: ClimbStartAt; ledge: Ledge; stand: Vector3 } | null;
   private _climb: Climb | null;
   private _climbUpDone: boolean;
-  private _walking: boolean;
   private _shimmyHold: number;
-  /** Jumps seen of the climber's count */
-  private _jumps: number;
-  /** Jumping or falling */
-  private _inAir: boolean;
-  /** Time off the ground, seconds */
-  private _airTime: number;
-  /** Downward speed on the last step in the air, m/s */
-  private _fallSpeed: number;
-  /** Time the landing clip has played, seconds */
-  private _landTime: number;
-  /** Speeds of the clips' own movement: m/s forward, right, and up */
-  readonly walkSpeed: number;
-  readonly shimmySpeed: number;
-  readonly ladderSpeed: number;
 
-  constructor(scene: Scene, climber: Climber, character: LoadedCharacter) {
-    this.character = character;
+  constructor(
+    climber: Climber,
+    clips: ClimbClips,
+    channel: ClipChannel,
+    baseRotation: Quaternion,
+    fit: ClimbFit = createClimbFit()
+  ) {
+    this.clips = clips;
+    this.channel = channel;
+    this.fit = fit;
+    this.baseRotation = baseRotation.clone();
+    this.foot = null;
     this._climber = climber;
     this._node = climber.node;
     this._motion = new Vector3();
@@ -135,50 +144,40 @@ export class CharacterAnimator implements ClimbAnimator {
     this._tilt = 0;
     this._ladderTop = 0;
     this._enabled = false;
-    this._current = null;
     this._pending = null;
     this._climb = null;
     this._climbUpDone = true;
-    this._walking = false;
     this._shimmyHold = 0;
-    this._jumps = climber.jumps;
-    this._inAir = false;
-    this._airTime = 0;
-    this._fallSpeed = 0;
-    this._landTime = 0;
-    const { clips } = character;
-    const rate = (facts: ClipFacts, distance: number, fallback: number) =>
-      Math.abs(distance) > 1e-3 && facts.duration > 0 ? distance / facts.duration : fallback;
-    this.walkSpeed = rate(clips.walk, Math.hypot(clips.walk.total.x, clips.walk.total.z), 1.5);
-    this.shimmySpeed = rate(clips.shimmy, clips.shimmy.total.x, 0.3);
-    this.ladderSpeed = rate(clips.ladder, clips.ladder.total.y, 0.5);
+    const facts = clips.clips;
+    const rate = (f: ClipFacts, distance: number, fallback: number) =>
+      Math.abs(distance) > 1e-3 && f.duration > 0 ? distance / f.duration : fallback;
+    this.shimmySpeed = rate(facts.shimmy, facts.shimmy.total.x, 0.3);
+    this.ladderSpeed = rate(facts.ladder, facts.ladder.total.y, 0.5);
     this._grips = [
-      new GripIK(character.left.upper, character.left.lower, character.left.hand),
-      new GripIK(character.right.upper, character.right.lower, character.right.hand)
+      new GripIK(clips.left.upper, clips.left.lower, clips.left.hand),
+      new GripIK(clips.right.upper, clips.right.lower, clips.right.hand)
     ];
     this._grips[0].goal = (wrist, shoulder, elbow) => this.gripGoal(wrist, shoulder, elbow, -1);
     this._grips[1].goal = (wrist, shoulder, elbow) => this.gripGoal(wrist, shoulder, elbow, 1);
-    character.model.animationSet.rigs[0].get()!.modifiers.push(...this._grips);
-    character.model.showState = 'hidden';
-    scene.on('afterupdate', this.update, this);
+    clips.model.animationSet.rigs[0].get()!.modifiers.push(...this._grips);
   }
   /** Feet below the top of a ledge when hanging from it, for the wrists to be on it */
   get hangDrop() {
-    return heightOf(this.character.clips.hang.hands) - look.wristAbove;
+    return heightOf(this.clips.clips.hang.hands) - this.fit.wristAbove;
   }
   /**
    * Feet below the top of a ladder where they stop on it: the climb clip starts off its top with
    * the wrists on the top, this far above the feet.
    */
   get ladderTop() {
-    return heightOf(this.character.clips.climb.hands) - look.wristAbove;
+    return heightOf(this.clips.clips.climb.hands) - this.fit.wristAbove;
   }
   /**
    * The lowest ledge the climb clip climbs from the ground: the latest it can start at has the feet
    * this far below the hands on the ledge.
    */
   get lowestClimb() {
-    return Math.min(...this.character.climbStarts.map((start) => start.reach)) - look.wristAbove;
+    return Math.min(...this.clips.climbStarts.map((start) => start.reach)) - this.fit.wristAbove;
   }
   /**
    * Where the climb clip starts climbing from the ground onto a ledge `height` above the feet: at
@@ -187,8 +186,8 @@ export class CharacterAnimator implements ClimbAnimator {
    * clip climbs from.
    */
   climbStart(height: number): ClimbStartAt | null {
-    const starts = this.character.climbStarts;
-    const ledgeOf = (i: number) => starts[i].reach - look.wristAbove;
+    const starts = this.clips.climbStarts;
+    const ledgeOf = (i: number) => starts[i].reach - this.fit.wristAbove;
     if (starts.length === 0 || ledgeOf(0) <= height) {
       return starts.length > 0 ? starts[0] : null;
     }
@@ -207,6 +206,7 @@ export class CharacterAnimator implements ClimbAnimator {
     }
     return null;
   }
+  /** Whether it animates the climber; while not, climbing up moves the capsule along fixed curves */
   get enabled() {
     return this._enabled;
   }
@@ -215,7 +215,6 @@ export class CharacterAnimator implements ClimbAnimator {
       return;
     }
     this._enabled = value;
-    this.character.model.showState = value ? 'inherit' : 'hidden';
     this._climber.animator = value ? this : null;
     if (!value) {
       if (this._climb) {
@@ -224,8 +223,7 @@ export class CharacterAnimator implements ClimbAnimator {
       }
       this._pending = null;
       this._climbUpDone = true;
-      this._current?.playback.stop();
-      this._current = null;
+      this.channel.stop();
       for (const grip of this._grips) {
         grip.weight = 0;
       }
@@ -238,7 +236,7 @@ export class CharacterAnimator implements ClimbAnimator {
     if (!this._enabled) {
       return false;
     }
-    const start = from === 'ground' ? this.climbStart(ledge.height) : this.character.climbStarts[0];
+    const start = from === 'ground' ? this.climbStart(ledge.height) : this.clips.climbStarts[0];
     // Lower ledges have no clip yet: the climber moves the capsule, the model riding along
     if (!start) {
       return false;
@@ -249,15 +247,28 @@ export class CharacterAnimator implements ClimbAnimator {
   }
   /** Clip time the climb clip lets go of the ledge at */
   get holdEnd() {
-    const starts = this.character.climbStarts;
+    const starts = this.clips.climbStarts;
     return starts.length > 0 ? starts[starts.length - 1].time : 0;
+  }
+  /** Stops animating, and takes the grips off the skeleton. */
+  dispose() {
+    this.enabled = false;
+    const rig = this.clips.model.animationSet.rigs[0]?.get();
+    if (rig) {
+      for (const grip of this._grips) {
+        const index = rig.modifiers.indexOf(grip);
+        if (index >= 0) {
+          rig.modifiers.splice(index, 1);
+        }
+      }
+    }
   }
   /** Lines for the screen */
   debugText() {
-    const current = this._current;
+    const current = this.channel.current;
     const lines = [
       `clip         ${current ? `${current.name} ×${current.playback.speedRatio.toFixed(2)} ${current.playback.state}` : '-'}`,
-      `playing      ${this.character.model.animationSet
+      `playing      ${this.clips.model.animationSet
         .getPlaybacks()
         .map((p) => `${p.clip.name}:${p.state}`)
         .join(' ')}`,
@@ -276,7 +287,7 @@ export class CharacterAnimator implements ClimbAnimator {
    * hands are on the ledge, the ledge the clip climbs from the ground started there
    */
   climbText() {
-    const { climbSamples, climbStarts, limbs } = this.character;
+    const { climbSamples, climbStarts, limbs } = this.clips;
     const n = (v: number) => v.toFixed(2).padStart(5);
     const lengths = (l: LimbLengths | null) =>
       l ? `leg ${n(l.leg)} back ${n(l.back)} upper arm ${n(l.upperArm)} forearm ${n(l.forearm)}` : '-';
@@ -289,36 +300,31 @@ export class CharacterAnimator implements ClimbAnimator {
       const [l, r] = hands;
       const start = climbStarts[i];
       lines.push(
-        `${n(time)}  ${n(l.y)} ${n(-l.z)}    ${n(r.y)} ${n(-r.z)}   ${n(sole)}  ${start ? n(start.reach - look.wristAbove) : '    -'}                ${source ? `${n(source.hands)}  ${n(source.ankle)}` : ''}`
+        `${n(time)}  ${n(l.y)} ${n(-l.z)}    ${n(r.y)} ${n(-r.z)}   ${n(sole)}  ${start ? n(start.reach - this.fit.wristAbove) : '    -'}                ${source ? `${n(source.hands)}  ${n(source.ankle)}` : ''}`
       );
     }
     return lines.join('\n');
   }
-  /** What was measured of the clips */
+  /** What was measured of the climbing clips */
   factsText() {
-    const { clips, ankleHeight, climbStarts } = this.character;
-    const deg = (radians: number) => `${Math.round((radians * 180) / Math.PI)}°`;
-    const lines = Object.entries(clips).map(
-      ([name, f]) =>
-        `${name.padEnd(12)}${f.duration.toFixed(2)}s  moves ${vec(f.total)}  hands up ${heightOf(f.hands).toFixed(2)} fwd ${forwardOf(f.hands).toFixed(2)}  ankles ${vec(f.feetStart)} → ${vec(f.feetEnd)}  made facing ${deg(f.squared.yaw)} hips at ${vec(f.squared.hips)}, turned ${deg(f.squared.turn)}`
-    );
+    const { clips, ankleHeight, climbStarts } = this.clips;
+    const lines = (Object.keys(clips) as ClimbClipSlot[]).map((slot) => clipFactsText(slot, clips[slot]));
     lines.push(
-      `ankles ${ankleHeight.toFixed(2)}  walk ${this.walkSpeed.toFixed(2)} m/s  shimmy ${this.shimmySpeed.toFixed(2)} m/s  ladder ${this.ladderSpeed.toFixed(2)} m/s  climb clip from the ground ≥ ${this.lowestClimb.toFixed(2)} m`,
-      `jump leaves the ground at ${this.character.takeoff.toFixed(2)} of ${clips.jump.duration.toFixed(2)} s, landing reaches it at ${this.character.touchdown.toFixed(2)} of ${clips.land.duration.toFixed(2)} s; ankles in the air: jump ${this.character.airFeet.jump.toFixed(2)} fall ${this.character.airFeet.fall.toFixed(2)}`,
+      `ankles ${ankleHeight.toFixed(2)}  shimmy ${this.shimmySpeed.toFixed(2)} m/s  ladder ${this.ladderSpeed.toFixed(2)} m/s  climb clip from the ground ≥ ${this.lowestClimb.toFixed(2)} m`,
       `climb starts (time: ledge) ${climbStarts
         .filter((_, i) => i % 4 === 0 || i === climbStarts.length - 1)
-        .map((start) => `${start.time.toFixed(2)}: ${(start.reach - look.wristAbove).toFixed(2)}`)
+        .map((start) => `${start.time.toFixed(2)}: ${(start.reach - this.fit.wristAbove).toFixed(2)}`)
         .join('  ')}`
     );
     return lines.join('\n');
   }
 
-  private update() {
-    const motion = this.character.model.animationSet.consumeRootMotion(this._motion);
+  /** Plays the clips for what the climber does, and fits the model; once a frame, after physics. */
+  update(dt: number) {
+    const motion = this.clips.model.animationSet.consumeRootMotion(this._motion);
     if (!this._enabled) {
       return;
     }
-    const dt = getDevice().frameInfo.elapsedFrame * 0.001;
     const climber = this._climber;
     if (this._climb && climber.state !== 'climbup') {
       // Ended by something else, such as a respawn
@@ -339,11 +345,11 @@ export class CharacterAnimator implements ClimbAnimator {
   private beginClimb() {
     const { from, start, ledge, stand } = this._pending!;
     this._pending = null;
-    const facts = this.character.clips.climb;
-    const playback = this.play(
-      'climb',
-      { repeat: 1, rootMotion: 'xyz', completionFadeOut: look.climbFade, range: { start: start.time } },
-      look.climbFade
+    const facts = this.clips.clips.climb;
+    const playback = this.channel.play(
+      this.clips.names.climb,
+      { repeat: 1, rootMotion: 'xyz', completionFadeOut: this.fit.climbFade, range: { start: start.time } },
+      this.fit.climbFade
     );
     // The model moves to where the clip's wrists start on the ledge: as high as the top, as far
     // as the wall
@@ -351,14 +357,14 @@ export class CharacterAnimator implements ClimbAnimator {
     const wall = -Vector3.dot(Vector3.sub(ledge.wallPoint, feet, new Vector3()), ledge.wallNormal);
     this._climbOffset.setXYZ(
       0,
-      ledge.top.y + look.wristAbove - feet.y - heightOf(start.hands),
-      -fitForward(wall, start.hands, look.wristOut)
+      ledge.top.y + this.fit.wristAbove - feet.y - heightOf(start.hands),
+      -this.fitForward(wall, start.hands, this.fit.wristOut)
     );
     // The clip's root motion moves the hips, which stay put in the pose; at its end, where the
     // soles are against the node is the soles of the last pose against the hips' path. The node
     // has to end where that puts the soles on the top.
     const soles = Vector3.sub(facts.feetEnd, facts.total, new Vector3());
-    soles.y -= this.character.ankleHeight;
+    soles.y -= this.clips.ankleHeight;
     soles.addBy(this._climbOffset);
     const solesWorld = this._node.worldMatrix.transformVectorAffine(soles, new Vector3());
     const target = Vector3.sub(stand, solesWorld, new Vector3());
@@ -388,16 +394,8 @@ export class CharacterAnimator implements ClimbAnimator {
 
   private pickLoop(dt: number) {
     const climber = this._climber;
-    const jumped = climber.jumps !== this._jumps;
-    this._jumps = climber.jumps;
-    if (climber.state !== 'locomotion') {
-      this._inAir = false;
-      this._airTime = 0;
-    }
+    this.foot?.update(dt, climber.state === 'none');
     switch (climber.state) {
-      case 'locomotion':
-        this.pickOnFoot(dt, jumped);
-        break;
       case 'hang':
         this._shimmyHold = climber.shimmyRate !== 0 ? SHIMMY_HOLD : this._shimmyHold - dt;
         if (this._shimmyHold > 0) {
@@ -411,85 +409,26 @@ export class CharacterAnimator implements ClimbAnimator {
         break;
     }
   }
-  /** On foot: walking or standing, and jumping, falling and landing */
-  private pickOnFoot(dt: number, jumped: boolean) {
-    const climber = this._climber;
-    const { clips, takeoff, touchdown } = this.character;
-    const current = this._current;
-    const playing = (name: ClipName) => current?.name === name && current.playback.state === 'playing';
-    // A clip played once cross fades out this long before its end
-    const ending = (name: ClipName) => current!.playback.time >= clips[name].duration - look.fade;
-    if (jumped) {
-      // From where its feet leave the ground, as the capsule has just left it
-      this._inAir = true;
-      this._airTime = 0;
-      this._walking = false;
-      this.play('jump', { repeat: 1, rootMotion: 'xyz', range: { start: takeoff } }, look.fade);
+  private loop(slot: ClimbClipSlot, rootMotion: AnimationRootMotionMode, speedRatio: number) {
+    const name = this.clips.names[slot];
+    if (this.channel.isPlaying(name)) {
+      this.channel.current!.playback.speedRatio = speedRatio;
       return;
     }
-    if (!climber.controller.isGrounded) {
-      this._airTime += dt;
-      this._fallSpeed = Math.max(0, -climber.verticalSpeed);
-      this._walking = false;
-      // Off an edge rather than down a step
-      if (this._airTime > AIR_GRACE) {
-        this._inAir = true;
-      }
-      if (this._inAir && !(playing('jump') && !ending('jump'))) {
-        this.loop('fall', 'xyz', 1);
-      }
-      return;
-    }
-    if (this._inAir && this._airTime < MIN_AIR) {
-      // Jumped, but the capsule is yet to leave the ground
-      this._airTime += dt;
-      return;
-    }
-    if (this._inAir) {
-      this._inAir = false;
-      if (this._fallSpeed > LAND_SPEED) {
-        this.play('land', { repeat: 1, rootMotion: 'none', range: { start: touchdown } }, LAND_FADE);
-        this._landTime = 0;
-      }
-    }
-    this._airTime = 0;
-    this._fallSpeed = 0;
-    if (this._walking ? climber.walkRate < 0.2 : climber.walkRate > 0.4) {
-      this._walking = !this._walking;
-    }
-    if (playing('land')) {
-      this._landTime += dt;
-      if (!ending('land') && !(this._walking && this._landTime > LAND_MOVING_HOLD)) {
-        return;
-      }
-    }
-    if (this._walking) {
-      this.loop('walk', 'xz', Math.max(0.3, Math.min(3, climber.walkRate / this.walkSpeed)));
-    } else {
-      this.loop('idle', 'none', 1);
-    }
+    this.channel.play(name, { repeat: 0, rootMotion, speedRatio }, this.fit.fade);
   }
-  private loop(name: ClipName, rootMotion: AnimationRootMotionMode, speedRatio: number) {
-    if (this._current?.name === name && this._current.playback.state === 'playing') {
-      this._current.playback.speedRatio = speedRatio;
-      return;
-    }
-    this.play(name, { repeat: 0, rootMotion, speedRatio }, look.fade);
-  }
-  private play(name: ClipName, options: PlayAnimationOptions, fade: number) {
-    const current = this._current?.playback;
-    const playback =
-      current && current.state !== 'stopped'
-        ? current.crossFadeTo(name, { ...options, duration: fade })
-        : this.character.model.animationSet.play(name, options);
-    this._current = { name, playback };
-    return playback;
+  /**
+   * How far forward to move a model playing a clip, for its wrists `hands` to reach a wall `wall` in
+   * front of the character node, without its body going nearer the wall than the clearance.
+   */
+  private fitForward(wall: number, hands: [Vector3, Vector3], wristOut: number) {
+    return Math.min(wall - wristOut - forwardOf(hands), wall - this.fit.bodyClear);
   }
 
   /** Moves the model's offset, lean and grips toward what the climber's state asks for. */
   private follow(dt: number) {
     const climber = this._climber;
-    const { clips } = this.character;
+    const { clips } = this.clips;
     const { radius, skinWidth } = climber.body;
     let grip = 0;
     let tilt = 0;
@@ -509,16 +448,16 @@ export class CharacterAnimator implements ClimbAnimator {
       if (climber.state === 'hang') {
         // The capsule's axis is radius and skin away from the wall
         const facts = this._shimmyHold > 0 ? clips.shimmy : clips.hang;
-        goal.z = -fitForward(radius + skinWidth, facts.hands, look.wristOut);
+        goal.z = -this.fitForward(radius + skinWidth, facts.hands, this.fit.wristOut);
         goal.y = heightOf(clips.hang.hands) - heightOf(facts.hands);
         grip = 1;
-      } else if (climber.state === 'locomotion' && this._inAir) {
-        // The feet of the jump or the fall where the capsule's bottom is
-        const { ankleHeight, airFeet } = this.character;
-        goal.y = ankleHeight - (this._current?.name === 'jump' ? airFeet.jump : airFeet.fall);
+      } else if (climber.state === 'none') {
+        if (this.foot) {
+          goal.set(this.foot.offset);
+        }
       } else if (climber.state === 'ladder' && climber.ladder) {
         // Hands on the rungs, which are on the ladder's axis
-        goal.z = -fitForward(
+        goal.z = -this.fitForward(
           climber.ladderStandOff(climber.ladder, climber.ladderSide),
           clips.ladder.hands,
           0
@@ -539,11 +478,11 @@ export class CharacterAnimator implements ClimbAnimator {
         ik.weight = 0;
       }
     }
-    const model = this.character.model;
+    const model = this.clips.model;
     model.position.set(this._offset);
     model.rotation = Quaternion.multiply(
       Quaternion.fromAxisAngle(Vector3.axisPX(), -this._tilt),
-      this.character.baseRotation,
+      this.baseRotation,
       new Quaternion()
     );
   }
@@ -563,7 +502,7 @@ export class CharacterAnimator implements ClimbAnimator {
    * has the edge or the rails, the arm bending as the animation bends it.
    */
   private ladderGrip(wrist: Vector3, elbow: Vector3, side: number): GripGoal | null {
-    const top = this._ladderTop + look.wristAbove;
+    const top = this._ladderTop + this.fit.wristAbove;
     if (wrist.y <= top) {
       return null;
     }
@@ -587,16 +526,16 @@ export class CharacterAnimator implements ClimbAnimator {
     const n = ledge.wallNormal;
     const right = new Vector3(n.z, 0, -n.x);
     const along = Vector3.dot(Vector3.sub(wrist, ledge.wallPoint, new Vector3()), right);
-    const x = ledge.wallPoint.x + right.x * along + n.x * look.wristOut;
-    const z = ledge.wallPoint.z + right.z * along + n.z * look.wristOut;
+    const x = ledge.wallPoint.x + right.x * along + n.x * this.fit.wristOut;
+    const z = ledge.wallPoint.z + right.z * along + n.z * this.fit.wristOut;
     // The top under the hand, which on a round or turned ledge is not the top under the body
     const hit = climber.body.world.raycast(
       new Vector3(x - n.x * 0.08, ledge.top.y + 0.5, z - n.z * 0.08),
       DOWN,
       1,
-      { layerMask: 1 << LAYER_CLIMBABLE }
+      { layerMask: climber.settings.climbableMask }
     );
-    const target = new Vector3(x, (hit ? hit.point.y : ledge.top.y) + look.wristAbove, z);
+    const target = new Vector3(x, (hit ? hit.point.y : ledge.top.y) + this.fit.wristAbove, z);
     // Elbows out to the side and away from the wall
     const pole = Vector3.add(shoulder, target, new Vector3()).scaleBy(0.5);
     pole.x += right.x * side * 0.35 + n.x * 0.3;

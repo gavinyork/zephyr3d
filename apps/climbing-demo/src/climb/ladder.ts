@@ -25,6 +25,12 @@ export function registerLadder(ladder: Ladder) {
   ladders.set(ladder.trigger, ladder);
 }
 
+export function unregisterLadder(ladder: Ladder) {
+  if (ladders.get(ladder.trigger) === ladder) {
+    ladders.delete(ladder.trigger);
+  }
+}
+
 export function ladderOfTrigger(collider: Collider) {
   return ladders.get(collider) ?? null;
 }

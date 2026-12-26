@@ -1,7 +1,6 @@
 import { Quaternion, Vector3 } from '@zephyr3d/base';
 import type { NodePhysics, PhysicsWorld, SceneNode } from '@zephyr3d/scene';
 import type { ClimbSettings } from './settings';
-import { LAYER_CLIMBABLE } from './settings';
 
 const IDENTITY = Quaternion.identity();
 const DOWN = new Vector3(0, -1, 0);
@@ -90,7 +89,7 @@ export function findLedge(
   const sweep = { type: 'capsule' as const, radius: s.forwardRadius, height: maxHeight - minHeight + 0.02 };
   const reach = s.forwardReach + body.radius + s.traceBack - s.forwardRadius;
   const wall = body.world.shapeCast(sweep, start, IDENTITY, forward, reach, {
-    layerMask: 1 << LAYER_CLIMBABLE,
+    layerMask: s.climbableMask,
     exclude: body.self
   });
   if (!wall) {

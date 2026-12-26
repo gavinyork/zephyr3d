@@ -1,10 +1,3 @@
-/** Collider layers of the course */
-export const LAYER_PROPS = 1;
-/** Ledges and walls that can be climbed */
-export const LAYER_CLIMBABLE = 2;
-/** Ladder triggers */
-export const LAYER_LADDER = 3;
-
 /**
  * How climbing moves the character: through the character controller's `move()`, colliding on the
  * way, or by setting its position.
@@ -12,48 +5,78 @@ export const LAYER_LADDER = 3;
 export type ClimbMoveMode = 'move' | 'place';
 
 /** Every tunable of the climber; lengths in meters, angles in degrees, times in seconds. */
-export const settings = {
-  walkSpeed: 4,
-  jumpSpeed: 4,
+export interface ClimbSettings {
+  /** Collision layers of the ledges and walls that can be climbed, as a mask */
+  climbableMask: number;
+  /** Collision layers of the triggers of ladders, as a mask */
+  ladderMask: number;
   /** How far ahead of the capsule's surface the ledge probe reaches */
-  forwardReach: 0.45,
+  forwardReach: number;
   /** The forward probe starts this far behind the capsule's centre */
-  traceBack: 0.3,
+  traceBack: number;
   /** Radius of the capsule swept forward to find a wall */
-  forwardRadius: 0.3,
+  forwardRadius: number;
   /** Radius of the sphere swept down onto the top of the wall */
-  downwardRadius: 0.3,
+  downwardRadius: number;
   /** How far into the wall, from the face found, the top is looked for */
-  ledgeInset: 0.15,
+  ledgeInset: number;
   /** Ledge heights above the feet, standing, that are climbed onto straight away */
-  mantleMin: 0.4,
-  mantleMax: 1.3,
+  mantleMin: number;
+  mantleMax: number;
   /** Highest ledge above the feet that is grabbed, standing */
-  hangMax: 2.3,
+  hangMax: number;
   /** In the air, ledges this far below and above the hands are grabbed */
-  catchMin: -0.15,
-  catchMax: 0.25,
+  catchMin: number;
+  catchMax: number;
   /** How far below the ledge the feet hang: where the hands are, above the feet */
-  hangDrop: 2.2,
-  shimmySpeed: 1,
+  hangDrop: number;
+  shimmySpeed: number;
   /** Shimmying stops at a ledge that steps more than this, up or down */
-  shimmyMaxStep: 0.15,
+  shimmyMaxStep: number;
   /** Shimmying stops where the wall turns more than this */
-  shimmyMaxAngle: 30,
-  ladderSpeed: 1.5,
+  shimmyMaxAngle: number;
+  ladderSpeed: number;
   /**
    * How far below the top of a ladder the feet stop: where the hands are, above the feet, when
    * climbing off its top
    */
-  ladderTop: 0.9,
+  ladderTop: number;
   /** Climbing up: time to rise to the top, then to move onto it */
-  climbUpRise: 0.5,
-  climbUpForward: 0.3,
+  climbUpRise: number;
+  climbUpForward: number;
   /** After letting go, no ledge or ladder is grabbed for this long */
-  regrabDelay: 0.4,
+  regrabDelay: number;
   /** In move mode, how far each step presses into the wall or ladder while climbing on it */
-  wallPush: 0.005,
-  moveMode: 'move' as ClimbMoveMode
-};
+  wallPush: number;
+  moveMode: ClimbMoveMode;
+}
 
-export type ClimbSettings = typeof settings;
+/** Settings of a climber: the defaults, with `overrides` set over them. */
+export function createClimbSettings(overrides: Partial<ClimbSettings> = {}): ClimbSettings {
+  return {
+    climbableMask: 1 << 2,
+    ladderMask: 1 << 3,
+    forwardReach: 0.45,
+    traceBack: 0.3,
+    forwardRadius: 0.3,
+    downwardRadius: 0.3,
+    ledgeInset: 0.15,
+    mantleMin: 0.4,
+    mantleMax: 1.3,
+    hangMax: 2.3,
+    catchMin: -0.15,
+    catchMax: 0.25,
+    hangDrop: 2.2,
+    shimmySpeed: 1,
+    shimmyMaxStep: 0.15,
+    shimmyMaxAngle: 30,
+    ladderSpeed: 1.5,
+    ladderTop: 0.9,
+    climbUpRise: 0.5,
+    climbUpForward: 0.3,
+    regrabDelay: 0.4,
+    wallPush: 0.005,
+    moveMode: 'move',
+    ...overrides
+  };
+}

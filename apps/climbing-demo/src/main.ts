@@ -11,6 +11,7 @@ import {
   CharacterController,
   DirectionalLight,
   FollowCameraController,
+  getDevice,
   getEngine,
   getInput,
   InputActionMap,
@@ -21,13 +22,17 @@ import {
   Scene,
   SceneNode
 } from '@zephyr3d/scene';
-import { CharacterAnimator, look as fit } from './character/animator';
 import { loadCharacter } from './character/character';
+import { FootAnimation } from './character/foot';
+import { ClimbAnimation, createClimbFit } from './climb/climb_animation';
+import { ClipChannel } from './climb/clip_channel';
 import { Climber } from './climb/climber';
 import type { ClimbMoveMode } from './climb/settings';
-import { LAYER_PROPS, settings } from './climb/settings';
+import { createClimbSettings } from './climb/settings';
 import { buildCourse } from './course';
 import { ClimbDebug } from './debug';
+import { LAYER_CLIMBABLE, LAYER_LADDER, LAYER_PROPS } from './layers';
+import { Walker, walkSettings } from './walker';
 
 /** Where the animation clips are: `?assets=<url>`, such as `?assets=assets/` for copies beside the page */
 const ASSET_BASE =
@@ -63,11 +68,17 @@ const actions = new InputActionMap('climb', {
 });
 getInput().addActionMap(actions);
 
-type Tunable = [Record<string, unknown>, string, string, number];
+const settings = createClimbSettings({
+  climbableMask: 1 << LAYER_CLIMBABLE,
+  ladderMask: 1 << LAYER_LADDER
+});
+const fit = createClimbFit();
+
+type Tunable = [object, string, string, number];
 /** Number inputs of the settings panel: object, key, label, step */
 const TUNABLES: Tunable[] = [
-  [settings, 'walkSpeed', 'walk speed', 0.1],
-  [settings, 'jumpSpeed', 'jump speed', 0.1],
+  [walkSettings, 'walkSpeed', 'walk speed', 0.1],
+  [walkSettings, 'jumpSpeed', 'jump speed', 0.1],
   [settings, 'forwardReach', 'forward reach', 0.05],
   [settings, 'mantleMin', 'climb onto, min', 0.05],
   [settings, 'mantleMax', 'climb onto, max', 0.05],
@@ -103,7 +114,7 @@ function buildPanel() {
     input.addEventListener('input', () => {
       const value = Number(input.value);
       if (Number.isFinite(value)) {
-        target[key] = value;
+        (target as Record<string, unknown>)[key] = value;
       }
     });
     row.appendChild(input);
@@ -117,7 +128,7 @@ function buildPanel() {
   });
   const refresh = () => {
     for (const [input, [target, key]] of inputs) {
-      input.value = String(Math.round((target[key] as number) * 1000) / 1000);
+      input.value = String(Math.round((target as Record<string, number>)[key] * 1000) / 1000);
     }
   };
   refresh();
@@ -152,14 +163,20 @@ app.ready().then(async () => {
   controller.height = 1.8;
   controller.radius = 0.3;
   hero.physics = new NodePhysics({ character: controller });
-  const climber = new Climber(hero, controller, {
-    world,
-    self: hero.physics,
-    radius: controller.radius,
-    height: controller.height,
-    skinWidth: controller.skinWidth,
-    slopeLimit: controller.slopeLimit
-  });
+  const climber = new Climber(
+    hero,
+    controller,
+    {
+      world,
+      self: hero.physics,
+      radius: controller.radius,
+      height: controller.height,
+      skinWidth: controller.skinWidth,
+      slopeLimit: controller.slopeLimit
+    },
+    settings
+  );
+  const walker = new Walker(climber);
   const debug = new ClimbDebug(scene);
 
   const camera = new PerspectiveCamera(scene, Math.PI / 3, 0.05, 300);
@@ -187,7 +204,7 @@ app.ready().then(async () => {
   world.on('fixedupdate', (dt) => {
     if (respawn || climber.feet().y < -10) {
       respawn = false;
-      climber.teleport(spawn);
+      walker.teleport(spawn);
     }
     const move = actions.vector2('move');
     const sin = Math.sin(follow.yaw);
@@ -196,17 +213,18 @@ app.ready().then(async () => {
     if (wish.magnitudeSq > 1) {
       wish.inplaceNormalize();
     }
-    climber.fixedUpdate(dt, { moveX: move.x, moveY: move.y, wish, jump });
+    walker.fixedUpdate(dt, { moveX: move.x, moveY: move.y, wish, jump });
     jump = false;
   });
 
   // Capsule or character
-  let animator: CharacterAnimator | null = null;
+  let animator: ClimbAnimation | null = null;
   const view = document.querySelector<HTMLSelectElement>('#view')!;
   const showView = () => {
     const character = view.value === 'character' && !!animator;
     capsule.showState = character ? 'hidden' : 'inherit';
     if (animator) {
+      animator.clips.model.showState = character ? 'inherit' : 'hidden';
       animator.enabled = character;
     }
   };
@@ -240,13 +258,18 @@ app.ready().then(async () => {
     const character = await loadCharacter(scene, hero, sun, ASSET_BASE, (text) => {
       facts.textContent = text;
     });
-    animator = new CharacterAnimator(scene, climber, character);
+    const channel = new ClipChannel(character.model.animationSet);
+    animator = new ClimbAnimation(climber, character.climb, channel, character.baseRotation, fit);
+    const foot = new FootAnimation(walker, channel, character.foot, fit);
+    animator.foot = foot;
+    const climbAnimation = animator;
+    scene.on('afterupdate', () => climbAnimation.update(getDevice().frameInfo.elapsedFrame * 0.001));
     // Fitted to the clips: hands where the hanging clip has them, walking at the walk's own pace
     settings.hangDrop = animator.hangDrop;
     settings.ladderTop = animator.ladderTop;
-    settings.walkSpeed = animator.walkSpeed;
+    walkSettings.walkSpeed = foot.walkSpeed;
     refreshPanel();
-    facts.textContent = animator.factsText();
+    facts.textContent = `${foot.factsText()}\n${animator.factsText()}`;
     document.querySelector('#climb-table')!.textContent = animator.climbText();
     showView();
   } catch (err) {

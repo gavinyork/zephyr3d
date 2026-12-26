@@ -4,9 +4,10 @@ import type { ClimbBody, Ledge, LedgeProbe, ProbePoints } from './probe';
 import { findLedge, fits, hangPose, probeShimmy } from './probe';
 import type { Ladder, LadderSide } from './ladder';
 import { ladderAlong, ladderFeet, ladderFrame, ladderOfTrigger, ladderSideOf } from './ladder';
-import { LAYER_LADDER, settings as s } from './settings';
+import type { ClimbSettings } from './settings';
 
-export type ClimbState = 'locomotion' | 'climbup' | 'hang' | 'ladder';
+/** What the climber does: nothing, the character moving on its own, or climbing */
+export type ClimbState = 'none' | 'climbup' | 'hang' | 'ladder';
 
 /** Where a climb up starts from. */
 export type ClimbFrom = 'ground' | 'hang' | 'ladder';
@@ -25,13 +26,11 @@ export interface ClimbAnimator {
   readonly climbUpDone: boolean;
 }
 
-/** Input of one fixed step. */
+/** Input of one fixed step while climbing. */
 export interface ClimbInput {
   /** Movement input, -1 to 1: right, and forward */
   moveX: number;
   moveY: number;
-  /** Level world direction the movement input points in, as seen from the camera; zero without input */
-  wish: Vector3;
   /** Jump pressed since the last step */
   jump: boolean;
 }
@@ -43,7 +42,6 @@ export interface MoveReading {
 }
 
 const IDENTITY = Quaternion.identity();
-const GRAVITY = 9.81;
 /** Feet are taken onto a ladder from no higher than this below its top */
 const LADDER_TOP_MARGIN = 0.9;
 /** Feet are taken onto a ladder from no higher than this above where they stop on it */
@@ -52,6 +50,9 @@ const LADDER_ENTRY_SLACK = 0.1;
 const LADDER_TOP_REACH = 0.5;
 /** The ladder's foot can be farther from the wall than a ledge in front of standing feet is */
 const LADDER_EXTRA_REACH = 0.3;
+/** Jumping off a ladder backward: speed away from it, and up, m/s */
+const LADDER_JUMP_BACK = 3;
+const LADDER_JUMP_UP = 3.5;
 /** Probe results kept for the screen */
 const HISTORY_LENGTH = 4;
 
@@ -66,15 +67,24 @@ function level(v: Vector3) {
 }
 
 /**
- * Climbing for a capsule character: walking and jumping, climbing onto ledges, hanging from them
- * and shimmying along them, and ladders.
+ * Climbing for a capsule character: climbing onto ledges, hanging from them and shimmying along
+ * them, and ladders.
+ *
+ * @remarks
+ * The character's own movement, walking and jumping, is left to its owner, which asks the climber
+ * on the way whether to start climbing: {@link Climber.tryFromGround} when jumping toward a ledge,
+ * {@link Climber.tryCatch} in the air, {@link Climber.tryLadder} when moving into a ladder. While
+ * climbing, {@link Climber.fixedUpdate} moves the character; when it lets go, the owner takes the
+ * velocity it leaves with from {@link Climber.takeExit}. The climber sets where the character
+ * faces while climbing, in {@link Climber.facing}, but never turns its node.
  */
 export class Climber {
   readonly node: SceneNode;
   readonly controller: CharacterController;
   readonly body: ClimbBody;
+  readonly settings: ClimbSettings;
   state: ClimbState;
-  /** Level direction the character faces */
+  /** Level direction the character faces, set while climbing */
   readonly facing: Vector3;
   /** What the last ledge probes found, or why they found nothing; newest first, repeats once */
   readonly history: string[];
@@ -86,24 +96,16 @@ export class Climber {
   readonly shimmyAlong: MoveReading;
   /** H3: feet height against where they should be, hanging or on a ladder, in move mode */
   climbDrift: number;
-  /** Vertical speed the character is moved with, walking or in the air, m/s */
-  get verticalSpeed() {
-    return this._vy;
-  }
   /** Animates climbing up, or null to move the capsule along fixed curves */
   animator: ClimbAnimator | null;
   /** Where the current or last climb up started from */
   climbFrom: ClimbFrom;
-  /** Walking speed asked for in the last step, m/s */
-  walkRate: number;
   /** Hanging: speed along the wall in the last step, m/s, positive to the right facing the wall */
   shimmyRate: number;
   /** On a ladder: speed up the ladder in the last step, m/s */
   ladderRate: number;
-  /** Jumps taken from the ground so far; a change tells a jump has started */
-  jumps: number;
-  private _vy: number;
-  private readonly _launch: Vector3;
+  private readonly _exitVelocity: Vector3;
+  private _exited: boolean;
   private _regrab: number;
   private _ledge: Ledge | null;
   private _hangDrop: number;
@@ -118,11 +120,12 @@ export class Climber {
   /** The current climb up is moved by the animator */
   private _animatedClimb: boolean;
 
-  constructor(node: SceneNode, controller: CharacterController, body: ClimbBody) {
+  constructor(node: SceneNode, controller: CharacterController, body: ClimbBody, settings: ClimbSettings) {
     this.node = node;
     this.controller = controller;
     this.body = body;
-    this.state = 'locomotion';
+    this.settings = settings;
+    this.state = 'none';
     this.facing = new Vector3(0, 0, -1);
     this.history = [];
     this.points = {};
@@ -131,12 +134,10 @@ export class Climber {
     this.climbDrift = 0;
     this.animator = null;
     this.climbFrom = 'ground';
-    this.walkRate = 0;
-    this.jumps = 0;
     this.shimmyRate = 0;
     this.ladderRate = 0;
-    this._vy = 0;
-    this._launch = new Vector3();
+    this._exitVelocity = new Vector3();
+    this._exited = false;
     this._regrab = 0;
     this._ledge = null;
     this._hangDrop = 0;
@@ -148,6 +149,14 @@ export class Climber {
     this._climbTime = 0;
     this._hangArmed = false;
     this._animatedClimb = false;
+  }
+  /** Whether the character is climbing, and so moved by the climber */
+  get active() {
+    return this.state !== 'none';
+  }
+  /** Whether a ledge or ladder can be grabbed: not for a while after letting go of one */
+  get canGrab() {
+    return this._regrab <= 0;
   }
   /** The ledge hung from, or climbed onto */
   get ledge() {
@@ -163,25 +172,38 @@ export class Climber {
   feet() {
     return this.node.getWorldPosition();
   }
-  /** Puts the character at `feet` at once, as from a respawn. */
-  teleport(feet: Vector3) {
-    this.place(feet);
-    this.state = 'locomotion';
-    this._vy = 0;
-    this._launch.setXYZ(0, 0, 0);
+  /** Stops climbing at once, as for a respawn, leaving the character where it is. */
+  reset() {
+    this.state = 'none';
     this._ledge = null;
     this._ladder = null;
     this._animatedClimb = false;
+    this._exited = false;
+    this._exitVelocity.setXYZ(0, 0, 0);
   }
+  /**
+   * Takes the velocity the character left climbing with, m/s, once after it stops climbing.
+   * Returns false when it has not stopped since the last call.
+   */
+  takeExit(out: Vector3) {
+    if (!this._exited) {
+      return false;
+    }
+    this._exited = false;
+    out.set(this._exitVelocity);
+    return true;
+  }
+  /**
+   * Advances a fixed step: counts down the time after letting go and, while climbing, moves the
+   * character. Returns whether the character was climbing, and so was moved by the climber.
+   */
   fixedUpdate(dt: number, input: ClimbInput) {
     this._regrab = Math.max(0, this._regrab - dt);
-    this.walkRate = 0;
     this.shimmyRate = 0;
     this.ladderRate = 0;
     switch (this.state) {
-      case 'locomotion':
-        this.locomotion(dt, input);
-        break;
+      case 'none':
+        return false;
       case 'climbup':
         this.climbUp(dt);
         break;
@@ -192,67 +214,16 @@ export class Climber {
         this.onLadder(dt, input);
         break;
     }
-    this.node.rotation = Quaternion.fromAxisAngle(
-      Vector3.axisPY(),
-      Math.atan2(-this.facing.x, -this.facing.z)
-    );
+    return true;
   }
 
-  private locomotion(dt: number, input: ClimbInput) {
-    const feet = this.feet();
-    const hasInput = input.wish.magnitudeSq > 0.01;
-    if (hasInput) {
-      this.facing.set(level(input.wish));
-    }
-    if (hasInput && this._regrab <= 0) {
-      const ahead = this.ladderAhead(feet, input.wish);
-      if (ahead) {
-        this.enterLadder(ahead.ladder, ahead.side);
-        return;
-      }
-    }
-    if (this.controller.isGrounded) {
-      this._launch.setXYZ(0, 0, 0);
-      this._vy = -1;
-      this.walkRate = Math.min(1, input.wish.magnitude) * s.walkSpeed;
-      if (input.jump) {
-        // Jumping toward a ledge climbs onto it or grabs it; otherwise it is a jump
-        if (hasInput && this.tryLedgeFromGround(feet)) {
-          return;
-        }
-        this._vy = s.jumpSpeed;
-        this.jumps++;
-      }
-    } else {
-      this._vy -= GRAVITY * dt;
-      if (hasInput && this._regrab <= 0) {
-        const probe = findLedge(
-          this.body,
-          feet,
-          this.facing,
-          s.hangDrop + s.catchMin,
-          s.hangDrop + s.catchMax,
-          s
-        );
-        // Misses are reported only when a wall was there, not every step in the air
-        if (probe.ledge || probe.points.wall) {
-          this.report(probe);
-        }
-        if (probe.ledge && this.startHang(probe.ledge, s.hangDrop)) {
-          return;
-        }
-      }
-    }
-    this.controller.move(
-      new Vector3(
-        (input.wish.x * s.walkSpeed + this._launch.x) * dt,
-        this._vy * dt,
-        (input.wish.z * s.walkSpeed + this._launch.z) * dt
-      )
-    );
-  }
-  private tryLedgeFromGround(feet: Vector3) {
-    const probe = findLedge(this.body, feet, this.facing, s.mantleMin, s.hangMax, s);
+  /**
+   * Jumping from the ground toward a ledge ahead, facing level `facing`: climbs onto it, or grabs
+   * it, the feet staying on the ground below a low one. Returns whether it did.
+   */
+  tryFromGround(feet: Vector3, facing: Vector3) {
+    const s = this.settings;
+    const probe = findLedge(this.body, feet, facing, s.mantleMin, s.hangMax, s);
     this.report(probe);
     const ledge = probe.ledge;
     if (!ledge) {
@@ -269,6 +240,34 @@ export class Climber {
     // Too high to climb onto: grab it, the feet staying on the ground below a low one
     return this.startHang(ledge, Math.min(s.hangDrop, ledge.height));
   }
+  /** In the air, facing level `facing`: grabs a ledge in front of the hands. Returns whether it did. */
+  tryCatch(feet: Vector3, facing: Vector3) {
+    if (!this.canGrab) {
+      return false;
+    }
+    const s = this.settings;
+    const probe = findLedge(this.body, feet, facing, s.hangDrop + s.catchMin, s.hangDrop + s.catchMax, s);
+    // Misses are reported only when a wall was there, not every step in the air
+    if (probe.ledge || probe.points.wall) {
+      this.report(probe);
+    }
+    return !!probe.ledge && this.startHang(probe.ledge, s.hangDrop);
+  }
+  /**
+   * Moving level `wish` into a ladder the character is at, toward its face: gets onto it. Returns
+   * whether it did.
+   */
+  tryLadder(feet: Vector3, wish: Vector3) {
+    if (!this.canGrab) {
+      return false;
+    }
+    const ahead = this.ladderAhead(feet, wish);
+    if (!ahead) {
+      return false;
+    }
+    this.enterLadder(ahead.ladder, ahead.side);
+    return true;
+  }
 
   private startClimbUp(ledge: Ledge, from: ClimbFrom) {
     this.state = 'climbup';
@@ -280,7 +279,6 @@ export class Climber {
     ledge.node.invWorldMatrix.transformPointAffine(ledge.stand, this._climbTargetLocal);
     this._climbTime = 0;
     this.facing.set(level(Vector3.scale(ledge.wallNormal, -1)));
-    this._vy = 0;
     this._animatedClimb = this.animator?.startClimbUp(from, ledge, ledge.stand) ?? false;
   }
   /** Up to the top, then onto it, each eased in and out; set in place, colliding with nothing. */
@@ -291,6 +289,7 @@ export class Climber {
       }
       return;
     }
+    const s = this.settings;
     this._climbTime += dt;
     const target = this._climbNode!.worldMatrix.transformPointAffine(this._climbTargetLocal, new Vector3());
     const rise = smoothstep(this._climbTime / s.climbUpRise);
@@ -308,10 +307,8 @@ export class Climber {
     }
   }
   private endClimbUp() {
-    this.state = 'locomotion';
-    this._ledge = null;
-    this._vy = -1;
     this._animatedClimb = false;
+    this.exit(0, -1, 0);
     // Onto the ground
     this.controller.move(new Vector3(0, -0.01, 0));
   }
@@ -330,8 +327,6 @@ export class Climber {
     this._ledge = ledge;
     this._hangDrop = drop;
     this._hangArmed = false;
-    this._vy = 0;
-    this._launch.setXYZ(0, 0, 0);
     this.facing.set(level(Vector3.scale(ledge.wallNormal, -1)));
     this.shimmyAlong.wanted = this.shimmyAlong.moved = 0;
     this.climbDrift = 0;
@@ -359,6 +354,7 @@ export class Climber {
     }
   }
   private shimmy(dt: number, dir: number) {
+    const s = this.settings;
     const ledge = this._ledge!;
     const n = ledge.wallNormal;
     // Right, facing the wall
@@ -403,7 +399,7 @@ export class Climber {
       { type: 'capsule', radius: this.body.radius, height: this.body.height },
       center,
       IDENTITY,
-      { layerMask: 1 << LAYER_LADDER, includeTriggers: true, exclude: this.body.self }
+      { layerMask: this.settings.ladderMask, includeTriggers: true, exclude: this.body.self }
     );
     const way = level(wish);
     for (const trigger of triggers) {
@@ -437,15 +433,14 @@ export class Climber {
   ladderStop(ladder: Ladder, side: LadderSide) {
     const { axis, face } = ladderFrame(ladder, side);
     // The top is above the feet by axis.y * (length - along) - face.y * standOff
-    const below = (s.ladderTop + face.y * this.ladderStandOff(ladder, side)) / Math.max(axis.y, 0.1);
+    const below =
+      (this.settings.ladderTop + face.y * this.ladderStandOff(ladder, side)) / Math.max(axis.y, 0.1);
     return Math.max(0, ladder.length - below);
   }
   private enterLadder(ladder: Ladder, side: LadderSide) {
     this.state = 'ladder';
     this._ladder = ladder;
     this._ladderSide = side;
-    this._vy = 0;
-    this._launch.setXYZ(0, 0, 0);
     this.facing.set(level(Vector3.scale(ladderFrame(ladder, side).face, -1)));
     this.ladderRise.wanted = this.ladderRise.moved = 0;
     this.climbDrift = 0;
@@ -453,6 +448,7 @@ export class Climber {
     this.place(ladderFeet(ladder, along, this.ladderStandOff(ladder, side), side));
   }
   private onLadder(dt: number, input: ClimbInput) {
+    const s = this.settings;
     const ladder = this._ladder!;
     const side = this._ladderSide;
     const { face } = ladderFrame(ladder, side);
@@ -460,9 +456,8 @@ export class Climber {
     const along = ladderAlong(ladder, feet);
     if (input.jump) {
       // Off backward
-      this.letGo();
-      this._launch.set(Vector3.scale(level(face), 3));
-      this._vy = 3.5;
+      const back = level(face);
+      this.letGo(back.x * LADDER_JUMP_BACK, LADDER_JUMP_UP, back.z * LADDER_JUMP_BACK);
       return;
     }
     const stop = this.ladderStop(ladder, side);
@@ -502,12 +497,17 @@ export class Climber {
     this.climbDrift = feet.y + result.movement.y - target.y;
   }
 
-  private letGo() {
-    this.state = 'locomotion';
+  /** Lets go of the ledge or ladder, leaving with the velocity given; nothing is grabbed for a while */
+  private letGo(vx = 0, vy = 0, vz = 0) {
+    this._regrab = this.settings.regrabDelay;
+    this.exit(vx, vy, vz);
+  }
+  private exit(vx: number, vy: number, vz: number) {
+    this.state = 'none';
     this._ledge = null;
     this._ladder = null;
-    this._vy = 0;
-    this._regrab = s.regrabDelay;
+    this._exitVelocity.setXYZ(vx, vy, vz);
+    this._exited = true;
   }
   private place(feet: Vector3) {
     this.node.position.set(feet);
