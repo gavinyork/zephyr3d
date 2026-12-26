@@ -1,7 +1,7 @@
 import { Quaternion, Vector3 } from '@zephyr3d/base';
 import type { CharacterController, SceneNode } from '@zephyr3d/scene';
 import type { ClimbBody, Ledge, LedgeProbe, ProbePoints } from './probe';
-import { findLedge, fits, hangPose, probeShimmy } from './probe';
+import { findLedge, fits, hangDropOver, hangPose, probeShimmy } from './probe';
 import type { Ladder, LadderSide } from './ladder';
 import { ladderAlong, ladderFeet, ladderFrame, ladderOfTrigger, ladderSideOf } from './ladder';
 import type { ClimbSettings } from './settings';
@@ -9,8 +9,8 @@ import type { ClimbSettings } from './settings';
 /** What the climber does: nothing, the character moving on its own, or climbing */
 export type ClimbState = 'none' | 'climbup' | 'hang' | 'ladder';
 
-/** Where a climb up starts from. */
-export type ClimbFrom = 'ground' | 'hang' | 'ladder';
+/** Where a climb up starts from: standing, in the air, hanging or on a ladder. */
+export type ClimbFrom = 'ground' | 'air' | 'hang' | 'ladder';
 
 /**
  * Animates the climber. Without one, the climber moves the capsule along fixed curves when climbing
@@ -218,12 +218,14 @@ export class Climber {
   }
 
   /**
-   * Jumping from the ground toward a ledge ahead, facing level `facing`: climbs onto it, or grabs
-   * it, the feet staying on the ground below a low one. Returns whether it did.
+   * Jumping from the ground toward a ledge ahead: climbs onto it, or grabs it, the feet staying on
+   * the ground below a low one. Looks where the movement input points, level `wish`, then along each
+   * of the level `alternatives` (where the character faces, where it moves) until it finds a ledge,
+   * taking only walls the input points into within the set angle. Returns whether it did.
    */
-  tryFromGround(feet: Vector3, facing: Vector3) {
+  tryFromGround(feet: Vector3, wish: Vector3, alternatives: Vector3[] = []) {
     const s = this.settings;
-    const probe = findLedge(this.body, feet, facing, s.mantleMin, s.hangMax, s);
+    const probe = this.probeAround(feet, wish, alternatives, s.mantleMin, s.hangMax);
     this.report(probe);
     const ledge = probe.ledge;
     if (!ledge) {
@@ -240,18 +242,35 @@ export class Climber {
     // Too high to climb onto: grab it, the feet staying on the ground below a low one
     return this.startHang(ledge, Math.min(s.hangDrop, ledge.height));
   }
-  /** In the air, facing level `facing`: grabs a ledge in front of the hands. Returns whether it did. */
-  tryCatch(feet: Vector3, facing: Vector3) {
+  /**
+   * In the air, moving toward a ledge ahead: grabs it when it is in front of the hands, and climbs
+   * onto a lower one. Looks as {@link Climber.tryFromGround} does. Returns whether it did.
+   */
+  tryCatch(feet: Vector3, wish: Vector3, alternatives: Vector3[] = []) {
     if (!this.canGrab) {
       return false;
     }
     const s = this.settings;
-    const probe = findLedge(this.body, feet, facing, s.hangDrop + s.catchMin, s.hangDrop + s.catchMax, s);
+    const probe = this.probeAround(feet, wish, alternatives, s.mantleMin, s.hangDrop + s.catchMax);
     // Misses are reported only when a wall was there, not every step in the air
     if (probe.ledge || probe.points.wall) {
       this.report(probe);
     }
-    return !!probe.ledge && this.startHang(probe.ledge, s.hangDrop);
+    const ledge = probe.ledge;
+    if (!ledge) {
+      return false;
+    }
+    if (ledge.height < s.hangDrop + s.catchMin) {
+      // Below the hands: onto it from the air
+      if (ledge.hasRoom) {
+        this.startClimbUp(ledge, 'air');
+        return true;
+      }
+      this.note('3: no room to stand on top');
+      return false;
+    }
+    // Hanging, the feet on ground that comes up nearer below
+    return this.startHang(ledge, hangDropOver(this.body, ledge, s.hangDrop));
   }
   /**
    * Moving level `wish` into a ladder the character is at, toward its face: gets onto it. Returns
@@ -267,6 +286,45 @@ export class Climber {
     }
     this.enterLadder(ahead.ladder, ahead.side);
     return true;
+  }
+
+  /**
+   * The ledge probe where the movement input points, then along each of `alternatives` while it
+   * finds nothing; a ledge counts only on a wall the input points into within the set angle.
+   */
+  private probeAround(
+    feet: Vector3,
+    wish: Vector3,
+    alternatives: Vector3[],
+    minHeight: number,
+    maxHeight: number
+  ) {
+    const s = this.settings;
+    const input = level(wish);
+    const least = Math.cos((s.inputAngle * Math.PI) / 180);
+    const tried: Vector3[] = [];
+    let first: LedgeProbe | null = null;
+    for (const way of [input, ...alternatives.map(level)]) {
+      // Each direction once, nearly the same ones too
+      if (way.magnitudeSq < 0.5 || tried.some((d) => Vector3.dot(d, way) > 0.99)) {
+        continue;
+      }
+      tried.push(way);
+      let probe = findLedge(this.body, feet, way, minHeight, maxHeight, s);
+      if (probe.ledge) {
+        const into = -Vector3.dot(probe.ledge.wallNormal, input);
+        if (into < least) {
+          const angle = (Math.acos(Math.max(-1, Math.min(1, into))) * 180) / Math.PI;
+          probe = { ledge: null, reason: `1: wall ${angle.toFixed(0)}° off the input`, points: probe.points };
+        }
+      }
+      if (probe.ledge) {
+        return probe;
+      }
+      // What looking where the input points found, for the report
+      first ??= probe;
+    }
+    return first ?? { ledge: null, reason: '1: no movement input', points: {} };
   }
 
   private startClimbUp(ledge: Ledge, from: ClimbFrom) {
@@ -335,11 +393,12 @@ export class Climber {
   }
   private hang(dt: number, input: ClimbInput) {
     const ledge = this._ledge!;
-    // The forward input held to grab the ledge must be let go of before it climbs up
+    // The forward input held to grab the ledge must be let go of before backward lets go
     if (Math.abs(input.moveY) <= 0.5) {
       this._hangArmed = true;
     }
-    if (input.jump || (this._hangArmed && input.moveY > 0.5)) {
+    // Forward, more than sideways, climbs up, also when held since grabbing
+    if (input.jump || (input.moveY > 0.5 && input.moveY > Math.abs(input.moveX))) {
       if (fits(this.body, ledge.stand)) {
         this.startClimbUp(ledge, 'hang');
         return;

@@ -86,6 +86,7 @@ const TUNABLES: Tunable[] = [
   [settings, 'catchMin', 'grab in air, below hands', 0.05],
   [settings, 'catchMax', 'grab in air, above hands', 0.05],
   [settings, 'hangDrop', 'hands above feet', 0.05],
+  [settings, 'inputAngle', 'input off the wall, max', 1],
   [settings, 'shimmySpeed', 'shimmy speed', 0.1],
   [settings, 'shimmyMaxStep', 'shimmy max step', 0.01],
   [settings, 'shimmyMaxAngle', 'shimmy max angle', 1],

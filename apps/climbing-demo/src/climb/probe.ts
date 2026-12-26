@@ -180,6 +180,35 @@ export function hangPose(body: ClimbBody, ledge: Ledge, drop: number): Vector3 |
 }
 
 /**
+ * How far below a ledge the feet hang from it: `drop`, or less over walkable ground that comes up
+ * nearer below the hands, the feet then resting on it, as below a low ledge grabbed from the ground.
+ */
+export function hangDropOver(body: ClimbBody, ledge: Ledge, drop: number) {
+  const walkableY = Math.cos((body.slopeLimit * Math.PI) / 180);
+  const n = ledge.wallNormal;
+  // A sphere as wide as the capsule, just off the face and under the top, dropped to where the feet
+  // would hang
+  const off = body.radius + body.skinWidth + 0.02;
+  const from = new Vector3(
+    ledge.wallPoint.x + n.x * off,
+    ledge.top.y - body.radius - 0.05,
+    ledge.wallPoint.z + n.z * off
+  );
+  const reach = from.y - body.radius - (ledge.top.y - drop - 2 * body.skinWidth);
+  if (reach <= 0) {
+    return drop;
+  }
+  const hit = body.world.shapeCast({ type: 'sphere', radius: body.radius }, from, IDENTITY, DOWN, reach, {
+    exclude: body.self
+  });
+  if (!hit || hit.distance <= 0 || hit.normal.y < walkableY) {
+    return drop;
+  }
+  // Resting where the character controller rests on the ground
+  return Math.min(drop, ledge.top.y - (hit.point.y + 2 * body.skinWidth));
+}
+
+/**
  * The ledge next to a hanging character, for a shimmy step to `feet`: the same ledge further along,
  * found with the ledge probe within `shimmyMaxStep` of its top, turning no more than
  * `shimmyMaxAngle`.

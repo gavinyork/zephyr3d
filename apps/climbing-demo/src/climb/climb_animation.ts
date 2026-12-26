@@ -236,7 +236,8 @@ export class ClimbAnimation implements ClimbAnimator {
     if (!this._enabled) {
       return false;
     }
-    const start = from === 'ground' ? this.climbStart(ledge.height) : this.clips.climbStarts[0];
+    const start =
+      from === 'ground' || from === 'air' ? this.climbStart(ledge.height) : this.clips.climbStarts[0];
     // Lower ledges have no clip yet: the climber moves the capsule, the model riding along
     if (!start) {
       return false;

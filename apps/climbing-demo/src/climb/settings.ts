@@ -25,11 +25,16 @@ export interface ClimbSettings {
   mantleMax: number;
   /** Highest ledge above the feet that is grabbed, standing */
   hangMax: number;
-  /** In the air, ledges this far below and above the hands are grabbed */
+  /**
+   * In the air, ledges this far below and above the hands are grabbed; lower ones, from `mantleMin`
+   * above the feet, are climbed onto
+   */
   catchMin: number;
   catchMax: number;
   /** How far below the ledge the feet hang: where the hands are, above the feet */
   hangDrop: number;
+  /** Ledges are climbed only from walls the movement input points into within this angle */
+  inputAngle: number;
   shimmySpeed: number;
   /** Shimmying stops at a ledge that steps more than this, up or down */
   shimmyMaxStep: number;
@@ -67,6 +72,7 @@ export function createClimbSettings(overrides: Partial<ClimbSettings> = {}): Cli
     catchMin: -0.15,
     catchMax: 0.25,
     hangDrop: 2.2,
+    inputAngle: 45,
     shimmySpeed: 1,
     shimmyMaxStep: 0.15,
     shimmyMaxAngle: 30,
