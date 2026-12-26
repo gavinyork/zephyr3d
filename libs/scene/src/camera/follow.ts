@@ -4,6 +4,7 @@ import type { IControllerMouseEvent, IControllerWheelEvent, CameraControllerUpda
 import { BaseCameraController } from './base';
 import type { SceneNode } from '../scene/scene_node';
 import type { NodePhysics } from '../physics/node_physics';
+import type { Collider } from '../physics/collider';
 
 /**
  * Options of {@link FollowCameraController}. Angles are in radians, distances in
@@ -57,6 +58,13 @@ export interface FollowCameraOptions {
   probeRadius: number;
   /** Collider layers that block the camera, as bits `1 << layer`. */
   collisionMask: number;
+  /**
+   * Whether the camera moves in front of colliders between the pivot and it, keeping the target
+   * in sight. When false it only keeps itself out of colliders: it stays at its distance with
+   * walls or ledges in between, which can hide the target, and moves in only as far as it takes
+   * to leave a collider it would be inside, below a terrain or inside a closed mesh included.
+   */
+  lineOfSight: boolean;
   /** Physics object the sweep ignores. Defaults to the target's own `physics`. */
   exclude: Nullable<NodePhysics>;
   /** How fast the camera moves back out after an obstacle clears. Moving in is immediate. */
@@ -89,6 +97,7 @@ const defaultOptions = (): FollowCameraOptions => ({
   recenterMinSpeed: 1,
   probeRadius: 0.15,
   collisionMask: ~0,
+  lineOfSight: true,
   exclude: null,
   zoomOutSpeed: 4,
   mouseSensitivity: 0.005,
@@ -101,6 +110,12 @@ const identity = Quaternion.identity();
 const MIN_DISTANCE = 0.05;
 /** A sweep hit closer than this started inside something */
 const START_OVERLAP = 1e-3;
+/** Without line of sight, the camera looks this many places at most along the arm for a clear one */
+const CLEAR_STEPS = 32;
+/** Most surfaces of meshes and terrains counted between the camera and the pivot */
+const MAX_CROSSINGS = 8;
+/** How far past a surface the look for the next one starts */
+const CROSSING_SKIP = 1e-3;
 /** Above this, a near plane is warned about as too far from the eye */
 const LARGE_NEAR_RADIUS = 0.5;
 /** Seconds over which the target's turn rate is smoothed for `chaseTurnFollow` */
@@ -112,7 +127,8 @@ const TURN_RATE_SMOOTHING = 0.25;
  * The camera orbits a pivot above its target at `armLength`, turned by look
  * input. A sphere is swept from the pivot to the camera through the scene's
  * physics world: an obstacle pulls the camera in at once, and it eases back out
- * once clear. In `'chase'` mode it swings back behind a moving target when the
+ * once clear; with `lineOfSight` off only the camera itself is kept out of
+ * colliders. In `'chase'` mode it swings back behind a moving target when the
  * player stops turning it, as driving games do.
  *
  * Its {@link FollowCameraController.updatePhase} is `'late'`: it is updated after
@@ -376,11 +392,15 @@ export class FollowCameraController extends BaseCameraController {
       Math.sin(this._pitch),
       Math.cos(this._yaw) * cosPitch
     );
-    const free = this._sweep(back, o.armLength);
+    const free = o.lineOfSight ? this._sweep(back, o.armLength) : this._clear(back, o.armLength);
     if (this._snap || free < this._distance) {
       this._distance = free;
     } else {
       this._distance = Math.min(free, this._distance + o.zoomOutSpeed * dt);
+      // Easing back out past a collider in between, which only the far end is clear of: at once
+      if (!o.lineOfSight && this._distance < free && this._inside(back, this._distance)) {
+        this._distance = free;
+      }
     }
     // Never on the pivot itself: looking at the point the eye is on has no direction
     this._distance = Math.max(this._distance, MIN_DISTANCE);
@@ -432,8 +452,99 @@ export class FollowCameraController extends BaseCameraController {
       return length;
     }
     const o = this.options;
+    const radius = this._radius();
+    const options = this._queryOptions();
+    let hit = world.shapeCast({ type: 'sphere', radius }, this._pivot, identity, dir, length, options);
+    if (hit && hit.distance <= START_OVERLAP && radius > o.probeRadius) {
+      // The sphere is already in a wall at the pivot: there is no room for the
+      // near plane anyway, so fall back to the small probe rather than the pivot
+      hit = world.shapeCast(
+        { type: 'sphere', radius: o.probeRadius },
+        this._pivot,
+        identity,
+        dir,
+        length,
+        options
+      );
+    }
+    return hit ? hit.distance : length;
+  }
+  /**
+   * How far back from the pivot along `dir`, up to `length`, the camera can be outside every
+   * collider: all of `length` when it is clear there, whatever is in between; otherwise the
+   * farthest clear place in from there, up against the collider it would be inside.
+   */
+  private _clear(dir: Vector3, length: number) {
+    const world = this._getCamera()?.scene?.physicsWorld;
+    if (!world || length <= 0 || !this._inside(dir, length)) {
+      return length;
+    }
+    const sphere = { type: 'sphere' as const, radius: this._radius() };
+    const options = this._queryOptions();
+    // In toward the pivot about a sphere's width at a time, to the first clear place
+    const step = Math.max(sphere.radius, length / CLEAR_STEPS);
+    for (let d = length - step; d > 0; d -= step) {
+      if (!this._inside(dir, d)) {
+        // Then out from it, up to the collider
+        const from = Vector3.combine(this._pivot, dir, 1, d, new Vector3());
+        const hit = world.shapeCast(sphere, from, identity, dir, length - d, options);
+        return hit && hit.distance > START_OVERLAP ? d + hit.distance : d;
+      }
+    }
+    // Nothing clear along the arm, the pivot itself in a collider
+    return this._sweep(dir, length);
+  }
+  /**
+   * Whether the camera, `distance` back from the pivot along `dir`, is inside a collider.
+   *
+   * @remarks
+   * Meshes and terrains are surfaces only: a sphere wholly inside a closed mesh, or below a
+   * terrain, touches nothing. The camera is in one of those when the way from it to the pivot,
+   * which is taken to be outside, crosses that collider's surface an odd number of times (the
+   * crossing-number test, E. Haines, "Point in Polygon Strategies", Graphics Gems IV, 1994).
+   * A whole ledge or wall in between is crossed twice, going in and coming out.
+   */
+  private _inside(dir: Vector3, distance: number) {
+    const world = this._getCamera()?.scene?.physicsWorld;
+    if (!world) {
+      return false;
+    }
+    const at = Vector3.combine(this._pivot, dir, 1, distance, new Vector3());
+    const sphere = { type: 'sphere' as const, radius: this._radius() };
+    const options = this._queryOptions();
+    if (world.overlap(sphere, at, identity, options).length > 0) {
+      return true;
+    }
+    const toPivot = Vector3.scale(dir, -1, new Vector3());
+    const odd = new Set<Collider>();
+    let left = distance;
+    for (let i = 0; i < MAX_CROSSINGS && left > 0; i++) {
+      // Every collider's first hit, nearest first: the nearest surface is the next crossing
+      const hit = world
+        .raycastAll(at, toPivot, left, options)
+        .find((h) => h.collider.shape === 'mesh' || h.collider.shape === 'terrain');
+      if (!hit) {
+        break;
+      }
+      if (!odd.delete(hit.collider)) {
+        odd.add(hit.collider);
+      }
+      const skip = hit.distance + CROSSING_SKIP;
+      Vector3.combine(at, toPivot, 1, skip, at);
+      left -= skip;
+    }
+    return odd.size > 0;
+  }
+  private _queryOptions() {
+    const o = this.options;
+    return { layerMask: o.collisionMask, exclude: o.exclude ?? this._target?.physics ?? null };
+  }
+  /** Radius the camera keeps from colliders: the probe's, or the near plane's corners' if more */
+  private _radius() {
+    const camera = this._getCamera();
+    const o = this.options;
     let radius = o.probeRadius;
-    if (camera!.isPerspective()) {
+    if (camera?.isPerspective()) {
       // The near plane's corners are this far from the eye: a smaller sphere
       // lets them into a wall the sphere itself stopped short of
       const p = camera as unknown as { near: number; fovY: number; aspect: number };
@@ -449,20 +560,6 @@ export class FollowCameraController extends BaseCameraController {
       }
       radius = Math.max(radius, nearRadius);
     }
-    const options = { layerMask: o.collisionMask, exclude: o.exclude ?? this._target?.physics ?? null };
-    let hit = world.shapeCast({ type: 'sphere', radius }, this._pivot, identity, dir, length, options);
-    if (hit && hit.distance <= START_OVERLAP && radius > o.probeRadius) {
-      // The sphere is already in a wall at the pivot: there is no room for the
-      // near plane anyway, so fall back to the small probe rather than the pivot
-      hit = world.shapeCast(
-        { type: 'sphere', radius: o.probeRadius },
-        this._pivot,
-        identity,
-        dir,
-        length,
-        options
-      );
-    }
-    return hit ? hit.distance : length;
+    return radius;
   }
 }

@@ -193,7 +193,9 @@ app.ready().then(async () => {
     armLength: 5,
     positionLag: 12,
     minPitch: -0.6,
-    collisionMask: ~(1 << LAYER_PROPS)
+    collisionMask: ~(1 << LAYER_PROPS),
+    // Only kept out of walls: ledges climbed on, between the character and the camera, leave it be
+    lineOfSight: false
   });
   camera.controller = follow;
 

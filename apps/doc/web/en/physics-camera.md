@@ -13,6 +13,7 @@ The engine ships `FollowCameraController` (from `@zephyr3d/scene`), which implem
 - `pivotOffset`, `armLength`: the point the camera orbits and looks at, relative to the target, and the wanted arm length; zoom input moves the arm length between `minArmLength` and `maxArmLength`.
 - `positionLag`: how fast the pivot catches up with the target; 0 follows rigidly.
 - `collisionMask`, `exclude`, `probeRadius`: which collider layers block the camera, which object the sweep ignores (the target's own `physics` by default), and the least radius of the probe sphere. A perspective camera widens the radius to cover at least the corners of the near plane, so keep the near plane small (around 0.1).
+- `lineOfSight`: `true` by default, the camera moving in front of colliders between the target and it so that the target stays in sight. With `false` it only keeps itself out of colliders: it stays at its distance with a wall or a ledge in between, which can hide the target, and moves in along the arm only as far as it takes to leave a collider it would be inside, which includes being below a terrain or inside a closed mesh collider. This suits climbing, where the ledge the character holds on to often lies between it and the camera and would pull the camera in.
 - `fovBoost`: widens the field of view with the target's speed for a sense of speed.
 
 Feed look input every frame with `follow.addLookInput(x, y)` / `addZoomInput()` (for example from an input action map), or route `camera.handleEvent` into the input system and let it read mouse drags itself.

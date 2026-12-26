@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "FollowCameraController.options.lineOfSight: when false, the camera only keeps itself out of colliders, staying at its distance with walls or ledges between it and the target instead of moving in front of them; it defaults to true, the camera moving in as before.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}
