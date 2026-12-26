@@ -1,14 +1,16 @@
 import type { Vector3 } from '@zephyr3d/base';
 import type { CopyHumanoidAnimationOptions, SceneNode } from '@zephyr3d/scene';
-import { HumanoidBodyRig } from '@zephyr3d/scene';
+import { HumanoidBodyRig, NodeTranslationTrack } from '@zephyr3d/scene';
 import type { Arm, ClipFacts, LimbLengths } from './clip_tools';
 import {
   ankleHeight,
   arms,
   humanoidBody,
+  keys,
   limbLengths,
   measureClip,
   sampleJoints,
+  separateRoot,
   squareClip
 } from './clip_tools';
 
@@ -34,7 +36,11 @@ export interface ClimbClipOptions {
   node: SceneNode;
   /** The humanoid model the clips are copied onto: a child of the node, turned to face -z */
   model: SceneNode;
-  /** A clip already on the model that stands still, which the height of the ankles standing is taken from */
+  /**
+   * A clip already on the model that stands still, which the height of the ankles standing is taken
+   * from. When the skeleton has a root joint above the hips, it and the other clips on foot have to
+   * key that joint, which the climbing clips move.
+   */
   standClip: string;
   /** Loads the model holding the clip for a slot, into the scene and hidden */
   load(slot: ClimbClipSlot): Promise<ClipSource>;
@@ -149,6 +155,16 @@ export async function loadClimbClips(options: ClimbClipOptions): Promise<ClimbCl
     }
   }
 
+  const root = separateRoot(animations, body);
+  if (
+    root &&
+    CLIMB_CLIP_SLOTS.some((slot) => keys(animations, names[slot], root, NodeTranslationTrack)) &&
+    !keys(animations, options.standClip, root, NodeTranslationTrack)
+  ) {
+    console.warn(
+      `loadClimbClips: ${options.standClip} leaves the root joint ${root.name} where it is, and the climbing clips move it: the clips on foot have to key it, such as copied with rootMotion 'locked', or the character stands where climbing left it`
+    );
+  }
   const clips = {} as Record<ClimbClipSlot, ClipFacts>;
   for (const slot of CLIMB_CLIP_SLOTS) {
     const squared = squareClip(animations, node, body, names[slot]);

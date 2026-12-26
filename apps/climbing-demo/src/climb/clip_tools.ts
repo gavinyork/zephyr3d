@@ -79,6 +79,34 @@ export function sampleJoints(
   return result;
 }
 
+/** The skeleton holding a joint */
+function skeletonOf(animations: AnimationSet, joint: SceneNode) {
+  return animations.rigs.find((rig) => rig.get()?.joints.includes(joint))?.get() ?? null;
+}
+
+/** Whether a clip has a track of a type on a node */
+export function keys(
+  animations: AnimationSet,
+  name: string,
+  node: SceneNode,
+  type: typeof NodeTranslationTrack | typeof NodeRotationTrack
+) {
+  return !!animations
+    .getAnimationClip(name)
+    ?.tracks.get(node)
+    ?.some((track) => track instanceof type);
+}
+
+/**
+ * The skeleton's root joint, when it is a joint of its own above the hips; null when the hips are
+ * the root
+ */
+export function separateRoot(animations: AnimationSet, body: HumanoidBody) {
+  const hips = body[HumanoidBodyRig.Hips];
+  const root = skeletonOf(animations, hips)?.rootJoint ?? null;
+  return root !== hips ? root : null;
+}
+
 /** A clip as made, and the turn that set it facing as the character node does */
 export interface ClipSquaring {
   /** Its facing about the vertical, radians from -z, counterclockwise seen from above */
@@ -96,8 +124,10 @@ export interface ClipSquaring {
  *
  * @remarks
  * Clips are made facing different ways and starting off to a side; with root motion holding the
- * hips where a clip starts them, either shows as the model turned or out of place. The change goes
- * into the keys of the hips, in the space of their parent.
+ * hips where a clip starts them, either shows as the model turned or out of place. The move goes
+ * into the keys of the joint root motion is taken from: the skeleton's root joint when the clip
+ * moves it, otherwise the hips. The turn goes into the rotation keys of that joint, or of the hips
+ * when it has none. Each change is made in the space of the joint's parent.
  */
 export function squareClip(
   animations: AnimationSet,
@@ -120,20 +150,30 @@ export function squareClip(
   const yaw = Math.atan2(-right.z, right.x);
   const turn = -Math.round(yaw / (Math.PI / 2)) * (Math.PI / 2);
   const [start] = sampleJoints(animations, frame, name, 0, 'none', [hips]);
-  const parentToNode = Matrix4x4.multiplyAffine(
-    frame.invWorldMatrix,
-    hips.parent!.worldMatrix,
-    new Matrix4x4()
-  );
-  const change = Matrix4x4.invertAffine(parentToNode)
-    .multiplyRightAffine(Matrix4x4.rotationY(turn))
-    .multiplyRightAffine(Matrix4x4.translationXYZ(-start.x, 0, -start.z))
-    .multiplyRightAffine(parentToNode);
+  const has = (node: SceneNode, type: typeof NodeTranslationTrack | typeof NodeRotationTrack) =>
+    keys(animations, name, node, type);
+  // As root motion is taken: from the root joint's translation, otherwise from the hips'
+  const root = skeletonOf(animations, hips)?.rootJoint ?? null;
+  const mover = root && has(root, NodeTranslationTrack) ? root : hips;
+  const spinner = has(mover, NodeRotationTrack) ? mover : hips;
+  /** The change in the space of the parent of `joint` */
+  const changeOf = (joint: SceneNode) => {
+    const parentToNode = Matrix4x4.multiplyAffine(
+      frame.invWorldMatrix,
+      joint.parent!.worldMatrix,
+      new Matrix4x4()
+    );
+    return Matrix4x4.invertAffine(parentToNode)
+      .multiplyRightAffine(Matrix4x4.rotationY(turn))
+      .multiplyRightAffine(Matrix4x4.translationXYZ(-start.x, 0, -start.z))
+      .multiplyRightAffine(parentToNode);
+  };
+  const move = changeOf(mover);
   const spin = new Quaternion();
-  change.decompose(null, spin, null);
+  changeOf(spinner).decompose(null, spin, null);
   const v = new Vector3();
   const q = new Quaternion();
-  for (const track of clip.tracks.get(hips) ?? []) {
+  for (const track of clip.tracks.get(mover) ?? []) {
     if (track instanceof NodeTranslationTrack) {
       const interpolator = track.interpolator;
       const values = new Float32Array(interpolator.outputs);
@@ -142,14 +182,17 @@ export function squareClip(
       for (let i = 0; i < values.length; i += 3) {
         v.setXYZ(values[i], values[i + 1], values[i + 2]);
         if (!cubic || (i / 3) % 3 === 1) {
-          change.transformPointAffine(v, v);
+          move.transformPointAffine(v, v);
         } else {
-          change.transformVectorAffine(v, v);
+          move.transformVectorAffine(v, v);
         }
         values.set(v, i);
       }
       interpolator.outputs = values;
-    } else if (track instanceof NodeRotationTrack) {
+    }
+  }
+  for (const track of clip.tracks.get(spinner) ?? []) {
+    if (track instanceof NodeRotationTrack) {
       const interpolator = track.interpolator;
       const values = new Float32Array(interpolator.outputs);
       for (let i = 0; i < values.length; i += 4) {
