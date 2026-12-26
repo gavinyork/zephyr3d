@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "AnimationSet.copyHumanoidAnimationFrom holds the hips at their bind pose when it copies a clip from a skeleton whose hips are its root onto one with a root joint above the hips, instead of leaving them wherever the clips played before put them.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}

@@ -539,7 +539,9 @@ export type CopyHumanoidAnimationOptions = {
    * - `scaled`: retarget and scale root motion to the destination rig size.
    * - `copy`: retarget root motion without scale.
    * - `locked`: write a constant destination bind-pose root translation.
-   * - `none`: do not create a root translation track.
+   * - `none`: do not create a root translation track. A root joint of its own above the hips then
+   *   stays wherever the clips played before left it, such as clips copied with root motion that
+   *   move it; `locked` holds it where it rests instead.
    */
   rootMotion?: HumanoidRootMotionMode;
   /**
@@ -555,6 +557,8 @@ export type CopyHumanoidAnimationOptions = {
    * How local hips translation should be handled when the rig has a separate root joint.
    * Hips motion is measured from the source retarget pose and applied on top of the
    * destination bind pose, so character height is never copied from the source asset.
+   * When only the destination has a separate root joint, the source hips' movement is root motion
+   * (see `rootMotion`), and any mode but `none` holds the destination hips at their bind pose.
    */
   hipsTranslation?: HumanoidHipsTranslationMode;
   /**
@@ -3040,6 +3044,17 @@ export class AnimationSet extends makeObservable(Disposable)<AnimationSetEventMa
         dstHipsTrack.jointIndex = dstSkeleton.joints.indexOf(dstHipsNode);
         dstClip.addTrack(dstHipsNode, dstHipsTrack);
       }
+    } else if (dstRootNode !== dstHipsNode && hipsTranslation !== 'none') {
+      // Hips that are the source's root move as the whole character does, which the root joint
+      // above the destination's hips takes; the hips rest under it. Keyed there, so they do not
+      // keep where a clip played before left them.
+      const dstHipsTrack = createConstantTranslationTrack(
+        getRigBindPoseForNode(dstSkeleton, dstHipsNode).position
+      );
+      dstHipsTrack.name = 'translation';
+      dstHipsTrack.target = dstHipsNode.persistentId;
+      dstHipsTrack.jointIndex = dstSkeleton.joints.indexOf(dstHipsNode);
+      dstClip.addTrack(dstHipsNode, dstHipsTrack);
     }
 
     for (const [srcNode, srcRemaps] of jointRemapsBySrcNode) {
