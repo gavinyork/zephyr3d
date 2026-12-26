@@ -77,3 +77,34 @@ describe('AABB intersection / containment (fuzz test)', () => {
     }
   });
 });
+
+describe('AABB.intersectedWithBox boundaries', () => {
+  test('boxes that only touch intersect, as containsPoint counts the boundary', () => {
+    const a = new AABB(new Vector3(0, 0, 0), new Vector3(1, 1, 1));
+    const faceTouch = new AABB(new Vector3(1, 0, 0), new Vector3(2, 1, 1));
+    const edgeTouch = new AABB(new Vector3(1, 1, 0), new Vector3(2, 2, 1));
+    const cornerTouch = new AABB(new Vector3(1, 1, 1), new Vector3(2, 2, 2));
+    for (const b of [faceTouch, edgeTouch, cornerTouch]) {
+      expect(a.containsPoint(b.minPoint)).toBe(true);
+      expect(a.intersectedWithBox(b)).toBe(true);
+      expect(b.intersectedWithBox(a)).toBe(true);
+    }
+    const apart = new AABB(new Vector3(1.001, 0, 0), new Vector3(2, 1, 1));
+    expect(a.intersectedWithBox(apart)).toBe(false);
+    expect(apart.intersectedWithBox(a)).toBe(false);
+  });
+
+  test('boxes with zero size along an axis intersect the boxes containing them', () => {
+    const quad = new AABB(new Vector3(0, 0, 0), new Vector3(1, 0, 1));
+    const inner = new AABB(new Vector3(0.2, 0, 0.2), new Vector3(0.8, 0, 0.8));
+    const point = new AABB(new Vector3(0.5, 0, 0.5), new Vector3(0.5, 0, 0.5));
+    expect(quad.intersectedWithBox(quad)).toBe(true);
+    for (const b of [inner, point]) {
+      expect(quad.containsBox(b)).toBe(true);
+      expect(quad.intersectedWithBox(b)).toBe(true);
+      expect(b.intersectedWithBox(quad)).toBe(true);
+    }
+    const above = new AABB(new Vector3(0.2, 0.1, 0.2), new Vector3(0.8, 0.1, 0.8));
+    expect(quad.intersectedWithBox(above)).toBe(false);
+  });
+});

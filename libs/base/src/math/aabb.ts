@@ -6,6 +6,11 @@ import type { Plane } from './plane';
 import type { Frustum } from './frustum';
 import type { Immutable } from '../utils';
 
+/** Mask selecting all six box sides. */
+const CLIP_ALL = 0x3f;
+const tmpCorner = new Vector3();
+const tmpClipPos = new Vector4();
+
 /**
  * Axis aligned bounding box
  * @public
@@ -19,15 +24,15 @@ export class AABB {
   static readonly ClipBottom = 1 << BoxSide.BOTTOM;
   /** Clip to the top side */
   static readonly ClipTop = 1 << BoxSide.TOP;
-  /** Clip to the front side */
+  /** Clip to the front side (the near plane of a frustum) */
   static readonly ClipFront = 1 << BoxSide.FRONT;
-  /** Clip to the back side */
+  /** Clip to the back side (the far plane of a frustum) */
   static readonly ClipBack = 1 << BoxSide.BACK;
   /** @internal */
   private readonly _minPoint: Vector3;
   /** @internal */
   private readonly _maxPoint: Vector3;
-  /** Construct an AABB with zero size at zero point. */
+  /** Construct an AABB spanning from (-1, -1, -1) to (1, 1, 1). */
   constructor();
   /**
    * Construct an AABB by copying from another AABB.
@@ -194,23 +199,29 @@ export class AABB {
   }
   /**
    * Check if the AABB intersects with another AABB.
+   *
+   * @remarks
+   * Boundaries are inclusive, as in {@link AABB.containsPoint} and
+   * {@link AABB.containsBox}: boxes that only touch, and boxes with zero size
+   * along some axis, count as intersecting.
+   *
    * @param other - The destination AABB.
    * @returns true if the AABB intersects with other, otherwise false.
    */
   intersectedWithBox(other: AABB) {
-    return !(
-      this._maxPoint.x <= other._minPoint.x ||
-      this._minPoint.x >= other._maxPoint.x ||
-      this._maxPoint.y <= other._minPoint.y ||
-      this._minPoint.y >= other._maxPoint.y ||
-      this._maxPoint.z <= other._minPoint.z ||
-      this._minPoint.z >= other._maxPoint.z
+    return (
+      this._maxPoint.x >= other._minPoint.x &&
+      this._minPoint.x <= other._maxPoint.x &&
+      this._maxPoint.y >= other._minPoint.y &&
+      this._minPoint.y <= other._maxPoint.y &&
+      this._maxPoint.z >= other._minPoint.z &&
+      this._minPoint.z <= other._maxPoint.z
     );
   }
   /**
    * Check if the box contains specified point.
    * @param pt - The point to be checked.
-   * @returns true if the box contains the point, otherwise false.s
+   * @returns true if the box contains the point, otherwise false.
    */
   containsPoint(pt: Vector3) {
     return (
@@ -239,56 +250,54 @@ export class AABB {
   }
   /**
    * Do a clip test at the AABB and a frustum.
+   *
+   * @remarks
+   * All eight corners are classified against each selected plane on its own,
+   * so the result agrees with {@link AABB.getClipStateWithFrustumMask} for a
+   * frustum built from the same matrix. {@link AABB.ClipFront} selects the near
+   * plane and {@link AABB.ClipBack} the far plane.
+   *
    * @param viewProjMatrix - The view projection matrix of the frustum.
    * @param mask - The frustum planes that needs to be tested.
    * @returns The clip test result.
    */
   getClipStateMask(viewProjMatrix: Matrix4x4, mask: number) {
-    let andFlags = 0xffff;
+    let andFlags = CLIP_ALL;
     let orFlags = 0;
-    const v0 = new Vector3();
-    const v1 = new Vector4();
-    const clipLeft = mask & AABB.ClipLeft;
-    const clipRight = mask & AABB.ClipRight;
-    const clipTop = mask & AABB.ClipTop;
-    const clipBottom = mask & AABB.ClipBottom;
-    const clipNear = mask & AABB.ClipFront;
-    const clipFar = mask & AABB.ClipBack;
     const minPoint = this._minPoint;
     const maxPoint = this._maxPoint;
+    const v = tmpClipPos;
     for (let i = 0; i < 8; i++) {
-      let clip = 0;
-      v0.setXYZ(
+      tmpCorner.setXYZ(
         i & 1 ? minPoint.x : maxPoint.x,
         i & 2 ? minPoint.y : maxPoint.y,
-        i & 3 ? minPoint.z : maxPoint.z
+        i & 4 ? minPoint.z : maxPoint.z
       );
-      viewProjMatrix.transformPoint(v0, v1);
-      if (clipLeft && v1.x < -v1.w) {
+      viewProjMatrix.transformPoint(tmpCorner, v);
+      // Planes are tested independently: a corner behind the eye (w < 0) can
+      // lie outside two opposite planes at once.
+      let clip = 0;
+      if (v.x < -v.w) {
         clip |= AABB.ClipLeft;
-      } else if (clipRight && v1.x > v1.w) {
+      }
+      if (v.x > v.w) {
         clip |= AABB.ClipRight;
       }
-      if (clipBottom && v1.y < -v1.w) {
+      if (v.y < -v.w) {
         clip |= AABB.ClipBottom;
-      } else if (clipTop && v1.y > v1.w) {
+      }
+      if (v.y > v.w) {
         clip |= AABB.ClipTop;
       }
-      if (REVERSE_Z) {
-        // Reverse ZO clip volume 0 <= z <= w: beyond-near is z > w,
-        // beyond-far is z < 0 (geometric mirror of the GL branches below).
-        if (clipFar && v1.z > v1.w) {
-          clip |= AABB.ClipBack;
-        } else if (clipNear && v1.z < 0) {
-          clip |= AABB.ClipFront;
-        }
-      } else {
-        if (clipFar && v1.z < -v1.w) {
-          clip |= AABB.ClipBack;
-        } else if (clipNear && v1.z > v1.w) {
-          clip |= AABB.ClipFront;
-        }
+      // Clip volume depth range: -w <= z <= w with the near plane at -w for
+      // standard-Z, 0 <= z <= w with the near plane at w for reverse-Z.
+      if (REVERSE_Z ? v.z > v.w : v.z < -v.w) {
+        clip |= AABB.ClipFront;
       }
+      if (REVERSE_Z ? v.z < 0 : v.z > v.w) {
+        clip |= AABB.ClipBack;
+      }
+      clip &= mask;
       andFlags &= clip;
       orFlags |= clip;
     }
@@ -306,55 +315,7 @@ export class AABB {
    * @returns The clip test result.
    */
   getClipState(viewProjMatrix: Matrix4x4) {
-    let andFlags = 0xffff;
-    let orFlags = 0;
-    const v0 = new Vector3();
-    const v1 = new Vector4();
-    const minPoint = this._minPoint;
-    const maxPoint = this._maxPoint;
-    for (let i = 0; i < 8; i++) {
-      let clip = 0;
-      v0.setXYZ(
-        i & 1 ? minPoint.x : maxPoint.x,
-        i & 2 ? minPoint.y : maxPoint.y,
-        i & 3 ? minPoint.z : maxPoint.z
-      );
-      viewProjMatrix.transformPoint(v0, v1);
-      if (v1.x < -v1.w) {
-        clip |= AABB.ClipLeft;
-      } else if (v1.x > v1.w) {
-        clip |= AABB.ClipRight;
-      }
-      if (v1.y < -v1.w) {
-        clip |= AABB.ClipBottom;
-      } else if (v1.y > v1.w) {
-        clip |= AABB.ClipTop;
-      }
-      if (REVERSE_Z) {
-        // Reverse ZO clip volume 0 <= z <= w (geometric mirror of the GL
-        // branches below).
-        if (v1.z > v1.w) {
-          clip |= AABB.ClipBack;
-        } else if (v1.z < 0) {
-          clip |= AABB.ClipFront;
-        }
-      } else {
-        if (v1.z < -v1.w) {
-          clip |= AABB.ClipBack;
-        } else if (v1.z > v1.w) {
-          clip |= AABB.ClipFront;
-        }
-      }
-      andFlags &= clip;
-      orFlags |= clip;
-    }
-    if (orFlags === 0) {
-      return ClipState.A_INSIDE_B;
-    } else if (andFlags !== 0) {
-      return ClipState.NOT_CLIPPED;
-    } else {
-      return ClipState.CLIPPED;
-    }
+    return this.getClipStateMask(viewProjMatrix, CLIP_ALL);
   }
   /**
    * Check if the box is behind a plane.

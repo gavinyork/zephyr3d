@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/base",
+      "comment": "AABB.getClipState and getClipStateMask test all eight corners of the box, so a box crossing a frustum plane under a rotated view is no longer reported outside, and test each plane on its own so they agree with getClipStateWithFrustum and getClipStateWithFrustumMask; in getClipStateMask ClipFront now selects the near plane and ClipBack the far plane, as with frustums. Copied planes and frustums (new Plane(plane), new Frustum(frustum), Plane.set) classify boxes by their corners again instead of by their center. AABB.intersectedWithBox counts boxes that touch and boxes with zero size along an axis as intersecting, matching containsPoint and containsBox.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/base"
+}

@@ -165,9 +165,19 @@ export class Plane extends VectorBase {
    * @returns self
    */
   assign(other: ArrayLike<number>) {
-    this._npDirty = true;
-    super.set(other);
+    this.set(other);
     return this;
+  }
+  /**
+   * Inherited from Float32Array.set
+   *
+   * @remarks
+   * Overridden so that copying coefficients in, including through the copy
+   * constructor, refreshes the cached box corner selection used by culling.
+   */
+  set(array: ArrayLike<number>, offset?: number) {
+    super.set(array, offset);
+    this._npDirty = true;
   }
   /**
    * Set coefficients of the plane equation.
