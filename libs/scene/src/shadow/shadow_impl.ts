@@ -8,7 +8,14 @@ import type {
 } from '@zephyr3d/device';
 import type { ShadowMapParams, ShadowMapType, ShadowMode } from './shadowmapper';
 import { REVERSE_Z, Vector4, type Nullable } from '@zephyr3d/base';
-import { isDeviceDepthShadow } from '../shaders/shadow';
+import {
+  applyShadowDepthBias,
+  isDeviceDepthShadow,
+  ndcToShadowCoord3,
+  sampleShadowMap,
+  shadowCoordDepthInRange
+} from '../shaders/shadow';
+import { computeShadowBias, computeShadowBiasCSM } from './shader';
 
 /** @internal */
 export function getShadowMapFarthestDepth(lightType: number) {
@@ -216,6 +223,68 @@ export abstract class ShadowImpl {
     NdotL: PBShaderExp,
     split: PBShaderExp
   ): PBShaderExp;
+  /**
+   * Shadow factor of a directional light at a point inside a participating medium, 1 meaning
+   * fully lit.
+   *
+   * A point in a medium has no surface, so there is no normal to offset along, no receiver plane
+   * and no N.L; the lookup may run in a compute program, which has no screen-space derivatives;
+   * and a froxel volume makes one per froxel, so it must be cheap. The default compares the depth
+   * once, which is what a technique filtering a kernel of comparisons comes down to. A technique
+   * whose map holds something other than a depth to compare overrides it with its own lookup,
+   * which on a prefiltered map is a single fetch already.
+   *
+   * @param shadowVertex - The point in the light's clip space, see
+   *   `ShaderHelper.calculateShadowSpaceVertex`.
+   * @param split - The cascade of the point, or null for a shadow map without cascades.
+   */
+  computeShadowInMedium(
+    shadowMapParams: ShadowMapParams,
+    scope: PBInsideFunctionScope,
+    shadowVertex: PBShaderExp,
+    split: Nullable<PBShaderExp>
+  ): PBShaderExp {
+    const pb = scope.$builder;
+    const lightType = shadowMapParams.lightType;
+    const shadowMap = shadowMapParams.shadowMap!;
+    const layered = !!split && shadowMap.isTexture2DArray();
+    const funcName = split ? 'lib_computeShadowInMediumCSM' : 'lib_computeShadowInMedium';
+    pb.func(funcName, [pb.vec4('shadowVertex'), ...(split ? [pb.int('split')] : [])], function () {
+      this.$l.shadowCoord = ndcToShadowCoord3(this, pb.div(this.shadowVertex.xyz, this.shadowVertex.w));
+      this.$l.inRange = pb.all(
+        pb.bvec2(
+          pb.all(
+            pb.bvec4(
+              pb.greaterThanEqual(this.shadowCoord.x, 0),
+              pb.lessThanEqual(this.shadowCoord.x, 1),
+              pb.greaterThanEqual(this.shadowCoord.y, 0),
+              pb.lessThanEqual(this.shadowCoord.y, 1)
+            )
+          ),
+          shadowCoordDepthInRange(this, this.shadowCoord.z)
+        )
+      );
+      this.$l.shadow = pb.float(1);
+      this.$if(this.inRange, function () {
+        this.$l.bias = split
+          ? computeShadowBiasCSM(this, pb.float(1), this.split)
+          : computeShadowBias(lightType, this, this.shadowCoord.z, pb.float(1), false);
+        this.$l.z = applyShadowDepthBias(this, this.shadowCoord.z, this.bias, isDeviceDepthShadow(lightType));
+        this.shadow = sampleShadowMap(
+          this,
+          lightType,
+          shadowMap.format,
+          this.shadowCoord.xy,
+          this.z,
+          layered ? this.split : undefined
+        );
+      });
+      this.$return(this.shadow);
+    });
+    return (
+      split ? pb.getGlobalScope()[funcName](shadowVertex, split) : pb.getGlobalScope()[funcName](shadowVertex)
+    ) as PBShaderExp;
+  }
   abstract getShadowMapColorFormat(shadowMapParams: ShadowMapParams): Nullable<TextureFormat>;
   abstract getShadowMapDepthFormat(shadowMapParams: ShadowMapParams): TextureFormat;
   abstract useNativeShadowMap(shadowMapParams: ShadowMapParams): boolean;

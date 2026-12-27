@@ -2990,7 +2990,7 @@ const BASE_TOOLS = [
   {
     name: 'node_create',
     description:
-      'Create a scene node in the current scene, the same way as the editor Add menu (undoable, default name, editor gizmo). Pass `class` to create a light (DirectionalLight, PointLight, SpotLight, RectLight), a camera (PerspectiveCamera, OrthoCamera), a ClipmapTerrain, a FoliageSystem (scattered trees/rocks; create it as a child of the terrain), Water, ParticleEmitter (particle effect; ParticleSystem is the legacy one), ParticleSystem, BatchGroup, a sprite/text node (Sprite, TextSprite, MSDFText, MSDFTextSprite) or a plain SceneNode group; configure it afterwards with node_get_property_list / node_set_properties. A new DirectionalLight becomes the sun light when the scene has none. Good lighting is essential for PBR materials to read well. Returns { node_id, name, err }.',
+      'Create a scene node in the current scene, the same way as the editor Add menu (undoable, default name, editor gizmo). Pass `class` to create a light (DirectionalLight, PointLight, SpotLight, RectLight), a camera (PerspectiveCamera, OrthoCamera), a ClipmapTerrain, a FoliageSystem (scattered trees/rocks; create it as a child of the terrain), Water, a LocalFogVolume (a sphere of fog, 5 m radius times the largest node scale), ParticleEmitter (particle effect; ParticleSystem is the legacy one), ParticleSystem, BatchGroup, a sprite/text node (Sprite, TextSprite, MSDFText, MSDFTextSprite) or a plain SceneNode group; configure it afterwards with node_get_property_list / node_set_properties. A new DirectionalLight becomes the sun light when the scene has none. Good lighting is essential for PBR materials to read well. Returns { node_id, name, err }.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -3014,6 +3014,7 @@ const BASE_TOOLS = [
             'River',
             'RiverSpline',
             'Water',
+            'LocalFogVolume',
             'ParticleSystem',
             'ParticleEmitter',
             'BatchGroup',
@@ -3374,6 +3375,12 @@ const BASE_TOOLS = [
           description: 'Scene VFS path to play. Defaults to the current scene, else the project startup scene.'
         },
         mode: { type: 'string', enum: ['step', 'realtime'], default: 'step' },
+        device: {
+          type: 'string',
+          enum: ['webgpu', 'webgl2'],
+          description:
+            'Rendering backend of the play window, to check the scene on the other one; the backend of the editor by default.'
+        },
         fixed_dt_ms: {
           type: 'number',
           description: 'Frame time of step mode in milliseconds. Defaults to 16.667 (60 fps).'
@@ -8086,6 +8093,7 @@ const handlers = {
       {
         scene: args.scene,
         mode: args.mode,
+        device: args.device,
         fixed_dt_ms: args.fixed_dt_ms,
         width: args.width,
         height: args.height,

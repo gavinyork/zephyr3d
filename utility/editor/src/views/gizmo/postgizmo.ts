@@ -1250,9 +1250,17 @@ export class PostGizmoRenderer extends makeObservable(AbstractPostEffect)<{
       const d =
         (0 - rayLocal.origin[this._scaleInfo.planeAxis]) / rayLocal.direction[this._scaleInfo.planeAxis];
       const p = Vector3.add(rayLocal.origin, Vector3.scale(rayLocal.direction, d));
-      this._node!.scale[c] =
-        this._scaleInfo.scale[c] *
-        this._calcScaleFactor(p[this._scaleInfo.axis] - this._scaleInfo.lastPlanePos[this._scaleInfo.axis]);
+      const factor = this._calcScaleFactor(
+        p[this._scaleInfo.axis] - this._scaleInfo.lastPlanePos[this._scaleInfo.axis]
+      );
+      if (this._node!.isLocalFogVolume()) {
+        // A local fog volume stays a sphere sized by its largest scale, so dragging one axis
+        // scales all three alike
+        const start = this._scaleInfo.scale;
+        this._node!.scale.setXYZ(start.x * factor, start.y * factor, start.z * factor);
+      } else {
+        this._node!.scale[c] = this._scaleInfo.scale[c] * factor;
+      }
     } else if (this._scaleInfo.type === 'scale_uniform') {
       const d = this._scaleInfo.startY - y;
       const factor = this._calcScaleFactor(d / 20);

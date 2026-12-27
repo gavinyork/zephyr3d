@@ -214,18 +214,27 @@ export class LightPass extends RenderPass {
     if (ctx.screenSpaceAO) {
       ShaderHelper.setScreenAOUniforms(bindGroup, ctx);
     }
-    if (ctx.materialFlags & MaterialVaryingFlags.APPLY_FOG && !flags.fogSet[ctx.renderPassHash]) {
-      ShaderHelper.setFogUniforms(
-        bindGroup,
-        ctx.env!.sky.skyType === 'scatter' ? 1 : 0,
-        ctx.env!.sky.mappedFogType,
-        baseLightPass ? 0 : 1,
-        ctx.env!.sky.atmosphereParams,
-        ctx.env!.sky.getUploadHeightFogParams(),
-        ctx.env!.sky.getAerialPerspectiveLUT(ctx),
-        ctx.env!.sky.getSkyDistantLightLUT(ctx),
-        ctx.env!.sky.getFogSkyLightCubemap(ctx)
-      );
+    if (
+      ctx.materialFlags & (MaterialVaryingFlags.APPLY_FOG | MaterialVaryingFlags.LOCAL_FOG_VOLUME) &&
+      !flags.fogSet[ctx.renderPassHash]
+    ) {
+      if (ctx.materialFlags & MaterialVaryingFlags.APPLY_FOG) {
+        ShaderHelper.setFogUniforms(
+          bindGroup,
+          ctx.env!.sky.skyType === 'scatter' ? 1 : 0,
+          ctx.env!.sky.mappedFogType,
+          baseLightPass ? 0 : 1,
+          ctx.env!.sky.atmosphereParams,
+          ctx.env!.sky.getUploadHeightFogParams(),
+          ctx.env!.sky.getAerialPerspectiveLUT(ctx),
+          ctx.env!.sky.getSkyDistantLightLUT(ctx),
+          ctx.env!.sky.getFogSkyLightCubemap(ctx),
+          ctx.materialFlags & MaterialVaryingFlags.VOLUMETRIC_FOG ? ctx.volumetricFog : null
+        );
+      }
+      if (ctx.materialFlags & MaterialVaryingFlags.LOCAL_FOG_VOLUME) {
+        ShaderHelper.setLocalFogVolumeUniforms(bindGroup, ctx, ctx.localFogVolumes!);
+      }
       flags.fogSet[ctx.renderPassHash] = 1;
     }
     ctx.device.setBindGroup(0, bindGroup);
@@ -323,12 +332,16 @@ export class LightPass extends RenderPass {
         // Transparent geometry fogs itself, the screen-space pass over the opaque
         // scene being unable to reach it. Suppressed while submerged for the same
         // reason the screen-space one is: the medium is water, not air.
-        if (
-          (ctx.queue === QUEUE_TRANSPARENT || this._transmission) &&
-          ctx.scene.env.sky.fogPresents &&
-          !ctx.underwater
-        ) {
-          ctx.materialFlags |= MaterialVaryingFlags.APPLY_FOG;
+        if ((ctx.queue === QUEUE_TRANSPARENT || this._transmission) && !ctx.underwater) {
+          if (ctx.scene.env.sky.fogPresents) {
+            ctx.materialFlags |= MaterialVaryingFlags.APPLY_FOG;
+            if (ctx.volumetricFog) {
+              ctx.materialFlags |= MaterialVaryingFlags.VOLUMETRIC_FOG;
+            }
+          }
+          if (ctx.localFogVolumes) {
+            ctx.materialFlags |= MaterialVaryingFlags.LOCAL_FOG_VOLUME;
+          }
         }
         const numOitPasses = ctx.oit ? ctx.oit.begin(ctx) : 1;
         for (let p = 0; p < numOitPasses; p++) {
@@ -395,7 +408,11 @@ export class LightPass extends RenderPass {
         if (ctx.oit) {
           ctx.oit.end(ctx);
         }
-        ctx.materialFlags &= ~MaterialVaryingFlags.APPLY_FOG;
+        ctx.materialFlags &= ~(
+          MaterialVaryingFlags.APPLY_FOG |
+          MaterialVaryingFlags.VOLUMETRIC_FOG |
+          MaterialVaryingFlags.LOCAL_FOG_VOLUME
+        );
       }
       if (i === 0 && !ctx.sceneColorTexture && this._renderSky) {
         if (tmpFramebuffer) {
@@ -403,8 +420,8 @@ export class LightPass extends RenderPass {
           ctx.device.setFramebuffer(tmpFramebuffer);
         }
         ctx.env.sky.renderSky(ctx);
-        if (ctx.env.sky.fogPresents) {
-          ctx.env.sky.renderFog(camera);
+        if (ctx.env.sky.fogPresents || ctx.localFogVolumes) {
+          ctx.env.sky.renderFog(camera, false, ctx.volumetricFog, ctx.localFogVolumes);
         }
         if (tmpFramebuffer) {
           ctx.device.popDeviceStates();

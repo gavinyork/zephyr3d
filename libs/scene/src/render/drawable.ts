@@ -24,6 +24,8 @@ import type { WaterCausticUniforms } from './water_caustics';
 import type { CloudShadowUniforms } from './volumetric_cloud/cloud_shadow';
 import type { UnderwaterState } from './underwater';
 import type { ScreenGIResult } from './gi/gi_resolve';
+import type { VolumetricFogResult } from './volumetric_fog/fog_sampling';
+import type { LocalFogVolumeViewData } from './local_fog_volume/lfv_shaders';
 
 /**
  * Picking result target container.
@@ -144,6 +146,17 @@ export interface DrawContext {
    * probes: the opaque queue only, as for {@link DrawContext.screenAOSample}.
    */
   screenGISample?: boolean;
+  /**
+   * The volumetric fog of the view (see SkyRenderer.volumetricFog), null when the frame renders
+   * none. The passes compositing the fog lay it in front of the height fog.
+   */
+  volumetricFog?: Nullable<VolumetricFogResult>;
+  /**
+   * @internal
+   * The local fog volumes of the view, null when it shows none. The passes compositing the fog lay
+   * them between the height fog and the volumetric fog.
+   */
+  localFogVolumes?: Nullable<LocalFogVolumeViewData>;
   /**
    * Whether a water caustic map was produced this frame and should modulate the
    * caustic light. Keyed into the light pass shader/bind group hashes, so the

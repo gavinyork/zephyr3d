@@ -21,6 +21,7 @@ const PLAY_STATUS = {
     'step: frames advance only on play_step; realtime: the game runs on its own'
   ),
   scene: str('VFS path of the scene being played'),
+  device: str('Rendering backend of the play window, webgpu or webgl2'),
   started: bool('Whether the scene has finished starting'),
   startup_error: str('Why the scene failed to start, null if it started'),
   frame: int('Frames played so far'),

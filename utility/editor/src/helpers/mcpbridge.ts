@@ -29,6 +29,7 @@ import {
   River,
   RiverSpline,
   Water,
+  LocalFogVolume,
   ParticleSystem,
   ParticleEmitter,
   BatchGroup,
@@ -148,6 +149,7 @@ type NodeClass =
   | 'SceneNode'
   | 'Mesh'
   | 'Water'
+  | 'LocalFogVolume'
   | 'BatchGroup'
   | 'ClipmapTerrain'
   | 'FoliageSystem'
@@ -710,6 +712,7 @@ const creatableNodeClasses: Record<string, new (scene: Scene) => SceneNode> = {
   River,
   RiverSpline,
   Water,
+  LocalFogVolume,
   ParticleSystem,
   ParticleEmitter,
   BatchGroup,
@@ -1178,13 +1181,15 @@ export function getNodeClassName(node: SceneNode): NodeClass {
                       ? 'ParticleEmitter'
                       : node.isWater()
                         ? 'Water'
-                        : node instanceof PerspectiveCamera
-                          ? 'PerspectiveCamera'
-                          : node instanceof OrthoCamera
-                            ? 'OrthoCamera'
-                            : node.isCamera()
-                              ? 'Camera'
-                              : 'SceneNode';
+                        : node.isLocalFogVolume()
+                          ? 'LocalFogVolume'
+                          : node instanceof PerspectiveCamera
+                            ? 'PerspectiveCamera'
+                            : node instanceof OrthoCamera
+                              ? 'OrthoCamera'
+                              : node.isCamera()
+                                ? 'Camera'
+                                : 'SceneNode';
 }
 
 function vec3ToArray(vec: { x: number; y: number; z: number }): [number, number, number] {
@@ -4606,6 +4611,7 @@ ${err.stack}`
         'SceneNode',
         'Mesh',
         'Water',
+        'LocalFogVolume',
         'BatchGroup',
         'ClipmapTerrain',
         'FoliageSystem',

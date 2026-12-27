@@ -203,6 +203,8 @@ export class PunctualLight extends BaseLight {
   /** @internal */
   protected _contactShadowCastingIntensity!: number;
   /** @internal */
+  protected _volumetricScatteringIntensity!: number;
+  /** @internal */
   protected _shadowMapper!: ShadowMapper;
   /**
    * Creates an instance of punctual light
@@ -252,6 +254,9 @@ export class PunctualLight extends BaseLight {
     }
     if (this._contactShadowCastingIntensity == null) {
       this._contactShadowCastingIntensity = 1;
+    }
+    if (this._volumetricScatteringIntensity == null) {
+      this._volumetricScatteringIntensity = 1;
     }
     if (!this._shadowMapper) {
       this._shadowMapper = new ShadowMapper(this);
@@ -377,6 +382,20 @@ export class PunctualLight extends BaseLight {
     this._contactShadowCastingIntensity = Math.min(1, Math.max(0, Number(val) || 0));
   }
   /**
+   * How brightly the light shows in the volumetric fog, as glow and shafts, scaling what the fog
+   * scatters of it; 0 leaves it out of the fog. Default 1.
+   *
+   * @public
+   */
+  get volumetricScatteringIntensity() {
+    this.ensurePunctualState();
+    return this._volumetricScatteringIntensity;
+  }
+  set volumetricScatteringIntensity(val) {
+    this.ensurePunctualState();
+    this._volumetricScatteringIntensity = Math.max(0, Number(val) || 0);
+  }
+  /**
    * {@inheritDoc BaseLight.isPunctualLight}
    * @override
    */
@@ -418,6 +437,7 @@ export class PunctualLight extends BaseLight {
 export class DirectionalLight extends PunctualLight {
   private static readonly _currentSunLight: WeakMap<Scene, DWeakRef<DirectionalLight>> = new WeakMap();
   private _illuminance: number;
+  private _castVolumetricShadow: boolean;
   private _castCloudShadows: boolean;
   private _cloudShadowExtent: number;
   private _cloudShadowMapResolutionScale: number;
@@ -434,6 +454,7 @@ export class DirectionalLight extends PunctualLight {
     super(scene, LIGHT_TYPE_DIRECTIONAL);
     this.intensity = 10;
     this._illuminance = 100000;
+    this._castVolumetricShadow = true;
     this._castCloudShadows = false;
     this._cloudShadowExtent = 150000;
     // Half resolution keeps the trace affordable on integrated GPUs
@@ -457,6 +478,18 @@ export class DirectionalLight extends PunctualLight {
       this._illuminance = illuminance;
       this.invalidateUniforms();
     }
+  }
+  /**
+   * Whether this light's shadows, and the cloud shadows when it casts them, reach into the
+   * volumetric fog, as light shafts; without them it lights the fog evenly. Default true.
+   *
+   * @public
+   */
+  get castVolumetricShadow() {
+    return this._castVolumetricShadow;
+  }
+  set castVolumetricShadow(val: boolean) {
+    this._castVolumetricShadow = !!val;
   }
   /**
    * Whether the volumetric clouds shade this light, when it is the sun light. Default false.

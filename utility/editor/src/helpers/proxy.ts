@@ -6,6 +6,10 @@ import type { EditorPluginManager } from '../core/plugin';
 
 const PROXY_NAME = '$__PROXY__$';
 const PROXY_FACTORY_ID_KEY = '$__PROXY_FACTORY_ID__$';
+/** Color of the wireframe sphere drawn for a local fog volume */
+const FOG_VOLUME_PROXY_COLOR = new Vector4(200 / 255, 1, 1, 1);
+/** Segments of each great circle of the local fog volume's wireframe sphere */
+const FOG_VOLUME_PROXY_SEGMENTS = 48;
 
 type NodeProxyPluginRegistry = Pick<EditorPluginManager, 'tryCreateNodeProxy' | 'updateNodeProxy'>;
 
@@ -20,7 +24,10 @@ export class NodeProxy extends Disposable {
   private readonly _directionalLightPrimitive: DRef<Primitive>;
   private readonly _rectLightPrimitive: DRef<Primitive>;
   private readonly _perspectiveCameraPrimitive: DRef<TetrahedronFrameShape>;
+  private readonly _fogVolumePrimitive: DRef<Primitive>;
   private readonly _lightProxyMaterial: DRef<UnlitMaterial>;
+  private _fogVolumesVisible: boolean;
+  private _fogVolumeSources: DWeakRef<SceneNode>[];
   private _scene: Scene;
   private readonly _plugins: NodeProxyPluginRegistry | null;
   private _proxyList: DWeakRef<SceneNode>[];
@@ -33,8 +40,26 @@ export class NodeProxy extends Disposable {
     this._directionalLightPrimitive = new DRef();
     this._rectLightPrimitive = new DRef();
     this._perspectiveCameraPrimitive = new DRef();
+    this._fogVolumePrimitive = new DRef();
     this._lightProxyMaterial = new DRef(new UnlitMaterial());
     this._proxyList = [];
+    this._fogVolumesVisible = true;
+    this._fogVolumeSources = [];
+  }
+  /** Whether the wireframe spheres of local fog volumes are drawn, and so can be clicked */
+  get fogVolumesVisible() {
+    return this._fogVolumesVisible;
+  }
+  set fogVolumesVisible(val: boolean) {
+    if (val !== this._fogVolumesVisible) {
+      this._fogVolumesVisible = val;
+      for (const volume of this._scene?.localFogVolumes ?? []) {
+        const proxy = volume.children.find((child) => this.isProxy(child));
+        if (proxy) {
+          proxy.showState = val ? 'inherit' : 'hidden';
+        }
+      }
+    }
   }
   getProto(proxy: SceneNode) {
     return this.isProxy(proxy) ? proxy.parent : proxy;
@@ -61,7 +86,7 @@ export class NodeProxy extends Disposable {
     if (proxy) {
       proxy.sealed = true;
       proxy.parent = src;
-      proxy.showState = 'inherit';
+      proxy.showState = src.isLocalFogVolume() && !this._fogVolumesVisible ? 'hidden' : 'inherit';
       if ('castShadow' in proxy) {
         (proxy as any).castShadow = false;
       }
@@ -73,6 +98,13 @@ export class NodeProxy extends Disposable {
       }
       this.updateProxy(src);
       this._proxyList.push(new DWeakRef(proxy));
+      if (src.isLocalFogVolume()) {
+        // The sphere keeps its radius along every axis, so the wireframe follows any change of the
+        // world transform, the parents' included, not only the edits made through the inspector
+        src.off('transformchanged', this.onFogVolumeTransformChanged, this);
+        src.on('transformchanged', this.onFogVolumeTransformChanged, this);
+        this._fogVolumeSources.push(new DWeakRef(src));
+      }
     }
     return proxy;
   }
@@ -108,6 +140,16 @@ export class NodeProxy extends Disposable {
           } else if (src.isRectLight()) {
             proxy.scale.setXYZ(src.width, src.height, 1);
           }
+        } else if (src.isLocalFogVolume()) {
+          (material as UnlitMaterial).albedoColor = FOG_VOLUME_PROXY_COLOR;
+          // A unit sphere scaled against the volume's own world scale, so its world radius is the
+          // radius of the fog along every axis
+          const m = src.worldMatrix;
+          const radius = src.radius;
+          const sx = Math.hypot(m[0], m[1], m[2]);
+          const sy = Math.hypot(m[4], m[5], m[6]);
+          const sz = Math.hypot(m[8], m[9], m[10]);
+          proxy.scale.setXYZ(sx > 0 ? radius / sx : 0, sy > 0 ? radius / sy : 0, sz > 0 ? radius / sz : 0);
         } else if (src instanceof PerspectiveCamera) {
           proxy.scale.z = src.getFarPlane();
           proxy.scale.y = src.getTanHalfFovy() * src.getFarPlane();
@@ -144,11 +186,20 @@ export class NodeProxy extends Disposable {
     this._directionalLightPrimitive.dispose();
     this._rectLightPrimitive.dispose();
     this._perspectiveCameraPrimitive.dispose();
+    this._fogVolumePrimitive.dispose();
     this._lightProxyMaterial.dispose();
     for (const ref of this._proxyList) {
       ref.dispose();
     }
     this._proxyList = [];
+    for (const ref of this._fogVolumeSources) {
+      ref.get()?.off('transformchanged', this.onFogVolumeTransformChanged, this);
+      ref.dispose();
+    }
+    this._fogVolumeSources = [];
+  }
+  private onFogVolumeTransformChanged(node: SceneNode) {
+    this.updateProxy(node);
   }
   private createBuiltinProxy(src: SceneNode) {
     if (src.isPunctualLight() && src.isDirectionLight()) {
@@ -165,6 +216,9 @@ export class NodeProxy extends Disposable {
     }
     if (src instanceof PerspectiveCamera) {
       return this.getPerspectiveCameraProxyMesh();
+    }
+    if (src.isLocalFogVolume()) {
+      return this.getLocalFogVolumeProxyMesh();
     }
     return null;
   }
@@ -269,6 +323,42 @@ export class NodeProxy extends Disposable {
     return new Mesh(
       this._scene,
       this._rectLightPrimitive.get(),
+      this._lightProxyMaterial.get().createInstance()
+    );
+  }
+  private getLocalFogVolumeProxyMesh() {
+    if (!this._fogVolumePrimitive.get()) {
+      // Three great circles of a unit sphere, one about each axis
+      const vertices: number[] = [];
+      const indices: number[] = [];
+      const n = FOG_VOLUME_PROXY_SEGMENTS;
+      for (let axis = 0; axis < 3; axis++) {
+        const base = axis * n;
+        for (let i = 0; i < n; i++) {
+          const angle = (i / n) * Math.PI * 2;
+          const c = Math.cos(angle);
+          const s = Math.sin(angle);
+          if (axis === 0) {
+            vertices.push(0, c, s);
+          } else if (axis === 1) {
+            vertices.push(c, 0, s);
+          } else {
+            vertices.push(c, s, 0);
+          }
+          indices.push(base + i, base + ((i + 1) % n));
+        }
+      }
+      this._fogVolumePrimitive.set(
+        NodeProxy.createLinePrimitive(
+          vertices,
+          indices,
+          new BoundingBox(new Vector3(-1, -1, -1), new Vector3(1, 1, 1))
+        )
+      );
+    }
+    return new Mesh(
+      this._scene,
+      this._fogVolumePrimitive.get(),
       this._lightProxyMaterial.get().createInstance()
     );
   }

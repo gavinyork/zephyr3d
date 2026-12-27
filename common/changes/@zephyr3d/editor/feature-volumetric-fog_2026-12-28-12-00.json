@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/editor",
+      "comment": "Add Local Fog Volume to the Add menu, drawn as a pickable wireframe sphere that View > Show Local Fog Volumes hides, scaled evenly by the scale gizmo, and creatable through the MCP node_create tool.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@zephyr3d/editor"
+}

@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/device",
+      "comment": "Shader builder: whether a constructor expression is constant is decided when the shader is written, so a local initialized from a variable assigned later is no longer declared const in GLSL.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/device"
+}

@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Loading an object no longer sorts the registered property list of its class by load phase in place, so the editor inspector keeps showing properties in their declared order after a scene is loaded.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}

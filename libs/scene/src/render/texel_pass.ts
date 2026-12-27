@@ -7,21 +7,30 @@ import type {
   PBShaderExp,
   ProgramBuilder
 } from '@zephyr3d/device';
-import { getDevice } from '../../app/api';
-import { drawFullscreenQuad } from '../fullscreenquad';
+import { getDevice } from '../app/api';
+import { drawFullscreenQuad } from './fullscreenquad';
 
 /*
- * The cloud volumes, maps and caches are made one texel per invocation, every texel independent of
- * the others. WebGPU runs them as compute programs writing storage textures; WebGL2, which has
- * neither, draws the same code as a full-screen quad into a render target, one fragment per texel.
+ * Volumes, maps and caches made one texel per invocation, every texel independent of the others
+ * (the cloud resources, the volumetric fog volumes). WebGPU runs them as compute programs writing
+ * storage textures; WebGL2, which has neither, draws the same code as a full-screen quad into a
+ * render target, one fragment per texel.
  */
+
+/**
+ * Whether the texel passes run as compute programs rather than full-screen draws.
+ * @internal
+ */
+export function texelPassesUseCompute() {
+  return getDevice().type === 'webgpu';
+}
 
 /**
  * Whether the cloud passes run as compute programs rather than full-screen draws.
  * @internal
  */
 export function cloudPassesUseCompute() {
-  return getDevice().type === 'webgpu';
+  return texelPassesUseCompute();
 }
 
 /**
@@ -36,7 +45,8 @@ export type TexelEmit = (scope: PBInsideFunctionScope, texel: PBShaderExp, value
  *
  * On the compute path the storage texture `dst` is declared and `main` gets the global invocation
  * id. On the fragment path `main` gets the fragment's texel in x and y and, for a `layered` target
- * (a layer of a 3D texture), the float uniform `zLayer` in z; elsewhere z is 0.
+ * (a layer of a 3D texture), the float uniform `zLayer` in z; elsewhere z is 0. The fragment
+ * outputs a vec4, or a uvec4 for an unsigned integer target with `uintOutput`.
  *
  * @internal
  */
@@ -46,11 +56,12 @@ export function buildTexelProgram(options: {
   /** Declares the storage texture of the compute path */
   storage: (pb: ProgramBuilder) => PBShaderExp;
   layered?: boolean;
+  uintOutput?: boolean;
   declare: (this: PBGlobalScope, pb: ProgramBuilder) => void;
   main: (this: PBInsideFunctionScope, pb: ProgramBuilder, id: PBShaderExp, emit: TexelEmit) => void;
 }): GPUProgram {
   const device = getDevice();
-  if (cloudPassesUseCompute()) {
+  if (texelPassesUseCompute()) {
     return device.buildComputeProgram({
       label: options.label,
       workgroupSize: options.workgroupSize,
@@ -70,7 +81,7 @@ export function buildTexelProgram(options: {
     if (options.layered) {
       this.zLayer = pb.float().uniform(0);
     }
-    this.$outputs.color = pb.vec4();
+    this.$outputs.color = options.uintOutput ? pb.uvec4() : pb.vec4();
     pb.main(function () {
       // A fragment at (x + 0.5, y + 0.5) writes texel (x, y) in memory on every backend
       this.$l.texelId = pb.uvec3(

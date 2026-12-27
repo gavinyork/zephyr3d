@@ -12,7 +12,8 @@ import {
   ParticleSystem,
   ParticleEmitter,
   SceneNode,
-  Water
+  Water,
+  LocalFogVolume
 } from '@zephyr3d/scene';
 import type { PropertyAccessor } from '@zephyr3d/scene';
 import { drawPhysicsMenus } from '../views/physicsmenu';
@@ -57,6 +58,8 @@ class SceneData extends TreeViewData<SceneNode> {
         emoj = '🧊';
       } else if (node instanceof Water) {
         emoj = '🌊';
+      } else if (node instanceof LocalFogVolume) {
+        emoj = '☁️';
       } else if (node instanceof ClipmapTerrain) {
         emoj = '⛰️';
       } else if (node instanceof FoliageSystem) {

@@ -566,6 +566,23 @@ export class ESM extends ShadowImpl {
     });
     return pb.getGlobalScope()[funcNameComputeShadow](shadowVertex, NdotL) as PBShaderExp;
   }
+  /**
+   * {@inheritDoc ShadowImpl.computeShadowInMedium}
+   *
+   * The receivers' own lookup: the map is prefiltered, so it is a single fetch already.
+   * @override
+   */
+  computeShadowInMedium(
+    shadowMapParams: ShadowMapParams,
+    scope: PBInsideFunctionScope,
+    shadowVertex: PBShaderExp,
+    split: Nullable<PBShaderExp>
+  ): PBShaderExp {
+    const pb = scope.$builder;
+    return split
+      ? this.computeShadowCSM(shadowMapParams, scope, shadowVertex, pb.float(1), split)
+      : this.computeShadow(shadowMapParams, scope, shadowVertex, pb.float(1));
+  }
   useNativeShadowMap(_shadowMapParams: ShadowMapParams) {
     return false;
   }

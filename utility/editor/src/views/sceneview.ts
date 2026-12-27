@@ -24,6 +24,7 @@ import {
   Scene,
   SpotLight,
   Water,
+  LocalFogVolume,
   ClipmapTerrain,
   FoliageSystem,
   River,
@@ -767,6 +768,13 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
               }
             },
             {
+              label: 'Local Fog Volume',
+              action: () => {
+                this.handleAddNode(LocalFogVolume, 'Add local fog volume');
+                return true;
+              }
+            },
+            {
               label: 'Terrain',
               action: () => {
                 this.handleAddNode(ClipmapTerrain, 'Add terrain');
@@ -887,6 +895,16 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
                 return true;
               },
               checked: () => this._showColliders
+            },
+            {
+              label: 'Show Local Fog Volumes',
+              action: () => {
+                if (this._proxy) {
+                  this._proxy.fogVolumesVisible = !this._proxy.fogVolumesVisible;
+                }
+                return true;
+              },
+              checked: () => this._proxy?.fogVolumesVisible ?? true
             },
             {
               label: 'Texture viewer',

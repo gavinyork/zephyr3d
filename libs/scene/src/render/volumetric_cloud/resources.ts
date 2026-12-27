@@ -11,7 +11,7 @@ import type {
 import { getDevice } from '../../app/api';
 import { fetchSampler } from '../../utility/misc';
 import { cloudPerlinFbm, cloudPerlinWorley, cloudWorleyFbm, cloudWorleyNoise } from './cloud_noise';
-import { buildTexelProgram, cloudPassesUseCompute, drawTexelPass } from './texel_pass';
+import { buildTexelProgram, cloudPassesUseCompute, drawTexelPass } from '../texel_pass';
 
 /** Edge of the base shape volume, [Schneider15]: 128^3 Perlin-Worley + Worley fbm. */
 export const CLOUD_BASE_NOISE_SIZE = 128;

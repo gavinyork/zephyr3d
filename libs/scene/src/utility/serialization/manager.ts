@@ -92,6 +92,7 @@ import {
   getWaterDisturberClass
 } from './scene/water';
 import { getHairNodeClass } from './scene/hair';
+import { getLocalFogVolumeClass } from './scene/local_fog_volume';
 import { getMSDFTextClass, getMSDFTextSpriteClass, getTextSpriteClass } from './scene/text';
 import {
   getAnimationClass,
@@ -393,6 +394,7 @@ export class ResourceManager {
         getSpotLightClass(),
         getPointLightClass(),
         getRectLightClass(),
+        getLocalFogVolumeClass(),
         getCameraClass(),
         getPerspectiveCameraClass(),
         getOrthoCameraClass(),
@@ -1696,7 +1698,8 @@ export class ResourceManager {
     cls: SerializableClass,
     json: Record<string, unknown>
   ) {
-    const props = (this.getPropertiesByClass(cls) ?? []).sort((a, b) => (a.phase ?? 0) - (b.phase ?? 0));
+    // Sorted on a copy: the registered list keeps its declared order, which the editor shows
+    const props = [...(this.getPropertiesByClass(cls) ?? [])].sort((a, b) => (a.phase ?? 0) - (b.phase ?? 0));
     let currentPhase: number | undefined = undefined;
     const promises: Promise<void>[] = [];
     for (const prop of props) {

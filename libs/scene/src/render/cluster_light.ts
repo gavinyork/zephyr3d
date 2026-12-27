@@ -491,6 +491,15 @@ export class ClusteredLight {
   private _lights: Float32Array<ArrayBuffer>;
   /** View-space bounding sphere of each light in `_lights`, for culling. See writeLight. */
   private _lightSpheres: Float32Array<ArrayBuffer>;
+  /** Volumetric scattering intensity of the light in each slot, see volumetricScatteringBuffer. */
+  private _scatteringIntensities: Float32Array<ArrayBuffer>;
+  private _scatteringBuffer: Nullable<GPUDataBuffer>;
+  /** Slots the scattering buffer holds, slot 0 included; 0 until it is first asked for. */
+  private _scatteringCapacity: number;
+  /** Whether the scattering intensities changed since they were last uploaded. */
+  private _scatteringDirty: boolean;
+  /** Slots written by the last build, slot 0 included. */
+  private _numSlots: number;
   /** Buffer indices of the lights shaded outside the clusters, zero-terminated. */
   private readonly _globalLights: Int32Array<ArrayBuffer>;
   private _lightIndexTexture: Nullable<Texture2D>;
@@ -551,6 +560,11 @@ export class ClusteredLight {
     // Grown to fit the frame's lights, see ensureLightArrayCapacity.
     this._lights = new Float32Array(16 * 64);
     this._lightSpheres = new Float32Array(4 * SPHERE_STRIDE * 64);
+    this._scatteringIntensities = new Float32Array(64);
+    this._scatteringBuffer = null;
+    this._scatteringCapacity = 0;
+    this._scatteringDirty = false;
+    this._numSlots = 1;
     this._globalLights = new Int32Array(MAX_GLOBAL_LIGHTS);
     this._lightIndexTexture = null;
     this._lightIndexFramebuffer = null;
@@ -589,6 +603,46 @@ export class ClusteredLight {
   }
   get lightBuffer() {
     return this._lightBuffer;
+  }
+  /**
+   * The volumetric scattering intensity of the light in each slot of the light buffer
+   * (see PunctualLight.volumetricScatteringIntensity), four slots to a vec4: the slot `i`
+   * value is component `i & 3` of vec4 `i >> 2`. A storage buffer sized to the lights on
+   * WebGPU, a uniform buffer of {@link ShaderHelper.getMaxClusterLights} + 1 slots on
+   * WebGL2. Built and uploaded only when asked for, as only the volumetric fog reads it.
+   */
+  get volumetricScatteringBuffer(): GPUDataBuffer {
+    const device = getDevice();
+    const lists = ShaderHelper.usesClusterLightLists();
+    const capacity = lists
+      ? Math.max(this._scatteringIntensities.length, 64)
+      : ShaderHelper.getMaxClusterLights() + 1;
+    if (!this._scatteringBuffer || this._scatteringCapacity < capacity) {
+      this._scatteringBuffer?.dispose();
+      this._scatteringBuffer = lists
+        ? device.createBuffer(capacity * 4, { usage: 'uniform', storage: true })!
+        : device.createStructuredBuffer(
+            new PBStructTypeInfo('ClusteredLightScattering', 'std140', [
+              {
+                name: 'scattering',
+                type: new PBArrayTypeInfo(new PBPrimitiveTypeInfo(PBPrimitiveType.F32VEC4), capacity >> 2)
+              }
+            ]),
+            { usage: 'uniform' }
+          );
+      this._scatteringCapacity = capacity;
+      this._scatteringDirty = true;
+    } else if (this._scatteringBuffer.disposed) {
+      this._scatteringBuffer.reload();
+      this._scatteringDirty = true;
+    }
+    if (this._scatteringDirty) {
+      this._scatteringDirty = false;
+      // Whole vec4s, up to the last light's
+      const length = Math.min((this._numSlots + 3) & ~3, this._scatteringIntensities.length);
+      this._scatteringBuffer.bufferSubData(0, this._scatteringIntensities, 0, length);
+    }
+    return this._scatteringBuffer;
   }
   /**
    * Number of shadow-casting lights placed at the head of the clustered light
@@ -1021,6 +1075,7 @@ export class ClusteredLight {
     const capacity = 1 << Math.ceil(Math.log2(count));
     this._lights = new Float32Array(capacity * 16);
     this._lightSpheres = new Float32Array(capacity * 4 * stride);
+    this._scatteringIntensities = new Float32Array(Math.max(capacity, 64));
   }
   /** Creates the uniform light buffer read by the lit shaders, laid out as ShaderHelper declares it. */
   private createLightBuffer(device: AbstractDevice) {
@@ -1270,6 +1325,7 @@ export class ClusteredLight {
     const view = camera.viewMatrix;
     const spheres = this._lightSpheres;
     const sphereStride = SPHERE_STRIDE;
+    const scattering = this._scatteringIntensities;
     const globalLights = this._globalLights;
     globalLights.fill(0);
     let numGlobal = 0;
@@ -1312,6 +1368,7 @@ export class ClusteredLight {
       lights[offset + 10] = colorIntensity.z;
       lights[offset + 11] = colorIntensity.w * preExposure;
       lights.set(light.extraParams, offset + 12);
+      scattering[slot] = light.volumetricScatteringIntensity;
     };
     // When the screen-space shadow mask is active, shadow-casting lights occupy
     // the head of the buffer (slots 1..N) in the exact order of
@@ -1362,6 +1419,8 @@ export class ClusteredLight {
     }
     rest.length = 0;
     this._numShadowLights = numShadow;
+    this._numSlots = slot + 1;
+    this._scatteringDirty = true;
     return slot;
   }
 }

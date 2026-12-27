@@ -12,6 +12,7 @@ export * from './textsprite';
 export * from './msdftext';
 export * from './msdftextsprite';
 export * from './water';
+export * from './local_fog_volume';
 export * from './water_surface_sampler';
 export * from './hair';
 export * from './octree';

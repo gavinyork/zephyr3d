@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Where the probe global illumination is on (WebGPU), the volumetric fog takes its sky light from the probes, so fog indoors and in the shade no longer glows with the open sky.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}

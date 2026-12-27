@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Volumetric fog now shows light shafts: the directional light's shadows (all shadow types, cached or not) and cloud shadows block it inside the fog, switched by the new DirectionalLight.castVolumetricShadow (on by default). The fog is also jittered and accumulated over frames with reprojection, starts over on camera cuts (SkyRenderer.notifyCameraCut), and gets a history debug view.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}

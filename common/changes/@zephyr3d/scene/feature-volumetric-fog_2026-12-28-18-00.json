@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Render local fog volumes into the volumetric fog within its range, so they take its light shafts, local lights and probe lighting, and fix the sun lighting local fog volumes without the tint of the atmosphere and the clouds.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}
