@@ -2,6 +2,14 @@ import { AnimationTrack } from './animationtrack';
 import type { PropertyAccessor } from '../utility';
 import type { Nullable } from '@zephyr3d/base';
 import { Interpolator } from '@zephyr3d/base';
+import type { SceneNode } from '../scene';
+import {
+  acquireDrivenProperty,
+  acquireNodeTransform,
+  getNodeTransformChannels,
+  releaseDrivenProperty,
+  releaseNodeTransform
+} from '../utility/serialization/driven';
 
 /**
  * Property animation track
@@ -160,6 +168,34 @@ export class PropertyTrack extends AnimationTrack<number[]> {
       v[i] = a[i] + t * (b[i] - a[i]);
     }
     return v;
+  }
+  /** {@inheritDoc AnimationTrack.acquireTarget} */
+  acquireTarget(target: object, owner: object) {
+    const channels = this._prop.drivenKey ? getNodeTransformChannels(this._prop.drivenKey) : null;
+    if (channels) {
+      acquireNodeTransform(target as SceneNode, owner, channels);
+      return;
+    }
+    acquireDrivenProperty(
+      target,
+      this._prop.name,
+      owner,
+      () => {
+        const value = { num: [0, 0, 0, 0], str: [''], bool: [false], object: [null] };
+        this._prop.get.call(target, value);
+        return value.num.slice(0, this._count);
+      },
+      (values) => this._prop.set!.call(target, { num: values.slice() } as any)
+    );
+  }
+  /** {@inheritDoc AnimationTrack.releaseTarget} */
+  releaseTarget(target: object, owner: object) {
+    const channels = this._prop.drivenKey ? getNodeTransformChannels(this._prop.drivenKey) : null;
+    if (channels) {
+      releaseNodeTransform(target as SceneNode, owner, channels);
+    } else {
+      releaseDrivenProperty(target, this._prop.name, owner);
+    }
   }
   /** {@inheritDoc AnimationTrack.getBlendId} */
   getBlendId() {

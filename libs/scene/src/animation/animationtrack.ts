@@ -133,6 +133,21 @@ export abstract class AnimationTrack<StateType = unknown> {
    */
   abstract getBlendId(): unknown;
   /**
+   * Starts driving what this track writes on a target, so what it is authored as is what gets
+   * saved while the track plays. Called when the clip starts playing; does nothing by default.
+   *
+   * @param _target - The animated object.
+   * @param _owner - The playing clip.
+   */
+  acquireTarget(_target: object, _owner: object): void {}
+  /**
+   * Stops driving what this track writes on a target. Called when the clip stops playing.
+   *
+   * @param _target - The animated object.
+   * @param _owner - The clip that was playing.
+   */
+  releaseTarget(_target: object, _owner: object): void {}
+  /**
    * Get the intrinsic duration of this track in seconds.
    *
    * Used by clips to determine overall clip duration and looping behavior.

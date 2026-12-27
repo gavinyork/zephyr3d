@@ -243,6 +243,13 @@ export type PropertyAccessor<T = object, U extends string = ''> = {
    */
   isPersistent?: (this: T) => boolean;
   /**
+   * For a scene node property that is only another view of a part of the node transform, such as
+   * Euler angles of the rotation saved as a quaternion: the name of the persistent property of
+   * that part (Position, QuatRotation or Scale). Animating this property drives that one, so
+   * that one is saved as authored while the animation plays.
+   */
+  drivenKey?: string;
+  /**
    * Indicates whether a specific element or slot may be `null` or `undefined`.
    *
    * Applies to array-like or optional properties.

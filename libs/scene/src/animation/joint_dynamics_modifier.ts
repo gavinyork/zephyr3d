@@ -42,6 +42,11 @@ export class JointDynamicsModifier extends SkeletonModifier {
     this._jointDynamicsSystem.update(deltaTime);
   }
 
+  /** {@inheritDoc SkeletonModifier.getDrivenTransforms} */
+  getDrivenTransforms() {
+    return this._jointDynamicsSystem.drivenTransforms;
+  }
+
   /**
    * Reset the spring system to initial state.
    */

@@ -1,4 +1,17 @@
 import type { SkeletonRig } from './skeleton';
+import type { SceneNode } from '../scene/scene_node';
+
+/**
+ * A node a skeleton modifier writes, and which parts of its local transform.
+ *
+ * @public
+ */
+export type DrivenNodeTransform = {
+  node: SceneNode;
+  position?: boolean;
+  rotation?: boolean;
+  scale?: boolean;
+};
 
 /**
  * Abstract base class for skeleton post-processors.
@@ -56,6 +69,15 @@ export abstract class SkeletonModifier {
    * Called when the skeleton or animation state changes significantly.
    */
   abstract reset(): void;
+
+  /**
+   * The nodes this modifier writes and the parts of their transforms it writes. While the
+   * modifier is on a rig, what those parts are authored as is what gets saved for them, not what
+   * the modifier wrote. None by default.
+   */
+  getDrivenTransforms(): readonly DrivenNodeTransform[] {
+    return [];
+  }
 
   /**
    * Get the blend weight for this processor.

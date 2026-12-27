@@ -14,6 +14,7 @@ import type {
 import { JointDynamicsSystemController } from './controller';
 import { ColliderForce, type BoneNode, type ColliderR, type GrabberR, type TransformAccess } from './types';
 import type { SkeletonBindPose } from '../skeleton';
+import type { DrivenNodeTransform } from '../skeleton_modifier';
 import { getWorldRotationScale } from './world_rotation_scale';
 
 const _quat = new Quaternion();
@@ -203,6 +204,13 @@ export class JointDynamicsSystem {
   private _controller: JointDynamicsSystemController;
   private _chainConfig: JointChainConfig;
   private _bindPose: WeakMap<SceneNode, SkeletonBindPose>;
+  private _drivenTransforms: DrivenNodeTransform[];
+  /**
+   * The chain nodes the system writes and which parts of their transforms.
+   */
+  get drivenTransforms(): readonly DrivenNodeTransform[] {
+    return this._drivenTransforms;
+  }
   /**
    * Create a joint dynamics system for one or more bone chains.
    *
@@ -334,6 +342,15 @@ export class JointDynamicsSystem {
     const pointInputTransforms = boneNodes.map(
       (boneNode) => pointSourceTransforms.get(boneNode) ?? createTransformAccess(boneToNode.get(boneNode)!)
     );
+    // A fixed point read from its own node keeps its position, see the controller output
+    this._drivenTransforms = boneNodes.map((boneNode, i) => {
+      const node = boneToNode.get(boneNode)!;
+      return {
+        node,
+        position: !(boneNode.isFixed && pointInputTransforms[i].node === node),
+        rotation: true
+      };
+    });
     const systemRoot = createTransformAccess(config.chainConfig.systemRoot);
     const defaultConfig = this.getDefaultControllerConfig();
     const controllerConfig: ControllerConfig = {

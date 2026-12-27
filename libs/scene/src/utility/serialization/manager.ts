@@ -15,6 +15,7 @@ import type {
   SceneFileOptions,
   SerializableClass
 } from './types';
+import { getAuthoredPropertyValue, setAuthoredPropertyValue } from './driven';
 import { getAABBClass } from './scene/misc';
 import { getScenePhysicsSettingsClass } from './scene/physics';
 import {
@@ -1807,6 +1808,8 @@ export class ResourceManager {
                 break;
             }
             if (prop.set) {
+              // Loading into a driven property changes what it is authored as, too
+              setAuthoredPropertyValue(obj, k, tmpVal.num);
               await Promise.resolve(prop.set.call(obj, tmpVal, -1));
             }
           } catch (err) {
@@ -1847,6 +1850,13 @@ export class ResourceManager {
       };
       const k = prop.name;
       prop.get.call(obj, tmpVal);
+      // A driven property is saved as authored, not as what its driver wrote last
+      const authored = getAuthoredPropertyValue(obj, k);
+      if (authored) {
+        for (let i = 0; i < authored.length; i++) {
+          tmpVal.num[i] = authored[i];
+        }
+      }
       switch (prop.type) {
         case 'object': {
           const value =

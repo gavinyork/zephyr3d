@@ -1,6 +1,8 @@
 import { SkeletonModifier } from './skeleton_modifier';
+import type { DrivenNodeTransform } from './skeleton_modifier';
 import type { SkeletonRig } from './skeleton';
 import type { SpringSystem } from './spring/spring_system';
+import { MultiChainSpringSystem } from './spring/multi_chain_spring_system';
 
 /**
  * Post-processor wrapper for spring physics systems.
@@ -51,6 +53,22 @@ export class SpringModifier extends SkeletonModifier {
 
   set sourceId(value: string) {
     this._sourceId = value;
+  }
+
+  /** {@inheritDoc SkeletonModifier.getDrivenTransforms} */
+  getDrivenTransforms(): DrivenNodeTransform[] {
+    // Built from configuration, the system is either kind
+    const system = this._springSystem as SpringSystem | MultiChainSpringSystem;
+    const chains = system instanceof MultiChainSpringSystem ? system.chains : [system.chain];
+    const transforms: DrivenNodeTransform[] = [];
+    for (const chain of chains) {
+      for (const particle of chain.particles) {
+        if (particle.node) {
+          transforms.push({ node: particle.node, rotation: true });
+        }
+      }
+    }
+    return transforms;
   }
 
   /**

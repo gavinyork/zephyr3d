@@ -215,12 +215,6 @@ export class SceneNode
   protected _sharedModel: DRef<SharedModel>;
   /** @internal Model-level morph target groups bound to runtime meshes. */
   protected _morphTargetGroups: SceneMorphTargetGroup[];
-  /** @internal */
-  protected _jointTypeT: 'none' | 'animated' | 'static';
-  /** @internal */
-  protected _jointTypeS: 'none' | 'animated' | 'static';
-  /** @internal */
-  protected _jointTypeR: 'none' | 'animated' | 'static';
   /** @internal Clip test flag used by renderer. */
   protected _clipMode: boolean;
   /** @internal Bounding-box visualization mode. */
@@ -331,9 +325,6 @@ export class SceneNode
     this._animationSet = new DRef();
     this._sharedModel = new DRef();
     this._morphTargetGroups = [];
-    this._jointTypeT = 'none';
-    this._jointTypeS = 'none';
-    this._jointTypeR = 'none';
     this._bv = null;
     this._bvWorld = null;
     this._bvDirty = true;
@@ -425,42 +416,6 @@ export class SceneNode
    */
   getPrefabNode(): Nullable<SceneNode> {
     return this._prefabId ? this : (this.parent?.getPrefabNode() ?? null);
-  }
-  /**
-   * Translation type if this is a joint node of any skeleton
-   *
-   * @remarks
-   * Internal used for serialization
-   */
-  get jointTypeT() {
-    return this._jointTypeT;
-  }
-  set jointTypeT(val: 'none' | 'animated' | 'static') {
-    this._jointTypeT = val;
-  }
-  /**
-   * Scale type if this is a joint node of any skeleton
-   *
-   * @remarks
-   * Internal used for serialization
-   */
-  get jointTypeS() {
-    return this._jointTypeS;
-  }
-  set jointTypeS(val: 'none' | 'animated' | 'static') {
-    this._jointTypeS = val;
-  }
-  /**
-   * Rotation type if this is a joint node of any skeleton
-   *
-   * @remarks
-   * Internal used for serialization
-   */
-  get jointTypeR() {
-    return this._jointTypeR;
-  }
-  set jointTypeR(val: 'none' | 'animated' | 'static') {
-    this._jointTypeR = val;
   }
   /**
    * Arbitrary metadata associated with this node.

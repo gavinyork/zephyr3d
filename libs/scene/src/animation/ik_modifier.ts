@@ -1,4 +1,5 @@
 import { SkeletonModifier } from './skeleton_modifier';
+import type { DrivenNodeTransform } from './skeleton_modifier';
 import type { SkeletonRig } from './skeleton';
 import type { IKSolver } from './ik/ik_solver';
 import type { Vector3 } from '@zephyr3d/base';
@@ -51,6 +52,11 @@ export class IKModifier<Solver extends IKSolver = IKSolver> extends SkeletonModi
    */
   setTarget(target: Vector3): void {
     this._target.set(target);
+  }
+
+  /** {@inheritDoc SkeletonModifier.getDrivenTransforms} */
+  getDrivenTransforms(): DrivenNodeTransform[] {
+    return this._solver.chain.joints.map((joint) => ({ node: joint.node, rotation: true }));
   }
 
   /**

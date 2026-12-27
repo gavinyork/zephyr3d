@@ -17,7 +17,7 @@ import {
   getEngine
 } from '@zephyr3d/scene';
 import type { InterpolationMode, InterpolationTarget, Nullable } from '@zephyr3d/base';
-import { Interpolator, Quaternion, Vector3 } from '@zephyr3d/base';
+import { Interpolator, Quaternion } from '@zephyr3d/base';
 import type { SceneController } from '../controllers/scenecontroller';
 import { Command } from '../core/command';
 import { eventBus } from '../core/eventbus';
@@ -275,7 +275,6 @@ class SetAnimationClipCommand extends Command<Nullable<AnimationClip>> {
       ? ((await getEngine().resourceManager.serializeObject(old)) as Record<string, unknown>)
       : null;
     if (old) {
-      stopPreview(node, old);
       node.animationSet.deleteAnimation(this._name);
     }
     return this._build ? this._build(node) : null;
@@ -287,7 +286,6 @@ class SetAnimationClipCommand extends Command<Nullable<AnimationClip>> {
     }
     const current = node.animationSet.getAnimationClip(this._name);
     if (current) {
-      stopPreview(node, current);
       node.animationSet.deleteAnimation(this._name);
     }
     if (this._saved) {
@@ -494,44 +492,10 @@ export async function deleteNodeAnimation(controller: SceneController | null, pa
   return { err: null };
 }
 
-/** What the targets of a clip being previewed looked like before it started */
-const previewRestore = new WeakMap<AnimationClip, () => void>();
-
-function capturePose(clip: AnimationClip) {
-  const restores: (() => void)[] = [];
-  for (const [target, tracks] of clip.tracks) {
-    for (const track of tracks) {
-      if (track instanceof PropertyTrack) {
-        const prop = track.getProp();
-        const value = { num: [0, 0, 0, 0], str: [''], bool: [false], object: [] };
-        prop.get.call(target, value);
-        restores.push(() => prop.set!.call(target, value));
-      } else if (target instanceof SceneNode) {
-        const position = new Vector3(target.position);
-        const rotation = new Quaternion(target.rotation);
-        const scale = new Vector3(target.scale);
-        restores.push(() => {
-          target.position.set(position);
-          target.rotation.set(rotation);
-          target.scale.set(scale);
-        });
-      }
-    }
-  }
-  return () => restores.forEach((restore) => restore());
-}
-
-function stopPreview(node: SceneNode, clip: AnimationClip) {
-  if (node.animationSet.isPlayingAnimation(clip.name)) {
-    node.animationSet.stopAnimation(clip.name);
-  }
-  previewRestore.get(clip)?.();
-  previewRestore.delete(clip);
-}
-
 /**
- * Plays a clip in the editor to look at it, or stops it and puts its targets back where they were,
- * so that the preview leaves nothing behind to be saved.
+ * Plays a clip in the editor to look at it, or stops it. What a playing clip animates is saved
+ * as it was before the clip started, and stopping the clip in the editor puts it back that way,
+ * so the preview leaves nothing behind.
  */
 export function previewNodeAnimation(controller: SceneController | null, params: any) {
   const { node, err } = findNode(controller, params.node_id);
@@ -545,12 +509,11 @@ export function previewNodeAnimation(controller: SceneController | null, params:
   }
   const action = String(params.action ?? 'play');
   if (action === 'stop') {
-    stopPreview(node, clip);
+    if (node.animationSet.isPlayingAnimation(name)) {
+      node.animationSet.stopAnimation(name);
+    }
   } else if (action === 'play') {
     if (!node.animationSet.isPlayingAnimation(name)) {
-      if (!previewRestore.has(clip)) {
-        previewRestore.set(clip, capturePose(clip));
-      }
       node.animationSet.playAnimation(name, { repeat: 0 });
     }
   } else {

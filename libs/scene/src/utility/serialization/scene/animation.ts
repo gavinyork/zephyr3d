@@ -2348,14 +2348,7 @@ export function getSkeletonClass(): SerializableClass {
       }
     ) {
       const prefabNode = ctx.getPrefabNode() ?? ctx;
-      const joints = init.joints
-        .map((id) => prefabNode.findNodeById(id)!)
-        .map((node) => {
-          node!.jointTypeT = 'static';
-          node!.jointTypeS = 'static';
-          node!.jointTypeR = 'static';
-          return node;
-        });
+      const joints = init.joints.map((id) => prefabNode.findNodeById(id)!);
       const rootJoint = init.rootJoint ? prefabNode.findNodeById(init.rootJoint) : null;
       const inverseBindMatricesArray = new Float32Array(base64ToUint8Array(init.inverseBindMatrices).buffer);
       const bindPoseArray = new Float32Array(
@@ -2463,14 +2456,7 @@ export function getSkeletonRigClass(): SerializableClass {
       }
     ) {
       const prefabNode = ctx.getPrefabNode() ?? ctx;
-      const joints = init.joints
-        .map((id) => prefabNode.findNodeById(id)!)
-        .map((node) => {
-          node!.jointTypeT = 'static';
-          node!.jointTypeS = 'static';
-          node!.jointTypeR = 'static';
-          return node;
-        });
+      const joints = init.joints.map((id) => prefabNode.findNodeById(id)!);
       const rootJoint = init.rootJoint ? prefabNode.findNodeById(init.rootJoint) : null;
       const rootBindPose = init.rootBindPose ? decodeSkeletonBindPose(init.rootBindPose) : undefined;
       const bindPoseArray = new Float32Array(

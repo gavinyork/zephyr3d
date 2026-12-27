@@ -1467,6 +1467,8 @@ type ActiveAnimationInfo = {
   completed: boolean;
   rangeStart: number | null;
   rangeEnd: number | null;
+  /** Targets the tracks of the playback drive, to let go of when it stops */
+  driven: [object, AnimationTrack][];
 };
 
 /**
@@ -2170,8 +2172,10 @@ export class AnimationSet extends makeObservable(Disposable)<AnimationSetEventMa
       stopReason: 'manual',
       completed: false,
       rangeStart,
-      rangeEnd
+      rangeEnd,
+      driven: []
     });
+    const driven = this._activeAnimations.get(ani)!.driven;
     ani.tracks?.forEach((v, k) => {
       let nodeTracks = this._activeTracks.get(k);
       if (!nodeTracks) {
@@ -2186,6 +2190,8 @@ export class AnimationSet extends makeObservable(Disposable)<AnimationSetEventMa
           nodeTracks.set(blendId, blendedTracks);
         }
         blendedTracks.push(track);
+        track.acquireTarget(k, ani);
+        driven.push([k, track]);
       }
     });
     ani.skeletons?.forEach((v, k) => {
@@ -2532,6 +2538,10 @@ export class AnimationSet extends makeObservable(Disposable)<AnimationSetEventMa
             );
           });
         });
+        for (const [target, track] of info.driven) {
+          track.releaseTarget(target, ani);
+        }
+        info.driven.length = 0;
         ani.skeletons?.forEach((v, k) => {
           const rig = this.model.findSkeletonRigById(k);
           if (rig) {
@@ -3304,6 +3314,11 @@ export class AnimationSet extends makeObservable(Disposable)<AnimationSetEventMa
     super.onDispose();
     this._gpuDriver?.dispose();
     this._gpuDriver = null;
+    this._activeAnimations.forEach((info, ani) => {
+      for (const [target, track] of info.driven) {
+        track.releaseTarget(target, ani);
+      }
+    });
     for (const k in this._animations) {
       this._animations[k]!.dispose();
     }

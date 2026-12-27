@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Properties that animation, joint dynamics, springs or IK move are saved as they were set, not as they happen to be when saving: playing clips, joint dynamics, spring and IK modifiers register what they drive (acquireDrivenProperty, acquireNodeTransform, AnimationTrack.acquireTarget, SkeletonModifier.getDrivenTransforms), serialization writes the value set before they took over, and editing or loading such a property updates that value. In the editor a property goes back to that value once nothing drives it any more; at runtime it keeps where it was driven. PropertyAccessor.drivenKey maps the Euler Rotation of a node to its QuatRotation. This replaces SceneNode.jointTypeT, jointTypeS and jointTypeR, which are removed, and fixes characters saved with the pose their physics chains had at that moment.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}
