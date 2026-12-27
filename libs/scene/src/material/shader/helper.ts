@@ -48,6 +48,14 @@ import type { AtmosphereParams } from '../../shaders';
 import { getAtmosphereParamsStruct, getDefaultAtmosphereParams } from '../../shaders';
 import type { HeightFogParams } from '../../shaders/fog';
 import { calculateFog, getDefaultHeightFogParams, getHeightFogParamsStruct } from '../../shaders/fog';
+import type { VolumetricFogResult } from '../../render/volumetric_fog/fog_sampling';
+import {
+  compositeVolumetricFog,
+  declareVolumetricFogUniforms,
+  UNIFORM_NAME_VOLUMETRIC_FOG,
+  UNIFORM_NAME_VOLUMETRIC_FOG_PARAMS,
+  volumetricFogExcludeDistance
+} from '../../render/volumetric_fog/fog_sampling';
 import { getDevice } from '../../app/api';
 import type { Camera } from '../../camera';
 import type { ShadowMapPass } from '../../render/shadowmap_pass';
@@ -374,6 +382,9 @@ export class ShaderHelper {
           .texCube()
           .uniform(0)
           .withSampler(getSamplerOptions('clamp_linear'));
+        if (ctx.materialFlags & MaterialVaryingFlags.VOLUMETRIC_FOG) {
+          declareVolumetricFogUniforms(scope);
+        }
       }
       const lightStruct = ctx.currentShadowLight
         ? pb.defineStruct([
@@ -1332,7 +1343,8 @@ export class ShaderHelper {
     heightFogParams: HeightFogParams,
     aerialPerspectiveLUT: Texture2D,
     skyDistantLightLUT: Texture2D,
-    skyLightCubemap: TextureCube
+    skyLightCubemap: TextureCube,
+    volumetricFog?: Nullable<VolumetricFogResult>
   ) {
     this._fogUniforms.withAerialPerspective = withAerialPerspective;
     this._fogUniforms.fogType = fogType;
@@ -1343,6 +1355,10 @@ export class ShaderHelper {
     bindGroup.setTexture(UNIFORM_NAME_AERIALPERSPECTIVE_LUT, aerialPerspectiveLUT);
     bindGroup.setTexture(UNIFORM_NAME_SKYDISTANTLIGHT_LUT, skyDistantLightLUT);
     bindGroup.setTexture(UNIFORM_NAME_FOG_SKYLIGHT_CUBEMAP, skyLightCubemap);
+    if (volumetricFog) {
+      bindGroup.setTexture(UNIFORM_NAME_VOLUMETRIC_FOG, volumetricFog.integrated);
+      bindGroup.setValue(UNIFORM_NAME_VOLUMETRIC_FOG_PARAMS, volumetricFog.uniforms);
+    }
   }
   /**
    * @internal
@@ -3263,9 +3279,26 @@ export class ShaderHelper {
     const pb = scope.$builder;
     const that = this;
     if (ctx.materialFlags & MaterialVaryingFlags.APPLY_FOG) {
+      const volumetric = !!(ctx.materialFlags & MaterialVaryingFlags.VOLUMETRIC_FOG);
       const funcName = premultiplied ? 'Z_applyFog' : 'Z_applyFogStraight';
       pb.func(funcName, [pb.vec3('worldPos'), pb.vec4('color').inout()], function () {
         this.$l.uv = pb.div(pb.vec2(this.$builtins.fragCoord.xy), that.getRenderSize(this));
+        if (volumetric) {
+          // The volume is laid over the unjittered view
+          this.$l.vfClip = pb.mul(that.getUnjitteredViewProjectionMatrix(this), pb.vec4(this.worldPos, 1));
+          this.$l.vfDepth = this.vfClip.w;
+          this.$l.vfUV = pb.add(
+            pb.mul(pb.div(this.vfClip.xy, pb.max(this.vfDepth, 1e-6)), 0.5),
+            pb.vec2(0.5)
+          );
+          // The analytic fog leaves out the span the volume covers
+          this.$l.vfExclude = volumetricFogExcludeDistance(
+            this,
+            this[UNIFORM_NAME_VOLUMETRIC_FOG_PARAMS][1].y,
+            pb.length(pb.sub(this.worldPos, that.getCameraPosition(this).xyz)),
+            this.vfDepth
+          );
+        }
         this.$l.fogging = calculateFog(
           this,
           this.fog.withAerialPerspective,
@@ -3279,8 +3312,25 @@ export class ShaderHelper {
           this.fog.additive,
           this[UNIFORM_NAME_AERIALPERSPECTIVE_LUT],
           this[UNIFORM_NAME_SKYDISTANTLIGHT_LUT],
-          this[UNIFORM_NAME_FOG_SKYLIGHT_CUBEMAP]
+          this[UNIFORM_NAME_FOG_SKYLIGHT_CUBEMAP],
+          volumetric ? this.vfExclude : 0
         );
+        if (volumetric) {
+          this.fogging = compositeVolumetricFog(
+            this,
+            this[UNIFORM_NAME_VOLUMETRIC_FOG],
+            this[UNIFORM_NAME_VOLUMETRIC_FOG_PARAMS][0],
+            this[UNIFORM_NAME_VOLUMETRIC_FOG_PARAMS][1],
+            this.vfUV,
+            this.vfDepth,
+            false,
+            this.fogging
+          );
+          // Additive light passes add no in-scattering, as calculateFog does for the analytic fog
+          this.$if(pb.notEqual(this.fog.additive, 0), function () {
+            this.fogging = pb.vec4(pb.vec3(0), this.fogging.a);
+          });
+        }
         // Premultiplied color: attenuate by the fog transmittance and add the in-scattering weighted
         // by coverage. Additive light passes and additive blending (alpha 0) get attenuation only --
         // calculateFog already zeroes the in-scattering for the former. Straight (non-premultiplied)

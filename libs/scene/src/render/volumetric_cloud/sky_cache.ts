@@ -39,7 +39,7 @@ import {
   buildTexelProgram,
   cloudPassesUseCompute,
   drawTexelPass
-} from './texel_pass';
+} from '../texel_pass';
 import type { VolumetricCloud } from './volumetric_cloud';
 
 /*

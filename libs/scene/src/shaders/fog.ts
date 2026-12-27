@@ -89,6 +89,12 @@ export function getHeightFogParamsStruct(pb: ProgramBuilder) {
   ]);
 }
 
+/**
+ * The exclude distance of the analytic fog when no volumetric fog is in front: below any start
+ * distance, so that one is kept as it is, a negative one included.
+ */
+const NO_EXCLUDE_DISTANCE = -1e30;
+
 export function calculateFog(
   scope: PBInsideFunctionScope,
   aerialperspective: PBShaderExp,
@@ -102,7 +108,8 @@ export function calculateFog(
   additive: PBShaderExp | number,
   apLut: PBShaderExp,
   distantLightLut: PBShaderExp,
-  skyLightCubemap: PBShaderExp
+  skyLightCubemap: PBShaderExp,
+  excludeDistance: PBShaderExp | number = NO_EXCLUDE_DISTANCE
 ) {
   const pb = scope.$builder;
   const funcName = 'Z_calculateFog';
@@ -119,7 +126,8 @@ export function calculateFog(
       pb.vec2('uv'),
       pb.vec3('cameraPos'),
       pb.vec3('worldPos'),
-      pb.int('additive')
+      pb.int('additive'),
+      pb.float('excludeDistance')
     ],
     function () {
       this.$l.fogging = pb.vec4(0, 0, 0, 1);
@@ -167,7 +175,8 @@ export function calculateFog(
           distantLightLut,
           skyLightCubemap,
           this.skyGroundDistance,
-          this.skyGroundBlend
+          this.skyGroundBlend,
+          this.excludeDistance
         );
       });
       this.$if(pb.and(pb.notEqual(this.withAerialPerspective, 0), pb.not(this.isSky)), function () {
@@ -207,7 +216,8 @@ export function calculateFog(
     uv,
     cameraPos,
     worldPos,
-    additive
+    additive,
+    excludeDistance
   );
 }
 
@@ -240,7 +250,8 @@ export function calculateHeightFog(
   skyDistantColorLut: PBShaderExp,
   skyLightCubemap: PBShaderExp,
   skyGroundDistance: PBShaderExp | number = -1,
-  skyGroundBlend: PBShaderExp | number = 0
+  skyGroundBlend: PBShaderExp | number = 0,
+  excludeDistance: PBShaderExp | number = NO_EXCLUDE_DISTANCE
 ) {
   const pb = scope.$builder;
   const funcName = 'Z_calcHeightFog';
@@ -253,7 +264,8 @@ export function calculateHeightFog(
       pb.vec3('worldPosition'),
       pb.bool('isSky'),
       pb.float('skyGroundDistance'),
-      pb.float('skyGroundBlend')
+      pb.float('skyGroundBlend'),
+      pb.float('excludeDistance')
     ],
     function () {
       // A sky pixel that sees the virtual planet ground (skyGroundDistance > 0) is fogged like a
@@ -263,7 +275,8 @@ export function calculateHeightFog(
       this.$l.falloff = this.params.parameter1.w;
       this.$l.density = this.params.parameter2.x;
       this.$l.fogHeight = this.params.parameter2.y;
-      this.$l.startDistance = this.params.parameter2.z;
+      // Integrated from the start distance on, or from where a volumetric fog in front ends
+      this.$l.startDistance = pb.max(this.params.parameter2.z, this.excludeDistance);
       this.$l.endDistance = this.params.parameter2.w;
       this.$l.maxOpacity = this.params.parameter3.x;
       // Sky pixels have no depth: put them far away along the view ray, or on the virtual ground.
@@ -399,5 +412,13 @@ export function calculateHeightFog(
       );
     }
   );
-  return scope[funcName](params, cameraPos, worldPos, isSky, skyGroundDistance, skyGroundBlend);
+  return scope[funcName](
+    params,
+    cameraPos,
+    worldPos,
+    isSky,
+    skyGroundDistance,
+    skyGroundBlend,
+    excludeDistance
+  );
 }

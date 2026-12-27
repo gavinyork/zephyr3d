@@ -203,6 +203,8 @@ export class PunctualLight extends BaseLight {
   /** @internal */
   protected _contactShadowCastingIntensity!: number;
   /** @internal */
+  protected _volumetricScatteringIntensity!: number;
+  /** @internal */
   protected _shadowMapper!: ShadowMapper;
   /**
    * Creates an instance of punctual light
@@ -252,6 +254,9 @@ export class PunctualLight extends BaseLight {
     }
     if (this._contactShadowCastingIntensity == null) {
       this._contactShadowCastingIntensity = 1;
+    }
+    if (this._volumetricScatteringIntensity == null) {
+      this._volumetricScatteringIntensity = 1;
     }
     if (!this._shadowMapper) {
       this._shadowMapper = new ShadowMapper(this);
@@ -375,6 +380,20 @@ export class PunctualLight extends BaseLight {
   set contactShadowCastingIntensity(val) {
     this.ensurePunctualState();
     this._contactShadowCastingIntensity = Math.min(1, Math.max(0, Number(val) || 0));
+  }
+  /**
+   * How brightly the light shows in the volumetric fog, as glow and shafts, scaling what the fog
+   * scatters of it; 0 leaves it out of the fog. Default 1.
+   *
+   * @public
+   */
+  get volumetricScatteringIntensity() {
+    this.ensurePunctualState();
+    return this._volumetricScatteringIntensity;
+  }
+  set volumetricScatteringIntensity(val) {
+    this.ensurePunctualState();
+    this._volumetricScatteringIntensity = Math.max(0, Number(val) || 0);
   }
   /**
    * {@inheritDoc BaseLight.isPunctualLight}

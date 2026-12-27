@@ -25,6 +25,7 @@ type FrameResourceMap = {
   readonly ShadowMask: FrameResourceKey<RGTextureHandle>;
   readonly ScreenAO: FrameResourceKey<RGTextureHandle>;
   readonly ScreenGI: FrameResourceKey<RGTokenHandle>;
+  readonly VolumetricFog: FrameResourceKey<RGTokenHandle>;
   readonly TransmissionThickness: FrameResourceKey<RGTextureHandle>;
   readonly WaterCaustics: FrameResourceKey<RGTextureHandle>;
   readonly VirtualTexture: FrameResourceKey<RGTokenHandle>;
@@ -76,6 +77,11 @@ export const FrameResources = {
    * SceneGI.screenResolve) into DrawContext.screenGI. Passes shading the opaque queue read it.
    */
   ScreenGI: 'screenGI',
+  /**
+   * Ordering token: the volumetric fog of the view has been rendered into DrawContext.volumetricFog.
+   * Passes compositing the fog read it.
+   */
+  VolumetricFog: 'volumetricFog',
   /** Screen-space light-space thickness for subsurface transmission. */
   TransmissionThickness: 'transmissionThickness',
   /** Light-space caustic map projected onto whatever sits under the water. */

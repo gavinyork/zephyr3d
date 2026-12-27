@@ -71,6 +71,16 @@ import { VolumetricCloudSkyCache } from './volumetric_cloud/sky_cache';
 import { VolumetricCloudShadowMap } from './volumetric_cloud/cloud_shadow';
 import { cloudCacheEncode } from './volumetric_cloud/cloud_common';
 import { PerspectiveCamera } from '../camera';
+import type { VolumetricFogQuality } from './volumetric_fog/fog_grid';
+import type { VolumetricFogDebugOutput, VolumetricFogResult } from './volumetric_fog/fog_sampling';
+import {
+  compositeVolumetricFog,
+  declareVolumetricFogUniforms,
+  UNIFORM_NAME_VOLUMETRIC_FOG,
+  UNIFORM_NAME_VOLUMETRIC_FOG_PARAMS,
+  volumetricFogExcludeDistance
+} from './volumetric_fog/fog_sampling';
+import { VolumetricFogRenderer } from './volumetric_fog/volumetric_fog';
 
 /**
  * Type of sky
@@ -140,6 +150,7 @@ export class SkyRenderer extends Disposable {
   private static _programDistantLight: Nullable<GPUProgram> = null;
   private static _programFog: Nullable<GPUProgram> = null;
   private static _programFogNoDepth: Nullable<GPUProgram> = null;
+  private static _programFogVolumetric: Nullable<GPUProgram> = null;
   private static _vertexLayout: Nullable<VertexLayout> = null;
   private static _primitiveSky: Nullable<Primitive> = null;
   private static _primitiveDistantLight: Nullable<Primitive> = null;
@@ -198,6 +209,17 @@ export class SkyRenderer extends Disposable {
   private _rebakeAngle: number;
   private _fogType: FogType;
   private readonly _heightFogParams: HeightFogParams;
+  private _volumetricFog: boolean;
+  private _volumetricFogQuality: VolumetricFogQuality;
+  private _volumetricFogScatteringDistribution: number;
+  private readonly _volumetricFogAlbedo: Vector3;
+  private readonly _volumetricFogEmissive: Vector3;
+  private _volumetricFogExtinctionScale: number;
+  private _volumetricFogViewDistance: number;
+  private _volumetricFogStartDistance: number;
+  private _volumetricFogNearFadeInDistance: number;
+  private _volumetricFogSkyLightIntensity: number;
+  private _volumetricFogDebug: VolumetricFogDebugOutput;
   private _cloudy: number;
   private _cloudIntensity: number;
   private _cloudMode: CloudMode;
@@ -235,6 +257,7 @@ export class SkyRenderer extends Disposable {
   private _bindgroupSky: Partial<Record<SkyType, DRef<BindGroup>>> = {};
   private readonly _bindgroupFog: Nullable<DRef<BindGroup>> = null;
   private readonly _bindgroupFogNoDepth: Nullable<DRef<BindGroup>> = null;
+  private readonly _bindgroupFogVolumetric: Nullable<DRef<BindGroup>> = null;
   private _format: Nullable<TextureFormat>;
   /**
    * @internal Scale lifting the authored 0..1 height-fog colors into the pre-exposed space for the
@@ -295,6 +318,17 @@ export class SkyRenderer extends Disposable {
     this._debugAerialPerspective = 0;
     this._fogType = 'height_fog';
     this._heightFogParams = getDefaultHeightFogParams();
+    this._volumetricFog = false;
+    this._volumetricFogQuality = 'high';
+    this._volumetricFogScatteringDistribution = 0.2;
+    this._volumetricFogAlbedo = new Vector3(1, 1, 1);
+    this._volumetricFogEmissive = new Vector3(0, 0, 0);
+    this._volumetricFogExtinctionScale = 1;
+    this._volumetricFogViewDistance = 60;
+    this._volumetricFogStartDistance = 0;
+    this._volumetricFogNearFadeInDistance = 0;
+    this._volumetricFogSkyLightIntensity = 1;
+    this._volumetricFogDebug = 'none';
     this._cloudy = 0.45;
     this._cloudIntensity = 15;
     this._cloudMode = 'volumetric';
@@ -326,6 +360,7 @@ export class SkyRenderer extends Disposable {
     this._bindgroupSky = {};
     this._bindgroupFog = new DRef();
     this._bindgroupFogNoDepth = new DRef();
+    this._bindgroupFogVolumetric = new DRef();
     this._format = null;
     this._fogLuminanceScale = 1;
     this._fogPreExposure = 1;
@@ -940,6 +975,115 @@ export class SkyRenderer extends Disposable {
   /** @internal */
   get heightFogParams() {
     return this._heightFogParams;
+  }
+  /**
+   * @internal
+   * Scale lifting the authored 0..1 fog colors into the pre-exposed space for the current frame, see
+   * {@link SkyRenderer.updateAtmosphere}.
+   */
+  get fogLuminanceScale() {
+    return this._fogLuminanceScale;
+  }
+  /**
+   * Whether the height fog is rendered as volumetric fog near the camera, which the lights shine
+   * through, out to {@link SkyRenderer.volumetricFogViewDistance}; the analytic height fog takes over
+   * beyond. Takes its density from the height fog. Only for `height_fog` and perspective cameras;
+   * forces the camera's Hi-Z and the shadow mask on while active. Default false.
+   *
+   * @remarks
+   * Needs half float render targets on WebGL2 (`EXT_color_buffer_half_float` or
+   * `EXT_color_buffer_float`); without them only the height fog is drawn.
+   */
+  get volumetricFog() {
+    return this._volumetricFog;
+  }
+  set volumetricFog(val: boolean) {
+    val = !!val;
+    if (val !== this._volumetricFog) {
+      this._volumetricFog = val;
+      if (!val) {
+        VolumetricFogRenderer.releaseAll();
+      }
+    }
+  }
+  /**
+   * Resolution of the volumetric fog: `high` evaluates it every 16 pixels across in 64 slices,
+   * `epic` every 8 pixels in 128 slices, at four times the cost and more. Default `high`.
+   */
+  get volumetricFogQuality(): VolumetricFogQuality {
+    return this._volumetricFogQuality;
+  }
+  set volumetricFogQuality(val: VolumetricFogQuality) {
+    this._volumetricFogQuality = val === 'epic' ? 'epic' : 'high';
+  }
+  /**
+   * How much the volumetric fog scatters light forward rather than all round, -0.9 to 0.9: positive
+   * values brighten it looking towards the light, negative values looking away. Default 0.2.
+   */
+  get volumetricFogScatteringDistribution() {
+    return this._volumetricFogScatteringDistribution;
+  }
+  set volumetricFogScatteringDistribution(val: number) {
+    this._volumetricFogScatteringDistribution = Math.min(Math.max(Number(val) || 0, -0.9), 0.9);
+  }
+  /** Color of the volumetric fog under light, the share of it the fog scatters (linear). Default white. */
+  get volumetricFogAlbedo(): Immutable<Vector3> {
+    return this._volumetricFogAlbedo;
+  }
+  set volumetricFogAlbedo(val: Immutable<Vector3>) {
+    this._volumetricFogAlbedo.set(val);
+  }
+  /** Light the volumetric fog gives off by itself, in the dark too (linear). Default black. */
+  get volumetricFogEmissive(): Immutable<Vector3> {
+    return this._volumetricFogEmissive;
+  }
+  set volumetricFogEmissive(val: Immutable<Vector3>) {
+    this._volumetricFogEmissive.set(val);
+  }
+  /** How much thicker the volumetric fog is than the height fog density makes it. Default 1. */
+  get volumetricFogExtinctionScale() {
+    return this._volumetricFogExtinctionScale;
+  }
+  set volumetricFogExtinctionScale(val: number) {
+    this._volumetricFogExtinctionScale = Math.max(Number(val) || 0, 0);
+  }
+  /**
+   * How far past its start the volumetric fog reaches, in view depth; the height fog takes over
+   * beyond. Farther spreads its slices thinner. Default 60.
+   */
+  get volumetricFogViewDistance() {
+    return this._volumetricFogViewDistance;
+  }
+  set volumetricFogViewDistance(val: number) {
+    this._volumetricFogViewDistance = Math.max(Number(val) || 0, 0.1);
+  }
+  /** View depth where the volumetric fog starts, clear in front of it. Default 0. */
+  get volumetricFogStartDistance() {
+    return this._volumetricFogStartDistance;
+  }
+  set volumetricFogStartDistance(val: number) {
+    this._volumetricFogStartDistance = Math.max(Number(val) || 0, 0);
+  }
+  /** Distance over which the volumetric fog thickens from nothing at its start. Default 0. */
+  get volumetricFogNearFadeInDistance() {
+    return this._volumetricFogNearFadeInDistance;
+  }
+  set volumetricFogNearFadeInDistance(val: number) {
+    this._volumetricFogNearFadeInDistance = Math.max(Number(val) || 0, 0);
+  }
+  /** How brightly the environment light lights the volumetric fog. Default 1. */
+  get volumetricFogSkyLightIntensity() {
+    return this._volumetricFogSkyLightIntensity;
+  }
+  set volumetricFogSkyLightIntensity(val: number) {
+    this._volumetricFogSkyLightIntensity = Math.max(Number(val) || 0, 0);
+  }
+  /** Debug output of the volumetric fog, see {@link VolumetricFogDebugOutput}. Default `none`. */
+  get volumetricFogDebug(): VolumetricFogDebugOutput {
+    return this._volumetricFogDebug;
+  }
+  set volumetricFogDebug(val: VolumetricFogDebugOutput) {
+    this._volumetricFogDebug = val;
   }
   /** @internal */
   get radianceFramebuffer() {
@@ -1632,13 +1776,32 @@ export class SkyRenderer extends Disposable {
     swapRefs(this._bakedSkyboxTexture, this._captureTexture);
     swapRefs(this._bakedSkyboxFrameBuffer, this._captureFrameBuffer);
   }
-  renderUberFog(camera: Camera, depthTexture: Nullable<BaseTexture>, bake = false) {
+  renderUberFog(
+    camera: Camera,
+    depthTexture: Nullable<BaseTexture>,
+    bake = false,
+    volumetricFog: Nullable<VolumetricFogResult> = null
+  ) {
     const device = getDevice();
-    const fogProgram = depthTexture ? SkyRenderer._programFog : SkyRenderer._programFogNoDepth;
+    // The baked skybox has no depth, and keeps to the height fog
+    const volumetric = !!volumetricFog && !!depthTexture && !bake;
+    const fogProgram = volumetric
+      ? SkyRenderer._programFogVolumetric
+      : depthTexture
+        ? SkyRenderer._programFog
+        : SkyRenderer._programFogNoDepth;
     const renderStates = SkyRenderer._renderStatesFog;
-    const bindgroup = depthTexture ? this._bindgroupFog!.get()! : this._bindgroupFogNoDepth!.get()!;
+    const bindgroup = volumetric
+      ? this._bindgroupFogVolumetric!.get()!
+      : depthTexture
+        ? this._bindgroupFog!.get()!
+        : this._bindgroupFogNoDepth!.get()!;
     if (depthTexture) {
       bindgroup.setTexture('depthTex', depthTexture, fetchSampler('clamp_nearest_nomip'));
+    }
+    if (volumetric) {
+      bindgroup.setTexture(UNIFORM_NAME_VOLUMETRIC_FOG, volumetricFog!.integrated);
+      bindgroup.setValue(UNIFORM_NAME_VOLUMETRIC_FOG_PARAMS, volumetricFog!.uniforms);
     }
     bindgroup.setTexture(
       'skyDistantLightLut',
@@ -1698,8 +1861,12 @@ export class SkyRenderer extends Disposable {
       apPreExposure: this._fogPreExposure * this._viewLutScale * k
     };
   }
-  /** @internal */
-  renderFog(camera: Camera, bake = false) {
+  /**
+   * @internal
+   * Composites the fog over the current framebuffer, with the volumetric fog of the view in front
+   * of the height fog when `volumetricFog` is given.
+   */
+  renderFog(camera: Camera, bake = false, volumetricFog: Nullable<VolumetricFogResult> = null) {
     const device = getDevice();
     const currentFramebuffer = device.getFramebuffer();
     const depthBuffer = currentFramebuffer?.getDepthAttachment() ?? null;
@@ -1718,7 +1885,7 @@ export class SkyRenderer extends Disposable {
     }
     const savedRenderStates = device.getRenderStates();
     this._prepareSkyBox(device);
-    this.renderUberFog(camera, depthBuffer, bake);
+    this.renderUberFog(camera, depthBuffer, bake, volumetricFog);
     /*
     if (this._skyType === 'scatter') {
       this.renderAtmosphericFog(ctx, depthBuffer);
@@ -1809,6 +1976,10 @@ export class SkyRenderer extends Disposable {
     this._bindgroupSky = {};
     this._bindgroupFog!.dispose();
     this._bindgroupFogNoDepth!.dispose();
+    this._bindgroupFogVolumetric!.dispose();
+    if (this._volumetricFog) {
+      VolumetricFogRenderer.releaseAll();
+    }
   }
   /** @internal */
   private _updateSkyboxTexture() {
@@ -2187,6 +2358,14 @@ export class SkyRenderer extends Disposable {
         device.createBindGroup(SkyRenderer._programFogNoDepth.bindGroupLayouts[0])
       );
     }
+    if (!SkyRenderer._programFogVolumetric) {
+      SkyRenderer._programFogVolumetric = SkyRenderer._createFogProgram(device, false, true);
+    }
+    if (!this._bindgroupFogVolumetric!.get()) {
+      this._bindgroupFogVolumetric!.set(
+        device.createBindGroup(SkyRenderer._programFogVolumetric.bindGroupLayouts[0])
+      );
+    }
     if (!SkyRenderer._programSky.image) {
       SkyRenderer._programSky.image = device.buildRenderProgram({
         label: 'ImageSky',
@@ -2384,7 +2563,7 @@ export class SkyRenderer extends Disposable {
     }
   }
   /** @internal */
-  private static _createFogProgram(device: AbstractDevice, noDepth: boolean) {
+  private static _createFogProgram(device: AbstractDevice, noDepth: boolean, volumetric = false) {
     const program = device.buildRenderProgram({
       label: 'Fog',
       vertex(pb) {
@@ -2418,6 +2597,9 @@ export class SkyRenderer extends Disposable {
         this.atmosphereParams = AtmosphereParams().uniform(0);
         this.heightFogParams = HeightFogParams().uniform(0);
         this.srgbOut = pb.int().uniform(0);
+        if (volumetric) {
+          declareVolumetricFogUniforms(this);
+        }
         this.$outputs.outColor = pb.vec4();
         pb.main(function () {
           this.$l.depthValue = noDepth
@@ -2431,6 +2613,21 @@ export class SkyRenderer extends Disposable {
           this.$l.hPos = pb.mul(this.invProjViewMatrix, this.clipSpacePos);
           this.$l.worldPos = pb.div(this.$l.hPos, this.$l.hPos.w).xyz;
           this.$l.isSky = ShaderHelper.isFarthestDepth(this, this.$l.depthValue);
+          if (volumetric) {
+            const params = this[UNIFORM_NAME_VOLUMETRIC_FOG_PARAMS];
+            this.$l.viewDepth = ShaderHelper.nonLinearDepthToLinear(
+              this,
+              this.depthValue,
+              this.cameraNearFar
+            );
+            // The height fog leaves out the span the volume covers
+            this.$l.excludeDistance = volumetricFogExcludeDistance(
+              this,
+              params[1].y,
+              pb.length(pb.sub(this.worldPos, this.cameraPosition)),
+              this.viewDepth
+            );
+          }
           this.$l.color = calculateFog(
             this,
             this.withAerialPerspective,
@@ -2444,8 +2641,22 @@ export class SkyRenderer extends Disposable {
             0,
             this.apLut,
             this.skyDistantLightLut,
-            this.skyLightCubemap
+            this.skyLightCubemap,
+            volumetric ? this.excludeDistance : 0
           );
+          if (volumetric) {
+            const params = this[UNIFORM_NAME_VOLUMETRIC_FOG_PARAMS];
+            this.color = compositeVolumetricFog(
+              this,
+              this[UNIFORM_NAME_VOLUMETRIC_FOG],
+              params[0],
+              params[1],
+              this.$inputs.uv,
+              this.viewDepth,
+              this.isSky,
+              this.color
+            );
+          }
           this.$if(pb.equal(this.srgbOut, 0), function () {
             this.$outputs.outColor = this.color;
           }).$else(function () {
@@ -2454,7 +2665,7 @@ export class SkyRenderer extends Disposable {
         });
       }
     })!;
-    program.name = noDepth ? '@FogNoDepth' : '@Fog';
+    program.name = volumetric ? '@FogVolumetric' : noDepth ? '@FogNoDepth' : '@Fog';
     return program;
   }
   /** @internal */

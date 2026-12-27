@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Add volumetric fog to the exponential height fog (SkyRenderer.volumetricFog, off by default) on WebGPU and WebGL2: a camera-aligned froxel volume lit by the directional light and the sky light, with quality presets, scattering distribution, albedo, emissive, extinction scale, view and start distances, near fade-in, sky light intensity and debug views, composited over opaque surfaces, the sky and transparent materials, the analytic height fog taking over where the volume ends. Lights get volumetricScatteringIntensity.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}

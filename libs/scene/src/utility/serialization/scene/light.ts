@@ -587,6 +587,24 @@ export function getPunctualLightClass(): SerializableClass {
           }
         },
         {
+          name: 'VolumetricScatteringIntensity',
+          description:
+            'How bright this light looks in volumetric fog, as glow and light shafts. 0 leaves the light out of the fog',
+          type: 'float',
+          default: 1,
+          options: { minValue: 0, maxValue: 10 },
+          get(this: PunctualLight, value) {
+            value.num[0] = this.volumetricScatteringIntensity;
+          },
+          set(this: PunctualLight, value) {
+            this.volumetricScatteringIntensity = value.num[0];
+          },
+          isValid(this: PunctualLight) {
+            // Only the directional light lights the volumetric fog so far
+            return this.isDirectionLight();
+          }
+        },
+        {
           name: 'DOMLayerDistance',
           description:
             'Depth spanned by the deep opacity map layers, in world units along the light. Set it to roughly the thickness of the hair',

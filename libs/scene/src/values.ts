@@ -237,7 +237,9 @@ export const enum MaterialVaryingFlags {
   SCENE_STORE_NORMAL = 1 << 7,
   SSS_STORE_TRANSMISSION = 1 << 8,
   SKIN_SSS_STORE = 1 << 9,
-  SKIN_PROFILE_ID_STORE = 1 << 10
+  SKIN_PROFILE_ID_STORE = 1 << 10,
+  /** With APPLY_FOG: the volumetric fog of the view is composited in front of the analytic fog */
+  VOLUMETRIC_FOG = 1 << 11
 }
 
 /**

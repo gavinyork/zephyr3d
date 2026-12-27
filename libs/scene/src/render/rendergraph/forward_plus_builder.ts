@@ -28,6 +28,7 @@ import { TransmissionThicknessRenderer } from '../transmission_thickness_pass';
 import { buildHiZ, getHiZFormat } from '../hzb';
 import { GTAORenderer } from '../gtao';
 import { GIResolveRenderer } from '../gi/gi_resolve';
+import { VolumetricFogRenderer } from '../volumetric_fog/volumetric_fog';
 import { CopyBlitter } from '../../blitter';
 import { fetchSampler } from '../../utility/misc';
 import { MaterialVaryingFlags } from '../../values';
@@ -1176,6 +1177,11 @@ function readVirtualTextureToken(builder: RGPassBuilder, blackboard: RGBlackboar
   if (screenGI) {
     builder.read(screenGI);
   }
+  // And after the volumetric fog, which the fog over the scene and the transparent queue read
+  const volumetricFog = blackboard.get(FrameResources.VolumetricFog);
+  if (volumetricFog) {
+    builder.read(volumetricFog);
+  }
 }
 
 /** Scene virtual texture clients active for this camera's frame. @internal */
@@ -1488,6 +1494,43 @@ const GIResolveModule: RenderModule<FrameGraphContext> = {
       return done;
     });
     blackboard.set(FrameResources.ScreenGI, token);
+  }
+};
+
+/**
+ * The volumetric fog of the view (see SkyRenderer.volumetricFog), from the Hi-Z pyramid, ahead of
+ * every pass compositing the fog: the sky pass over the opaque scene, the scene color grab of the
+ * refraction and the transparent queue read it from DrawContext.volumetricFog.
+ * @internal
+ */
+const VolumetricFogModule: RenderModule<FrameGraphContext> = {
+  type: 'VolumetricFog',
+  reads: [{ resource: FrameResources.HiZ }],
+  writes: [FrameResources.VolumetricFog],
+  // Skips the froxels behind the scene with the Hi-Z pyramid; the shadow mask keeps the clustered
+  // lights in the layout the fog walks
+  prepare: ({ ctx }) =>
+    VolumetricFogRenderer.isActive(ctx)
+      ? { enabled: true, requirements: { hiZ: true, shadowMask: true } }
+      : { enabled: false },
+  setup(fg: FrameGraphContext) {
+    const { graph, ctx, blackboard, renderQueue } = fg;
+    const hiZHandle = blackboard.expect(FrameResources.HiZ);
+    const token = graph.addPass('VolumetricFog', (builder) => {
+      builder.read(hiZHandle);
+      // Writes the renderer's own volumes, which the graph does not track
+      builder.sideEffect();
+      const done = builder.createToken('VolumetricFogDone');
+      builder.setExecute((rgCtx) => {
+        ctx.volumetricFog = VolumetricFogRenderer.render(
+          ctx,
+          rgCtx.getTexture<Texture2D>(hiZHandle),
+          ctx.sunLight ?? renderQueue.primaryDirectionalLight
+        );
+      });
+      return done;
+    });
+    blackboard.set(FrameResources.VolumetricFog, token);
   }
 };
 
@@ -2339,6 +2382,7 @@ export const ForwardPlusModules = {
   HiZ: HiZModule,
   GTAO: GTAOModule,
   GIResolve: GIResolveModule,
+  VolumetricFog: VolumetricFogModule,
   SSSProfile: SSSProfileModule,
   SceneColorGrab: SceneColorGrabModule,
   LightPass: LightPassModule,
@@ -2362,6 +2406,7 @@ const DEFAULT_FORWARD_PLUS_MODULES: readonly RenderModule<FrameGraphContext>[] =
   HiZModule,
   GTAOModule,
   GIResolveModule,
+  VolumetricFogModule,
   SSSProfileModule,
   SceneColorGrabModule,
   LightPassModule,
@@ -2423,6 +2468,8 @@ function buildForwardPlusGraphInternal(
   ctx.screenAOTexture = null;
   // GIResolve sets this when it resolves the probes
   ctx.screenGI = null;
+  // VolumetricFog sets this when it renders the fog
+  ctx.volumetricFog = null;
   ctx.transmissionThicknessTexture = null;
   // WaterCaustics turns these on together once it has produced a map; they are
   // read by every light pass, so they must start cleared each frame.
@@ -3117,7 +3164,7 @@ export function renderSkyScenePass(
           device.setScissor(null);
         }
       }
-      ctx.scene.env.sky.renderFog(ctx.camera);
+      ctx.scene.env.sky.renderFog(ctx.camera, false, ctx.volumetricFog);
     }
   } finally {
     device.popDeviceStates();

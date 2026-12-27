@@ -224,7 +224,8 @@ export class LightPass extends RenderPass {
         ctx.env!.sky.getUploadHeightFogParams(),
         ctx.env!.sky.getAerialPerspectiveLUT(ctx),
         ctx.env!.sky.getSkyDistantLightLUT(ctx),
-        ctx.env!.sky.getFogSkyLightCubemap(ctx)
+        ctx.env!.sky.getFogSkyLightCubemap(ctx),
+        ctx.materialFlags & MaterialVaryingFlags.VOLUMETRIC_FOG ? ctx.volumetricFog : null
       );
       flags.fogSet[ctx.renderPassHash] = 1;
     }
@@ -329,6 +330,9 @@ export class LightPass extends RenderPass {
           !ctx.underwater
         ) {
           ctx.materialFlags |= MaterialVaryingFlags.APPLY_FOG;
+          if (ctx.volumetricFog) {
+            ctx.materialFlags |= MaterialVaryingFlags.VOLUMETRIC_FOG;
+          }
         }
         const numOitPasses = ctx.oit ? ctx.oit.begin(ctx) : 1;
         for (let p = 0; p < numOitPasses; p++) {
@@ -395,7 +399,7 @@ export class LightPass extends RenderPass {
         if (ctx.oit) {
           ctx.oit.end(ctx);
         }
-        ctx.materialFlags &= ~MaterialVaryingFlags.APPLY_FOG;
+        ctx.materialFlags &= ~(MaterialVaryingFlags.APPLY_FOG | MaterialVaryingFlags.VOLUMETRIC_FOG);
       }
       if (i === 0 && !ctx.sceneColorTexture && this._renderSky) {
         if (tmpFramebuffer) {
@@ -404,7 +408,7 @@ export class LightPass extends RenderPass {
         }
         ctx.env.sky.renderSky(ctx);
         if (ctx.env.sky.fogPresents) {
-          ctx.env.sky.renderFog(camera);
+          ctx.env.sky.renderFog(camera, false, ctx.volumetricFog);
         }
         if (tmpFramebuffer) {
           ctx.device.popDeviceStates();

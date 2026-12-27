@@ -826,14 +826,11 @@ export class ASTShaderExpConstructor extends ASTExpression {
   /** @internal */
   args: (number | boolean | ASTExpression)[];
   /** @internal */
-  constExp: boolean;
-  /** @internal */
   convertedArgs!: { name: string; args: ASTExpression[] };
   constructor(type: PBTypeInfo, args: (number | boolean | ASTExpression)[]) {
     super();
     this.type = type;
     this.args = args;
-    this.constExp = true;
     for (const arg of args) {
       if (arg === null || arg === undefined) {
         throw new Error('invalid constructor argument');
@@ -841,7 +838,6 @@ export class ASTShaderExpConstructor extends ASTExpression {
       if (arg instanceof ASTCallFunction) {
         arg.isStatement = false;
       }
-      this.constExp &&= !(arg instanceof ASTExpression) || arg.isConstExp();
     }
     const deviceType = getCurrentProgramBuilder()!.getDevice().type;
     const overloads = this.type.getConstructorOverloads(deviceType);
@@ -864,7 +860,9 @@ export class ASTShaderExpConstructor extends ASTExpression {
     return false;
   }
   isConstExp() {
-    return this.constExp;
+    // Asked again when the shader is written: a variable among the arguments may be assigned
+    // after this expression was built
+    return this.args.every((arg) => !(arg instanceof ASTExpression) || arg.isConstExp());
   }
   getAddressSpace() {
     return null;

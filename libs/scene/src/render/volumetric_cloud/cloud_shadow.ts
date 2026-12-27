@@ -13,7 +13,7 @@ import {
 import type { VolumetricCloudResources } from './resources';
 import { buildCloudParams } from './sky_cache';
 import type { VolumetricCloud } from './volumetric_cloud';
-import { buildTexelProgram, cloudPassesUseCompute, drawTexelPass } from './texel_pass';
+import { buildTexelProgram, cloudPassesUseCompute, drawTexelPass } from '../texel_pass';
 
 /*
  * Volumetric cloud shadow map. An orthographic map seen from the sun stores per texel the depth

@@ -7,7 +7,9 @@ import type {
   GIUpdateMode,
   GIScreenResolve,
   SkyType,
-  VolumetricCloudDebugView
+  VolumetricCloudDebugView,
+  VolumetricFogDebugOutput,
+  VolumetricFogQuality
 } from '../../../render';
 import { Scene } from '../../../scene/scene';
 import { defineProps, type SerializableClass } from '../types';
@@ -901,6 +903,215 @@ export function getSceneClass(manager: ResourceManager): SerializableClass {
           },
           set(this: Scene, value) {
             this.env.sky.heightFogSkyLightRoughness = value.num[0];
+          }
+        },
+        {
+          name: 'VolumetricFog',
+          description:
+            'Renders the height fog near the camera as volumetric fog that lights shine through, as glow around lights and shafts of sunlight. Beyond the view distance the height fog takes over',
+          type: 'bool',
+          default: false,
+          options: { group: 'HeightFog', label: 'VolumetricFog' },
+          isValid(this: Scene) {
+            return this.env.sky.fogType === 'height_fog';
+          },
+          get(this: Scene, value) {
+            value.bool[0] = this.env.sky.volumetricFog;
+          },
+          set(this: Scene, value) {
+            this.env.sky.volumetricFog = value.bool[0];
+          }
+        },
+        {
+          name: 'VolumetricFogQuality',
+          description:
+            'Detail of the volumetric fog. Epic gives sharper light shafts and edges at several times the cost',
+          type: 'string',
+          default: 'high',
+          options: {
+            group: 'HeightFog',
+            label: 'VolumetricQuality',
+            enum: { labels: ['High', 'Epic'], values: ['high', 'epic'] }
+          },
+          isValid(this: Scene) {
+            return this.env.sky.fogType === 'height_fog' && this.env.sky.volumetricFog;
+          },
+          get(this: Scene, value) {
+            value.str[0] = this.env.sky.volumetricFogQuality;
+          },
+          set(this: Scene, value) {
+            this.env.sky.volumetricFogQuality = value.str[0] as VolumetricFogQuality;
+          }
+        },
+        {
+          name: 'VolumetricFogScatteringDistribution',
+          description:
+            'Positive values make the fog glow brighter looking towards a light and dimmer looking away; negative values the reverse. 0 scatters evenly all round',
+          type: 'float',
+          default: 0.2,
+          options: {
+            group: 'HeightFog',
+            label: 'VolumetricScatteringDistribution',
+            minValue: -0.9,
+            maxValue: 0.9
+          },
+          isValid(this: Scene) {
+            return this.env.sky.fogType === 'height_fog' && this.env.sky.volumetricFog;
+          },
+          get(this: Scene, value) {
+            value.num[0] = this.env.sky.volumetricFogScatteringDistribution;
+          },
+          set(this: Scene, value) {
+            this.env.sky.volumetricFogScatteringDistribution = value.num[0];
+          }
+        },
+        {
+          name: 'VolumetricFogAlbedo',
+          description:
+            'Color the volumetric fog takes on under light. Darker colors make the fog dim and murky without making it thinner',
+          type: 'rgb',
+          default: [1, 1, 1],
+          options: { group: 'HeightFog', label: 'VolumetricAlbedo' },
+          isValid(this: Scene) {
+            return this.env.sky.fogType === 'height_fog' && this.env.sky.volumetricFog;
+          },
+          get(this: Scene, value) {
+            const c = this.env.sky.volumetricFogAlbedo;
+            value.num[0] = c.x;
+            value.num[1] = c.y;
+            value.num[2] = c.z;
+          },
+          set(this: Scene, value) {
+            this.env.sky.volumetricFogAlbedo = new Vector3(value.num[0], value.num[1], value.num[2]);
+          }
+        },
+        {
+          name: 'VolumetricFogEmissive',
+          description:
+            'Light the volumetric fog gives off by itself, visible in the dark too, evenly through the fog regardless of its thickness',
+          type: 'rgb',
+          default: [0, 0, 0],
+          options: { group: 'HeightFog', label: 'VolumetricEmissive' },
+          isValid(this: Scene) {
+            return this.env.sky.fogType === 'height_fog' && this.env.sky.volumetricFog;
+          },
+          get(this: Scene, value) {
+            const c = this.env.sky.volumetricFogEmissive;
+            value.num[0] = c.x;
+            value.num[1] = c.y;
+            value.num[2] = c.z;
+          },
+          set(this: Scene, value) {
+            this.env.sky.volumetricFogEmissive = new Vector3(value.num[0], value.num[1], value.num[2]);
+          }
+        },
+        {
+          name: 'VolumetricFogExtinctionScale',
+          description:
+            'Makes the volumetric fog thicker or thinner than the height fog density alone, hiding more or less of the scene behind it',
+          type: 'float',
+          default: 1,
+          options: { group: 'HeightFog', label: 'VolumetricExtinctionScale', minValue: 0, maxValue: 10 },
+          isValid(this: Scene) {
+            return this.env.sky.fogType === 'height_fog' && this.env.sky.volumetricFog;
+          },
+          get(this: Scene, value) {
+            value.num[0] = this.env.sky.volumetricFogExtinctionScale;
+          },
+          set(this: Scene, value) {
+            this.env.sky.volumetricFogExtinctionScale = value.num[0];
+          }
+        },
+        {
+          name: 'VolumetricFogViewDistance',
+          description:
+            'How far from the camera the volumetric fog reaches; the height fog continues beyond. Farther distances make light shafts coarser',
+          type: 'float',
+          default: 60,
+          options: { group: 'HeightFog', label: 'VolumetricViewDistance', minValue: 0.1, maxValue: 1000 },
+          isValid(this: Scene) {
+            return this.env.sky.fogType === 'height_fog' && this.env.sky.volumetricFog;
+          },
+          get(this: Scene, value) {
+            value.num[0] = this.env.sky.volumetricFogViewDistance;
+          },
+          set(this: Scene, value) {
+            this.env.sky.volumetricFogViewDistance = value.num[0];
+          }
+        },
+        {
+          name: 'VolumetricFogStartDistance',
+          description: 'Distance from the camera within which there is no volumetric fog',
+          type: 'float',
+          default: 0,
+          options: { group: 'HeightFog', label: 'VolumetricStartDistance', minValue: 0, maxValue: 1000 },
+          isValid(this: Scene) {
+            return this.env.sky.fogType === 'height_fog' && this.env.sky.volumetricFog;
+          },
+          get(this: Scene, value) {
+            value.num[0] = this.env.sky.volumetricFogStartDistance;
+          },
+          set(this: Scene, value) {
+            this.env.sky.volumetricFogStartDistance = value.num[0];
+          }
+        },
+        {
+          name: 'VolumetricFogNearFadeInDistance',
+          description:
+            'Distance over which the volumetric fog thickens from nothing where it starts, softening the fog right in front of the camera',
+          type: 'float',
+          default: 0,
+          options: { group: 'HeightFog', label: 'VolumetricNearFadeIn', minValue: 0, maxValue: 100 },
+          isValid(this: Scene) {
+            return this.env.sky.fogType === 'height_fog' && this.env.sky.volumetricFog;
+          },
+          get(this: Scene, value) {
+            value.num[0] = this.env.sky.volumetricFogNearFadeInDistance;
+          },
+          set(this: Scene, value) {
+            this.env.sky.volumetricFogNearFadeInDistance = value.num[0];
+          }
+        },
+        {
+          name: 'VolumetricFogSkyLightIntensity',
+          description:
+            'How brightly the environment light brightens the volumetric fog. Lower it to make the fog darker away from lights',
+          type: 'float',
+          default: 1,
+          options: { group: 'HeightFog', label: 'VolumetricSkyLight', minValue: 0, maxValue: 10 },
+          isValid(this: Scene) {
+            return this.env.sky.fogType === 'height_fog' && this.env.sky.volumetricFog;
+          },
+          get(this: Scene, value) {
+            value.num[0] = this.env.sky.volumetricFogSkyLightIntensity;
+          },
+          set(this: Scene, value) {
+            this.env.sky.volumetricFogSkyLightIntensity = value.num[0];
+          }
+        },
+        {
+          name: 'VolumetricFogDebug',
+          description:
+            'Shows the volumetric fog alone in place of the scene: the light it scatters, how much of the scene shows through it, or its depth slices',
+          type: 'string',
+          default: 'none',
+          phase: 2,
+          options: {
+            group: 'HeightFog',
+            label: 'VolumetricDebug',
+            enum: {
+              labels: ['None', 'Inscattering', 'Transmittance', 'Slices'],
+              values: ['none', 'inscatter', 'transmittance', 'slices']
+            }
+          },
+          isValid(this: Scene) {
+            return this.env.sky.fogType === 'height_fog' && this.env.sky.volumetricFog;
+          },
+          get(this: Scene, value) {
+            value.str[0] = this.env.sky.volumetricFogDebug;
+          },
+          set(this: Scene, value) {
+            this.env.sky.volumetricFogDebug = value.str[0] as VolumetricFogDebugOutput;
           }
         },
         {

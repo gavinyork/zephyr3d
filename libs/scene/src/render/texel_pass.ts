@@ -7,21 +7,30 @@ import type {
   PBShaderExp,
   ProgramBuilder
 } from '@zephyr3d/device';
-import { getDevice } from '../../app/api';
-import { drawFullscreenQuad } from '../fullscreenquad';
+import { getDevice } from '../app/api';
+import { drawFullscreenQuad } from './fullscreenquad';
 
 /*
- * The cloud volumes, maps and caches are made one texel per invocation, every texel independent of
- * the others. WebGPU runs them as compute programs writing storage textures; WebGL2, which has
- * neither, draws the same code as a full-screen quad into a render target, one fragment per texel.
+ * Volumes, maps and caches made one texel per invocation, every texel independent of the others
+ * (the cloud resources, the volumetric fog volumes). WebGPU runs them as compute programs writing
+ * storage textures; WebGL2, which has neither, draws the same code as a full-screen quad into a
+ * render target, one fragment per texel.
  */
+
+/**
+ * Whether the texel passes run as compute programs rather than full-screen draws.
+ * @internal
+ */
+export function texelPassesUseCompute() {
+  return getDevice().type === 'webgpu';
+}
 
 /**
  * Whether the cloud passes run as compute programs rather than full-screen draws.
  * @internal
  */
 export function cloudPassesUseCompute() {
-  return getDevice().type === 'webgpu';
+  return texelPassesUseCompute();
 }
 
 /**
@@ -50,7 +59,7 @@ export function buildTexelProgram(options: {
   main: (this: PBInsideFunctionScope, pb: ProgramBuilder, id: PBShaderExp, emit: TexelEmit) => void;
 }): GPUProgram {
   const device = getDevice();
-  if (cloudPassesUseCompute()) {
+  if (texelPassesUseCompute()) {
     return device.buildComputeProgram({
       label: options.label,
       workgroupSize: options.workgroupSize,
