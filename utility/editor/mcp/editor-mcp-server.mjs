@@ -3374,6 +3374,12 @@ const BASE_TOOLS = [
           description: 'Scene VFS path to play. Defaults to the current scene, else the project startup scene.'
         },
         mode: { type: 'string', enum: ['step', 'realtime'], default: 'step' },
+        device: {
+          type: 'string',
+          enum: ['webgpu', 'webgl2'],
+          description:
+            'Rendering backend of the play window, to check the scene on the other one; the backend of the editor by default.'
+        },
         fixed_dt_ms: {
           type: 'number',
           description: 'Frame time of step mode in milliseconds. Defaults to 16.667 (60 fps).'
@@ -8086,6 +8092,7 @@ const handlers = {
       {
         scene: args.scene,
         mode: args.mode,
+        device: args.device,
         fixed_dt_ms: args.fixed_dt_ms,
         width: args.width,
         height: args.height,

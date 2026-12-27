@@ -347,6 +347,7 @@ class PlaySession {
     return {
       mode: this._options.mode,
       scene: this._scene || null,
+      device: getDevice().type,
       started: this._startupDone,
       startupError: this._startupError,
       frame: this._frame,

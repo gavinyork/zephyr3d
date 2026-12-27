@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/editor",
+      "comment": "The MCP play_start tool takes a device (webgpu or webgl2) to play the scene on the other backend, and the play status reports the backend in use.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@zephyr3d/editor"
+}
