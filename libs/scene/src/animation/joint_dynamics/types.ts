@@ -387,9 +387,10 @@ export interface TransformAccess {
   setWorldRotation(q: Quaternion): void;
   /**
    * Write world-space position and rotation together, notifying the change once instead of once
-   * for each. Optional: setWorldPosition and then setWorldRotation are used when it is absent.
+   * for each. A null position leaves the position as it is and writes the rotation only.
+   * Optional: setWorldPosition and then setWorldRotation are used when it is absent.
    */
-  setWorldPose?(p: Vector3, q: Quaternion): void;
+  setWorldPose?(p: Vector3 | null, q: Quaternion): void;
   /** Write local-space position */
   setLocalPosition(p: Vector3): void;
   /** Write local-space rotation */
