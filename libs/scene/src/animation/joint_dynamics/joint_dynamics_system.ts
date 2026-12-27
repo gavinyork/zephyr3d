@@ -81,7 +81,7 @@ export function createTransformAccess(obj: SceneNode, exposeNode = true): Transf
         obj.rotation.set(q);
       }
     },
-    setWorldPose(p: Vector3, q: Quaternion): void {
+    setWorldPose(p: Vector3 | null, q: Quaternion): void {
       obj.setWorldPose(p, q);
     },
     setLocalPosition(p: Vector3): void {

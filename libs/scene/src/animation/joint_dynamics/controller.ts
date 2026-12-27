@@ -235,6 +235,8 @@ export class JointDynamicsSystemController {
   private _maxPointDepth = 0;
   private _pointTransforms: TransformAccess[] = [];
   private _pointInputTransforms: TransformAccess[] = [];
+  /** Whether each point reads its input from the node it writes to, anchor offset or not. */
+  private _pointReadsOwnNode: boolean[] = [];
   private _colliderTransforms: TransformAccess[] = [];
   private _grabberTransforms: TransformAccess[] = [];
   private _colliderHandleIds: number[] = [];
@@ -330,6 +332,10 @@ export class JointDynamicsSystemController {
     this._rootPoints = [...rootPoints];
     this._pointTransforms = pointTransforms;
     this._pointInputTransforms = pointInputTransforms.length > 0 ? pointInputTransforms : pointTransforms;
+    this._pointReadsOwnNode = pointTransforms.map((output, i) => {
+      const input = this._pointInputTransforms[i];
+      return input === output || (!!input.node && input.node === output.node);
+    });
     this._colliderTransforms = colliders.map((c) => c.transform);
     this._grabberTransforms = grabbers.map((g) => g.transform);
 
@@ -573,10 +579,18 @@ export class JointDynamicsSystemController {
 
     for (let i = 0; i < outputs.length; i++) {
       const transform = this._pointTransforms[i];
+      // A fixed point read from its own node already stands where its parent puts it. Writing that
+      // position back is a world-to-local round trip whose float rounding piles up in the local
+      // position every frame, and nothing restores it when the clip does not key the joint, so
+      // far from the origin the chain root walks away and stretches the skin over time.
+      const position =
+        this._pointsR[i].weight < EPSILON && this._pointReadsOwnNode[i] ? null : outputs[i].position;
       if (transform.setWorldPose) {
-        transform.setWorldPose(outputs[i].position, outputs[i].rotation);
+        transform.setWorldPose(position, outputs[i].rotation);
       } else {
-        transform.setWorldPosition(outputs[i].position);
+        if (position) {
+          transform.setWorldPosition(position);
+        }
         transform.setWorldRotation(outputs[i].rotation);
       }
     }

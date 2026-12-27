@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Joint dynamics no longer writes the position of a chain's fixed start joint back to the joint it reads it from, only its rotation, so far from the origin the start joint no longer creeps away frame after frame and stretches skirts, sleeves and hair of a character that stands still; TransformAccess.setWorldPose accepts a null position to leave the position as it is.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}
