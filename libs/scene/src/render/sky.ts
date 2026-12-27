@@ -1073,7 +1073,11 @@ export class SkyRenderer extends Disposable {
   set volumetricFogNearFadeInDistance(val: number) {
     this._volumetricFogNearFadeInDistance = Math.max(Number(val) || 0, 0);
   }
-  /** How brightly the environment light lights the volumetric fog. Default 1. */
+  /**
+   * How brightly the environment light lights the volumetric fog. Default 1. Where the global
+   * illumination's probes cover the fog they light it in its place, sky included, and this has no
+   * effect there.
+   */
   get volumetricFogSkyLightIntensity() {
     return this._volumetricFogSkyLightIntensity;
   }

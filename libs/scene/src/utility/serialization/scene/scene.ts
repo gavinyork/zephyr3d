@@ -1075,7 +1075,7 @@ export function getSceneClass(manager: ResourceManager): SerializableClass {
         {
           name: 'VolumetricFogSkyLightIntensity',
           description:
-            'How brightly the environment light brightens the volumetric fog. Lower it to make the fog darker away from lights',
+            'How brightly the environment light brightens the volumetric fog. Lower it to make the fog darker away from lights. Where global illumination is on, the fog takes its light from it instead, sky included, and this has no effect',
           type: 'float',
           default: 1,
           options: { group: 'HeightFog', label: 'VolumetricSkyLight', minValue: 0, maxValue: 10 },

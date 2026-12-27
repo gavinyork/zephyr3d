@@ -55,6 +55,7 @@ import {
   getFogLocalLightsKey,
   setFogLocalLights
 } from './fog_lights';
+import { declareFogProbes, fogProbeLighting, getFogProbeVolume, setFogProbes } from './fog_gi';
 
 /*
  * Froxel volumetric fog: the height fog medium and the light it scatters evaluated in a grid of
@@ -350,12 +351,13 @@ export class VolumetricFogRenderer {
     const cloudShadow =
       volumetricShadow && sunLight === ctx.sunLight && !!ctx.cloudShadowTexture && !!ctx.cloudShadowUniforms;
     const localLights = getFogLocalLights(ctx);
+    const probes = getFogProbeVolume(ctx);
     const key = `${mode}|${shadow ? getFogShadowKey(shadow) : ''}|${cloudShadow ? 1 : 0}|${
       localLights ? getFogLocalLightsKey(localLights) : ''
-    }`;
+    }|${probes ? 1 : 0}`;
     let program = this._scatteringPrograms.get(key);
     if (!program) {
-      program = this.createScatteringProgram(mode, shadow, cloudShadow, localLights);
+      program = this.createScatteringProgram(mode, shadow, cloudShadow, localLights, !!probes);
       this._scatteringPrograms.set(key, program);
     }
     const bindGroup = this.getBindGroup(device, program);
@@ -408,6 +410,9 @@ export class VolumetricFogRenderer {
     }
     if (localLights) {
       setFogLocalLights(bindGroup, ctx);
+    }
+    if (probes) {
+      setFogProbes(bindGroup, probes);
     }
     if (mode === 'uniform') {
       this.setSkyLinear(bindGroup, envLight.type === 'none' ? null : envLight.envLight, skyScale);
@@ -709,7 +714,8 @@ export class VolumetricFogRenderer {
     mode: FogSkyLightMode,
     shadow: Nullable<ShadowMapParams>,
     cloudShadow: boolean,
-    localLights: Nullable<FogLocalLights>
+    localLights: Nullable<FogLocalLights>,
+    probes: boolean
   ) {
     return buildTexelProgram({
       label: `VolumetricFogScattering_${mode}`,
@@ -753,6 +759,9 @@ export class VolumetricFogRenderer {
         }
         if (localLights) {
           declareFogLocalLights(this);
+        }
+        if (probes) {
+          declareFogProbes(this);
         }
         // Moves `offset`, a point of froxel `cell`, in front of the scene depth where it is no more
         // than a slice behind it, so a lit surface does not leak into the fog in front of it
@@ -910,10 +919,23 @@ export class VolumetricFogRenderer {
               this.$l.offset = this.Z_fogDepthConstraint(this.cell, this.jitter.at(this.i).xyz);
               this.$l.samplePos = fogCellPosition(this, this.grid, this.cell, this.offset);
               this.$l.V = pb.normalize(pb.sub(this.samplePos.xyz, this.grid.eye.xyz));
-              this.lighting = pb.add(
-                this.lighting,
-                pb.mul(fogSkyLighting(this, mode, pb.mul(this.V, pb.neg(this.g))), this.emissive.w)
+              this.$l.skyLighting = pb.mul(
+                fogSkyLighting(this, mode, pb.mul(this.V, pb.neg(this.g))),
+                this.emissive.w
               );
+              if (probes) {
+                // The global illumination's probes in place of the sky light where they cover the
+                // point, unscaled by the sky light intensity: they hold the sky light as it reaches
+                // the point, shadowed, besides the light the scene bounces
+                this.$l.probeLighting = fogProbeLighting(
+                  this,
+                  this.samplePos.xyz,
+                  pb.sub(this.grid.eye.xyz, this.samplePos.xyz),
+                  pb.mul(this.V, pb.neg(this.g))
+                );
+                this.skyLighting = pb.mix(this.skyLighting, this.probeLighting.rgb, this.probeLighting.a);
+              }
+              this.lighting = pb.add(this.lighting, this.skyLighting);
               this.$if(pb.greaterThan(this.sunDir.w, 0), function () {
                 this.$l.shadowFactor = pb.float(1);
                 if (shadow) {
