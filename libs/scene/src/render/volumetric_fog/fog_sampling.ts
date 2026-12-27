@@ -5,17 +5,20 @@ import type { Texture3D } from '@zephyr3d/device';
  * Debug output of the volumetric fog, drawn in place of the scene where the fog is composited:
  * - `inscatter`: the light the fog scatters towards the eye;
  * - `transmittance`: how much of the scene shows through the fog, white where it all does;
- * - `slices`: the froxel slice each pixel's depth falls in, as alternating colors.
+ * - `slices`: the froxel slice each pixel's depth falls in, as alternating colors;
+ * - `history`: the in-scattering, with red where the froxels could not reuse the frames before,
+ *   as where the view just uncovered them, which then fades as they build up their history again.
  * @public
  */
-export type VolumetricFogDebugOutput = 'none' | 'inscatter' | 'transmittance' | 'slices';
+export type VolumetricFogDebugOutput = 'none' | 'inscatter' | 'transmittance' | 'slices' | 'history';
 
 /** @internal */
 export const VOLUMETRIC_FOG_DEBUG_MODES: readonly VolumetricFogDebugOutput[] = [
   'none',
   'inscatter',
   'transmittance',
-  'slices'
+  'slices',
+  'history'
 ];
 
 /**
@@ -33,7 +36,7 @@ export interface VolumetricFogResult {
    * - (B, O, S, 1 / slices): the slice of a view depth d is log2(d * B + O) * S;
    * - (start distance, distance the fog ends at, debug output, 0): no volumetric fog before the
    *   start distance, and the analytic height fog takes over past the end; the debug output as its
-   *   index among 'none', 'inscatter', 'transmittance' and 'slices'.
+   *   index among 'none', 'inscatter', 'transmittance', 'slices' and 'history'.
    */
   uniforms: Float32Array<ArrayBuffer>;
 }
@@ -134,10 +137,14 @@ export function compositeVolumetricFog(
       );
       const debugMode = (name: string) =>
         VOLUMETRIC_FOG_DEBUG_MODES.indexOf(name as VolumetricFogDebugOutput);
-      // Debug output replaces the scene: alpha 0 under the fog blending
-      this.$if(pb.equal(this.params.z, debugMode('inscatter')), function () {
-        this.result = pb.vec4(this.vf.rgb, 0);
-      })
+      // Debug output replaces the scene: alpha 0 under the fog blending. The history view is the
+      // in-scattering, which the light scattering pass paints red where it found no history
+      this.$if(
+        pb.or(pb.equal(this.params.z, debugMode('inscatter')), pb.equal(this.params.z, debugMode('history'))),
+        function () {
+          this.result = pb.vec4(this.vf.rgb, 0);
+        }
+      )
         .$elseif(pb.equal(this.params.z, debugMode('transmittance')), function () {
           this.result = pb.vec4(pb.vec3(this.vf.a), 0);
         })

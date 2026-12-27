@@ -376,7 +376,14 @@ function sampleShadowMapPCF(
   return pb.getGlobalScope()[funcName](pos, depth, offset, ...(cascade ? [cascade] : [])) as PBShaderExp;
 }
 
-function sampleShadowMap(
+/**
+ * One comparison of a receiver depth against the shadow map, 1 where the receiver is lit: a
+ * hardware compare on a depth map, a step on a map storing depth in color. `z` is the receiver's
+ * depth in the map's encoding with the bias already applied; `cascade` is the layer of a cascaded
+ * map, left out for a map without layers. No derivatives, so it runs in compute programs too.
+ * @internal
+ */
+export function sampleShadowMap(
   scope: PBInsideFunctionScope,
   lightType: number,
   shadowMapFormat: TextureFormat,

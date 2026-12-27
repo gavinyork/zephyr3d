@@ -299,6 +299,20 @@ export class DOM extends ShadowImpl {
   getShadowMapDepthFormat(shadowMapParams: ShadowMapParams) {
     return this.preferredShadowMapDepthFormat(shadowMapParams);
   }
+  /**
+   * {@inheritDoc ShadowImpl.computeShadowInMedium}
+   *
+   * The receivers' own lookup: the transmittance the layers hold, read at the point's depth.
+   * @override
+   */
+  computeShadowInMedium(
+    shadowMapParams: ShadowMapParams,
+    scope: PBInsideFunctionScope,
+    shadowVertex: PBShaderExp,
+    _split: Nullable<PBShaderExp>
+  ): PBShaderExp {
+    return this.computeShadow(shadowMapParams, scope, shadowVertex, scope.$builder.float(1));
+  }
   useNativeShadowMap(_shadowMapParams: ShadowMapParams) {
     // The receiver needs the actual stored values - a depth to measure offsets
     // from and three sums to interpolate - not the result of a hardware compare.

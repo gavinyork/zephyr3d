@@ -14,6 +14,7 @@ import type {
 } from '@zephyr3d/device';
 import type { Camera } from '../../camera/camera';
 import type { DirectionalLight } from '../../scene/light';
+import type { ShadowMapParams } from '../../shadow/shadowmapper';
 import type { DrawContext } from '../drawable';
 import { ShaderHelper } from '../../material/shader/helper';
 import type { EnvironmentLighting } from '../envlight';
@@ -40,10 +41,12 @@ import {
   fogDepthFromSlice,
   fogPhaseHG,
   fogSkyLighting,
+  fogSliceFromDepth,
   getFogGridStruct
 } from './fog_shaders';
 import type { VolumetricFogResult } from './fog_sampling';
-import { VOLUMETRIC_FOG_DEBUG_MODES } from './fog_sampling';
+import { VOLUMETRIC_FOG_DEBUG_MODES, VOLUMETRIC_FOG_SAMPLER } from './fog_sampling';
+import { declareFogShadow, FogShadowUniforms, fogShadow, getFogShadowKey } from './fog_shadow';
 
 /*
  * Froxel volumetric fog: the height fog medium and the light it scatters evaluated in a grid of
@@ -57,6 +60,11 @@ import { VOLUMETRIC_FOG_DEBUG_MODES } from './fog_sampling';
  *   Hi-Z pyramid, so the froxels behind everything are skipped;
  * - light scattering: the medium at each froxel and the light it scatters towards the eye;
  * - final integration: the in-scattering and transmittance from the start of the fog to each froxel.
+ *
+ * The light scattering is sampled at a point of the froxel that moves from frame to frame along a
+ * Halton sequence, and blended with what the froxel scattered the frames before, found by
+ * reprojecting it into the last frame's grid, as an exponential moving average; a froxel with no
+ * history takes several of the points at once instead.
  *
  * WebGPU runs them as compute programs. WebGL2 draws the first as a full-screen pass, the second
  * one slice at a time, and the third into a group of slices at a time through multiple render
@@ -76,19 +84,63 @@ const MATCH_HEIGHT_FOG_FACTOR = 0.5;
 const EMISSIVE_UNIT_SCALE = 0.01;
 /** Largest value a half float stores, which the volumes are kept below. */
 const HALF_FLOAT_MAX = 65504;
+/** Weight of the history in the blend of each frame's light scattering. */
+const HISTORY_WEIGHT = 0.9;
+/** Points of a froxel the light scattering takes when the froxel has no history. */
+const HISTORY_MISS_SAMPLES = 4;
+/**
+ * The fraction of a slice in front of the scene depth a point is moved to, when a slice or less
+ * behind it, so the light reaching a surface does not leak through it into the fog in front.
+ */
+const DEPTH_CONSTRAINT_OFFSET = 0.5;
+/** Slices behind the scene depth a point can be beyond and still be moved in front of it. */
+const DEPTH_CONSTRAINT_THRESHOLD = 1;
 
 /** What a view keeps from frame to frame. */
 interface FogViewState {
   layout: FogGridLayout;
-  conservativeDepth: Texture2D;
-  scattering: Texture3D;
+  /**
+   * The conservative depth and light scattering, two of each: the ones of the last frame, at
+   * `history`, which the frame reprojects and blends with, and the ones it writes
+   */
+  conservativeDepth: [Texture2D, Texture2D];
+  scattering: [Texture3D, Texture3D];
   integrated: Texture3D;
-  /** WebGL2: the conservative depth, a slice of the scattering, and each group of integrated slices */
-  conservativeFramebuffer: Nullable<FrameBuffer>;
-  scatteringFramebuffer: Nullable<FrameBuffer>;
+  /**
+   * WebGL2: each conservative depth, a slice of each light scattering, and each group of
+   * integrated slices
+   */
+  conservativeFramebuffers: FrameBuffer[];
+  scatteringFramebuffers: FrameBuffer[];
   integrationFramebuffers: FrameBuffer[];
+  /** Which of the two conservative depths and light scatterings the last frame wrote */
+  history: number;
+  /** Whether there is a last frame, and what it was made with */
+  hasHistory: boolean;
+  prevViewProjection: Matrix4x4;
+  prevNearFar: Vector4;
+  prevZParams: Vector4;
+  prevPreExposure: number;
+  prevCameraCuts: number;
   result: VolumetricFogResult;
   lastFrame: number;
+}
+
+/** Whether float `x` is neither negative, infinite nor NaN, from its bits. */
+function isPositiveFinite(pb: ProgramBuilder, x: PBShaderExp) {
+  return pb.lessThan(pb.floatBitsToUint(x), pb.uint(0x7f800000));
+}
+
+/** The radical inverse of `index` in `base`, the Halton sequence. */
+function halton(index: number, base: number) {
+  let result = 0;
+  let f = 1;
+  while (index > 0) {
+    f /= base;
+    result += f * (index % base);
+    index = Math.floor(index / base);
+  }
+  return result;
 }
 
 /**
@@ -98,9 +150,10 @@ interface FogViewState {
 export class VolumetricFogRenderer {
   private static readonly _states = new Map<Camera, FogViewState>();
   private static _conservativeDepthProgram: Nullable<GPUProgram> = null;
-  private static readonly _scatteringPrograms: Partial<Record<FogSkyLightMode, GPUProgram>> = {};
+  private static readonly _scatteringPrograms = new Map<string, GPUProgram>();
   private static _integrationProgram: Nullable<GPUProgram> = null;
   private static readonly _bindGroups = new Map<GPUProgram, BindGroup>();
+  private static readonly _shadowUniforms = new FogShadowUniforms();
   private static _unsupportedWarned = false;
   private static readonly _sizeTmp = new Vector4();
   private static readonly _gridTmp = {
@@ -110,6 +163,12 @@ export class VolumetricFogRenderer {
     nearFar: new Vector4(),
     invVP: new Matrix4x4()
   };
+  /** (history weight, history pre-exposure correction, whether to paint misses red, 0) */
+  private static readonly _temporalTmp = new Vector4();
+  /** (render width, render height, near and far plane of the history) */
+  private static readonly _depthParamsTmp = new Vector4();
+  /** vec4[4], the point of a froxel each of the last four frames took */
+  private static readonly _jitter = new Float32Array(16);
   /** vec4[4] (constant, factor of x, of y, of z), see setSkyLinear */
   private static readonly _skyLinear = new Float32Array(16);
   /**
@@ -171,8 +230,17 @@ export class VolumetricFogRenderer {
     const start = Math.max(sky.volumetricFogStartDistance, 0);
     const end = Math.max(start + sky.volumetricFogViewDistance, 0);
     const state = this.getState(ctx, sky.volumetricFogQuality, Math.max(near, start), end);
-    state.lastFrame = frame;
     const layout = state.layout;
+    const preExposure = ctx.scene.lightingMode === 'physical' ? camera.preExposure : 1;
+    // The last frame's grid lines up with this one's only if the slices are the same and nothing
+    // came between them
+    const historyValid =
+      state.hasHistory &&
+      frame - state.lastFrame <= 1 &&
+      state.prevCameraCuts === sky.cameraCutCount &&
+      state.prevPreExposure > 0 &&
+      state.prevZParams.equalsTo(layout.zParams, 0);
+    state.lastFrame = frame;
     const result = state.result;
     const debugMode = Math.max(VOLUMETRIC_FOG_DEBUG_MODES.indexOf(sky.volumetricFogDebug), 0);
     result.uniforms.set(layout.zParams);
@@ -186,22 +254,43 @@ export class VolumetricFogRenderer {
     grid.nearFar.setXYZW(near, camera.getFarPlane(), nearFadeIn > 0 ? 1 / nearFadeIn : 1e8, 0);
     // The fog is evaluated without the TAA jitter and stays put while it moves the scene about
     grid.invVP.set(camera.invViewProjectionMatrix);
+    this._temporalTmp.setXYZW(
+      historyValid ? HISTORY_WEIGHT : 0,
+      historyValid ? preExposure / state.prevPreExposure : 1,
+      sky.volumetricFogDebug === 'history' ? 1 : 0,
+      0
+    );
+    // The point of the froxel this frame takes, and the ones of the frames before, for a froxel
+    // taking several
+    for (let i = 0; i < HISTORY_MISS_SAMPLES; i++) {
+      const index = (frame - i) & 1023;
+      this._jitter.set([halton(index, 2), halton(index, 3), halton(index, 5), 0], i * 4);
+    }
+    const write = state.history ^ 1;
     RenderGraphExecutor.profileScope('VolumetricFog', () => {
       device.pushDeviceStates();
       try {
-        this.renderConservativeDepth(device, state, hiZ, ctx.renderWidth, ctx.renderHeight);
-        this.renderScattering(ctx, state, light);
-        this.renderIntegration(device, state);
+        this.renderConservativeDepth(device, state, write, hiZ, ctx.renderWidth, ctx.renderHeight);
+        this.renderScattering(ctx, state, write, hiZ, light);
+        this.renderIntegration(device, state, write);
       } finally {
         device.popDeviceStates();
       }
     });
+    state.history = write;
+    state.hasHistory = true;
+    state.prevViewProjection.set(camera.viewProjectionMatrix);
+    state.prevNearFar.setXYZW(near, camera.getFarPlane(), 0, 0);
+    state.prevZParams.set(layout.zParams);
+    state.prevPreExposure = preExposure;
+    state.prevCameraCuts = sky.cameraCutCount;
     return result;
   }
   /** The farthest depth of the scene over the footprint of each froxel column, see GetMinDepthFromHZB. */
   private static renderConservativeDepth(
     device: AbstractDevice,
     state: FogViewState,
+    write: number,
     hiZ: Texture2D,
     width: number,
     height: number
@@ -212,7 +301,7 @@ export class VolumetricFogRenderer {
     bindGroup.setValue('maxLevel', hiZ.mipLevelCount - 1);
     bindGroup.setTexture('hiZ', hiZ, fetchSampler('clamp_nearest_nomip'));
     if (texelPassesUseCompute()) {
-      bindGroup.setTexture('dst', state.conservativeDepth);
+      bindGroup.setTexture('dst', state.conservativeDepth[write]);
       device.setProgram(program);
       device.setBindGroup(0, bindGroup);
       device.compute(
@@ -221,12 +310,19 @@ export class VolumetricFogRenderer {
         1
       );
     } else {
-      drawTexelPass(program, bindGroup, state.conservativeFramebuffer!);
+      drawTexelPass(program, bindGroup, state.conservativeFramebuffers[write]);
     }
   }
-  /** The medium and the light it scatters at each froxel. */
-  private static renderScattering(ctx: DrawContext, state: FogViewState, light: Nullable<DirectionalLight>) {
+  /** The medium and the light it scatters at each froxel, blended with the last frame's. */
+  private static renderScattering(
+    ctx: DrawContext,
+    state: FogViewState,
+    write: number,
+    hiZ: Texture2D,
+    light: Nullable<DirectionalLight>
+  ) {
     const device = ctx.device;
+    const camera = ctx.camera;
     const sky = ctx.scene.env.sky;
     const envLight = ctx.scene.env.light;
     const ibl = envLight.type === 'ibl' && envLight.envLight instanceof EnvShIBL ? envLight.envLight : null;
@@ -235,9 +331,22 @@ export class VolumetricFogRenderer {
       : ibl?.irradianceSH
         ? 'shBuffer'
         : 'uniform';
-    const program = (this._scatteringPrograms[mode] ??= this.createScatteringProgram(mode));
+    const scattering = light ? Math.max(light.volumetricScatteringIntensity, 0) : 0;
+    const sunLight = light && light.emitsLight && scattering > 0 ? light : null;
+    // The light's shadows, and the clouds' when it is the sun, reach into the fog if it casts them
+    const volumetricShadow = !!sunLight?.castVolumetricShadow;
+    const shadowParams = volumetricShadow ? (ctx.shadowMapInfo?.get(sunLight!) ?? null) : null;
+    const shadow = shadowParams?.shadowMap && shadowParams.impl ? shadowParams : null;
+    const cloudShadow =
+      volumetricShadow && sunLight === ctx.sunLight && !!ctx.cloudShadowTexture && !!ctx.cloudShadowUniforms;
+    const key = `${mode}|${shadow ? getFogShadowKey(shadow) : ''}|${cloudShadow ? 1 : 0}`;
+    let program = this._scatteringPrograms.get(key);
+    if (!program) {
+      program = this.createScatteringProgram(mode, shadow, cloudShadow);
+      this._scatteringPrograms.set(key, program);
+    }
     const bindGroup = this.getBindGroup(device, program);
-    const preExposure = ctx.scene.lightingMode === 'physical' ? ctx.camera.preExposure : 1;
+    const preExposure = ctx.scene.lightingMode === 'physical' ? camera.preExposure : 1;
     bindGroup.setValue('grid', this._gridTmp);
     bindGroup.setValue(
       'medium',
@@ -268,16 +377,21 @@ export class VolumetricFogRenderer {
         skyScale
       )
     );
-    const scattering = light ? Math.max(light.volumetricScatteringIntensity, 0) : 0;
-    if (light && light.emitsLight && scattering > 0) {
-      const dir = light.directionAndCutoff;
-      const c = light.diffuseAndIntensity;
+    if (sunLight) {
+      const dir = sunLight.directionAndCutoff;
+      const c = sunLight.diffuseAndIntensity;
       const k = c.w * preExposure * scattering;
       bindGroup.setValue('sunDir', new Vector4(-dir.x, -dir.y, -dir.z, 1));
       bindGroup.setValue('sunColor', new Vector4(c.x * k, c.y * k, c.z * k, 0));
     } else {
       bindGroup.setValue('sunDir', new Vector4(0, 1, 0, 0));
       bindGroup.setValue('sunColor', new Vector4(0, 0, 0, 0));
+    }
+    if (shadow) {
+      this._shadowUniforms.set(bindGroup, ctx, sunLight!, shadow);
+    }
+    if (cloudShadow) {
+      ShaderHelper.setCloudShadowUniforms(bindGroup, ctx);
     }
     if (mode === 'uniform') {
       this.setSkyLinear(bindGroup, envLight.type === 'none' ? null : envLight.envLight, skyScale);
@@ -292,10 +406,31 @@ export class VolumetricFogRenderer {
       bindGroup.setBuffer(FOG_SKY_SH, ibl!.irradianceSH!);
       bindGroup.setValue(FOG_SKY_WINDOW, ibl!.irradianceWindow);
     }
-    bindGroup.setTexture('conservativeDepth', state.conservativeDepth, fetchSampler('clamp_nearest_nomip'));
+    const history = state.history;
+    bindGroup.setTexture(
+      'conservativeDepth',
+      state.conservativeDepth[write],
+      fetchSampler('clamp_nearest_nomip')
+    );
+    bindGroup.setValue('temporal', this._temporalTmp);
+    bindGroup.setValue('jitter', this._jitter);
+    bindGroup.setValue('prevVP', state.prevViewProjection);
+    // The depth prepass draws with the TAA jitter, so a point is looked up in it the same way
+    bindGroup.setValue('depthVP', ctx.motionVectors ? camera.jitteredVPMatrix : camera.viewProjectionMatrix);
+    bindGroup.setValue(
+      'depthParams',
+      this._depthParamsTmp.setXYZW(hiZ.width, hiZ.height, state.prevNearFar.x, state.prevNearFar.y)
+    );
+    bindGroup.setTexture('sceneDepth', hiZ, fetchSampler('clamp_nearest_nomip'));
+    bindGroup.setTexture(
+      'prevConservativeDepth',
+      state.conservativeDepth[history],
+      fetchSampler('clamp_nearest_nomip')
+    );
+    bindGroup.setTexture('history', state.scattering[history]);
     const layout = state.layout;
     if (texelPassesUseCompute()) {
-      bindGroup.setTexture('dst', state.scattering);
+      bindGroup.setTexture('dst', state.scattering[write]);
       device.setProgram(program);
       device.setBindGroup(0, bindGroup);
       device.compute(
@@ -304,7 +439,7 @@ export class VolumetricFogRenderer {
         Math.ceil(layout.sizeZ / SCATTERING_GROUP)
       );
     } else {
-      const fb = state.scatteringFramebuffer!;
+      const fb = state.scatteringFramebuffers[write];
       for (let z = 0; z < layout.sizeZ; z++) {
         fb.setColorAttachmentLayer(0, z);
         bindGroup.setValue('zLayer', z);
@@ -333,11 +468,11 @@ export class VolumetricFogRenderer {
     bindGroup.setValue(FOG_SKY_LINEAR, k);
   }
   /** The in-scattering and transmittance from the start of the fog to the center of each froxel. */
-  private static renderIntegration(device: AbstractDevice, state: FogViewState) {
+  private static renderIntegration(device: AbstractDevice, state: FogViewState, write: number) {
     const program = (this._integrationProgram ??= this.createIntegrationProgram(device));
     const bindGroup = this.getBindGroup(device, program);
     bindGroup.setValue('grid', this._gridTmp);
-    bindGroup.setTexture('scattering', state.scattering, fetchSampler('clamp_nearest_nomip'));
+    bindGroup.setTexture('scattering', state.scattering[write], fetchSampler('clamp_nearest_nomip'));
     const layout = state.layout;
     if (texelPassesUseCompute()) {
       bindGroup.setTexture('dst', state.integrated);
@@ -372,12 +507,12 @@ export class VolumetricFogRenderer {
     const layout = computeFogGridLayout(ctx.renderWidth, ctx.renderHeight, quality, near, far, state?.layout);
     if (
       state &&
-      state.scattering.width === layout.sizeX &&
-      state.scattering.height === layout.sizeY &&
-      state.scattering.depth === layout.sizeZ &&
-      !state.scattering.disposed &&
+      state.integrated.width === layout.sizeX &&
+      state.integrated.height === layout.sizeY &&
+      state.integrated.depth === layout.sizeZ &&
       !state.integrated.disposed &&
-      !state.conservativeDepth.disposed
+      state.scattering.every((tex) => !tex.disposed) &&
+      state.conservativeDepth.every((tex) => !tex.disposed)
     ) {
       return state;
     }
@@ -393,23 +528,35 @@ export class VolumetricFogRenderer {
       tex.name = name;
       return tex;
     };
-    const scattering = createVolume('VolumetricFogScattering');
+    const createDepth = (name: string) => {
+      const tex = device.createTexture2D(compute ? 'r32f' : getHiZFormat(false), layout.sizeX, layout.sizeY, {
+        writable: compute,
+        mipmapping: false
+      })!;
+      tex.name = name;
+      return tex;
+    };
+    const scattering: [Texture3D, Texture3D] = [
+      createVolume('VolumetricFogScattering0'),
+      createVolume('VolumetricFogScattering1')
+    ];
     const integrated = createVolume('VolumetricFogIntegrated');
-    const conservativeDepth = device.createTexture2D(
-      compute ? 'r32f' : getHiZFormat(false),
-      layout.sizeX,
-      layout.sizeY,
-      { writable: compute, mipmapping: false }
-    )!;
-    conservativeDepth.name = 'VolumetricFogConservativeDepth';
-    let conservativeFramebuffer: Nullable<FrameBuffer> = null;
-    let scatteringFramebuffer: Nullable<FrameBuffer> = null;
+    const conservativeDepth: [Texture2D, Texture2D] = [
+      createDepth('VolumetricFogConservativeDepth0'),
+      createDepth('VolumetricFogConservativeDepth1')
+    ];
+    const conservativeFramebuffers: FrameBuffer[] = [];
+    const scatteringFramebuffers: FrameBuffer[] = [];
     const integrationFramebuffers: FrameBuffer[] = [];
     if (!compute) {
-      conservativeFramebuffer = device.createFrameBuffer([conservativeDepth], null);
-      conservativeFramebuffer.setColorAttachmentGenerateMipmaps(0, false);
-      scatteringFramebuffer = device.createFrameBuffer([scattering], null);
-      scatteringFramebuffer.setColorAttachmentGenerateMipmaps(0, false);
+      for (let i = 0; i < 2; i++) {
+        const depthFramebuffer = device.createFrameBuffer([conservativeDepth[i]], null);
+        depthFramebuffer.setColorAttachmentGenerateMipmaps(0, false);
+        conservativeFramebuffers.push(depthFramebuffer);
+        const scatteringFramebuffer = device.createFrameBuffer([scattering[i]], null);
+        scatteringFramebuffer.setColorAttachmentGenerateMipmaps(0, false);
+        scatteringFramebuffers.push(scatteringFramebuffer);
+      }
       const group = this.getIntegrationGroupSize(device);
       for (let first = 0; first < layout.sizeZ; first += group) {
         const fb = device.createFrameBuffer(
@@ -428,9 +575,16 @@ export class VolumetricFogRenderer {
       conservativeDepth,
       scattering,
       integrated,
-      conservativeFramebuffer,
-      scatteringFramebuffer,
+      conservativeFramebuffers,
+      scatteringFramebuffers,
       integrationFramebuffers,
+      history: 0,
+      hasHistory: false,
+      prevViewProjection: new Matrix4x4(),
+      prevNearFar: new Vector4(),
+      prevZParams: new Vector4(),
+      prevPreExposure: 0,
+      prevCameraCuts: 0,
       result: { integrated, uniforms: new Float32Array(8) },
       lastFrame: 0
     };
@@ -447,11 +601,11 @@ export class VolumetricFogRenderer {
     }
   }
   private static disposeState(state: FogViewState) {
-    state.conservativeFramebuffer?.dispose();
-    state.scatteringFramebuffer?.dispose();
+    state.conservativeFramebuffers.forEach((fb) => fb.dispose());
+    state.scatteringFramebuffers.forEach((fb) => fb.dispose());
     state.integrationFramebuffers.forEach((fb) => fb.dispose());
-    state.conservativeDepth.dispose();
-    state.scattering.dispose();
+    state.conservativeDepth.forEach((tex) => tex.dispose());
+    state.scattering.forEach((tex) => tex.dispose());
     state.integrated.dispose();
   }
   private static createConservativeDepthProgram() {
@@ -535,7 +689,11 @@ export class VolumetricFogRenderer {
       }
     });
   }
-  private static createScatteringProgram(mode: FogSkyLightMode) {
+  private static createScatteringProgram(
+    mode: FogSkyLightMode,
+    shadow: Nullable<ShadowMapParams>,
+    cloudShadow: boolean
+  ) {
     return buildTexelProgram({
       label: `VolumetricFogScattering_${mode}`,
       workgroupSize: [SCATTERING_GROUP, SCATTERING_GROUP, SCATTERING_GROUP],
@@ -554,7 +712,119 @@ export class VolumetricFogRenderer {
         this.sunDir = pb.vec4().uniform(0);
         this.sunColor = pb.vec4().uniform(0);
         this.conservativeDepth = pb.tex2D().sampleType('unfilterable-float').uniform(0);
+        // (history weight, 0 without a history; pre-exposure over the history's; 1 to paint the
+        // froxels without a history red, 0)
+        this.temporal = pb.vec4().uniform(0);
+        // The point of a froxel each of the last frames took, this frame's first
+        this.jitter = pb.vec4[HISTORY_MISS_SAMPLES]().uniform(0);
+        // Unjittered view projection of the history
+        this.prevVP = pb.mat4().uniform(0);
+        // View projection the scene depth was drawn with
+        this.depthVP = pb.mat4().uniform(0);
+        // (render width, render height, near and far plane of the history)
+        this.depthParams = pb.vec4().uniform(0);
+        // Level 0 of the Hi-Z pyramid, the scene depth
+        this.sceneDepth = pb.tex2D().sampleType('unfilterable-float').uniform(0);
+        this.prevConservativeDepth = pb.tex2D().sampleType('unfilterable-float').uniform(0);
+        this.history = pb.tex3D().uniform(0).withSampler(VOLUMETRIC_FOG_SAMPLER);
         declareFogSkyLight(this, mode);
+        if (shadow) {
+          declareFogShadow(this, shadow);
+        }
+        if (cloudShadow) {
+          ShaderHelper.declareCloudShadowUniforms(pb);
+        }
+        // Moves `offset`, a point of froxel `cell`, in front of the scene depth where it is no more
+        // than a slice behind it, so a lit surface does not leak into the fog in front of it
+        pb.func('Z_fogDepthConstraint', [pb.vec3('cell'), pb.vec3('offset')], function () {
+          this.$l.p = fogCellPosition(this, this.grid, this.cell, this.offset).xyz;
+          this.$l.clip = pb.mul(this.depthVP, pb.vec4(this.p, 1));
+          this.$l.uv = pb.add(pb.mul(pb.div(this.clip.xy, this.clip.w), 0.5), pb.vec2(0.5));
+          this.$l.maxPixel = pb.sub(pb.ivec2(this.depthParams.xy), pb.ivec2(1));
+          this.$l.pixel = pb.clamp(
+            pb.ivec2(pb.mul(this.uv, this.depthParams.xy)),
+            pb.ivec2(0),
+            this.maxPixel
+          );
+          this.$l.depth = ShaderHelper.nonLinearDepthToLinear(
+            this,
+            pb.textureLoad(this.sceneDepth, this.pixel, 0).r,
+            this.grid.nearFar.xy
+          );
+          this.$l.toDepth = pb.sub(
+            pb.sub(fogSliceFromDepth(this, this.grid.zParams, this.depth), DEPTH_CONSTRAINT_OFFSET),
+            pb.add(this.cell.z, this.offset.z)
+          );
+          this.$l.result = this.offset;
+          this.$if(
+            pb.and(
+              pb.lessThan(this.toDepth, 0),
+              pb.lessThan(pb.neg(this.toDepth), DEPTH_CONSTRAINT_THRESHOLD)
+            ),
+            function () {
+              this.result.z = pb.add(this.result.z, this.toDepth);
+            }
+          );
+          this.$return(this.result);
+        });
+        // Moves `uv` within the last frame's grid onto the froxels the scene did not hide last
+        // frame, among the four its trilinear lookup reads, for the front of a froxel at view
+        // depth `prevDepth` then. (uv, 1), or (uv, 0) if the scene hid all four.
+        pb.func('Z_fogFixupHistoryUV', [pb.vec2('uv'), pb.float('prevDepth')], function () {
+          this.$l.size = this.grid.size.xy;
+          this.$l.texel = pb.sub(pb.mul(this.uv, this.size), pb.vec2(0.5));
+          this.$l.base = pb.floor(this.texel);
+          this.$l.f = pb.add(pb.sub(this.texel, this.base), pb.vec2(0.5));
+          this.$l.maxTexel = pb.sub(pb.ivec2(this.size), pb.ivec2(1));
+          const visible = (dx: number, dy: number) =>
+            pb.greaterThan(
+              ShaderHelper.nonLinearDepthToLinear(
+                this,
+                pb.textureLoad(
+                  this.prevConservativeDepth,
+                  pb.clamp(pb.add(pb.ivec2(this.base), pb.ivec2(dx, dy)), pb.ivec2(0), this.maxTexel),
+                  0
+                ).r,
+                this.depthParams.zw
+              ),
+              this.prevDepth
+            );
+          this.$l.v00 = visible(0, 0);
+          this.$l.v10 = visible(1, 0);
+          this.$l.v01 = visible(0, 1);
+          this.$l.v11 = visible(1, 1);
+          const at = (x: PBShaderExp | number, y: PBShaderExp | number) =>
+            pb.vec3(pb.div(pb.add(this.base, pb.vec2(x, y)), this.size), 1);
+          this.$if(pb.and(pb.and(this.v00, this.v10), pb.and(this.v01, this.v11)), function () {
+            this.$return(pb.vec3(this.uv, 1));
+          });
+          // Both of a row or a column, then any one of them
+          this.$if(pb.and(this.v00, this.v10), function () {
+            this.$return(at(this.f.x, 0.5));
+          });
+          this.$if(pb.and(this.v01, this.v11), function () {
+            this.$return(at(this.f.x, 1.5));
+          });
+          this.$if(pb.and(this.v00, this.v01), function () {
+            this.$return(at(0.5, this.f.y));
+          });
+          this.$if(pb.and(this.v10, this.v11), function () {
+            this.$return(at(1.5, this.f.y));
+          });
+          this.$if(this.v01, function () {
+            this.$return(at(0.5, 1.5));
+          });
+          this.$if(this.v11, function () {
+            this.$return(at(1.5, 1.5));
+          });
+          this.$if(this.v00, function () {
+            this.$return(at(0.5, 0.5));
+          });
+          this.$if(this.v10, function () {
+            this.$return(at(1.5, 0.5));
+          });
+          this.$return(pb.vec3(this.uv, 0));
+        });
       },
       main(pb, id, emit) {
         this.$if(pb.all(pb.lessThan(id, pb.uvec3(this.grid.size.xyz))), function () {
@@ -574,28 +844,123 @@ export class VolumetricFogRenderer {
           this.$if(pb.lessThan(this.sceneDepth, this.frontDepth), function () {
             emit(this, id, pb.vec4(0));
           }).$else(function () {
-            this.$l.worldPos = fogCellPosition(this, this.grid, this.cell, pb.vec3(0.5)).xyz;
-            this.$l.V = pb.normalize(pb.sub(this.worldPos, this.grid.eye.xyz));
+            // Where the froxel was last frame: its center through the last frame's view, in a
+            // grid of this frame's slices
+            this.$l.historyAlpha = this.temporal.x;
+            this.$l.historyUV = pb.vec3(0);
+            this.$if(pb.greaterThan(this.historyAlpha, 0), function () {
+              this.$l.prevClip = pb.mul(
+                this.prevVP,
+                pb.vec4(fogCellPosition(this, this.grid, this.cell, pb.vec3(0.5)).xyz, 1)
+              );
+              this.$l.prevFront = pb.mul(
+                this.prevVP,
+                pb.vec4(fogCellPosition(this, this.grid, this.cell, pb.vec3(0.5, 0.5, -0.5)).xyz, 1)
+              );
+              this.$l.fixup = this.Z_fogFixupHistoryUV(
+                pb.add(pb.mul(pb.div(this.prevClip.xy, this.prevClip.w), 0.5), pb.vec2(0.5)),
+                this.prevFront.w
+              );
+              this.historyUV = pb.vec3(
+                this.fixup.xy,
+                pb.mul(fogSliceFromDepth(this, this.grid.zParams, this.prevClip.w), this.grid.zParams.w)
+              );
+              this.$if(
+                pb.or(
+                  pb.or(pb.lessThan(this.fixup.z, 0.5), pb.lessThanEqual(this.prevClip.w, 0)),
+                  pb.or(
+                    pb.any(pb.lessThan(this.historyUV, pb.vec3(0))),
+                    pb.any(pb.greaterThanEqual(this.historyUV, pb.vec3(1)))
+                  )
+                ),
+                function () {
+                  this.historyAlpha = pb.float(0);
+                }
+              );
+            });
+            // A froxel without a history takes the points of the last frames at once
+            this.$l.numSamples = this.$choice(
+              pb.lessThan(this.historyAlpha, 0.001),
+              pb.int(HISTORY_MISS_SAMPLES),
+              pb.int(1)
+            );
+            this.$l.g = this.albedo.w;
+            this.$l.lighting = pb.vec3(0);
+            this.$for(pb.int('i'), 0, this.numSamples, function () {
+              this.$l.offset = this.Z_fogDepthConstraint(this.cell, this.jitter.at(this.i).xyz);
+              this.$l.samplePos = fogCellPosition(this, this.grid, this.cell, this.offset);
+              this.$l.V = pb.normalize(pb.sub(this.samplePos.xyz, this.grid.eye.xyz));
+              this.lighting = pb.add(
+                this.lighting,
+                pb.mul(fogSkyLighting(this, mode, pb.mul(this.V, pb.neg(this.g))), this.emissive.w)
+              );
+              this.$if(pb.greaterThan(this.sunDir.w, 0), function () {
+                this.$l.shadowFactor = pb.float(1);
+                if (shadow) {
+                  this.shadowFactor = fogShadow(this, shadow, this.samplePos.xyz, this.samplePos.w);
+                }
+                if (cloudShadow) {
+                  this.shadowFactor = pb.mul(
+                    this.shadowFactor,
+                    ShaderHelper.sampleCloudShadow(this, this.samplePos.xyz)
+                  );
+                }
+                this.lighting = pb.add(
+                  this.lighting,
+                  pb.mul(
+                    this.sunColor.rgb,
+                    this.shadowFactor,
+                    fogPhaseHG(this, this.g, pb.dot(this.sunDir.xyz, pb.neg(this.V)))
+                  )
+                );
+              });
+            });
+            this.lighting = pb.div(this.lighting, pb.float(this.numSamples));
+            // The medium at the center of the froxel, kept in front of the scene the same way
+            this.$l.mediumPos = fogCellPosition(
+              this,
+              this.grid,
+              this.cell,
+              this.Z_fogDepthConstraint(this.cell, pb.vec3(0.5))
+            ).xyz;
             this.$l.density = pb.mul(
               this.medium.x,
-              pb.exp2(pb.neg(pb.max(-127, pb.mul(this.medium.y, pb.sub(this.worldPos.y, this.medium.z)))))
+              pb.exp2(pb.neg(pb.max(-127, pb.mul(this.medium.y, pb.sub(this.mediumPos.y, this.medium.z)))))
             );
             this.$l.extinction = pb.max(pb.mul(this.density, this.medium.w), 0);
             this.$l.scattering = pb.mul(this.albedo.rgb, this.extinction);
-            this.$l.g = this.albedo.w;
-            this.$l.lighting = pb.mul(
-              fogSkyLighting(this, mode, pb.mul(this.V, pb.neg(this.g))),
-              this.emissive.w
-            );
-            this.$if(pb.greaterThan(this.sunDir.w, 0), function () {
-              this.lighting = pb.add(
-                this.lighting,
-                pb.mul(this.sunColor.rgb, fogPhaseHG(this, this.g, pb.dot(this.sunDir.xyz, pb.neg(this.V))))
-              );
-            });
             this.$l.value = pb.vec4(
               pb.add(pb.mul(this.lighting, this.scattering), this.emissive.rgb),
               this.extinction
+            );
+            this.$if(pb.greaterThan(this.historyAlpha, 0), function () {
+              this.$l.historyValue = pb.textureSampleLevel(this.history, this.historyUV, 0);
+              // To this frame's exposure; the extinction is not exposed
+              this.historyValue = pb.vec4(
+                pb.mul(this.historyValue.rgb, this.temporal.y),
+                this.historyValue.a
+              );
+              this.value = pb.mix(this.value, this.historyValue, this.historyAlpha);
+            }).$elseif(pb.greaterThan(this.temporal.z, 0), function () {
+              // As bright as it is, so the red fades at the pace the history builds up again
+              this.value = pb.vec4(
+                pb.max(pb.max(this.value.r, this.value.g), this.value.b),
+                0,
+                0,
+                this.extinction
+              );
+            });
+            // Nothing negative, infinite or NaN gets into the history, and nothing a half float
+            // does not hold
+            this.value = pb.select(
+              pb.vec4(0),
+              this.value,
+              pb.bvec4(
+                isPositiveFinite(pb, this.value.x),
+                isPositiveFinite(pb, this.value.y),
+                isPositiveFinite(pb, this.value.z),
+                isPositiveFinite(pb, this.value.w)
+              )
             );
             emit(this, id, pb.min(this.value, pb.vec4(HALF_FLOAT_MAX)));
           });

@@ -984,6 +984,19 @@ export function getDirectionalLightClass(): SerializableClass {
           }
         },
         {
+          name: 'CastVolumetricShadow',
+          description:
+            'If true, objects and clouds that shade this light also block it in the volumetric fog, showing light shafts through gaps; if false the fog is lit evenly, which is cheaper',
+          type: 'bool',
+          default: true,
+          get(this: DirectionalLight, value) {
+            value.bool[0] = this.castVolumetricShadow;
+          },
+          set(this: DirectionalLight, value) {
+            this.castVolumetricShadow = value.bool[0];
+          }
+        },
+        {
           name: 'CastCloudShadows',
           description:
             'If true and this is the sun light, the volumetric clouds cast moving shadows on the scene',

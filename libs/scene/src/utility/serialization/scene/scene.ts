@@ -1092,7 +1092,7 @@ export function getSceneClass(manager: ResourceManager): SerializableClass {
         {
           name: 'VolumetricFogDebug',
           description:
-            'Shows the volumetric fog alone in place of the scene: the light it scatters, how much of the scene shows through it, or its depth slices',
+            'Shows the volumetric fog alone in place of the scene: the light it scatters, how much of the scene shows through it, its depth slices, or in red where it could not reuse the frames before',
           type: 'string',
           default: 'none',
           phase: 2,
@@ -1100,8 +1100,8 @@ export function getSceneClass(manager: ResourceManager): SerializableClass {
             group: 'HeightFog',
             label: 'VolumetricDebug',
             enum: {
-              labels: ['None', 'Inscattering', 'Transmittance', 'Slices'],
-              values: ['none', 'inscatter', 'transmittance', 'slices']
+              labels: ['None', 'Inscattering', 'Transmittance', 'Slices', 'History'],
+              values: ['none', 'inscatter', 'transmittance', 'slices', 'history']
             }
           },
           isValid(this: Scene) {

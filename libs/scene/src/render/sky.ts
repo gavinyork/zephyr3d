@@ -220,6 +220,7 @@ export class SkyRenderer extends Disposable {
   private _volumetricFogNearFadeInDistance: number;
   private _volumetricFogSkyLightIntensity: number;
   private _volumetricFogDebug: VolumetricFogDebugOutput;
+  private _cameraCutCount: number;
   private _cloudy: number;
   private _cloudIntensity: number;
   private _cloudMode: CloudMode;
@@ -329,6 +330,7 @@ export class SkyRenderer extends Disposable {
     this._volumetricFogNearFadeInDistance = 0;
     this._volumetricFogSkyLightIntensity = 1;
     this._volumetricFogDebug = 'none';
+    this._cameraCutCount = 0;
     this._cloudy = 0.45;
     this._cloudIntensity = 15;
     this._cloudMode = 'volumetric';
@@ -1205,11 +1207,21 @@ export class SkyRenderer extends Disposable {
    * place, and the lighting a fraction of a second. Calling this redraws both for the new position
    * on the next frame instead, at the cost of that one frame taking much longer. The same holds for
    * the sun: call it too after the sun jumps far, as on skipping to another time of day, for the
-   * clouds and the lighting to follow at once.
+   * clouds and the lighting to follow at once. The volumetric fog, which blends each frame with
+   * the ones before, starts over too, rather than showing the old view fading out.
    */
   notifyCameraCut() {
     this._volumetricCloudCache.invalidate();
     this._bakedSkyboxDirty = true;
+    this._cameraCutCount++;
+  }
+  /**
+   * How many times {@link SkyRenderer.notifyCameraCut} has been called, for the effects keeping a
+   * history to tell a cut happened since their last frame.
+   * @internal
+   */
+  get cameraCutCount() {
+    return this._cameraCutCount;
   }
   /** @internal */
   drawScatteredFog(_ctx: DrawContext) {

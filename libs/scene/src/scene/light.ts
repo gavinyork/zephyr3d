@@ -437,6 +437,7 @@ export class PunctualLight extends BaseLight {
 export class DirectionalLight extends PunctualLight {
   private static readonly _currentSunLight: WeakMap<Scene, DWeakRef<DirectionalLight>> = new WeakMap();
   private _illuminance: number;
+  private _castVolumetricShadow: boolean;
   private _castCloudShadows: boolean;
   private _cloudShadowExtent: number;
   private _cloudShadowMapResolutionScale: number;
@@ -453,6 +454,7 @@ export class DirectionalLight extends PunctualLight {
     super(scene, LIGHT_TYPE_DIRECTIONAL);
     this.intensity = 10;
     this._illuminance = 100000;
+    this._castVolumetricShadow = true;
     this._castCloudShadows = false;
     this._cloudShadowExtent = 150000;
     // Half resolution keeps the trace affordable on integrated GPUs
@@ -476,6 +478,18 @@ export class DirectionalLight extends PunctualLight {
       this._illuminance = illuminance;
       this.invalidateUniforms();
     }
+  }
+  /**
+   * Whether this light's shadows, and the cloud shadows when it casts them, reach into the
+   * volumetric fog, as light shafts; without them it lights the fog evenly. Default true.
+   *
+   * @public
+   */
+  get castVolumetricShadow() {
+    return this._castVolumetricShadow;
+  }
+  set castVolumetricShadow(val: boolean) {
+    this._castVolumetricShadow = !!val;
   }
   /**
    * Whether the volumetric clouds shade this light, when it is the sun light. Default false.
