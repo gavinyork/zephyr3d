@@ -1696,7 +1696,8 @@ export class ResourceManager {
     cls: SerializableClass,
     json: Record<string, unknown>
   ) {
-    const props = (this.getPropertiesByClass(cls) ?? []).sort((a, b) => (a.phase ?? 0) - (b.phase ?? 0));
+    // Sorted on a copy: the registered list keeps its declared order, which the editor shows
+    const props = [...(this.getPropertiesByClass(cls) ?? [])].sort((a, b) => (a.phase ?? 0) - (b.phase ?? 0));
     let currentPhase: number | undefined = undefined;
     const promises: Promise<void>[] = [];
     for (const prop of props) {
