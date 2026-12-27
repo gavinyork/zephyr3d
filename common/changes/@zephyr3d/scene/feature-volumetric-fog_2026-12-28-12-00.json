@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Add LocalFogVolume, a sphere of fog placed in the scene with its own radial and height fog, lit by the sun and the sky light and drawn with or without the height fog, culled per screen tile; also fix the volumetric fog sky light being scaled twice under a constant or hemispheric ambient light.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}

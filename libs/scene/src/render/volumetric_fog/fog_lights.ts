@@ -4,7 +4,8 @@ import type { BindGroup, PBGlobalScope, PBInsideFunctionScope, PBShaderExp } fro
 import { LIGHT_TYPE_DIRECTIONAL, LIGHT_TYPE_POINT, LIGHT_TYPE_RECT, LIGHT_TYPE_SPOT } from '../../values';
 import { ShaderHelper } from '../../material/shader/helper';
 import type { DrawContext } from '../drawable';
-import { fogCellPosition, fogPhaseHG } from './fog_shaders';
+import { fogCellPosition } from './fog_shaders';
+import { fogPhaseHG } from './fog_sky';
 
 /** Light types the froxels take from the light clusters, as bits `1 << type`. */
 const LOCAL_LIGHT_TYPES = (1 << LIGHT_TYPE_POINT) | (1 << LIGHT_TYPE_SPOT) | (1 << LIGHT_TYPE_RECT);

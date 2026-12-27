@@ -1075,12 +1075,15 @@ export function getSceneClass(manager: ResourceManager): SerializableClass {
         {
           name: 'VolumetricFogSkyLightIntensity',
           description:
-            'How brightly the environment light brightens the volumetric fog. Lower it to make the fog darker away from lights. Where global illumination is on, the fog takes its light from it instead, sky included, and this has no effect',
+            'How brightly the environment light brightens the volumetric fog and the local fog volumes. Lower it to make the fog darker away from lights. Where global illumination is on, the volumetric fog takes its light from it instead, sky included, and this has no effect on it',
           type: 'float',
           default: 1,
           options: { group: 'HeightFog', label: 'VolumetricSkyLight', minValue: 0, maxValue: 10 },
           isValid(this: Scene) {
-            return this.env.sky.fogType === 'height_fog' && this.env.sky.volumetricFog;
+            return (
+              (this.env.sky.fogType === 'height_fog' && this.env.sky.volumetricFog) ||
+              this.localFogVolumes.length > 0
+            );
           },
           get(this: Scene, value) {
             value.num[0] = this.env.sky.volumetricFogSkyLightIntensity;

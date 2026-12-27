@@ -81,6 +81,19 @@ import {
   volumetricFogExcludeDistance
 } from './volumetric_fog/fog_sampling';
 import { VolumetricFogRenderer } from './volumetric_fog/volumetric_fog';
+import { declareFogSkyLight, FOG_SKY_SH, FOG_SKY_WINDOW } from './volumetric_fog/fog_sky';
+import type { LocalFogVolumeSkyMode, LocalFogVolumeViewData } from './local_fog_volume/lfv_shaders';
+import {
+  compositeLocalFogVolumes,
+  declareLocalFogVolumeTiles,
+  declareLocalFogVolumeUniforms,
+  LFV_FOG_PASS_SKY_NAMES,
+  localFogVolumeContribution,
+  localFogVolumeTileMask,
+  setLocalFogVolumeTiles,
+  setLocalFogVolumeUniforms
+} from './local_fog_volume/lfv_shaders';
+import { LocalFogVolumeTiles } from './local_fog_volume/lfv_tiles';
 
 /**
  * Type of sky
@@ -151,6 +164,8 @@ export class SkyRenderer extends Disposable {
   private static _programFog: Nullable<GPUProgram> = null;
   private static _programFogNoDepth: Nullable<GPUProgram> = null;
   private static _programFogVolumetric: Nullable<GPUProgram> = null;
+  /** Fog programs that composite the local fog volumes, see _getLocalFogKey */
+  private static readonly _programsFogLocal: Map<string, GPUProgram> = new Map();
   private static _vertexLayout: Nullable<VertexLayout> = null;
   private static _primitiveSky: Nullable<Primitive> = null;
   private static _primitiveDistantLight: Nullable<Primitive> = null;
@@ -259,6 +274,7 @@ export class SkyRenderer extends Disposable {
   private readonly _bindgroupFog: Nullable<DRef<BindGroup>> = null;
   private readonly _bindgroupFogNoDepth: Nullable<DRef<BindGroup>> = null;
   private readonly _bindgroupFogVolumetric: Nullable<DRef<BindGroup>> = null;
+  private readonly _bindgroupsFogLocal: Map<string, DRef<BindGroup>> = new Map();
   private _format: Nullable<TextureFormat>;
   /**
    * @internal Scale lifting the authored 0..1 height-fog colors into the pre-exposed space for the
@@ -1798,20 +1814,65 @@ export class SkyRenderer extends Disposable {
     bake = false,
     volumetricFog: Nullable<VolumetricFogResult> = null
   ) {
+    this._renderUberFog(camera, depthTexture, bake, volumetricFog, null);
+  }
+  /** renderUberFog with the local fog volumes of the view between the height and volumetric fog */
+  private _renderUberFog(
+    camera: Camera,
+    depthTexture: Nullable<BaseTexture>,
+    bake: boolean,
+    volumetricFog: Nullable<VolumetricFogResult>,
+    localFogVolumes: Nullable<LocalFogVolumeViewData>
+  ) {
     const device = getDevice();
     // The baked skybox has no depth, and keeps to the height fog
     const volumetric = !!volumetricFog && !!depthTexture && !bake;
-    const fogProgram = volumetric
-      ? SkyRenderer._programFogVolumetric
-      : depthTexture
-        ? SkyRenderer._programFog
-        : SkyRenderer._programFogNoDepth;
+    const local = bake ? null : localFogVolumes;
+    let fogProgram: GPUProgram;
+    let bindgroup: BindGroup;
+    if (local) {
+      const tiled = !!local.tiles;
+      const key = `${depthTexture ? 1 : 0}|${volumetric ? 1 : 0}|${local.skyMode}|${tiled ? 1 : 0}`;
+      let program = SkyRenderer._programsFogLocal.get(key);
+      if (!program) {
+        program = SkyRenderer._createFogProgram(device, !depthTexture, volumetric, local.skyMode, tiled);
+        SkyRenderer._programsFogLocal.set(key, program);
+      }
+      let bindGroupRef = this._bindgroupsFogLocal.get(key);
+      if (!bindGroupRef) {
+        bindGroupRef = new DRef(device.createBindGroup(program.bindGroupLayouts[0]));
+        this._bindgroupsFogLocal.set(key, bindGroupRef);
+      }
+      fogProgram = program;
+      bindgroup = bindGroupRef.get()!;
+      setLocalFogVolumeUniforms(bindgroup, local, local.skyMode === 'uniform');
+      if (tiled) {
+        setLocalFogVolumeTiles(bindgroup, local);
+      }
+      if (local.skyMode === 'shTexture') {
+        bindgroup.setTexture(
+          FOG_SKY_SH,
+          local.ibl!.irradianceSHFB!.getColorAttachments()[0],
+          fetchSampler('clamp_nearest_nomip')
+        );
+        bindgroup.setValue(FOG_SKY_WINDOW, local.ibl!.irradianceWindow);
+      } else if (local.skyMode === 'shBuffer') {
+        bindgroup.setBuffer(FOG_SKY_SH, local.ibl!.irradianceSH!);
+        bindgroup.setValue(FOG_SKY_WINDOW, local.ibl!.irradianceWindow);
+      }
+    } else {
+      fogProgram = volumetric
+        ? SkyRenderer._programFogVolumetric!
+        : depthTexture
+          ? SkyRenderer._programFog!
+          : SkyRenderer._programFogNoDepth!;
+      bindgroup = volumetric
+        ? this._bindgroupFogVolumetric!.get()!
+        : depthTexture
+          ? this._bindgroupFog!.get()!
+          : this._bindgroupFogNoDepth!.get()!;
+    }
     const renderStates = SkyRenderer._renderStatesFog;
-    const bindgroup = volumetric
-      ? this._bindgroupFogVolumetric!.get()!
-      : depthTexture
-        ? this._bindgroupFog!.get()!
-        : this._bindgroupFogNoDepth!.get()!;
     if (depthTexture) {
       bindgroup.setTexture('depthTex', depthTexture, fetchSampler('clamp_nearest_nomip'));
     }
@@ -1880,9 +1941,15 @@ export class SkyRenderer extends Disposable {
   /**
    * @internal
    * Composites the fog over the current framebuffer, with the volumetric fog of the view in front
-   * of the height fog when `volumetricFog` is given.
+   * of the height fog when `volumetricFog` is given, and the local fog volumes of the view between
+   * the two when `localFogVolumes` is.
    */
-  renderFog(camera: Camera, bake = false, volumetricFog: Nullable<VolumetricFogResult> = null) {
+  renderFog(
+    camera: Camera,
+    bake = false,
+    volumetricFog: Nullable<VolumetricFogResult> = null,
+    localFogVolumes: Nullable<LocalFogVolumeViewData> = null
+  ) {
     const device = getDevice();
     const currentFramebuffer = device.getFramebuffer();
     const depthBuffer = currentFramebuffer?.getDepthAttachment() ?? null;
@@ -1901,7 +1968,7 @@ export class SkyRenderer extends Disposable {
     }
     const savedRenderStates = device.getRenderStates();
     this._prepareSkyBox(device);
-    this.renderUberFog(camera, depthBuffer, bake, volumetricFog);
+    this._renderUberFog(camera, depthBuffer, bake, volumetricFog, localFogVolumes);
     /*
     if (this._skyType === 'scatter') {
       this.renderAtmosphericFog(ctx, depthBuffer);
@@ -1993,9 +2060,14 @@ export class SkyRenderer extends Disposable {
     this._bindgroupFog!.dispose();
     this._bindgroupFogNoDepth!.dispose();
     this._bindgroupFogVolumetric!.dispose();
+    for (const bindGroup of this._bindgroupsFogLocal.values()) {
+      bindGroup.dispose();
+    }
+    this._bindgroupsFogLocal.clear();
     if (this._volumetricFog) {
       VolumetricFogRenderer.releaseAll();
     }
+    LocalFogVolumeTiles.releaseAll();
   }
   /** @internal */
   private _updateSkyboxTexture() {
@@ -2579,7 +2651,13 @@ export class SkyRenderer extends Disposable {
     }
   }
   /** @internal */
-  private static _createFogProgram(device: AbstractDevice, noDepth: boolean, volumetric = false) {
+  private static _createFogProgram(
+    device: AbstractDevice,
+    noDepth: boolean,
+    volumetric = false,
+    localSkyMode: Nullable<LocalFogVolumeSkyMode> = null,
+    localTiled = false
+  ) {
     const program = device.buildRenderProgram({
       label: 'Fog',
       vertex(pb) {
@@ -2615,6 +2693,15 @@ export class SkyRenderer extends Disposable {
         this.srgbOut = pb.int().uniform(0);
         if (volumetric) {
           declareVolumetricFogUniforms(this);
+        }
+        if (localSkyMode) {
+          declareLocalFogVolumeUniforms(this, localSkyMode === 'uniform');
+          if (localSkyMode === 'shTexture' || localSkyMode === 'shBuffer') {
+            declareFogSkyLight(this, localSkyMode);
+          }
+          if (localTiled) {
+            declareLocalFogVolumeTiles(this);
+          }
         }
         this.$outputs.outColor = pb.vec4();
         pb.main(function () {
@@ -2660,6 +2747,23 @@ export class SkyRenderer extends Disposable {
             this.skyLightCubemap,
             volumetric ? this.excludeDistance : 0
           );
+          if (localSkyMode) {
+            // In front of the height fog, behind the volumetric fog
+            this.color = compositeLocalFogVolumes(
+              this,
+              localFogVolumeContribution(
+                this,
+                localSkyMode,
+                LFV_FOG_PASS_SKY_NAMES,
+                true,
+                this.cameraPosition,
+                this.worldPos,
+                0,
+                localTiled ? localFogVolumeTileMask(this, this.$inputs.uv) : null
+              ),
+              this.color
+            );
+          }
           if (volumetric) {
             const params = this[UNIFORM_NAME_VOLUMETRIC_FOG_PARAMS];
             this.color = compositeVolumetricFog(
@@ -2681,7 +2785,9 @@ export class SkyRenderer extends Disposable {
         });
       }
     })!;
-    program.name = volumetric ? '@FogVolumetric' : noDepth ? '@FogNoDepth' : '@Fog';
+    program.name = `${volumetric ? '@FogVolumetric' : noDepth ? '@FogNoDepth' : '@Fog'}${
+      localSkyMode ? `+LocalFog_${localSkyMode}${localTiled ? '_tiled' : ''}` : ''
+    }`;
     return program;
   }
   /** @internal */

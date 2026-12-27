@@ -27,6 +27,7 @@ import { getPhysicsWorldFactory } from '../physics/world';
 import type { VirtualTextureClient } from '../render/virtualtexture/virtual_texture_client';
 import type { ClipmapTerrain } from './terrain-cm/terrain-cm';
 import type { PunctualLight } from './light';
+import type { LocalFogVolume } from './local_fog_volume';
 import { SceneSDF } from '../render/sdf/scene_sdf';
 import { SceneGI } from '../render/gi/scene_gi';
 import { RenderGraphExecutor } from '../render/rendergraph/executor';
@@ -131,6 +132,8 @@ export class Scene
   private _terrains: ClipmapTerrain[];
   /** @internal Punctual lights attached under the root, in the order they were attached; see lights. */
   private _lights: PunctualLight[];
+  /** @internal Local fog volumes attached under the root, in the order they were attached. */
+  private _localFogVolumes: LocalFogVolume[];
   /** @internal Assets nodes are loading for themselves; see whenAssetsLoaded. */
   private _assetLoads: Set<Promise<unknown>>;
   /**
@@ -179,6 +182,7 @@ export class Scene
     this._virtualTextureClients = [];
     this._terrains = [];
     this._lights = [];
+    this._localFogVolumes = [];
     this._assetLoads = new Set();
     this._mainCamera = new DRef();
   }
@@ -308,6 +312,26 @@ export class Scene
     const index = this._lights.indexOf(light);
     if (index >= 0) {
       this._lights.splice(index, 1);
+    }
+  }
+  /**
+   * Local fog volumes attached under the root, in the order they were attached, hidden ones
+   * included.
+   */
+  get localFogVolumes(): readonly LocalFogVolume[] {
+    return this._localFogVolumes;
+  }
+  /** @internal Called by a local fog volume as it is attached under the root. */
+  _addLocalFogVolume(volume: LocalFogVolume) {
+    if (!this._localFogVolumes.includes(volume)) {
+      this._localFogVolumes.push(volume);
+    }
+  }
+  /** @internal Called by a local fog volume as it is detached. */
+  _removeLocalFogVolume(volume: LocalFogVolume) {
+    const index = this._localFogVolumes.indexOf(volume);
+    if (index >= 0) {
+      this._localFogVolumes.splice(index, 1);
     }
   }
   /**

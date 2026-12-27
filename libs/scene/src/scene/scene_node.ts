@@ -24,6 +24,7 @@ import type { NodePhysics } from '../physics/node_physics';
 import { AnimationSet } from '../animation/animationset';
 import type { SharedModel } from '../asset';
 import type { Water } from './water';
+import type { LocalFogVolume } from './local_fog_volume';
 import type { HairNode } from './hair';
 import type { ClipmapTerrain } from './terrain-cm/terrain-cm';
 import type { Metadata } from 'draco3d';
@@ -748,6 +749,10 @@ export class SceneNode
   }
   /** Type guard: true if this node is a light. */
   isLight(): this is BaseLight {
+    return false;
+  }
+  /** Type guard: true if this node is a local fog volume. */
+  isLocalFogVolume(): this is LocalFogVolume {
     return false;
   }
   /** Type guard: true if this node is a mesh. */

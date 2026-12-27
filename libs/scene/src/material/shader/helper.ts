@@ -56,6 +56,14 @@ import {
   UNIFORM_NAME_VOLUMETRIC_FOG_PARAMS,
   volumetricFogExcludeDistance
 } from '../../render/volumetric_fog/fog_sampling';
+import type { LocalFogVolumeViewData } from '../../render/local_fog_volume/lfv_shaders';
+import {
+  compositeLocalFogVolumes,
+  declareLocalFogVolumeUniforms,
+  getLocalFogVolumeMaterialSkyMode,
+  localFogVolumeContribution,
+  setLocalFogVolumeUniforms
+} from '../../render/local_fog_volume/lfv_shaders';
 import { getDevice } from '../../app/api';
 import type { Camera } from '../../camera';
 import type { ShadowMapPass } from '../../render/shadowmap_pass';
@@ -385,6 +393,9 @@ export class ShaderHelper {
         if (ctx.materialFlags & MaterialVaryingFlags.VOLUMETRIC_FOG) {
           declareVolumetricFogUniforms(scope);
         }
+      }
+      if (ctx.materialFlags & MaterialVaryingFlags.LOCAL_FOG_VOLUME) {
+        declareLocalFogVolumeUniforms(scope, getLocalFogVolumeMaterialSkyMode(ctx) === 'uniform');
       }
       const lightStruct = ctx.currentShadowLight
         ? pb.defineStruct([
@@ -1359,6 +1370,14 @@ export class ShaderHelper {
       bindGroup.setTexture(UNIFORM_NAME_VOLUMETRIC_FOG, volumetricFog.integrated);
       bindGroup.setValue(UNIFORM_NAME_VOLUMETRIC_FOG_PARAMS, volumetricFog.uniforms);
     }
+  }
+  /**
+   * @internal
+   * Sets the local fog volumes of the view for a light pass whose materials composite them, see
+   * MaterialVaryingFlags.LOCAL_FOG_VOLUME.
+   */
+  static setLocalFogVolumeUniforms(bindGroup: BindGroup, ctx: DrawContext, data: LocalFogVolumeViewData) {
+    setLocalFogVolumeUniforms(bindGroup, data, getLocalFogVolumeMaterialSkyMode(ctx) === 'uniform');
   }
   /**
    * @internal
@@ -3278,8 +3297,14 @@ export class ShaderHelper {
   ) {
     const pb = scope.$builder;
     const that = this;
-    if (ctx.materialFlags & MaterialVaryingFlags.APPLY_FOG) {
-      const volumetric = !!(ctx.materialFlags & MaterialVaryingFlags.VOLUMETRIC_FOG);
+    const analytic = !!(ctx.materialFlags & MaterialVaryingFlags.APPLY_FOG);
+    const local = !!(ctx.materialFlags & MaterialVaryingFlags.LOCAL_FOG_VOLUME) && !!ctx.localFogVolumes;
+    if (analytic || local) {
+      const volumetric = analytic && !!(ctx.materialFlags & MaterialVaryingFlags.VOLUMETRIC_FOG);
+      const localSkyMode = local ? getLocalFogVolumeMaterialSkyMode(ctx) : 'none';
+      const localSkyNames = ctx.localFogVolumes?.envSkyNames;
+      // The passes adding the light of one more light each only dim what is behind the fog
+      const inScattering = !ctx.lightBlending;
       const funcName = premultiplied ? 'Z_applyFog' : 'Z_applyFogStraight';
       pb.func(funcName, [pb.vec3('worldPos'), pb.vec4('color').inout()], function () {
         this.$l.uv = pb.div(pb.vec2(this.$builtins.fragCoord.xy), that.getRenderSize(this));
@@ -3299,22 +3324,42 @@ export class ShaderHelper {
             this.vfDepth
           );
         }
-        this.$l.fogging = calculateFog(
-          this,
-          this.fog.withAerialPerspective,
-          this.fog.fogType,
-          this.fog.atmosphereParams,
-          this.fog.heightFogParams,
-          this.uv,
-          false,
-          that.getCameraPosition(this).xyz,
-          this.worldPos,
-          this.fog.additive,
-          this[UNIFORM_NAME_AERIALPERSPECTIVE_LUT],
-          this[UNIFORM_NAME_SKYDISTANTLIGHT_LUT],
-          this[UNIFORM_NAME_FOG_SKYLIGHT_CUBEMAP],
-          volumetric ? this.vfExclude : 0
-        );
+        if (analytic) {
+          this.$l.fogging = calculateFog(
+            this,
+            this.fog.withAerialPerspective,
+            this.fog.fogType,
+            this.fog.atmosphereParams,
+            this.fog.heightFogParams,
+            this.uv,
+            false,
+            that.getCameraPosition(this).xyz,
+            this.worldPos,
+            this.fog.additive,
+            this[UNIFORM_NAME_AERIALPERSPECTIVE_LUT],
+            this[UNIFORM_NAME_SKYDISTANTLIGHT_LUT],
+            this[UNIFORM_NAME_FOG_SKYLIGHT_CUBEMAP],
+            volumetric ? this.vfExclude : 0
+          );
+        } else {
+          this.$l.fogging = pb.vec4(0, 0, 0, 1);
+        }
+        if (local) {
+          // In front of the analytic fog, behind the volumetric fog
+          this.fogging = compositeLocalFogVolumes(
+            this,
+            localFogVolumeContribution(
+              this,
+              localSkyMode,
+              localSkyNames!,
+              inScattering,
+              that.getCameraPosition(this).xyz,
+              this.worldPos,
+              0
+            ),
+            this.fogging
+          );
+        }
         if (volumetric) {
           this.fogging = compositeVolumetricFog(
             this,

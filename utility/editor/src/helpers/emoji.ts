@@ -30,7 +30,8 @@ const EMOJI_TO_PRIVATE_MAP: Record<string, number> = {
   '🦰': 0xe019, // hair
   '🌴': 0xe01a, // palm tree
   '🛣️': 0xe01b, // road
-  '🏞️': 0xe01c // river
+  '🏞️': 0xe01c, // river
+  '☁️': 0xe01d // fog volume
 };
 
 export function initEmojiMapping() {

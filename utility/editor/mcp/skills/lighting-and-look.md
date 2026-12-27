@@ -59,6 +59,7 @@ Tools are in the `node`, `scene`, `camera`, `material`, `mesh`, `gi` and `editor
 - `SkyType`: `scatter` (default; computed from the sun), `skybox`, `image`, `none`. With `scatter`: `CloudMode` (`none`, `procedural`, `volumetric`) and `AtmosphereExposure`.
 - `EnvLightType`: `ibl` (default, from the sky), `hemisphere` (`AmbientUp`, `AmbientDown`), `constant` (`AmbientColor`), `none`. `EnvLightStrength` scales the ambient light in both modes; `EnvLightSpecularStrength` scales environment reflections.
 - `FogType`: `height_fog` (on in new scenes) or `none`; tune it in group `HeightFog` (`HeightFogDensity`, ...).
+- Local fog (a fog bank, mist in a hollow, haze in a room): `node_create { class: "LocalFogVolume" }`, a sphere of fog with a radius of 5 m times the largest node scale, works with or without `FogType`. Its fog is densest low down, thinning upwards along the node's local y: `HeightFogFalloff` (higher, thinner sooner) and `HeightFogOffset` (in radii) place it; the volume shows nothing where either `RadialFogDensity` or `HeightFogDensity` is 0. Colour with `Albedo` (lit by the sun and sky) and `Emissive`; `SortPriority` orders overlapping volumes.
 - GI: `GIEnabled` (WebGPU only; turns on `SDFEnabled`) needs baked mesh fields: `sdf_bake`, then `gi_stats { missing_only: true }`. Its brightness is `GIIntensity`; `EnvLightStrength` does not scale it. Screen-space alternative on the camera: `SSGIEnabled`.
 
 ## Camera: tone mapping, exposure, post effects

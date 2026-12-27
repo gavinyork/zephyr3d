@@ -31,19 +31,16 @@ import {
 } from '../texel_pass';
 import type { FogGridLayout, VolumetricFogQuality } from './fog_grid';
 import { computeFogGridLayout } from './fog_grid';
-import type { FogSkyLightMode } from './fog_shaders';
+import { fogCellPosition, fogDepthFromSlice, fogSliceFromDepth, getFogGridStruct } from './fog_shaders';
+import type { FogSkyLightMode } from './fog_sky';
 import {
   declareFogSkyLight,
   FOG_SKY_LINEAR,
   FOG_SKY_SH,
   FOG_SKY_WINDOW,
-  fogCellPosition,
-  fogDepthFromSlice,
   fogPhaseHG,
-  fogSkyLighting,
-  fogSliceFromDepth,
-  getFogGridStruct
-} from './fog_shaders';
+  fogSkyLighting
+} from './fog_sky';
 import type { VolumetricFogResult } from './fog_sampling';
 import { VOLUMETRIC_FOG_DEBUG_MODES, VOLUMETRIC_FOG_SAMPLER } from './fog_sampling';
 import { declareFogShadow, FogShadowUniforms, fogShadow, getFogShadowKey } from './fog_shadow';
@@ -415,7 +412,8 @@ export class VolumetricFogRenderer {
       setFogProbes(bindGroup, probes);
     }
     if (mode === 'uniform') {
-      this.setSkyLinear(bindGroup, envLight.type === 'none' ? null : envLight.envLight, skyScale);
+      // Unscaled: the shader scales the sky light by skyScale in every mode
+      this.setSkyLinear(bindGroup, envLight.type === 'none' ? null : envLight.envLight, 1);
     } else if (mode === 'shTexture') {
       bindGroup.setTexture(
         FOG_SKY_SH,
@@ -468,25 +466,9 @@ export class VolumetricFogRenderer {
       }
     }
   }
-  /**
-   * The constant and linear terms of the irradiance of an ambient light, which has no spherical
-   * harmonics: (constant, factor of x, of y, of z), scaled by `scale`.
-   */
+  /** The ambient light's sky light terms for the 'uniform' mode, see {@link getAmbientSkyLinear}. */
   private static setSkyLinear(bindGroup: BindGroup, envLight: Nullable<EnvironmentLighting>, scale: number) {
-    const k = this._skyLinear;
-    k.fill(0);
-    if (envLight instanceof EnvConstantAmbient) {
-      const c = envLight.ambientColor;
-      k.set([c.x * scale, c.y * scale, c.z * scale], 0);
-    } else if (envLight instanceof EnvHemisphericAmbient) {
-      // mix(down, up, y * 0.5 + 0.5) = (up + down) / 2 + (up - down) / 2 * y
-      const up = envLight.ambientUp;
-      const down = envLight.ambientDown;
-      const s = scale * 0.5;
-      k.set([(up.x + down.x) * s, (up.y + down.y) * s, (up.z + down.z) * s], 0);
-      k.set([(up.x - down.x) * s, (up.y - down.y) * s, (up.z - down.z) * s], 8);
-    }
-    bindGroup.setValue(FOG_SKY_LINEAR, k);
+    bindGroup.setValue(FOG_SKY_LINEAR, getAmbientSkyLinear(envLight, scale, this._skyLinear));
   }
   /** The in-scattering and transmittance from the start of the fog to the center of each froxel. */
   private static renderIntegration(device: AbstractDevice, state: FogViewState, write: number) {
@@ -1107,4 +1089,30 @@ export class VolumetricFogRenderer {
       });
     });
   }
+}
+
+/**
+ * The constant and linear terms of the irradiance of an ambient light, which has no spherical
+ * harmonics, as four vectors (constant, factor of x, of y, of z) scaled by `scale`, written to `out`
+ * (16 floats); all zero for any other environment light.
+ * @internal
+ */
+export function getAmbientSkyLinear(
+  envLight: Nullable<EnvironmentLighting>,
+  scale: number,
+  out: Float32Array<ArrayBuffer>
+) {
+  out.fill(0);
+  if (envLight instanceof EnvConstantAmbient) {
+    const c = envLight.ambientColor;
+    out.set([c.x * scale, c.y * scale, c.z * scale], 0);
+  } else if (envLight instanceof EnvHemisphericAmbient) {
+    // mix(down, up, y * 0.5 + 0.5) = (up + down) / 2 + (up - down) / 2 * y
+    const up = envLight.ambientUp;
+    const down = envLight.ambientDown;
+    const s = scale * 0.5;
+    out.set([(up.x + down.x) * s, (up.y + down.y) * s, (up.z + down.z) * s], 0);
+    out.set([(up.x - down.x) * s, (up.y - down.y) * s, (up.z - down.z) * s], 8);
+  }
+  return out;
 }

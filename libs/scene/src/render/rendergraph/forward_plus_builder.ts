@@ -29,6 +29,8 @@ import { buildHiZ, getHiZFormat } from '../hzb';
 import { GTAORenderer } from '../gtao';
 import { GIResolveRenderer } from '../gi/gi_resolve';
 import { VolumetricFogRenderer } from '../volumetric_fog/volumetric_fog';
+import { prepareLocalFogVolumes } from '../local_fog_volume/lfv_renderer';
+import { LocalFogVolumeTiles } from '../local_fog_volume/lfv_tiles';
 import { CopyBlitter } from '../../blitter';
 import { fetchSampler } from '../../utility/misc';
 import { MaterialVaryingFlags } from '../../values';
@@ -1182,6 +1184,11 @@ function readVirtualTextureToken(builder: RGPassBuilder, blackboard: RGBlackboar
   if (volumetricFog) {
     builder.read(volumetricFog);
   }
+  // And after the local fog volumes are culled for the tiles the fog over the scene reads
+  const localFogVolumes = blackboard.get(FrameResources.LocalFogVolumes);
+  if (localFogVolumes) {
+    builder.read(localFogVolumes);
+  }
 }
 
 /** Scene virtual texture clients active for this camera's frame. @internal */
@@ -1531,6 +1538,32 @@ const VolumetricFogModule: RenderModule<FrameGraphContext> = {
       return done;
     });
     blackboard.set(FrameResources.VolumetricFog, token);
+  }
+};
+
+/**
+ * The local fog volumes of the view culled for each tile of the screen (see LocalFogVolumeTiles),
+ * ahead of the passes compositing the fog, which go through only the volumes of their tile.
+ * @internal
+ */
+const LocalFogVolumesModule: RenderModule<FrameGraphContext> = {
+  type: 'LocalFogVolumes',
+  writes: [FrameResources.LocalFogVolumes],
+  prepare: ({ ctx }) => ({ enabled: !!ctx.localFogVolumes }),
+  setup(fg: FrameGraphContext) {
+    const { graph, ctx, blackboard } = fg;
+    const token = graph.addPass('LocalFogVolumes', (builder) => {
+      // Writes the culler's own masks, which the graph does not track
+      builder.sideEffect();
+      const done = builder.createToken('LocalFogVolumesDone');
+      builder.setExecute(() => {
+        if (ctx.localFogVolumes) {
+          LocalFogVolumeTiles.render(ctx, ctx.localFogVolumes);
+        }
+      });
+      return done;
+    });
+    blackboard.set(FrameResources.LocalFogVolumes, token);
   }
 };
 
@@ -2383,6 +2416,7 @@ export const ForwardPlusModules = {
   GTAO: GTAOModule,
   GIResolve: GIResolveModule,
   VolumetricFog: VolumetricFogModule,
+  LocalFogVolumes: LocalFogVolumesModule,
   SSSProfile: SSSProfileModule,
   SceneColorGrab: SceneColorGrabModule,
   LightPass: LightPassModule,
@@ -2407,6 +2441,7 @@ const DEFAULT_FORWARD_PLUS_MODULES: readonly RenderModule<FrameGraphContext>[] =
   GTAOModule,
   GIResolveModule,
   VolumetricFogModule,
+  LocalFogVolumesModule,
   SSSProfileModule,
   SceneColorGrabModule,
   LightPassModule,
@@ -3150,7 +3185,7 @@ export function renderSkyScenePass(
     // and the Underwater module composites it. The sky itself is still drawn -
     // that pass then extinguishes it along with everything else at the far
     // plane, which is what makes the horizon read as water rather than as air.
-    if (ctx.scene.env.sky.fogPresents && !ctx.underwater) {
+    if ((ctx.scene.env.sky.fogPresents || ctx.localFogVolumes) && !ctx.underwater) {
       // Snapshot between sky and fog. Sky belongs in the copy - a ray that hits
       // the sky should read the sky - while fog does not, because the fog a
       // screen-space pass would sample lies along the camera ray rather than the
@@ -3164,7 +3199,7 @@ export function renderSkyScenePass(
           device.setScissor(null);
         }
       }
-      ctx.scene.env.sky.renderFog(ctx.camera, false, ctx.volumetricFog);
+      ctx.scene.env.sky.renderFog(ctx.camera, false, ctx.volumetricFog, ctx.localFogVolumes);
     }
   } finally {
     device.popDeviceStates();
@@ -3249,8 +3284,14 @@ export function executeForwardPlusGraph(ctx: DrawContext): void {
     // atmosphere is not the medium the camera is looking through, so its fog is
     // suppressed for the frame.
     ctx.underwater = selectUnderwaterSource(ctx);
+    // Fog like the atmosphere's, so suppressed with it while submerged
+    ctx.localFogVolumes = ctx.underwater
+      ? null
+      : prepareLocalFogVolumes(ctx, ctx.sunLight ?? renderQueue.primaryDirectionalLight);
 
     const options = deriveForwardPlusOptions(ctx.scene, ctx.camera, device.type, renderQueue);
+    // The local fog volumes are composited with the height fog, with or without it
+    options.fogPresents ||= !!ctx.localFogVolumes;
     options.ssgi &&= supportsSSGIRenderTargets(ctx);
     // Atmospheric fog describes a column of air, which is not what a submerged
     // camera is looking through. The Underwater module owns the medium instead.

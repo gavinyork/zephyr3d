@@ -45,7 +45,8 @@ export type TexelEmit = (scope: PBInsideFunctionScope, texel: PBShaderExp, value
  *
  * On the compute path the storage texture `dst` is declared and `main` gets the global invocation
  * id. On the fragment path `main` gets the fragment's texel in x and y and, for a `layered` target
- * (a layer of a 3D texture), the float uniform `zLayer` in z; elsewhere z is 0.
+ * (a layer of a 3D texture), the float uniform `zLayer` in z; elsewhere z is 0. The fragment
+ * outputs a vec4, or a uvec4 for an unsigned integer target with `uintOutput`.
  *
  * @internal
  */
@@ -55,6 +56,7 @@ export function buildTexelProgram(options: {
   /** Declares the storage texture of the compute path */
   storage: (pb: ProgramBuilder) => PBShaderExp;
   layered?: boolean;
+  uintOutput?: boolean;
   declare: (this: PBGlobalScope, pb: ProgramBuilder) => void;
   main: (this: PBInsideFunctionScope, pb: ProgramBuilder, id: PBShaderExp, emit: TexelEmit) => void;
 }): GPUProgram {
@@ -79,7 +81,7 @@ export function buildTexelProgram(options: {
     if (options.layered) {
       this.zLayer = pb.float().uniform(0);
     }
-    this.$outputs.color = pb.vec4();
+    this.$outputs.color = options.uintOutput ? pb.uvec4() : pb.vec4();
     pb.main(function () {
       // A fragment at (x + 0.5, y + 0.5) writes texel (x, y) in memory on every backend
       this.$l.texelId = pb.uvec3(
