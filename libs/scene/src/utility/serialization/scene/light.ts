@@ -598,10 +598,6 @@ export function getPunctualLightClass(): SerializableClass {
           },
           set(this: PunctualLight, value) {
             this.volumetricScatteringIntensity = value.num[0];
-          },
-          isValid(this: PunctualLight) {
-            // Only the directional light lights the volumetric fog so far
-            return this.isDirectionLight();
           }
         },
         {

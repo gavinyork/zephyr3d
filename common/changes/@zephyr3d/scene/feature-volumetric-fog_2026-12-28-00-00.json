@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Point, spot and rect lights now glow in the volumetric fog, unshadowed, each scaled by its volumetricScatteringIntensity, which every light type now shows in the editor.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}

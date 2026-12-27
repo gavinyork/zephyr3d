@@ -47,6 +47,14 @@ import {
 import type { VolumetricFogResult } from './fog_sampling';
 import { VOLUMETRIC_FOG_DEBUG_MODES, VOLUMETRIC_FOG_SAMPLER } from './fog_sampling';
 import { declareFogShadow, FogShadowUniforms, fogShadow, getFogShadowKey } from './fog_shadow';
+import type { FogLocalLights } from './fog_lights';
+import {
+  declareFogLocalLights,
+  fogLocalLighting,
+  getFogLocalLights,
+  getFogLocalLightsKey,
+  setFogLocalLights
+} from './fog_lights';
 
 /*
  * Froxel volumetric fog: the height fog medium and the light it scatters evaluated in a grid of
@@ -58,7 +66,9 @@ import { declareFogShadow, FogShadowUniforms, fogShadow, getFogShadowKey } from 
  * Three passes a frame:
  * - conservative depth: the farthest scene depth over each froxel column's footprint, from the
  *   Hi-Z pyramid, so the froxels behind everything are skipped;
- * - light scattering: the medium at each froxel and the light it scatters towards the eye;
+ * - light scattering: the medium at each froxel and the light it scatters towards the eye, from the
+ *   directional light, the sky light, and the point, spot and rect lights of the light cluster the
+ *   point lies in;
  * - final integration: the in-scattering and transmittance from the start of the fog to each froxel.
  *
  * The light scattering is sampled at a point of the froxel that moves from frame to frame along a
@@ -339,10 +349,13 @@ export class VolumetricFogRenderer {
     const shadow = shadowParams?.shadowMap && shadowParams.impl ? shadowParams : null;
     const cloudShadow =
       volumetricShadow && sunLight === ctx.sunLight && !!ctx.cloudShadowTexture && !!ctx.cloudShadowUniforms;
-    const key = `${mode}|${shadow ? getFogShadowKey(shadow) : ''}|${cloudShadow ? 1 : 0}`;
+    const localLights = getFogLocalLights(ctx);
+    const key = `${mode}|${shadow ? getFogShadowKey(shadow) : ''}|${cloudShadow ? 1 : 0}|${
+      localLights ? getFogLocalLightsKey(localLights) : ''
+    }`;
     let program = this._scatteringPrograms.get(key);
     if (!program) {
-      program = this.createScatteringProgram(mode, shadow, cloudShadow);
+      program = this.createScatteringProgram(mode, shadow, cloudShadow, localLights);
       this._scatteringPrograms.set(key, program);
     }
     const bindGroup = this.getBindGroup(device, program);
@@ -392,6 +405,9 @@ export class VolumetricFogRenderer {
     }
     if (cloudShadow) {
       ShaderHelper.setCloudShadowUniforms(bindGroup, ctx);
+    }
+    if (localLights) {
+      setFogLocalLights(bindGroup, ctx);
     }
     if (mode === 'uniform') {
       this.setSkyLinear(bindGroup, envLight.type === 'none' ? null : envLight.envLight, skyScale);
@@ -692,7 +708,8 @@ export class VolumetricFogRenderer {
   private static createScatteringProgram(
     mode: FogSkyLightMode,
     shadow: Nullable<ShadowMapParams>,
-    cloudShadow: boolean
+    cloudShadow: boolean,
+    localLights: Nullable<FogLocalLights>
   ) {
     return buildTexelProgram({
       label: `VolumetricFogScattering_${mode}`,
@@ -733,6 +750,9 @@ export class VolumetricFogRenderer {
         }
         if (cloudShadow) {
           ShaderHelper.declareCloudShadowUniforms(pb);
+        }
+        if (localLights) {
+          declareFogLocalLights(this);
         }
         // Moves `offset`, a point of froxel `cell`, in front of the scene depth where it is no more
         // than a slice behind it, so a lit surface does not leak into the fog in front of it
@@ -914,6 +934,12 @@ export class VolumetricFogRenderer {
                   )
                 );
               });
+              if (localLights) {
+                this.lighting = pb.add(
+                  this.lighting,
+                  fogLocalLighting(this, localLights, this.cell, this.offset, this.samplePos, this.V, this.g)
+                );
+              }
             });
             this.lighting = pb.div(this.lighting, pb.float(this.numSamples));
             // The medium at the center of the froxel, kept in front of the scene the same way
