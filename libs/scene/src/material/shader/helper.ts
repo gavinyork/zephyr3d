@@ -3345,7 +3345,8 @@ export class ShaderHelper {
           this.$l.fogging = pb.vec4(0, 0, 0, 1);
         }
         if (local) {
-          // In front of the analytic fog, behind the volumetric fog
+          // In front of the analytic fog, behind the volumetric fog, which takes in the span of
+          // the volumes it covers
           this.fogging = compositeLocalFogVolumes(
             this,
             localFogVolumeContribution(
@@ -3355,7 +3356,7 @@ export class ShaderHelper {
               inScattering,
               that.getCameraPosition(this).xyz,
               this.worldPos,
-              0
+              volumetric ? this.vfExclude : 0
             ),
             this.fogging
           );

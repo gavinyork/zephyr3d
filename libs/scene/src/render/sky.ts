@@ -2748,7 +2748,8 @@ export class SkyRenderer extends Disposable {
             volumetric ? this.excludeDistance : 0
           );
           if (localSkyMode) {
-            // In front of the height fog, behind the volumetric fog
+            // In front of the height fog, behind the volumetric fog, which takes in the span of
+            // the volumes it covers
             this.color = compositeLocalFogVolumes(
               this,
               localFogVolumeContribution(
@@ -2758,7 +2759,7 @@ export class SkyRenderer extends Disposable {
                 true,
                 this.cameraPosition,
                 this.worldPos,
-                0,
+                volumetric ? this.excludeDistance : 0,
                 localTiled ? localFogVolumeTileMask(this, this.$inputs.uv) : null
               ),
               this.color

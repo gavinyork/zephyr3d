@@ -156,6 +156,27 @@ export function prepareLocalFogVolumes(
   const params = data.params;
   params.fill(0);
   params[0] = data.count;
+  params[1] = metersPerUnit;
+  updateLocalFogVolumeLighting(ctx, data, sun);
+  return data;
+}
+
+/**
+ * Sets the light of `data`: the sun `sun` and the sky light of the environment. The frame tints
+ * the sun by the atmosphere and the clouds only once it updates the sky, so this is done again
+ * after that, ahead of the tile culling.
+ * @internal
+ */
+export function updateLocalFogVolumeLighting(
+  ctx: DrawContext,
+  data: LocalFogVolumeViewData,
+  sun: Nullable<DirectionalLight>
+) {
+  const physical = ctx.scene.lightingMode === 'physical';
+  const preExposure = ShaderHelper.getPreExposure(ctx);
+  const envLight = ctx.scene.env.light;
+  const params = data.params;
+  params.fill(0, 4);
   if (sun?.emitsLight) {
     const dir = sun.directionAndCutoff;
     const c = sun.diffuseAndIntensity;
@@ -187,5 +208,4 @@ export function prepareLocalFogVolumes(
   }
   data.skyMode = skyMode;
   data.ibl = skyMode === 'shTexture' || skyMode === 'shBuffer' ? ibl : null;
-  return data;
 }

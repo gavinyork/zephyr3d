@@ -53,6 +53,14 @@ import {
   setFogLocalLights
 } from './fog_lights';
 import { declareFogProbes, fogProbeLighting, getFogProbeVolume, setFogProbes } from './fog_gi';
+import {
+  addLocalFogVolumesToMedium,
+  declareLocalFogVolumeTiles,
+  declareLocalFogVolumeUniforms,
+  localFogVolumeTileMask,
+  setLocalFogVolumeTiles,
+  setLocalFogVolumeUniforms
+} from '../local_fog_volume/lfv_shaders';
 
 /*
  * Froxel volumetric fog: the height fog medium and the light it scatters evaluated in a grid of
@@ -133,6 +141,9 @@ interface FogViewState {
   result: VolumetricFogResult;
   lastFrame: number;
 }
+
+/** Whether the fog takes in the local fog volumes, and goes through those of the froxel's tile or all of them. */
+type LocalFogMode = 'none' | 'tiled' | 'all';
 
 /** Whether float `x` is neither negative, infinite nor NaN, from its bits. */
 function isPositiveFinite(pb: ProgramBuilder, x: PBShaderExp) {
@@ -349,12 +360,15 @@ export class VolumetricFogRenderer {
       volumetricShadow && sunLight === ctx.sunLight && !!ctx.cloudShadowTexture && !!ctx.cloudShadowUniforms;
     const localLights = getFogLocalLights(ctx);
     const probes = getFogProbeVolume(ctx);
+    // The local fog volumes of the view, culled for the tiles if they were
+    const localFog = ctx.localFogVolumes ?? null;
+    const localFogMode: LocalFogMode = localFog ? (localFog.tiles ? 'tiled' : 'all') : 'none';
     const key = `${mode}|${shadow ? getFogShadowKey(shadow) : ''}|${cloudShadow ? 1 : 0}|${
       localLights ? getFogLocalLightsKey(localLights) : ''
-    }|${probes ? 1 : 0}`;
+    }|${probes ? 1 : 0}|${localFogMode}`;
     let program = this._scatteringPrograms.get(key);
     if (!program) {
-      program = this.createScatteringProgram(mode, shadow, cloudShadow, localLights, !!probes);
+      program = this.createScatteringProgram(mode, shadow, cloudShadow, localLights, !!probes, localFogMode);
       this._scatteringPrograms.set(key, program);
     }
     const bindGroup = this.getBindGroup(device, program);
@@ -410,6 +424,12 @@ export class VolumetricFogRenderer {
     }
     if (probes) {
       setFogProbes(bindGroup, probes);
+    }
+    if (localFog) {
+      setLocalFogVolumeUniforms(bindGroup, localFog, false);
+      if (localFogMode === 'tiled') {
+        setLocalFogVolumeTiles(bindGroup, localFog);
+      }
     }
     if (mode === 'uniform') {
       // Unscaled: the shader scales the sky light by skyScale in every mode
@@ -697,7 +717,8 @@ export class VolumetricFogRenderer {
     shadow: Nullable<ShadowMapParams>,
     cloudShadow: boolean,
     localLights: Nullable<FogLocalLights>,
-    probes: boolean
+    probes: boolean,
+    localFog: LocalFogMode
   ) {
     return buildTexelProgram({
       label: `VolumetricFogScattering_${mode}`,
@@ -744,6 +765,12 @@ export class VolumetricFogRenderer {
         }
         if (probes) {
           declareFogProbes(this);
+        }
+        if (localFog !== 'none') {
+          declareLocalFogVolumeUniforms(this, false);
+          if (localFog === 'tiled') {
+            declareLocalFogVolumeTiles(this);
+          }
         }
         // Moves `offset`, a point of froxel `cell`, in front of the scene depth where it is no more
         // than a slice behind it, so a lit surface does not leak into the fog in front of it
@@ -959,8 +986,43 @@ export class VolumetricFogRenderer {
             );
             this.$l.extinction = pb.max(pb.mul(this.density, this.medium.w), 0);
             this.$l.scattering = pb.mul(this.albedo.rgb, this.extinction);
+            this.$l.totalEmissive = this.emissive.rgb;
+            if (localFog !== 'none') {
+              // The local fog volumes there, from the froxel's distance range along its center ray
+              this.$l.localMedium = pb.vec4(0);
+              this.$l.localEmissive = pb.vec3(0);
+              this.$l.cellFront = pb.length(
+                pb.sub(
+                  fogCellPosition(this, this.grid, this.cell, pb.vec3(0.5, 0.5, 0)).xyz,
+                  this.grid.eye.xyz
+                )
+              );
+              this.$l.cellBack = pb.length(
+                pb.sub(
+                  fogCellPosition(this, this.grid, this.cell, pb.vec3(0.5, 0.5, 1)).xyz,
+                  this.grid.eye.xyz
+                )
+              );
+              addLocalFogVolumesToMedium(
+                this,
+                this.mediumPos,
+                this.cellFront,
+                this.cellBack,
+                this.localMedium,
+                this.localEmissive,
+                localFog === 'tiled'
+                  ? localFogVolumeTileMask(
+                      this,
+                      pb.div(pb.add(this.cell.xy, pb.vec2(0.5)), this.grid.size.xy)
+                    )
+                  : null
+              );
+              this.scattering = pb.add(this.scattering, this.localMedium.rgb);
+              this.extinction = pb.add(this.extinction, this.localMedium.a);
+              this.totalEmissive = pb.add(this.totalEmissive, this.localEmissive);
+            }
             this.$l.value = pb.vec4(
-              pb.add(pb.mul(this.lighting, this.scattering), this.emissive.rgb),
+              pb.add(pb.mul(this.lighting, this.scattering), this.totalEmissive),
               this.extinction
             );
             this.$if(pb.greaterThan(this.historyAlpha, 0), function () {

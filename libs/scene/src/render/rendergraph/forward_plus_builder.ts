@@ -29,7 +29,7 @@ import { buildHiZ, getHiZFormat } from '../hzb';
 import { GTAORenderer } from '../gtao';
 import { GIResolveRenderer } from '../gi/gi_resolve';
 import { VolumetricFogRenderer } from '../volumetric_fog/volumetric_fog';
-import { prepareLocalFogVolumes } from '../local_fog_volume/lfv_renderer';
+import { prepareLocalFogVolumes, updateLocalFogVolumeLighting } from '../local_fog_volume/lfv_renderer';
 import { LocalFogVolumeTiles } from '../local_fog_volume/lfv_tiles';
 import { CopyBlitter } from '../../blitter';
 import { fetchSampler } from '../../utility/misc';
@@ -1505,6 +1505,39 @@ const GIResolveModule: RenderModule<FrameGraphContext> = {
 };
 
 /**
+ * The local fog volumes of the view culled for each tile of the screen (see LocalFogVolumeTiles),
+ * ahead of the volumetric fog, which takes them in, and of the passes compositing the fog, which
+ * go through only the volumes of their tile.
+ * @internal
+ */
+const LocalFogVolumesModule: RenderModule<FrameGraphContext> = {
+  type: 'LocalFogVolumes',
+  writes: [FrameResources.LocalFogVolumes],
+  prepare: ({ ctx }) => ({ enabled: !!ctx.localFogVolumes }),
+  setup(fg: FrameGraphContext) {
+    const { graph, ctx, blackboard, renderQueue } = fg;
+    const token = graph.addPass('LocalFogVolumes', (builder) => {
+      // Writes the culler's own masks, which the graph does not track
+      builder.sideEffect();
+      const done = builder.createToken('LocalFogVolumesDone');
+      builder.setExecute(() => {
+        if (ctx.localFogVolumes) {
+          // With the sun as the sky update tinted it for the frame
+          updateLocalFogVolumeLighting(
+            ctx,
+            ctx.localFogVolumes,
+            ctx.sunLight ?? renderQueue.primaryDirectionalLight
+          );
+          LocalFogVolumeTiles.render(ctx, ctx.localFogVolumes);
+        }
+      });
+      return done;
+    });
+    blackboard.set(FrameResources.LocalFogVolumes, token);
+  }
+};
+
+/**
  * The volumetric fog of the view (see SkyRenderer.volumetricFog), from the Hi-Z pyramid, ahead of
  * every pass compositing the fog: the sky pass over the opaque scene, the scene color grab of the
  * refraction and the transparent queue read it from DrawContext.volumetricFog.
@@ -1512,7 +1545,7 @@ const GIResolveModule: RenderModule<FrameGraphContext> = {
  */
 const VolumetricFogModule: RenderModule<FrameGraphContext> = {
   type: 'VolumetricFog',
-  reads: [{ resource: FrameResources.HiZ }],
+  reads: [{ resource: FrameResources.HiZ }, { resource: FrameResources.LocalFogVolumes, optional: true }],
   writes: [FrameResources.VolumetricFog],
   // Skips the froxels behind the scene with the Hi-Z pyramid; the shadow mask keeps the clustered
   // lights in the layout the fog walks
@@ -1523,8 +1556,13 @@ const VolumetricFogModule: RenderModule<FrameGraphContext> = {
   setup(fg: FrameGraphContext) {
     const { graph, ctx, blackboard, renderQueue } = fg;
     const hiZHandle = blackboard.expect(FrameResources.HiZ);
+    const localFogVolumes = blackboard.get(FrameResources.LocalFogVolumes);
     const token = graph.addPass('VolumetricFog', (builder) => {
       builder.read(hiZHandle);
+      // Takes in the local fog volumes of the froxels' tiles
+      if (localFogVolumes) {
+        builder.read(localFogVolumes);
+      }
       // Writes the renderer's own volumes, which the graph does not track
       builder.sideEffect();
       const done = builder.createToken('VolumetricFogDone');
@@ -1538,32 +1576,6 @@ const VolumetricFogModule: RenderModule<FrameGraphContext> = {
       return done;
     });
     blackboard.set(FrameResources.VolumetricFog, token);
-  }
-};
-
-/**
- * The local fog volumes of the view culled for each tile of the screen (see LocalFogVolumeTiles),
- * ahead of the passes compositing the fog, which go through only the volumes of their tile.
- * @internal
- */
-const LocalFogVolumesModule: RenderModule<FrameGraphContext> = {
-  type: 'LocalFogVolumes',
-  writes: [FrameResources.LocalFogVolumes],
-  prepare: ({ ctx }) => ({ enabled: !!ctx.localFogVolumes }),
-  setup(fg: FrameGraphContext) {
-    const { graph, ctx, blackboard } = fg;
-    const token = graph.addPass('LocalFogVolumes', (builder) => {
-      // Writes the culler's own masks, which the graph does not track
-      builder.sideEffect();
-      const done = builder.createToken('LocalFogVolumesDone');
-      builder.setExecute(() => {
-        if (ctx.localFogVolumes) {
-          LocalFogVolumeTiles.render(ctx, ctx.localFogVolumes);
-        }
-      });
-      return done;
-    });
-    blackboard.set(FrameResources.LocalFogVolumes, token);
   }
 };
 
@@ -2415,8 +2427,8 @@ export const ForwardPlusModules = {
   HiZ: HiZModule,
   GTAO: GTAOModule,
   GIResolve: GIResolveModule,
-  VolumetricFog: VolumetricFogModule,
   LocalFogVolumes: LocalFogVolumesModule,
+  VolumetricFog: VolumetricFogModule,
   SSSProfile: SSSProfileModule,
   SceneColorGrab: SceneColorGrabModule,
   LightPass: LightPassModule,
@@ -2440,8 +2452,8 @@ const DEFAULT_FORWARD_PLUS_MODULES: readonly RenderModule<FrameGraphContext>[] =
   HiZModule,
   GTAOModule,
   GIResolveModule,
-  VolumetricFogModule,
   LocalFogVolumesModule,
+  VolumetricFogModule,
   SSSProfileModule,
   SceneColorGrabModule,
   LightPassModule,

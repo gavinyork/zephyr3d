@@ -15,6 +15,8 @@ import { FOG_SKY_SH, FOG_SKY_WINDOW, fogPhaseHG, fogSkyLighting } from '../volum
 export const LOCAL_FOG_VOLUME_MAX_INSTANCES = 32;
 /** vec4 per volume in {@link LocalFogVolumeViewData.instances}. @internal */
 export const LOCAL_FOG_VOLUME_INSTANCE_VEC4S = 6;
+/** Densest a local fog volume gets in the volumetric fog, extinction per meter. @internal */
+export const LOCAL_FOG_VOLUME_MAX_FROXEL_EXTINCTION = 1;
 
 /** @internal */
 export const UNIFORM_NAME_LFV_INSTANCES = 'Z_lfvInstances';
@@ -62,7 +64,7 @@ export interface LocalFogVolumeViewData {
   instances: Float32Array<ArrayBuffer>;
   /**
    * Three vec4:
-   * - the number of volumes, 0, 0, 0;
+   * - the number of volumes, meters per world unit, 0, 0;
    * - the direction to the sun (xyz), 0;
    * - the sun color, pre-exposed (rgb), the scale of the sky light in the spherical harmonic modes (w).
    */
@@ -328,6 +330,121 @@ export function localFogVolumeContribution(
     args.push(tileMask);
   }
   return pb.getGlobalScope()[funcName](...args) as PBShaderExp;
+}
+
+/**
+ * Adds the local fog volumes at `pos` to the medium of a froxel of the volumetric fog, whose front
+ * and back are `frontDistance` and `backDistance` from the eye: their extinction to `medium.a`,
+ * the part of it that scatters light (extinction times albedo) to `medium.rgb` and the light they
+ * give off (extinction times emissive) to `emissive`, all per world unit. The volumetric fog then
+ * lights them as it lights itself.
+ *
+ * The density of a volume at a point is that of {@link localFogVolumeContribution}, combined from
+ * the radial and height densities through their coverages: with `A = exp(-height)` and
+ * `B = exp(-radial)`, `-log(A - A * B + B)`. The radial density here is
+ * `extinction * (1 - d)^0.82`, an empirical falloff bringing it close to the analytic one along a
+ * ray, and the density is capped at {@link LOCAL_FOG_VOLUME_MAX_FROXEL_EXTINCTION}. A volume
+ * leaves out the froxels before its start distance and fades in across the one it falls in.
+ *
+ * With `tileMask`, see {@link localFogVolumeTileMask}, only the volumes it has a bit for are gone
+ * through.
+ * @internal
+ */
+export function addLocalFogVolumesToMedium(
+  scope: PBInsideFunctionScope,
+  pos: PBShaderExp,
+  frontDistance: PBShaderExp,
+  backDistance: PBShaderExp,
+  medium: PBShaderExp,
+  emissive: PBShaderExp,
+  tileMask: Nullable<PBShaderExp> = null
+) {
+  const pb = scope.$builder;
+  const tiled = !!tileMask;
+  const funcName = `Z_addLocalFogVolumesToMedium${tiled ? '_tiled' : ''}`;
+  const funcParams = [
+    pb.vec3('pos'),
+    pb.float('frontDistance'),
+    pb.float('backDistance'),
+    pb.vec4('lfvMedium').inout(),
+    pb.vec3('lfvEmissive').inout()
+  ];
+  if (tiled) {
+    funcParams.push(pb.uint('tileMask'));
+  }
+  pb.func(funcName, funcParams, function () {
+    const inst = this[UNIFORM_NAME_LFV_INSTANCES];
+    const params = this[UNIFORM_NAME_LFV_PARAMS];
+    this.$for(pb.int('i'), 0, pb.int(params[0].x), function () {
+      if (tiled) {
+        this.$if(
+          pb.equal(pb.compAnd(pb.sar(this.tileMask, pb.uint(this.i)), pb.uint(1)), pb.uint(0)),
+          function () {
+            this.$continue();
+          }
+        );
+      }
+      this.$l.base = pb.mul(this.i, LOCAL_FOG_VOLUME_INSTANCE_VEC4S);
+      this.$l.d1 = inst.at(pb.add(this.base, 1));
+      // Not before the volume starts, faded in across the froxel the start falls in
+      this.$if(pb.lessThan(this.backDistance, this.d1.w), function () {
+        this.$continue();
+      });
+      this.$l.fadeIn = pb.min(
+        pb.div(
+          pb.sub(this.backDistance, this.d1.w),
+          pb.max(pb.sub(this.backDistance, this.frontDistance), 1e-4)
+        ),
+        1
+      );
+      this.$l.d0 = inst.at(this.base);
+      this.$l.d2 = inst.at(pb.add(this.base, 2));
+      // Into the space of the unit sphere, its height along y
+      this.$l.rel = pb.sub(this.pos, this.d0.xyz);
+      this.$l.unitPos = pb.div(
+        pb.vec3(
+          pb.dot(this.rel, this.d1.xyz),
+          pb.dot(this.rel, this.d2.xyz),
+          pb.dot(this.rel, pb.cross(this.d1.xyz, this.d2.xyz))
+        ),
+        this.d0.w
+      );
+      this.$l.sphereFade = pb.clamp(pb.sub(1, pb.length(this.unitPos)), 0, 1);
+      this.$if(pb.greaterThan(this.sphereFade, 0), function () {
+        this.$l.d3 = inst.at(pb.add(this.base, 3));
+        this.$l.d4 = inst.at(pb.add(this.base, 4));
+        this.$l.d5 = inst.at(pb.add(this.base, 5));
+        // The exponent kept finite, so that no density of 0 is multiplied by an infinity
+        this.$l.heightExtinction = pb.mul(
+          this.d3.y,
+          pb.exp(pb.min(pb.mul(pb.neg(this.d3.z), pb.sub(this.unitPos.y, this.d2.w)), 80))
+        );
+        this.$l.radialExtinction = pb.mul(this.d3.x, pb.pow(this.sphereFade, 0.82));
+        this.$l.a = pb.exp(pb.neg(this.heightExtinction));
+        this.$l.b = pb.exp(pb.neg(this.radialExtinction));
+        this.$l.extinction = pb.max(
+          0,
+          pb.neg(pb.log(pb.max(pb.add(pb.sub(this.a, pb.mul(this.a, this.b)), this.b), 1e-30)))
+        );
+        // Per meter, capped, then per world unit
+        this.extinction = pb.mul(
+          pb.min(this.extinction, LOCAL_FOG_VOLUME_MAX_FROXEL_EXTINCTION),
+          this.fadeIn,
+          params[0].y
+        );
+        this.lfvMedium = pb.add(
+          this.lfvMedium,
+          pb.vec4(pb.mul(this.d4.xyz, this.extinction), this.extinction)
+        );
+        this.lfvEmissive = pb.add(this.lfvEmissive, pb.mul(this.d5.xyz, this.extinction));
+      });
+    });
+  });
+  const args = [pos, frontDistance, backDistance, medium, emissive];
+  if (tileMask) {
+    args.push(tileMask);
+  }
+  scope[funcName](...args);
 }
 
 /**
