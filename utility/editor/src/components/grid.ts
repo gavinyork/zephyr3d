@@ -4,6 +4,7 @@ import {
   AnimationClip,
   Camera,
   getEngine,
+  isPropertyDriven,
   ParticleGradient,
   PropertyTrack,
   Scene,
@@ -1688,6 +1689,8 @@ export class PropertyEditor extends Observable<{
       ImGui.SetCursorPosX(baseX + level * 10);
     }
     ImGui.AlignTextToFramePadding();
+    // Written at runtime by an animation or a simulation, edited where that comes from instead
+    const driven = !!value && isPropertyDriven(object, value.drivenKey ?? value.name);
     if (!value) {
       ImGui.TextDisabled(name ?? '');
     } else {
@@ -1699,6 +1702,15 @@ export class PropertyEditor extends Observable<{
       if (value.description && ImGui.IsItemHovered()) {
         ImGui.SetTooltip(value.description);
       }
+      if (driven) {
+        ImGui.SameLine();
+        ImGui.TextDisabled('(driven)');
+        if (ImGui.IsItemHovered()) {
+          ImGui.SetTooltip(
+            'Written at runtime by a playing animation or a simulation. Shows the current value; the value it had before is what gets saved.'
+          );
+        }
+      }
       if (level > 0) {
         ImGui.SetCursorPosX(baseX);
       }
@@ -1707,7 +1719,7 @@ export class PropertyEditor extends Observable<{
       const editSessionKey = this.getEditSessionKey(object, property.path);
       ImGui.TableNextColumn();
       ImGui.SetNextItemWidth(-1);
-      const readonly = !!value.readonly || !value.set;
+      const readonly = !!value.readonly || !value.set || driven;
       let changed = false;
       const tmpProperty = {
         num: [0, 0, 0, 0],

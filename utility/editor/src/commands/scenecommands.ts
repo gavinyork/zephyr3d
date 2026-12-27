@@ -1,5 +1,12 @@
 import type { MeshMaterial, PropertyAccessor, PropertyValue, Scene, SceneNode } from '@zephyr3d/scene';
-import { getEngine } from '@zephyr3d/scene';
+import {
+  getEngine,
+  NODE_POSITION_KEY,
+  NODE_ROTATION_KEY,
+  NODE_SCALE_KEY,
+  setAuthoredFromEdit,
+  setAuthoredPropertyValue
+} from '@zephyr3d/scene';
 import { ParticleSystem } from '@zephyr3d/scene';
 import { Mesh } from '@zephyr3d/scene';
 import { HairNode } from '@zephyr3d/scene';
@@ -841,18 +848,24 @@ export class NodeTransformCommand extends Command {
   }
   async execute() {
     const node = findNodeByPath(this._scene.rootNode, this._nodeId);
-    node.position = this._newTransform.position;
-    node.rotation = this._newTransform.rotation;
-    node.scale = this._newTransform.scale;
+    setNodeTransform(node, this._newTransform);
   }
   async undo() {
     const node = findNodeByPath(this._scene.rootNode, this._nodeId);
     if (node) {
-      node.position = this._oldTransform.position;
-      node.rotation = this._oldTransform.rotation;
-      node.scale = this._oldTransform.scale;
+      setNodeTransform(node, this._oldTransform);
     }
   }
+}
+
+/** Sets the transform of a node as edited, so it is also what the node is authored as while driven */
+function setNodeTransform(node: SceneNode, trs: TRS) {
+  node.position = trs.position;
+  node.rotation = trs.rotation;
+  node.scale = trs.scale;
+  setAuthoredPropertyValue(node, NODE_POSITION_KEY, node.position);
+  setAuthoredPropertyValue(node, NODE_ROTATION_KEY, node.rotation);
+  setAuthoredPropertyValue(node, NODE_SCALE_KEY, node.scale);
 }
 
 function clonePropertyValue(value: RequireOptionals<PropertyValue>): RequireOptionals<PropertyValue> {
@@ -883,9 +896,13 @@ export class PropertyEditCommand extends Command {
     this._newValue = clonePropertyValue(newValue);
   }
   async execute() {
-    this._property.set?.call(this._target, clonePropertyValue(this._newValue));
+    const value = clonePropertyValue(this._newValue);
+    this._property.set?.call(this._target, value);
+    setAuthoredFromEdit(this._target, this._property, value);
   }
   async undo() {
-    this._property.set?.call(this._target, clonePropertyValue(this._oldValue));
+    const value = clonePropertyValue(this._oldValue);
+    this._property.set?.call(this._target, value);
+    setAuthoredFromEdit(this._target, this._property, value);
   }
 }

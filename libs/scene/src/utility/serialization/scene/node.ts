@@ -16,15 +16,7 @@ import {
 import { GraphNode } from '../../../scene';
 import type { Mesh } from '../../../scene/mesh';
 import type { ResourceManager } from '../manager';
-import {
-  AnimationClip,
-  JointDynamicsModifier,
-  SpringModifier,
-  GPUClothComponent,
-  NodeRotationTrack,
-  NodeScaleTrack,
-  NodeTranslationTrack
-} from '../../../animation';
+import { AnimationClip, JointDynamicsModifier, SpringModifier, GPUClothComponent } from '../../../animation';
 import { JSONArray, JSONData } from '../json';
 import { NodePhysics } from '../../../physics/node_physics';
 import { ScriptAttachment, normalizeScriptAttachmentConfig } from '../../../scene/script_attachment';
@@ -306,9 +298,6 @@ export function getSceneNodeClass(manager: ResourceManager): SerializableClass {
           options: {
             animatable: true
           },
-          isPersistent(this: SceneNode) {
-            return this.jointTypeT !== 'animated';
-          },
           get(this: SceneNode, value) {
             value.num[0] = this.position.x;
             value.num[1] = this.position.y;
@@ -325,9 +314,6 @@ export function getSceneNodeClass(manager: ResourceManager): SerializableClass {
           default: [1, 1, 1],
           options: {
             animatable: true
-          },
-          isPersistent(this: SceneNode) {
-            return this.jointTypeS !== 'animated';
           },
           isHidden(this: SceneNode) {
             return this.isCamera();
@@ -353,6 +339,7 @@ export function getSceneNodeClass(manager: ResourceManager): SerializableClass {
           isPersistent() {
             return false;
           },
+          drivenKey: 'QuatRotation',
           isHidden(this: SceneNode) {
             return this.isCamera() && this.isOrtho();
           },
@@ -377,9 +364,6 @@ export function getSceneNodeClass(manager: ResourceManager): SerializableClass {
           default: [0, 0, 0, 1],
           isHidden() {
             return true;
-          },
-          isPersistent(this: SceneNode) {
-            return this.jointTypeR !== 'animated';
           },
           get(this: SceneNode, value) {
             value.num[0] = this.rotation.x;
@@ -643,15 +627,6 @@ export function getSceneNodeClass(manager: ResourceManager): SerializableClass {
                 for (const track of tracks[1]) {
                   if (!track.embedded) {
                     animation.addTrack(tracks[0], track);
-                    if (tracks[0] instanceof SceneNode) {
-                      if (track instanceof NodeTranslationTrack) {
-                        tracks[0].jointTypeT = 'animated';
-                      } else if (track instanceof NodeScaleTrack) {
-                        tracks[0].jointTypeS = 'animated';
-                      } else if (track instanceof NodeRotationTrack) {
-                        tracks[0].jointTypeR = 'animated';
-                      }
-                    }
                   }
                 }
               }

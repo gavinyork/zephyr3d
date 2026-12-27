@@ -2,6 +2,7 @@ import type { InterpolationMode } from '@zephyr3d/base';
 import { Interpolator, Vector3 } from '@zephyr3d/base';
 import { AnimationTrack } from './animationtrack';
 import type { SceneNode } from '../scene';
+import { acquireNodeTransform, releaseNodeTransform } from '../utility/serialization/driven';
 
 /**
  * Scale animation track
@@ -79,6 +80,14 @@ export class NodeScaleTrack extends AnimationTrack<Vector3> {
   /** {@inheritDoc AnimationTrack.mixState} */
   mixState(a: Vector3, b: Vector3, t: number) {
     return new Vector3(a.x + t * (b.x - a.x), a.y + t * (b.y - a.y), a.z + t * (b.z - a.z));
+  }
+  /** {@inheritDoc AnimationTrack.acquireTarget} */
+  acquireTarget(node: SceneNode, owner: object) {
+    acquireNodeTransform(node, owner, { scale: true });
+  }
+  /** {@inheritDoc AnimationTrack.releaseTarget} */
+  releaseTarget(node: SceneNode, owner: object) {
+    releaseNodeTransform(node, owner, { scale: true });
   }
   /** {@inheritDoc AnimationTrack.getBlendId} */
   getBlendId() {

@@ -2,6 +2,7 @@ import type { InterpolationMode } from '@zephyr3d/base';
 import { Interpolator, Quaternion, Vector3 } from '@zephyr3d/base';
 import { AnimationTrack } from './animationtrack';
 import type { SceneNode } from '../scene';
+import { acquireNodeTransform, releaseNodeTransform } from '../utility/serialization/driven';
 
 const tmpVec3 = new Vector3();
 
@@ -82,6 +83,14 @@ export class NodeEulerRotationTrack extends AnimationTrack<Quaternion> {
   /** {@inheritDoc AnimationTrack.mixState} */
   mixState(a: Quaternion, b: Quaternion, t: number) {
     return Quaternion.slerp(a, b, t);
+  }
+  /** {@inheritDoc AnimationTrack.acquireTarget} */
+  acquireTarget(node: SceneNode, owner: object) {
+    acquireNodeTransform(node, owner, { rotation: true });
+  }
+  /** {@inheritDoc AnimationTrack.releaseTarget} */
+  releaseTarget(node: SceneNode, owner: object) {
+    releaseNodeTransform(node, owner, { rotation: true });
   }
   /** {@inheritDoc AnimationTrack.getBlendId} */
   getBlendId() {

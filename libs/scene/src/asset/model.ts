@@ -1967,13 +1967,7 @@ export class SharedModel extends Disposable {
         const bindingMap = new Map<string, SkinBinding>();
         for (const v of skeletonMeshMap) {
           const sk = v[0];
-          const joints = sk.joints.map((val) => {
-            const node = nodeMap.get(val)!;
-            node.jointTypeT = 'static';
-            node.jointTypeS = 'static';
-            node.jointTypeR = 'static';
-            return node;
-          });
+          const joints = sk.joints.map((val) => nodeMap.get(val)!);
           const rootJoint = sk.root ? (nodeMap.get(sk.root) ?? null) : null;
           const rigKey = SkeletonRig.getRigKey(joints, rootJoint);
           let rig = rigMap.get(rigKey);
@@ -2041,13 +2035,10 @@ export class SharedModel extends Disposable {
             const target = nodeMap.get(track.node)!;
             if (track.type === 'translation') {
               animation.addTrack(target, new NodeTranslationTrack(track.interpolator, true));
-              target.jointTypeT = 'animated';
             } else if (track.type === 'scale') {
               animation.addTrack(target, new NodeScaleTrack(track.interpolator, true));
-              target.jointTypeS = 'animated';
             } else if (track.type === 'rotation') {
               animation.addTrack(target, new NodeRotationTrack(track.interpolator, true));
-              target.jointTypeR = 'animated';
             } else if (track.type === 'weights') {
               for (const m of track.node.mesh!.subMeshes) {
                 const mesh = meshMap.get(m)!;

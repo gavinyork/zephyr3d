@@ -5,4 +5,5 @@ export * from './scene/mesh';
 export * from './scene/node';
 export * from './scene/particle';
 export * from './types';
+export * from './driven';
 export * from './manager';

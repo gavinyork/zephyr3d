@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/editor",
+      "comment": "The inspector marks properties driven by a playing clip, joint dynamics, springs or IK with (driven) and makes them read-only, and editing a node transform or a property keeps the value that is saved in step with the edit. Saving a scene while clips preview or physics chains move no longer saves the pose they are in, and stopping a clip in the editor puts what it animated back; node_animation_preview relies on that instead of restoring the pose itself.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@zephyr3d/editor"
+}

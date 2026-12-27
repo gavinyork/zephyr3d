@@ -6,7 +6,8 @@ import type { SceneNode } from '../scene/scene_node';
 import { BoundingBox } from '../utility/bounding_volume';
 import { SkinPaletteAtlas } from './skin_palette_atlas';
 import type { SkinPaletteBlock } from './skin_palette_atlas';
-import type { SkeletonModifier } from './skeleton_modifier';
+import type { SkeletonModifier, DrivenNodeTransform } from './skeleton_modifier';
+import { acquireNodeTransform, releaseNodeTransform } from '../utility/serialization/driven';
 
 /**
  * Standardized humanoid joint names for consistent skeleton mapping across models and animations.
@@ -174,6 +175,10 @@ export class SkeletonRig extends Disposable {
   protected _rootBindPose: SkeletonBindPose;
   protected _playing: boolean;
   protected _modifiers: SkeletonModifier[];
+  /** The modifier array as the driven transforms were last synced with it */
+  private _syncedModifiers: SkeletonModifier[] = [];
+  /** What each modifier on the rig drives */
+  private readonly _drivenTransforms = new Map<SkeletonModifier, DrivenNodeTransform[]>();
   protected _humanoidJointMapping: Nullable<HumanoidJointMapping<SceneNode>>;
   protected _humanoidRootRotation: Quaternion;
 
@@ -329,9 +334,50 @@ export class SkeletonRig extends Disposable {
   }
 
   apply(deltaTime: number): void {
+    this.syncDrivenTransforms();
     for (const modifier of this._modifiers) {
       modifier.apply(this, deltaTime);
     }
+  }
+
+  /**
+   * Starts driving what modifiers added to the rig write, before they first write it, and stops
+   * driving what removed ones wrote. Modifiers are added to and removed from the array directly,
+   * so this compares it with the array it last saw.
+   */
+  private syncDrivenTransforms() {
+    const modifiers = this._modifiers;
+    const synced = this._syncedModifiers;
+    if (synced.length === modifiers.length) {
+      let same = true;
+      for (let i = 0; i < synced.length; i++) {
+        if (synced[i] !== modifiers[i]) {
+          same = false;
+          break;
+        }
+      }
+      if (same) {
+        return;
+      }
+    }
+    for (const [modifier, transforms] of this._drivenTransforms) {
+      if (!modifiers.includes(modifier)) {
+        for (const t of transforms) {
+          releaseNodeTransform(t.node, modifier, t);
+        }
+        this._drivenTransforms.delete(modifier);
+      }
+    }
+    for (const modifier of modifiers) {
+      if (!this._drivenTransforms.has(modifier)) {
+        const transforms = modifier.getDrivenTransforms().slice();
+        for (const t of transforms) {
+          acquireNodeTransform(t.node, modifier, t);
+        }
+        this._drivenTransforms.set(modifier, transforms);
+      }
+    }
+    this._syncedModifiers = modifiers.slice();
   }
 
   reset() {
@@ -340,6 +386,13 @@ export class SkeletonRig extends Disposable {
 
   protected onDispose() {
     super.onDispose();
+    for (const [modifier, transforms] of this._drivenTransforms) {
+      for (const t of transforms) {
+        releaseNodeTransform(t.node, modifier, t);
+      }
+    }
+    this._drivenTransforms.clear();
+    this._syncedModifiers = [];
     const m = SkeletonRig._registry.get(this._id);
     if (m?.get() === this) {
       SkeletonRig._registry.delete(this._id);
