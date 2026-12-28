@@ -1,6 +1,6 @@
 import { UIDocument } from '../../../../libs/scene/src/ui/document';
 import { UIElement, UIPanel } from '../../../../libs/scene/src/ui/element';
-import { UICanvas, UIHBox, UIOverlay, UIVBox } from '../../../../libs/scene/src/ui/panels';
+import { UICanvas, UIGrid, UIHBox, UIOverlay, UIVBox } from '../../../../libs/scene/src/ui/panels';
 import { UIBox, UIButton, UIText } from '../../../../libs/scene/src/ui/widgets';
 import type { GlyphFont } from '../../../../libs/scene/src/text/runtime/glyph_font';
 
@@ -158,6 +158,69 @@ describe('UIHBox and UIVBox', () => {
     const text = row.addChild(new MonoText('one two', { wrap: true, fontSize: 13.3 }), { padding: 0.7 });
     layout(root);
     expect(text.paragraph!.lines.length).toBe(1);
+  });
+});
+
+describe('UIGrid', () => {
+  const rects = (grid: UIGrid) =>
+    grid.children.map(({ rect: { x, y, width, height } }) => [x, y, width, height]);
+
+  test('fills the cells row by row, as large as what is in them', () => {
+    const grid = new UIGrid().set({ columns: 3, columnSpacing: 10, rowSpacing: 5 });
+    for (const [width, height] of [
+      [20, 20],
+      [40, 30],
+      [10, 10],
+      [30, 10]
+    ]) {
+      grid.addChild(sized(width, height));
+    }
+    const root = new UICanvas();
+    root.addChild(grid, { autoSize: true });
+    layout(root);
+    expect([grid.actualWidth, grid.actualHeight]).toEqual([100, 45]);
+    expect(rects(grid)).toEqual([
+      [0, 0, 30, 30],
+      [40, 0, 40, 30],
+      [90, 0, 10, 30],
+      [0, 35, 30, 10]
+    ]);
+  });
+
+  test('shares what is left over', () => {
+    const grid = new UIGrid().set({ columns: 3, columnFill: [0, 1, 3], rowFill: [1] });
+    grid.addChild(sized(100, 20), { hAlign: 'start', vAlign: 'end' });
+    grid.addChild(sized(500, 20));
+    grid.addChild(sized(10, 20));
+    layout(grid);
+    expect(rects(grid)).toEqual([
+      [0, 480, 100, 20],
+      [100, 0, 225, 500],
+      [325, 0, 675, 500]
+    ]);
+  });
+
+  test('children can cover several cells, and go to given ones', () => {
+    const grid = new UIGrid().set({ columns: 4, columnFill: [1], rowFill: [1] });
+    const add = (slot: object) => grid.addChild(sized(10, 10), slot);
+    add({ columnSpan: 3 });
+    add({ rowSpan: 2 });
+    add({ row: 1, column: 1 });
+    add({});
+    add({});
+    add({});
+    layout(grid, 1000, 500);
+    const cell = ([x, y, width, height]: number[]) => [x / 250, y / 250, width / 250, height / 250];
+    expect(rects(grid).map(cell)).toEqual(
+      [
+        [0, 0, 3, 1],
+        [3, 0, 1, 2],
+        [1, 1, 1, 1],
+        [0, 1, 1, 1],
+        [2, 1, 1, 1],
+        [0, 2, 1, 1]
+      ].map(([x, y, w, h]) => [x, (y * 2) / 3, w, (h * 2) / 3].map((v) => expect.closeTo(v, 5)))
+    );
   });
 });
 

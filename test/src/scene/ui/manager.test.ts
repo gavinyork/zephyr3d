@@ -1,9 +1,11 @@
 import { MemoryFS, Observable } from '@zephyr3d/base';
 import { setApp } from '../../../../libs/scene/src/app/api';
 import { ScriptAttachment } from '../../../../libs/scene/src/scene/script_attachment';
+import { SystemFont } from '../../../../libs/scene/src/text/runtime/system_font';
 import { UIDocument } from '../../../../libs/scene/src/ui/document';
 import { UIManager } from '../../../../libs/scene/src/ui/manager';
 import { UICanvas } from '../../../../libs/scene/src/ui/panels';
+import { UITextInput } from '../../../../libs/scene/src/ui/text_input';
 import { UIButton } from '../../../../libs/scene/src/ui/widgets';
 import { ResourceManager } from '../../../../libs/scene/src/utility/serialization/manager';
 
@@ -16,6 +18,7 @@ function setup() {
   const attached: string[] = [];
   const engine = {
     VFS,
+    msdfTextAtlasManager: { whenReady: async () => {}, getAtlas: () => ({ ensureGlyph: () => null }) },
     resourceManager: new ResourceManager(VFS),
     _attachDeclaredScripts: async (document: UIDocument) => {
       attached.push(...document.scripts.map(({ script }) => script));
@@ -59,7 +62,7 @@ function setup() {
   const pointer = (type: string, x: number, y: number, pointerId = 1, pointerType = 'mouse') =>
     handler({ type, offsetX: x, offsetY: y, pointerId, pointerType, button: 0 });
   const key = (code: string, type = 'keydown', repeat = false) => {
-    const ev = { type, code, repeat, preventDefault: jest.fn() };
+    const ev = { type, code, key: code, repeat, preventDefault: jest.fn() };
     return handler(ev);
   };
   const make = (name = 'button', x = 0, y = 0) => {
@@ -73,6 +76,37 @@ function setup() {
     return { document, button, clicks, root };
   };
   return { ui, input, canvas, pointer, key, make, engine, attached, VFS };
+}
+
+function connectGamepad(input: { _uiGamepad: any }, ui: UIManager) {
+  const now = { down: '', pressed: '', released: '' };
+  input._uiGamepad = {
+    connected: true,
+    get active() {
+      return !!now.down;
+    },
+    isDown: (name: string) => now.down === name,
+    pressed: (name: string) => now.pressed === name,
+    released: (name: string) => now.released === name,
+    stick: () => ({ x: 0, y: 0 })
+  };
+  return {
+    press(name: string) {
+      Object.assign(now, { down: name, pressed: name });
+      ui._update(0.016);
+      Object.assign(now, { down: '', pressed: '', released: name });
+      ui._update(0.016);
+      now.released = '';
+      ui._update(0.016);
+    }
+  };
+}
+
+async function waitFor(condition: () => unknown) {
+  for (let i = 0; i < 100 && !condition(); i++) {
+    await new Promise((resolve) => setTimeout(resolve, 1));
+  }
+  expect(condition()).toBeTruthy();
 }
 
 describe('UIManager', () => {
@@ -208,6 +242,65 @@ describe('UIManager', () => {
       ui._update(0.1);
     }
     expect(document.focusedElement).toBe(others[2]);
+  });
+
+  test('a text field is filled with a gamepad and the keyboard on the screen', async () => {
+    jest.spyOn(SystemFont, 'get').mockReturnValue({
+      metrics: { unitsPerEm: 100, ascent: 80, descent: -20, lineGap: 0 },
+      findGlyph: () => 1,
+      getAdvance: () => 50,
+      getKerning: () => 0
+    } as unknown as SystemFont);
+    const { ui, input, make } = setup();
+    const { document, root } = make();
+    const field = root.addChild(new UITextInput(), { offsets: [0, 100, 200, 50] }).set({ name: 'field' });
+    document.modal = true;
+    document.defaultFocus = 'field';
+    const pad = connectGamepad(input, ui);
+    await ui.open(document);
+    pad.press('DPadDown');
+    const submit = jest.fn();
+    field.on('submit', submit);
+    pad.press('A');
+    await waitFor(() => ui.documents[1]?.focusVisible);
+    expect([field.editing, ui.usesGamepad]).toEqual([true, true]);
+    const keyboard = ui.documents[1];
+    expect(keyboard.focusedElement!.name).toBe('key-g');
+    pad.press('A');
+    pad.press('DPadLeft');
+    pad.press('A');
+    pad.press('X');
+    // Over the left side to the other end of the row
+    for (let i = 0; i < 4; i++) {
+      pad.press('DPadLeft');
+    }
+    expect(keyboard.focusedElement!.name).toBe("key-'");
+    keyboard.get('shift').focus();
+    pad.press('A');
+    keyboard.get('key-q').focus();
+    pad.press('A');
+    pad.press('A');
+    pad.press('Y');
+    expect(field.value).toBe('gQq ');
+    pad.press('Start');
+    expect([field.editing, field.focused, submit.mock.calls.length]).toEqual([false, true, 1]);
+    expect(ui.documents).toEqual([document]);
+    // B closes it and keeps the text
+    pad.press('A');
+    await waitFor(() => ui.documents[1]?.focusVisible);
+    pad.press('X');
+    pad.press('B');
+    expect([ui.documents.length, field.editing, field.value]).toEqual([1, false, '']);
+    jest.restoreAllMocks();
+  });
+
+  test('a menu shows where it begins when it is opened with a gamepad', async () => {
+    const { ui, input, make } = setup();
+    const { document, button } = make();
+    document.modal = true;
+    Object.assign(input, { lastDevice: 'gamepad' });
+    await ui.open(document);
+    expect([document.focusedElement, document.focusVisible]).toEqual([button, true]);
   });
 
   test('saves and opens files, with their scripts', async () => {

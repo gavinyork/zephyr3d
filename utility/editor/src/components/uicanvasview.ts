@@ -3,7 +3,7 @@ import { DRef } from '@zephyr3d/base';
 import type { FrameBuffer, Texture2D } from '@zephyr3d/device';
 import { ImGui } from '@zephyr3d/imgui';
 import type { UIDocument, UIElement, UIPanel } from '@zephyr3d/scene';
-import { UIButton, UICanvasSlot, UIHBox, UIStack, getDevice } from '@zephyr3d/scene';
+import { UICanvasSlot, UIControl, UIStack, getDevice } from '@zephyr3d/scene';
 import type { UIEditSession } from '../core/services/uieditsession';
 import { createDocument } from '../core/services/uieditsession';
 import { listElements } from '../core/services/uielements';
@@ -278,7 +278,7 @@ export class UICanvasView {
   private handleMouse(document: UIDocument, mouse: Point, hovered: boolean) {
     const io = ImGui.GetIO();
     const position = ImGui.GetItemRectMin();
-    if (hovered && io.MouseWheel !== 0) {
+    if (hovered && io.MouseWheel !== 0 && !(this._playing && this.forwardWheel(document, mouse))) {
       this.zoomAt(this._zoom * Math.pow(1.15, io.MouseWheel), {
         x: mouse.x - position.x,
         y: mouse.y - position.y
@@ -326,13 +326,19 @@ export class UICanvasView {
       this.release(drag);
     }
   }
-  private forwardMouse(document: UIDocument, mouse: Point, hovered: boolean) {
+  /** Position in the picture of the document, in its pixels */
+  private toPicture(mouse: Point) {
     const framebuffer = this._framebuffer.get()!;
     const ratio = framebuffer.getWidth() / (this.screen.width * this._zoom);
-    const init = {
-      x: (mouse.x - this._origin.x) * ratio,
-      y: (mouse.y - this._origin.y) * ratio
-    };
+    return { x: (mouse.x - this._origin.x) * ratio, y: (mouse.y - this._origin.y) * ratio };
+  }
+  /** Scrolls what is under the mouse while the document is tried out. Returns false when nothing is there. */
+  private forwardWheel(document: UIDocument, mouse: Point) {
+    const deltaY = -ImGui.GetIO().MouseWheel * 100 * document.cssPixel * document.scale;
+    return document.dispatchPointer({ type: 'wheel', ...this.toPicture(mouse), deltaY });
+  }
+  private forwardMouse(document: UIDocument, mouse: Point, hovered: boolean) {
+    const init = this.toPicture(mouse);
     if (!hovered && !this._drag) {
       document.leavePointer();
       return;
@@ -353,7 +359,7 @@ export class UICanvasView {
     const picked = pickElement(this._session.document, x, y);
     for (let element = picked?.parent ?? null; element; element = element.parent) {
       if (
-        element instanceof UIButton &&
+        element instanceof UIControl &&
         !this._session.selection.some((selected) => isIn(selected, element!))
       ) {
         return element;
@@ -719,7 +725,7 @@ export class UICanvasView {
     }
   }
   private drawInsertion(drawList: ImGui.DrawList, stack: UIStack, index: number) {
-    const horizontal = stack instanceof UIHBox;
+    const horizontal = !stack.vertical;
     const before = stack.children[index - 1]?.rect;
     const after = stack.children[index]?.rect;
     const { actualWidth, actualHeight, documentTransform } = stack;

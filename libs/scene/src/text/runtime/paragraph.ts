@@ -28,6 +28,19 @@ export type ParagraphOptions = {
   overflow?: 'visible' | 'ellipsis';
   /** Place of each line in `maxWidth`, or in the widest line when the width is unlimited */
   align?: 'left' | 'center' | 'right';
+  /** Give {@link ParagraphLine.stops}, for text that is edited */
+  stops?: boolean;
+};
+
+/**
+ * A place between two characters where a text cursor can be.
+ *
+ * @public
+ */
+export type ParagraphStop = {
+  /** Position in the text */
+  textIndex: number;
+  x: number;
 };
 
 /**
@@ -59,6 +72,12 @@ export type ParagraphLine = {
   baseline: number;
   /** Width without the spaces at the end */
   width: number;
+  /**
+   * Places of the text cursor on this line from left to right, if asked for. The one after the last
+   * character is only there where the text ends or a line feed follows; otherwise it is the first one of
+   * the next line.
+   */
+  stops?: ParagraphStop[];
 };
 
 /** @public */
@@ -322,7 +341,13 @@ function place(
     const top = lineIndex * lineHeight;
     const baseline = top + baselineOffset;
     const glyphStart = glyphs.length;
+    const stops: ParagraphStop[] = [];
+    let end = 0;
     measure(characters, range, size, spacing, (ch, x) => {
+      if (options.stops) {
+        stops.push({ textIndex: ch.textIndex, x });
+        end = x + ch.advance * size + spacing;
+      }
       if (ch.glyphIndex >= 0 && !ch.isSpace) {
         glyphs.push({
           font: ch.font,
@@ -346,6 +371,11 @@ function place(
       });
       width = x + ellipsis.advance * size;
     }
+    if (options.stops && range.end === characters.length && !characters[range.end - 1]?.isLineFeed) {
+      stops.push({ textIndex: text.length, x: end });
+    } else if (options.stops && range.start === characters.length) {
+      stops.push({ textIndex: text.length, x: 0 });
+    }
     lines.push({
       textStart: characters[range.start]?.textIndex ?? text.length,
       textEnd: characters[range.end]?.textIndex ?? text.length,
@@ -354,7 +384,8 @@ function place(
       x: 0,
       top,
       baseline,
-      width
+      width,
+      ...(options.stops ? { stops } : {})
     });
   });
 
@@ -367,6 +398,7 @@ function place(
       for (let i = line.glyphStart; i < line.glyphEnd; i++) {
         glyphs[i].x += line.x;
       }
+      line.stops?.forEach((stop) => (stop.x += line.x));
     }
   }
   return {

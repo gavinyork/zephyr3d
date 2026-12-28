@@ -2,7 +2,18 @@
  * User interfaces in the play tools: what the open documents show, and where to click an element
  */
 import type { UIDocument, UIElement } from '@zephyr3d/scene';
-import { UIButton, UIPanel, UIProgressBar, UIText, getDevice, getEngine } from '@zephyr3d/scene';
+import {
+  UIControl,
+  UIPanel,
+  UIProgressBar,
+  UIScrollView,
+  UISlider,
+  UIText,
+  UITextInput,
+  UIToggle,
+  getDevice,
+  getEngine
+} from '@zephyr3d/scene';
 
 const MAX_ELEMENTS = 200;
 
@@ -43,7 +54,9 @@ function getText(element: UIElement) {
 function describeElement(document: UIDocument, element: UIElement) {
   const { x, y, width, height } = getCanvasBounds(document, element);
   const cls = getEngine().resourceManager.getClassByObject(element);
-  const text = element instanceof UIText || element instanceof UIButton ? getText(element) : '';
+  const text = element instanceof UIText || element instanceof UIControl ? getText(element) : '';
+  const hasValue =
+    element instanceof UIProgressBar || element instanceof UIToggle || element instanceof UITextInput;
   return {
     name: element.name,
     path: getPath(element),
@@ -51,7 +64,7 @@ function describeElement(document: UIDocument, element: UIElement) {
     rect: [x, y, width, height].map((value) => Math.round(value * 10) / 10),
     shown: isShown(element),
     ...(text ? { text } : {}),
-    ...(element instanceof UIProgressBar ? { value: element.value } : {}),
+    ...(hasValue ? { value: element.value } : {}),
     ...(element.interactive ? { enabled: element.enabledInTree } : {}),
     ...(document.focusedElement === element ? { focused: true } : {})
   };
@@ -99,12 +112,8 @@ export function queryUI(filter: unknown): { ui?: unknown[]; ui_missing?: string[
   return { ui: documents, ...(missing.size > 0 ? { ui_missing: [...missing] } : {}) };
 }
 
-/**
- * Finds the point of the canvas to click an element at.
- *
- * @returns Why that is not possible as a text
- */
-export function findUIPoint(ref: unknown): { x: number; y: number } | string {
+/** Finds an element of the open documents by its name or path. Returns why there is none as a text. */
+function findTarget(ref: unknown): { document: UIDocument; element: UIElement } | string {
   if (typeof ref !== 'string' || !ref) {
     return '`element` takes the name of an element of the user interface, or its path from play_query';
   }
@@ -122,9 +131,65 @@ export function findUIPoint(ref: unknown): { x: number; y: number } | string {
   if (!target) {
     return `no open user interface has an element '${ref}'; play_query with ui: true lists them`;
   }
+  return isShown(target.element) ? target : `'${ref}' is not visible`;
+}
+
+/**
+ * Sets a text field, a slider or a toggle as the player does, so that scripts are told.
+ *
+ * @param submit - Press Enter in the text field afterwards
+ * @returns Why that is not possible as a text, or null
+ */
+export function setUIValue(ref: unknown, value: unknown, submit: boolean): string | null {
+  const target = findTarget(ref);
+  if (typeof target === 'string') {
+    return target;
+  }
+  const { element } = target;
+  if (!element.enabledInTree) {
+    return `'${ref}' is not enabled`;
+  }
+  if (element instanceof UITextInput) {
+    element.beginEdit();
+    element.select(0, Infinity);
+    element.insertText(String(value ?? ''));
+    if (submit) {
+      element.submit();
+    } else {
+      element.endEdit();
+    }
+  } else if (element instanceof UIToggle && typeof value === 'boolean') {
+    if (element.value !== value) {
+      element.toggle();
+    }
+  } else if (element instanceof UISlider && Number.isFinite(value)) {
+    element.value = value as number;
+    element.dispatchEvent('change');
+    element.dispatchEvent('commit');
+  } else {
+    return `'${ref}' does not take ${JSON.stringify(value)}: text fields take a text, sliders a number and toggles true or false`;
+  }
+  return null;
+}
+
+/**
+ * Finds the point of the canvas to click an element at. One in a scroll view is scrolled to.
+ *
+ * @returns Why that is not possible as a text
+ */
+export function findUIPoint(ref: unknown): { x: number; y: number } | string {
+  const target = findTarget(ref);
+  if (typeof target === 'string') {
+    return target;
+  }
   const { document, element } = target;
-  if (!isShown(element)) {
-    return `'${ref}' is not visible`;
+  for (let panel = element.parent; panel; panel = panel.parent) {
+    if (panel instanceof UIScrollView) {
+      panel.reveal(element);
+      // At once, for the click comes before the next frame
+      panel.scrollTo(panel.scrollOffset);
+      document.updateLayout();
+    }
   }
   const { x, y, width, height } = element.documentBounds;
   const center = { x: x + width / 2, y: y + height / 2 };

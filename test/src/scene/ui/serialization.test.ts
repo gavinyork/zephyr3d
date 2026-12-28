@@ -3,9 +3,12 @@ import { scriptProp } from '../../../../libs/scene/src/app/runtimescript';
 import { ScriptAttachment } from '../../../../libs/scene/src/scene/script_attachment';
 import { UIDocument } from '../../../../libs/scene/src/ui/document';
 import { UIPanel } from '../../../../libs/scene/src/ui/element';
-import { UICanvas, UIHBox } from '../../../../libs/scene/src/ui/panels';
+import { UISlider, UIToggle } from '../../../../libs/scene/src/ui/controls';
+import { UICanvas, UIGrid, UIHBox } from '../../../../libs/scene/src/ui/panels';
 import { registerScriptElements } from '../../../../libs/scene/src/ui/script_element';
+import { UIScrollView } from '../../../../libs/scene/src/ui/scroll_view';
 import { UISlot } from '../../../../libs/scene/src/ui/slot';
+import { UITextInput } from '../../../../libs/scene/src/ui/text_input';
 import { UIButton, UIImage, UIProgressBar, UIText } from '../../../../libs/scene/src/ui/widgets';
 import { ResourceManager } from '../../../../libs/scene/src/utility/serialization/manager';
 
@@ -65,6 +68,44 @@ describe('.zui data', () => {
     expect([bar.value, bar.direction]).toEqual([0.25, 'left']);
     expect([image.image, image.rotation, image.scale.y]).toEqual(['/assets/icon.png', 45, 2]);
     // Saving again gives the same file
+    expect((await roundTrip(copy)).json).toEqual(json);
+  });
+
+  test('keeps controls, containers and where the focus goes', async () => {
+    const root = new UICanvas();
+    const view = root.addChild(new UIScrollView().set({ name: 'view', bar: 'always', spacing: 4 }));
+    const grid = view.addChild(
+      new UIGrid().set({ name: 'grid', columns: 2, columnFill: [0, 1.5], focusEdge: 'wrap', rowSpacing: 8 })
+    );
+    grid.addChild(
+      new UIToggle().set({ name: 'toggle', kind: 'radio', group: 'g', value: true, focusUp: 'x' }),
+      {
+        column: 1,
+        rowSpan: 2,
+        padding: 3
+      }
+    );
+    grid.addChild(new UISlider().set({ name: 'slider', min: 10, max: 20, value: 15, step: 5, thumbSize: 9 }));
+    grid.addChild(
+      new UITextInput().set({ name: 'input', kind: 'password', maxLength: 8, value: 'a', caretWidth: 3 })
+    );
+    const { json, copy } = await roundTrip(new UIDocument(root));
+    const read = <T extends object>(object: T, ...keys: (keyof T)[]) => keys.map((key) => object[key]);
+    expect(read(copy.get('view', UIScrollView), 'bar', 'spacing', 'clipping')).toEqual(['always', 4, true]);
+    expect(read(copy.get('grid', UIGrid), 'columns', 'columnFill', 'focusEdge', 'rowSpacing')).toEqual([
+      2,
+      [0, 1.5],
+      'wrap',
+      8
+    ]);
+    const toggle = copy.get('toggle', UIToggle);
+    expect(read(toggle, 'kind', 'group', 'value', 'focusUp')).toEqual(['radio', 'g', true, 'x']);
+    expect(toggle.slot).toMatchObject({ column: 1, row: -1, rowSpan: 2 });
+    const slider = copy.get('slider', UISlider);
+    expect(read(slider, 'min', 'max', 'value', 'step')).toEqual([10, 20, 15, 5]);
+    expect(Array.from(slider.thumbSize)).toEqual([9, 9]);
+    const input = copy.get('input', UITextInput);
+    expect(read(input, 'kind', 'maxLength', 'value', 'caretWidth')).toEqual(['password', 8, 'a', 3]);
     expect((await roundTrip(copy)).json).toEqual(json);
   });
 

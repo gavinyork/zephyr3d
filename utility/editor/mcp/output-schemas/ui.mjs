@@ -6,7 +6,7 @@ const ISSUES = {
   issues: arr(
     obj({
       kind: enumOf(
-        ['outside', 'truncated', 'overflow', 'overlap', 'empty', 'small', 'missing_asset'],
+        ['outside', 'truncated', 'overflow', 'overlap', 'empty', 'small', 'missing_asset', 'missing_element'],
         'What kind of problem it is'
       ),
       element: str('Path of the element'),
@@ -73,8 +73,14 @@ export default {
   }),
   ui_undo: result({
     path: str('Path of the file'),
-    undone: arr(obj({ desc: str('What was done'), origin: str('user or agent') }), 'Steps undone, the latest first'),
-    redone: arr(obj({ desc: str('What was done'), origin: str('user or agent') }), 'Steps redone, the earliest first'),
+    undone: arr(
+      obj({ desc: str('What was done'), origin: str('user or agent') }),
+      'Steps undone, the latest first'
+    ),
+    redone: arr(
+      obj({ desc: str('What was done'), origin: str('user or agent') }),
+      'Steps redone, the earliest first'
+    ),
     can_undo: bool('Whether there is more to undo'),
     can_redo: bool('Whether there is something to redo'),
     ...SAVED

@@ -57,8 +57,13 @@ export const UI_CLASS_NAMES = [
   'UIOverlay',
   'UIHBox',
   'UIVBox',
+  'UIGrid',
+  'UIScrollView',
   'UIBox',
   'UIButton',
+  'UIToggle',
+  'UISlider',
+  'UITextInput',
   'UIText',
   'UIImage',
   'UIProgressBar'
@@ -249,15 +254,18 @@ function parseValue(prop: PropertyAccessor<any>, raw: unknown): Nullable<Require
       value.bool[0] = raw as boolean;
       break;
     case 'string': {
-      if (typeof raw !== 'string') {
+      // Lists of numbers, such as the shares of the columns of a grid, are written as text
+      const isList = Array.isArray(raw) && raw.every((item) => Number.isFinite(item));
+      const text = isList ? (raw as number[]).join(', ') : raw;
+      if (typeof text !== 'string') {
         fail('a text');
       }
       const values = prop.options?.enum?.values as string[] | undefined;
-      const match = values?.find((known) => normalize(known) === normalize(raw as string));
+      const match = values?.find((known) => normalize(known) === normalize(text as string));
       if (values && match === undefined) {
         fail(`one of ${values.join(', ')}`);
       }
-      value.str[0] = match ?? (raw as string);
+      value.str[0] = match ?? (text as string);
       break;
     }
     case 'object':

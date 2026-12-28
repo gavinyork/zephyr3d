@@ -6,7 +6,9 @@ import type { InputEventMap, InputManager } from '../app/inputmgr';
 import type { Scene } from '../scene';
 import type { UIDocument } from './document';
 import type { UIPointerInput } from './events';
+import { createUIKeyboard } from './keyboard';
 import { registerScriptElements } from './script_element';
+import type { UITextInput } from './text_input';
 
 /** @public */
 export type UIOpenOptions = {
@@ -15,6 +17,17 @@ export type UIOpenOptions = {
   /** Sets {@link UIDocument.modal} */
   modal?: boolean;
 };
+
+/**
+ * Makes the keyboard that is shown while a text field is edited with a gamepad. It types with
+ * {@link UITextInput.insertText} and the other methods of the field, and is closed when the field is not
+ * edited any more. The text is kept when it is closed by something else.
+ *
+ * @returns The keyboard, or null to type with that of the computer
+ *
+ * @public
+ */
+export type UIKeyboardFactory = (input: UITextInput) => Nullable<UIDocument> | Promise<Nullable<UIDocument>>;
 
 /** How far a stick has to be pushed to move the focus */
 const STICK_THRESHOLD = 0.5;
@@ -25,6 +38,10 @@ const ARROWS: Partial<Record<string, readonly [number, number]>> = {
   ArrowDown: [0, 1]
 };
 const ACTIVATE_KEYS = ['Enter', 'NumpadEnter', 'Space'];
+/** How fast the right stick moves the content of a scroll view, in units of the document per second */
+const SCROLL_SPEED = 1500;
+/** How far one step of the wheel goes when it is not given in pixels, by its unit: lines or pages */
+const WHEEL_UNITS: Partial<Record<number, number>> = { 1: 16, 2: 400 };
 
 /**
  * The user interface over the game: opens documents, draws them on top of everything else, and gives
@@ -68,6 +85,12 @@ export class UIManager {
   private _direction = '';
   private _repeatTime = 0;
   private _repeats = 0;
+  private _usesGamepad = false;
+  /**
+   * Makes the keyboard for text fields that are edited with a gamepad, {@link createUIKeyboard} by default.
+   * Null to have none.
+   */
+  keyboard: Nullable<UIKeyboardFactory> = createUIKeyboard;
   /** @internal */
   constructor(engine: Engine) {
     this._engine = engine;
@@ -75,6 +98,10 @@ export class UIManager {
   /** The open documents, from the bottom to the top */
   get documents(): readonly UIDocument[] {
     return this._documents;
+  }
+  /** Whether the interface was used last with a gamepad, and not with a mouse, a finger or keys */
+  get usesGamepad() {
+    return this._usesGamepad;
   }
   /**
    * Font file for text where neither the element nor the document has one. When empty, or for characters
@@ -134,6 +161,10 @@ export class UIManager {
     }
     if (!this._opened.includes(document)) {
       this.listen();
+      if (this._opened.length === 0) {
+        this._usesGamepad = this._input!.lastDevice === 'gamepad';
+      }
+      const showFocus = this._usesGamepad || this._documents.some(({ focusVisible }) => focusVisible);
       this._opened.push(document);
       document._setManager(this);
       this._documentChanged();
@@ -141,6 +172,10 @@ export class UIManager {
         await this.prepare(document);
       }
       await this._engine._attachDeclaredScripts(document);
+      if (document.modal && showFocus && !document.disposed) {
+        // Without a mouse the player has to see where the interface begins
+        document.focusDefault();
+      }
     }
     return document;
   }
@@ -342,6 +377,9 @@ export class UIManager {
     if (this._documents.length === 0) {
       return false;
     }
+    if (ev.type === 'pointerdown' || ev.type === 'keydown') {
+      this._usesGamepad = false;
+    }
     switch (type ?? ev.type) {
       case 'pointerdown':
       case 'pointermove':
@@ -390,15 +428,16 @@ export class UIManager {
       this._documents.forEach((document) => document.leavePointer(pointerId));
       return false;
     }
-    const lineSize = wheel.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 : 1;
+    const device = getDevice();
+    const unit = WHEEL_UNITS[wheel.deltaMode] ?? 1;
     const input: UIPointerInput = {
       type,
       ...getPixelPosition(ev),
       pointerId,
       pointerType: isWheel ? 'mouse' : ((ev as PointerEvent).pointerType as UIPointerInput['pointerType']),
       button: Math.max(0, ev.button),
-      deltaX: isWheel ? wheel.deltaX * lineSize : 0,
-      deltaY: isWheel ? wheel.deltaY * lineSize : 0
+      deltaX: isWheel ? wheel.deltaX * unit * device.getScaleX() : 0,
+      deltaY: isWheel ? wheel.deltaY * unit * device.getScaleY() : 0
     };
     if (!isWheel && input.pointerType === 'mouse') {
       this._mouse = { ...input, type: 'pointermove' };
@@ -453,10 +492,16 @@ export class UIManager {
     if (!document) {
       return false;
     }
+    if (document.dispatchKey(ev)) {
+      // Whether the browser does something with it as well is up to the element
+      return true;
+    }
     let used = false;
     const arrow = ARROWS[ev.code];
     if (arrow) {
       used = ev.type === 'keydown' && document.navigate(arrow[0], arrow[1]);
+    } else if (ev.code === 'Tab') {
+      used = ev.type === 'keydown' && document.focusNext(ev.shiftKey);
     } else if (ACTIVATE_KEYS.includes(ev.code)) {
       // Keys that repeat while held down press only once
       used = ev.repeat || document.activate(ev.type === 'keydown');
@@ -470,6 +515,9 @@ export class UIManager {
     return used;
   }
   private pollGamepad(deltaTime: number) {
+    if (this._input?._uiGamepad?.active) {
+      this._usesGamepad = true;
+    }
     const document = this.getNavigationDocument();
     const pad = document && this._input?._uiGamepad;
     if (!document || !pad?.connected) {
@@ -497,6 +545,11 @@ export class UIManager {
       document.navigate(x, y, step);
     } else {
       this._direction = '';
+    }
+    const scroll = pad.stick('RS');
+    if (scroll.x !== 0 || scroll.y !== 0) {
+      const distance = SCROLL_SPEED * deltaTime;
+      document.scrollBy(scroll.x * distance, -scroll.y * distance);
     }
     if (pad.pressed('A')) {
       document.activate(true);

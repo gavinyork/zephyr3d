@@ -8,7 +8,7 @@ import type { GlyphFont } from '../text/runtime/glyph_font';
 import { SystemFont } from '../text/runtime/system_font';
 import type { UIElement } from './element';
 import { UIPanel } from './element';
-import type { UINavigationDirection, UINavigationEvent, UIPointerInput } from './events';
+import type { UINavigationDirection, UINavigationEvent, UIPointerEventType, UIPointerInput } from './events';
 import { UIPointerEvent } from './events';
 import type { UIManager } from './manager';
 import { UIPainter } from './painter';
@@ -29,8 +29,10 @@ export type UIDocumentEventMap = {
 type PointerState = {
   /** The element the pointer is over and what it is in, from the inside out */
   hovered: UIElement[];
-  /** The element the pointer was pressed on */
+  /** The element the pointer was pressed on, or the one that took it over */
   captured: Nullable<UIElement>;
+  /** Whether releasing it on that element is a click */
+  clicks: boolean;
 };
 
 type Resource<T> = {
@@ -200,6 +202,10 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
   /** Pixels for each unit of the document */
   get scale() {
     return this._scale;
+  }
+  /** Size of a CSS pixel in units of the document, for distances that are felt, such as those of drags */
+  get cssPixel() {
+    return this._pixelRatio / this._scale;
   }
   /** Size of the screen in units of the document */
   get size(): UISize {
@@ -407,7 +413,8 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
         painter.restore();
       }
       if (element.clipping) {
-        painter.clip(0, 0, element.actualWidth, element.actualHeight);
+        const { x, y, width, height } = element.clipRect;
+        painter.clip(x, y, width, height);
       }
       for (const child of element.paintOrder) {
         this.paintElement(child, opacity, pixelSnapping);
@@ -447,7 +454,9 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
     const y = input.y / this._scale;
     const pointerId = input.pointerId ?? 0;
     const pointerType = input.pointerType ?? 'mouse';
-    const init = { ...input, x, y, pointerId, pointerType };
+    const deltaX = (input.deltaX ?? 0) / this._scale;
+    const deltaY = (input.deltaY ?? 0) / this._scale;
+    const init = { ...input, x, y, pointerId, pointerType, deltaX, deltaY };
     const hit = hitTest(this._root, x, y);
     if (input.type === 'wheel') {
       if (hit) {
@@ -457,7 +466,7 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
     }
     let state = this._pointers.get(pointerId);
     if (!state) {
-      state = { hovered: [], captured: null };
+      state = { hovered: [], captured: null, clicks: false };
       this._pointers.set(pointerId, state);
     }
     const captured = state.captured;
@@ -480,6 +489,7 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
           return !!captured;
         }
         state.captured = hit;
+        state.clicks = true;
         this.setHovered(state, hit, init);
         this.updatePressed(hit);
         this.setFocusVisible(false);
@@ -505,7 +515,7 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
         }
         this.updatePressed(captured);
         this.dispatch(new UIPointerEvent(input.type, captured, init));
-        if (over && !cancelled && !captured.disposed && captured.document === this) {
+        if (over && state.clicks && !cancelled && !captured.disposed && captured.document === this) {
           this.dispatch(new UIPointerEvent('click', captured, init));
         }
         return true;
@@ -523,15 +533,48 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
   isPointerCaptured(pointerId = 0) {
     return !!this._pointers.get(pointerId)?.captured;
   }
+  /**
+   * Gives a pressed pointer to another element, which gets its events from now on. The one that had it gets
+   * `pointercancel`, and releasing the pointer is no click. For containers whose content is dragged.
+   *
+   * @returns Whether the pointer is pressed on an element of the document
+   */
+  capturePointer(pointerId: number, element: UIElement): boolean {
+    const state = this._pointers.get(pointerId);
+    const old = state?.captured;
+    if (!state || !old || element.document !== this) {
+      return false;
+    }
+    state.clicks = false;
+    if (old !== element) {
+      state.captured = element;
+      this.updatePressed(old);
+      this.updatePressed(element);
+      const init = { x: NaN, y: NaN, pointerId, pointerType: 'mouse' } as const;
+      const event = new UIPointerEvent('pointercancel', old, init);
+      this.dispatch(event, element);
+    }
+    return true;
+  }
   /** Mouse cursor for the element a pointer is over, empty for the default one */
   getCursor(pointerId = 0) {
     return this._pointers.get(pointerId)?.hovered.find((element) => element.cursor)?.cursor ?? '';
   }
-  private dispatch(event: UIPointerEvent) {
-    if (!event.target.enabledInTree) {
+  /** @param end - Does not get the event, nor do its parents */
+  private dispatch(event: UIPointerEvent, end: Nullable<UIElement> = null) {
+    const isClick = event.type === ('click' satisfies UIPointerEventType);
+    if (isClick && !event.target.enabledInTree) {
       return;
     }
-    for (let element: Nullable<UIElement> = event.target; element; element = element.parent) {
+    for (
+      let element: Nullable<UIElement> = event.target;
+      element && element !== end;
+      element = element.parent
+    ) {
+      // What a disabled element is in can still be scrolled
+      if (!element.enabledInTree) {
+        continue;
+      }
       event.currentTarget = element;
       element.onPointer(event);
       element.dispatchEvent(event.type, event);
@@ -650,7 +693,65 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
         this.focusedElement = next;
       }
     }
+    if (step) {
+      this.revealFocus();
+    }
     return step && !!focused;
+  }
+  /**
+   * Moves the focus to the next element in the order of the tree, as the Tab key does, and from the last one
+   * to the first.
+   */
+  focusNext(backwards = false): boolean {
+    this.updateLayout();
+    const candidates: UIElement[] = [];
+    collectFocusable(this._root, null, candidates, true);
+    const index = this._focused ? candidates.indexOf(this._focused) : -1;
+    const count = candidates.length;
+    const next = this._focused
+      ? candidates[(index + (backwards ? count - 1 : 1)) % count]
+      : this.findDefaultFocus();
+    this.setFocusVisible(true);
+    this.focusedElement = next ?? null;
+    this.revealFocus();
+    next?.onTabFocus();
+    return !!next;
+  }
+  /** Gives the focus to the element that gets it first, and shows it */
+  focusDefault() {
+    this.updateLayout();
+    this.setFocusVisible(true);
+    this.focusedElement ??= this.findDefaultFocus();
+    this.revealFocus();
+  }
+  /**
+   * Gives a key to the focused element and those it is in, see {@link UIElement.onKey}. To the root when
+   * nothing has the focus.
+   *
+   * @returns Whether one of them used it
+   */
+  dispatchKey(ev: KeyboardEvent): boolean {
+    for (let element: Nullable<UIElement> = this._focused ?? this._root; element; element = element.parent) {
+      if (element.onKey(ev)) {
+        return true;
+      }
+    }
+    return false;
+  }
+  /**
+   * Moves the content of the container the focus is in, or of the first one that can, as the right stick of
+   * a gamepad does. Distances are in units of the document.
+   *
+   * @returns Whether anything moved
+   */
+  scrollBy(deltaX: number, deltaY: number): boolean {
+    this.updateLayout();
+    for (let element: Nullable<UIElement> = this._focused; element; element = element.parent) {
+      if (element instanceof UIPanel && element.scrollBy(deltaX, deltaY)) {
+        return true;
+      }
+    }
+    return scrollFirst(this._root, deltaX, deltaY);
   }
   /**
    * Presses or releases the focused element with a key or a gamepad button. It is clicked when released.
@@ -662,6 +763,7 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
         this.focusedElement = this.findDefaultFocus();
       }
       this.setFocusVisible(true);
+      this.revealFocus();
       if (this._focused && this._activated !== this._focused) {
         this._activated = this._focused;
         this.updatePressed(this._activated);
@@ -685,36 +787,67 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
   }
   /** Tells that Escape or the B button was pressed */
   cancel() {
-    this.dispatchEvent('cancel');
-  }
-  /** The nearest element in a direction that can have the focus */
-  findNextFocus(from: UIElement, direction: UINavigationDirection): Nullable<UIElement> {
-    this.updateLayout();
-    const candidates: UIElement[] = [];
-    collectFocusable(this._root, null, candidates);
-    const horizontal = direction === 'left' || direction === 'right';
-    const sign = direction === 'right' || direction === 'down' ? 1 : -1;
-    const source = getSides(from.documentBounds, horizontal);
-    // The side facing the direction, counted along it
-    const start = sign > 0 ? source.end : -source.start;
-    let best: Nullable<UIElement> = null;
-    let bestDistance = Infinity;
-    let bestOffset = Infinity;
-    for (const candidate of candidates) {
-      const sides = getSides(candidate.documentBounds, horizontal);
-      const distance = (sign > 0 ? sides.start : -sides.end) - start;
-      const overlaps = sides.sideStart < source.sideEnd - 0.5 && sides.sideEnd > source.sideStart + 0.5;
-      if (candidate === from || !overlaps || distance < -0.1) {
-        continue;
-      }
-      const offset = Math.hypot(sides.center - source.center, sides.sideCenter - source.sideCenter);
-      if (distance < bestDistance - 0.1 || (distance < bestDistance + 0.1 && offset < bestOffset)) {
-        best = candidate;
-        bestDistance = distance;
-        bestOffset = offset;
+    for (let element: Nullable<UIElement> = this._focused ?? this._root; element; element = element.parent) {
+      if (element.onCancel()) {
+        return;
       }
     }
-    return best;
+    this.dispatchEvent('cancel');
+  }
+  /**
+   * The element the focus moves to in a direction: the one that is set, see {@link UIElement.focusUp}, or
+   * else the nearest one there, as far as {@link UIPanel.focusEdge} of the containers allows.
+   */
+  findNextFocus(from: UIElement, direction: UINavigationDirection): Nullable<UIElement> {
+    this.updateLayout();
+    const target = this.findFocusTarget(from, direction);
+    if (target) {
+      return target;
+    }
+    let next: Nullable<UIElement> = null;
+    // What is scrolled out of view next to the element comes before what is outside
+    for (let panel = from.parent; panel && !next; panel = panel.parent) {
+      if (panel.scrollable) {
+        next = findNearest(from, direction, collectInside(panel));
+      }
+    }
+    if (!next) {
+      const candidates: UIElement[] = [];
+      collectFocusable(this._root, null, candidates);
+      next = findNearest(from, direction, candidates, false, getSeenBounds(from));
+    }
+    for (let panel = from.parent; panel && !(next && contains(panel, next)); panel = panel.parent) {
+      const target = this.findFocusTarget(panel, direction);
+      if (target) {
+        return target;
+      }
+      if (panel.focusEdge === 'wrap') {
+        return findNearest(from, direction, collectInside(panel), true);
+      }
+      if (panel.focusEdge === 'stop') {
+        return null;
+      }
+    }
+    return next;
+  }
+  /** The element that was set for a direction, or the first one in it that can have the focus */
+  private findFocusTarget(from: UIElement, direction: UINavigationDirection): Nullable<UIElement> {
+    const name = from.getFocusTarget(direction);
+    const element = name ? this.find(name) : null;
+    if (!element || isFocusable(element)) {
+      return element;
+    }
+    return element instanceof UIPanel ? (collectInside(element).find(isFocusable) ?? null) : null;
+  }
+  /** Scrolls the focused element into view */
+  private revealFocus() {
+    const element = this._focused;
+    for (let panel = element?.parent; element && panel; panel = panel.parent) {
+      if (panel.scrollable) {
+        this.updateLayout();
+        panel.reveal(element);
+      }
+    }
   }
   private findDefaultFocus(): Nullable<UIElement> {
     const element = this._defaultFocus ? this.find(this._defaultFocus) : null;
@@ -847,8 +980,15 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
         state.captured = null;
         this.updatePressed(captured);
         const init = { x: NaN, y: NaN, pointerId, pointerType: 'mouse' } as const;
-        captured.onPointer(new UIPointerEvent('pointercancel', captured, init));
-        captured.dispatchEvent('pointercancel', new UIPointerEvent('pointercancel', captured, init));
+        const event = new UIPointerEvent('pointercancel', captured, init);
+        // Also when it is not enabled any more, as well as what it is in, which may be dragged with it
+        for (const element of getPath(captured)) {
+          if (!event.propagationStopped) {
+            event.currentTarget = element;
+            element.onPointer(event);
+            element.dispatchEvent('pointercancel', event);
+          }
+        }
       }
       if (!keepHover) {
         state.hovered = state.hovered.filter((element) => !contains(root, element));
@@ -898,14 +1038,14 @@ function hitTest(element: UIElement, x: number, y: number): Nullable<UIElement> 
     return null;
   }
   if (element instanceof UIPanel) {
-    const { actualWidth, actualHeight } = element;
-    if (
-      element.clipping &&
-      !(local.x >= 0 && local.y >= 0 && local.x < actualWidth && local.y < actualHeight)
-    ) {
-      return null;
-    }
-    const children = element.paintOrder;
+    const clip = element.clipping ? element.clipRect : null;
+    const isInside =
+      !clip ||
+      (local.x >= clip.x &&
+        local.y >= clip.y &&
+        local.x < clip.x + clip.width &&
+        local.y < clip.y + clip.height);
+    const children = isInside ? element.paintOrder : [];
     for (let i = children.length - 1; i >= 0; i--) {
       const hit = hitTest(children[i], x, y);
       if (hit) {
@@ -941,26 +1081,110 @@ function isFocusable(element: UIElement) {
   return element.focusable && element.enabledInTree && !findInPath(element, (e) => !e.visible);
 }
 
-/** Collects the elements that can have the focus and are not completely cut off */
-function collectFocusable(element: UIElement, clip: Nullable<UIRect>, out: UIElement[]) {
+/**
+ * Collects the elements that can have the focus and are not completely cut off.
+ * @param scrolled - Also those that can be scrolled into view
+ */
+function collectFocusable(element: UIElement, clip: Nullable<UIRect>, out: UIElement[], scrolled = false) {
   if (!element.visible || !element.enabled) {
     return;
   }
-  const bounds = element.documentBounds;
-  if (element.focusable && (!clip || !!intersect(bounds, clip))) {
+  if (element.focusable && (!clip || !!intersect(element.documentBounds, clip))) {
     out.push(element);
   }
   if (element instanceof UIPanel) {
-    if (element.clipping) {
+    if (element.clipping && !(scrolled && element.scrollable)) {
+      const { x, y, width, height } = element.clipRect;
+      const bounds = element.documentTransform.getBounds(x, y, width, height);
       clip = clip ? intersect(bounds, clip) : bounds;
       if (!clip) {
         return;
       }
     }
     for (const child of element.children) {
-      collectFocusable(child, clip, out);
+      collectFocusable(child, clip, out, scrolled);
     }
   }
+}
+
+/** Elements in a container that can have the focus, or could after scrolling */
+function collectInside(panel: UIPanel) {
+  const result: UIElement[] = [];
+  for (const child of panel.children) {
+    collectFocusable(child, null, result, true);
+  }
+  return result;
+}
+
+/**
+ * Finds the nearest element in a direction, among those that are at least partly beside the one the focus
+ * comes from.
+ * @param wrap - Find the one farthest in the opposite direction instead
+ * @param bounds - Where the focus comes from
+ */
+function findNearest(
+  from: UIElement,
+  direction: UINavigationDirection,
+  candidates: readonly UIElement[],
+  wrap = false,
+  bounds = from.documentBounds
+) {
+  const horizontal = direction === 'left' || direction === 'right';
+  const sign = direction === 'right' || direction === 'down' ? 1 : -1;
+  const source = getSides(bounds, horizontal);
+  // The side facing the direction, counted along it
+  const start = wrap ? -Infinity : sign > 0 ? source.end : -source.start;
+  let best: Nullable<UIElement> = null;
+  let bestPosition = Infinity;
+  let bestOffset = Infinity;
+  for (const candidate of candidates) {
+    const sides = getSides(candidate.documentBounds, horizontal);
+    const position = sign > 0 ? sides.start : -sides.end;
+    const overlaps = sides.sideStart < source.sideEnd - 0.5 && sides.sideEnd > source.sideStart + 0.5;
+    if (candidate === from || !overlaps || position < start - 0.1) {
+      continue;
+    }
+    const offset = Math.hypot(sides.center - source.center, sides.sideCenter - source.sideCenter);
+    if (position < bestPosition - 0.1 || (position < bestPosition + 0.1 && offset < bestOffset)) {
+      best = candidate;
+      bestPosition = position;
+      bestOffset = offset;
+    }
+  }
+  return best;
+}
+
+/**
+ * Bounds of an element inside of what the containers around it show. While it is still being scrolled into
+ * view, it counts as being at their edge.
+ */
+function getSeenBounds(element: UIElement): UIRect {
+  const { x: elementX, y: elementY, width, height } = element.documentBounds;
+  let left = elementX;
+  let top = elementY;
+  let right = left + width;
+  let bottom = top + height;
+  for (let panel = element.parent; panel; panel = panel.parent) {
+    if (panel.clipping) {
+      const { x, y, width: clipWidth, height: clipHeight } = panel.clipRect;
+      const clip = panel.documentTransform.getBounds(x, y, clipWidth, clipHeight);
+      left = Math.min(Math.max(left, clip.x), clip.x + clip.width);
+      right = Math.min(Math.max(right, clip.x), clip.x + clip.width);
+      top = Math.min(Math.max(top, clip.y), clip.y + clip.height);
+      bottom = Math.min(Math.max(bottom, clip.y), clip.y + clip.height);
+    }
+  }
+  return { x: left, y: top, width: right - left, height: bottom - top };
+}
+
+/** Moves the content of the first container that can be scrolled and is seen */
+function scrollFirst(element: UIElement, deltaX: number, deltaY: number): boolean {
+  if (!element.visible || !(element instanceof UIPanel)) {
+    return false;
+  }
+  return (
+    element.scrollBy(deltaX, deltaY) || element.children.some((child) => scrollFirst(child, deltaX, deltaY))
+  );
 }
 
 function intersect(a: UIRect, b: UIRect): Nullable<UIRect> {

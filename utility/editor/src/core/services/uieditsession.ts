@@ -170,7 +170,20 @@ export class UIEditSession extends Observable<{
     const next = [...new Set(elements)].filter((element) => element.document === this._document);
     if (next.length !== this._selection.length || next.some((element, i) => element !== this._selection[i])) {
       this._selection = next;
+      if (next.length > 0) {
+        this.reveal(next[next.length - 1]);
+      }
       this.dispatchEvent('selection_changed');
+    }
+  }
+  /** Moves the content of scroll views so that an element is seen */
+  private reveal(element: UIElement) {
+    this._document.updateLayout();
+    for (let panel = element.parent; panel; panel = panel.parent) {
+      if (panel.scrollable) {
+        panel.reveal(element);
+        this._document.updateLayout();
+      }
     }
   }
   /**

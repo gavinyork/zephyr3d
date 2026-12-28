@@ -48,15 +48,26 @@ const CLASS_HINTS: Record<string, string> = {
   UIOverlay: 'Puts elements on top of one another',
   UIHBox: 'Puts elements in a row',
   UIVBox: 'Puts elements in a column',
+  UIGrid: 'Puts elements in the cells of a table, row by row',
+  UIScrollView: 'A column or row that can be longer than its view, and is scrolled',
   UIBox: 'A rectangle with a color or an image, behind what is in it',
   UIButton: 'A box that can be clicked',
+  UIToggle: 'A checkbox, a switch, or one choice of several',
+  UISlider: 'A bar with a thumb to choose a value',
+  UITextInput: 'A field to type text into',
   UIText: 'Text of one or more lines',
   UIImage: 'An image',
   UIProgressBar: 'A bar that fills up with its value'
 };
 
-const LABELS: Record<string, string> = { UIHBox: 'Row (HBox)', UIVBox: 'Column (VBox)' };
-const WRAPPERS = ['UICanvas', 'UIOverlay', 'UIHBox', 'UIVBox', 'UIBox', 'UIButton'];
+const LABELS: Record<string, string> = {
+  UIHBox: 'Row (HBox)',
+  UIVBox: 'Column (VBox)',
+  UIScrollView: 'Scroll View',
+  UITextInput: 'Text Input',
+  UIProgressBar: 'Progress Bar'
+};
+const WRAPPERS = ['UICanvas', 'UIOverlay', 'UIHBox', 'UIVBox', 'UIGrid', 'UIScrollView', 'UIBox', 'UIButton'];
 
 const IMAGE_PATTERN = /\.(?:png|jpe?g|tga|dds|webp|ktx2)$/i;
 /** Text is typed without a sign of when it is done, so that a pause makes the undo step */

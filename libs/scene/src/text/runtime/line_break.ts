@@ -325,6 +325,26 @@ function getSegmenter(granularity: 'word' | 'grapheme'): Segmenter | null {
 }
 
 /**
+ * Finds the word at a position in a text, or the spaces or the punctuation mark there.
+ * @internal
+ */
+export function findWord(text: string, index: number): { start: number; end: number } {
+  const segmenter = getSegmenter('word');
+  const segments = segmenter
+    ? Array.from(segmenter.segment(text), (s) => s.segment)
+    : (text.match(/[\p{L}\p{M}\p{N}_]+|\s+|[^]/gu) ?? []);
+  let start = 0;
+  for (const segment of segments) {
+    const end = start + segment.length;
+    if (index < end || end === text.length) {
+      return { start, end };
+    }
+    start = end;
+  }
+  return { start: 0, end: 0 };
+}
+
+/**
  * Splits a text into grapheme clusters, with CRLF as one.
  * @public
  */

@@ -140,7 +140,7 @@ describe('elements by description', () => {
     expect(() => setElementProperties(box, { opacity: 2 })).toThrow(/from 0 up to 1/);
     expect(() => setElementProperties(box, { visibility: 'gone' })).toThrow(/one of visible/);
     expect(box.width).toBe(7);
-    await expect(createElement({ class: 'Slider' })).rejects.toThrow(/no element class 'Slider'/);
+    await expect(createElement({ class: 'Slidebar' })).rejects.toThrow(/no element class 'Slidebar'/);
     await expect(createElement({ class: 'Box', color: 'red' } as any)).rejects.toThrow(/into properties/);
     await expect(
       createElement({ class: 'HBox', name: 'bar', children: [{ class: 'Text', properties: { size: 3 } }] })
@@ -455,6 +455,58 @@ test('layout problems are found on the screens they happen on', async () => {
   document.updateLayout();
   expect(document.size).toEqual({ width: 1920, height: 1080 });
   document.dispose();
+});
+
+test('what is scrolled out of view is no problem, but focus that goes nowhere is', async () => {
+  const row = (name: string, properties: Record<string, unknown> = {}) => ({
+    class: 'Slider',
+    name,
+    properties: { height: 50, ...properties }
+  });
+  const document = new UIDocument(
+    (await createElement({
+      class: 'Canvas',
+      children: [
+        {
+          class: 'ScrollView',
+          slot: { anchor: 'top_left', position: [0, 0], size: [400, 130] },
+          children: [row('a', { focusUp: 'b' }), row('b'), row('c', { focusDown: 'lost' }), row('d')]
+        },
+        {
+          class: 'Grid',
+          properties: { columns: 2, columnFill: [0, 1] },
+          slot: { anchor: 'top_right', position: [0, 0], size: [600, 300] },
+          children: [row('e'), row('f', { focusLeft: 'e' })]
+        }
+      ]
+    })) as UIPanel
+  );
+  document.defaultFocus = 'nothing';
+  const issues = await checkUIDocument(document, [[1920, 1080]], VFS);
+  expect(issues.map(({ kind, name, message }) => `${kind} ${name} ${/'(\w+)'/.exec(message)?.[1]}`)).toEqual([
+    'missing_element  nothing',
+    'missing_element c lost'
+  ]);
+  document.dispose();
+});
+
+test('selecting an element scrolls to it', async () => {
+  const { session, get } = await openSession();
+  const view = (await createElement({
+    class: 'ScrollView',
+    name: 'view',
+    children: Array.from({ length: 10 }, (_, i) => ({
+      class: 'Button',
+      name: `r${i}`,
+      properties: { height: 50 }
+    }))
+  })) as UIPanel;
+  (session.document.root as UICanvas).addChild(view, { size: [100, 200] });
+  session.select([get('r7')]);
+  expect((view as unknown as { scrollOffset: number }).scrollOffset).toBe(200);
+  // The button that is at the top of the view now
+  const { x, y } = view.documentBounds;
+  expect(pickElement(session.document, x + 5, y + 5)?.name).toBe('r4');
 });
 
 test('elements are found by name or path', async () => {

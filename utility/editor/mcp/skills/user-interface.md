@@ -22,14 +22,23 @@ The user sees your changes at once if they have the file open. While they have u
 - `Canvas` attaches each child to a point of it: `slot: { anchor: "bottom_right", position: [-32, -32], size: [240, 80] }`. Position goes right and down from the anchor, so it is negative for the right and bottom ones. Attach each part to the corner or side it belongs to. This is what keeps a HUD right on every screen.
 - With `stretch_top`, `stretch_bottom`, `stretch_left`, `stretch_right` or `fill` there is no position and size but `offsets`, without which it covers the side: for `fill` the margins `[left, top, right, bottom]`, for `stretch_top` `[left, y, right, height]`.
 - `HBox` and `VBox` put children in a row or column with `spacing`; `Overlay` puts them on top of one another; `Box` is an overlay with a background. Slot there: `padding: [left, top, right, bottom]`, `hAlign`, `vAlign` (`start`, `center`, `end`, `fill`), and in a row or column `fill`, the share of the free space.
+- `Grid` puts children in cells, row by row: `columns: 4`, `columnFill: [1]` for equally wide columns or `[0, 1]` for a narrow and a wide one (a form with labels), `columnSpacing`, `rowSpacing`. Slot: `columnSpan`, `rowSpan`, and `column`, `row` for a certain cell.
+- `ScrollView` is a column, or a row with `horizontal: true`, that is scrolled when it is longer than its slot. The wheel, a finger, the scroll bar, the right stick of a gamepad and the focus move it. For a long text without buttons in it, set `focusable: true`, so that keys reach it.
 - To let the content decide the size, give the slot in the canvas `autoSize: true`.
 - Later children cover earlier ones. Of several files, `zOrder` of the document decides, then the order of opening.
 
 A label in the middle of a button: `{ class: "Button", name: "start", children: [{ class: "Text", properties: { text: "Start", fontSize: 32 }, slot: { hAlign: "center", vAlign: "center" } }] }`.
 
+## Controls
+- `Toggle` is on or off (`value`). `kind`: `checkbox`, `switch`, `radio` for one choice of several (give those the same `group`), or `button`, which stays down, for tabs. Its label is a Text in it, which appears beside the mark and can be clicked too.
+- `Slider`: `value` from `min` to `max`, `step`, and `keyStep` for the distance a key goes. `direction: "up"` makes it vertical.
+- `TextInput`: `value`, `placeholder`, `maxLength`, `multiline`, `kind` (`text`, `password`, `number`, `decimal`, `email`, `url`, `tel`, `search`).
+- They dispatch `change` while the user changes the value, `commit` when that is done, and a text field `submit` for Enter. Setting `value` in a script dispatches nothing.
+- Everything works with a mouse, fingers, keys and gamepads without further work: arrows and sticks move the focus to the nearest control, Tab goes through all of them, A or Enter presses, and a text field opens a keyboard on the screen for gamepads. Where the nearest is the wrong one, name it in `focusUp`, `focusDown`, `focusLeft` or `focusRight`. `focusEdge` of a container decides what happens at its last element: `leave`, `stop` or `wrap`.
+
 ## Look
 - Use a few colors and two or three font sizes throughout. Text below 20 units is hard to read on a phone.
-- `Button` shades its `color` when the pointer is over it, when it is pressed and when it is disabled; `hoverColor`, `pressedColor` and `disabledColor` replace that. What keys have chosen gets an outline.
+- `Button` and the other controls shade their `color` when the pointer is over it, when it is pressed and when it is disabled; `hoverColor`, `pressedColor` and `disabledColor` replace that. What keys have chosen gets an outline (`focusedBorderColor`). The knob of a Slider has `thumb` properties, the mark of a Toggle `onColor` and `mark` ones.
 - Images are ordinary textures of the project: `image` of a Box, Button or Image. For a frame set `imageMode: "slice"` and `slice: [left, top, right, bottom]`, the borders that keep their size, in pixels of the image. Find some with `asset_search`, import them, or make simple ones with `texture_generate`.
 - Text uses the fonts of the system unless `font` names a font asset. System fonts differ between devices: leave some room, or set a font.
 
@@ -61,6 +70,8 @@ Attach it with `ui_edit { edits: [{ op: "document", properties: { scripts: [{ sc
 - A script of a node or the scene finds a user interface that is open with `getEngine().ui.find('/assets/ui/hud.zui')`. One the scene lists is loaded together with it, so it may not be there yet in `onAttached`: look it up when it is needed.
 - Change what is shown by setting properties of elements (`text`, `value`, `visible`, `opacity`) when the value changes.
 - Set `defaultFocus` of a menu to the name of its first button, so that keys and gamepads work from the start.
+- A settings slider: `const volume = menu.get('volume', UISlider); volume.value = settings.volume; volume.on('change', () => setVolume(volume.value)); volume.on('commit', () => save());`.
+- A chat line: open it with `input.beginEdit()`, and send on `input.on('submit', () => { send(input.value); input.value = ''; })`. The game gets the keys back after that.
 
 ## Elements of your own
 Where the built-in ones do not do, such as ring menus, gauges or minimaps, a script defines a class: its default export extends `UIElement`, or `UIPanel` when it has children. The class name in a `.zui` is the path of the script, and `ui_get_classes` lists it with its properties.
@@ -97,6 +108,7 @@ Start animations in `onAttached` with `requestUpdate()`; `update(dt)` then runs 
 ## Test it in play
 - `play_query { ui: true }` returns the open user interfaces from the bottom to the top and their elements: text, value, rect in canvas pixels, whether they are shown, enabled or focused. `ui: ["score", "health"]` returns only these; names that are not there come back in `ui_missing`.
 - `play_input { events: [{ type: "click", element: "start" }] }` clicks the middle of an element by name. It fails when the element is hidden or covered, as it would for the player.
+- `{ type: "set_value", element: "player_name", value: "Alex" }` fills a text field, `submit: true` presses Enter in it too; a number moves a slider, and `true` or `false` switches a toggle. Scripts get the same events as from the player. Keys sent with `play_input` do not type into text fields.
 - Input takes effect in the next `play_step`; opening a file takes a few frames more. Step 5 or so before looking.
 - The arrow keys, `Enter` or `Space`, and `Escape` move, press and cancel as they do for players: `{ type: "key_tap", code: "ArrowDown" }`.
 - `play_screenshot` shows the interface over the game.

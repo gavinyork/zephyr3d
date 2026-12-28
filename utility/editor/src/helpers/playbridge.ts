@@ -17,7 +17,7 @@ import { canvasToDataUrl, captureOnNextFrame, flushPendingCaptures } from './cap
 import { encodeBridgeResult, getNodeClassName, serializeEditablePropertyValue } from './mcpbridge';
 import { findMcpNode, mcpNodeId } from './mcpnodeid';
 import { getObjectEditableProperties } from './mcppropertyupdates';
-import { findUIPoint, queryUI } from './playui';
+import { findUIPoint, queryUI, setUIValue } from './playui';
 
 export type PlayMode = 'step' | 'realtime';
 
@@ -523,9 +523,23 @@ class PlaySession {
         }
         continue;
       }
+      if (type === 'set_value') {
+        const err = setUIValue(ev.element, ev.value, !!ev.submit);
+        if (err) {
+          return { err: `events[${i}]: ${err}` };
+        }
+        continue;
+      }
       if (type === 'wheel') {
-        const x = Number.isFinite(Number(ev.x)) ? Number(ev.x) : this._pointer.x;
-        const y = Number.isFinite(Number(ev.y)) ? Number(ev.y) : this._pointer.y;
+        let x = Number.isFinite(Number(ev.x)) ? Number(ev.x) : this._pointer.x;
+        let y = Number.isFinite(Number(ev.y)) ? Number(ev.y) : this._pointer.y;
+        if (ev.element !== undefined) {
+          const target = findUIPoint(ev.element);
+          if (typeof target === 'string') {
+            return { err: `events[${i}]: ${target}` };
+          }
+          ({ x, y } = target);
+        }
         canvas.dispatchEvent(
           new WheelEvent('wheel', {
             clientX: rect.left + x,
@@ -540,7 +554,7 @@ class PlaySession {
         continue;
       }
       return {
-        err: `events[${i}]: unknown type "${type}"; use key_down, key_up, key_tap, pointer_down, pointer_up, pointer_move, click or wheel`
+        err: `events[${i}]: unknown type "${type}"; use key_down, key_up, key_tap, pointer_down, pointer_up, pointer_move, click, wheel or set_value`
       };
     }
     return {

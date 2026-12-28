@@ -6,7 +6,7 @@ import { getRuntimeScriptProperties } from '../app/runtimescript';
 import type { GlyphFont } from '../text/runtime/glyph_font';
 import { SystemFont } from '../text/runtime/system_font';
 import type { UIDocument } from './document';
-import type { UIElementEventMap, UINavigationEvent, UIPointerEvent } from './events';
+import type { UIElementEventMap, UINavigationDirection, UINavigationEvent, UIPointerEvent } from './events';
 import type { UIPainter } from './painter';
 import type { UIShader } from './shader';
 import { UIOverlaySlot, UIScriptSlot, UISlot } from './slot';
@@ -35,6 +35,12 @@ export class UIElement extends Observable<UIElementEventMap> implements IDisposa
   private _enabled = true;
   private _interactive = false;
   private _focusable = false;
+  private readonly _focusTargets: Record<UINavigationDirection, string> = {
+    up: '',
+    down: '',
+    left: '',
+    right: ''
+  };
   private _cursor = '';
   private _opacity = 1;
   private _width = 0;
@@ -156,6 +162,42 @@ export class UIElement extends Observable<UIElementEventMap> implements IDisposa
   }
   set focusable(value: boolean) {
     this._focusable = !!value;
+  }
+  /**
+   * Name of the element that gets the focus when it leaves this one upwards, the nearest one there when
+   * empty. Of a container, the one that gets it when it leaves the container. The first element in it that
+   * can have the focus is taken when it can not itself.
+   */
+  get focusUp() {
+    return this._focusTargets.up;
+  }
+  set focusUp(value: string) {
+    this._focusTargets.up = value ?? '';
+  }
+  /** Name of the element that gets the focus downwards, see {@link UIElement.focusUp} */
+  get focusDown() {
+    return this._focusTargets.down;
+  }
+  set focusDown(value: string) {
+    this._focusTargets.down = value ?? '';
+  }
+  /** Name of the element that gets the focus to the left, see {@link UIElement.focusUp} */
+  get focusLeft() {
+    return this._focusTargets.left;
+  }
+  set focusLeft(value: string) {
+    this._focusTargets.left = value ?? '';
+  }
+  /** Name of the element that gets the focus to the right, see {@link UIElement.focusUp} */
+  get focusRight() {
+    return this._focusTargets.right;
+  }
+  set focusRight(value: string) {
+    this._focusTargets.right = value ?? '';
+  }
+  /** Name of the element that gets the focus in a direction, see {@link UIElement.focusUp} */
+  getFocusTarget(direction: UINavigationDirection) {
+    return this._focusTargets[direction];
   }
   /** CSS mouse cursor over the element, that of the parent when empty */
   get cursor() {
@@ -350,6 +392,23 @@ export class UIElement extends Observable<UIElementEventMap> implements IDisposa
   navigate(_ev: UINavigationEvent): boolean {
     return false;
   }
+  /**
+   * Called for keys that go down and up while the focus is on this element or on something in it, before
+   * they move the focus or press buttons. Return true if the element used the key; it also prevents what the
+   * browser does with it, if that is not wanted.
+   */
+  onKey(_ev: KeyboardEvent): boolean {
+    return false;
+  }
+  /**
+   * Called when Escape or the B button of a gamepad is pressed while the focus is on this element or on
+   * something in it. Return true if that ended something here, so that the menu stays open.
+   */
+  onCancel(): boolean {
+    return false;
+  }
+  /** Called when the focus came here with the Tab key, which goes on typing in text fields */
+  onTabFocus(): void {}
   /** Called when the hovered, pressed, focused or enabled state changes */
   onStateChanged(): void {}
   /**
@@ -577,6 +636,17 @@ export class UIElement extends Observable<UIElementEventMap> implements IDisposa
 }
 
 /**
+ * What happens when the focus would leave a container.
+ *
+ * - `leave`: it goes to the nearest element outside.
+ * - `stop`: it stays where it is.
+ * - `wrap`: it comes back in on the opposite side.
+ *
+ * @public
+ */
+export type UIFocusEdge = 'leave' | 'stop' | 'wrap';
+
+/**
  * An element that holds others and places them.
  *
  * To place children in a new way, derive from this class and override {@link UIPanel.measure} and
@@ -589,6 +659,7 @@ export class UIElement extends Observable<UIElementEventMap> implements IDisposa
 export class UIPanel<S extends UISlot = UISlot> extends UIElement {
   private readonly _children: UIElement[] = [];
   private _clipping = false;
+  private _focusEdge: UIFocusEdge = 'leave';
   /** Class with the properties this container has for each child */
   get slotClass(): new () => S {
     return UISlot as new () => S;
@@ -607,6 +678,13 @@ export class UIPanel<S extends UISlot = UISlot> extends UIElement {
   set clipping(value: boolean) {
     this._clipping = !!value;
     this.invalidatePaint();
+  }
+  /** What happens when keys or a gamepad would move the focus out of this container */
+  get focusEdge() {
+    return this._focusEdge;
+  }
+  set focusEdge(value: UIFocusEdge) {
+    this._focusEdge = value;
   }
   /**
    * Puts an element into this container.
@@ -675,6 +753,27 @@ export class UIPanel<S extends UISlot = UISlot> extends UIElement {
   /** The children in the order they are drawn, the last on top */
   get paintOrder(): readonly UIElement[] {
     return this._children;
+  }
+  /** The part of the element children are seen in while {@link UIPanel.clipping} is on: all of it */
+  get clipRect(): UIRect {
+    return { x: 0, y: 0, width: this.actualWidth, height: this.actualHeight };
+  }
+  /**
+   * Whether children that are cut off can be brought into view with {@link UIPanel.reveal}. The focus can
+   * then move on to them.
+   */
+  get scrollable() {
+    return false;
+  }
+  /** Brings something in the container into view, such as the element that got the focus */
+  reveal(_element: UIElement): void {}
+  /**
+   * Moves what is in the container, as the wheel does.
+   *
+   * @returns Whether anything moved. If not, the containers around this one are asked.
+   */
+  scrollBy(_deltaX: number, _deltaY: number): boolean {
+    return false;
   }
   /** Children overlap in the whole container by default */
   measure(availableWidth: number, availableHeight: number): UISize {

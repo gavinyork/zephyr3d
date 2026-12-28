@@ -6,7 +6,7 @@ import { UIElement } from './element';
 import type { UIBoxStyle, UIImageMode, UIPainter } from './painter';
 import { UIOverlay } from './panels';
 import { UIOverlaySlot, UISlot } from './slot';
-import type { UIColorSource, UIImageSource, UIMarginSource, UISize } from './types';
+import type { UIColorSource, UIImageSource, UIMarginSource, UIRect, UISize } from './types';
 import { parseUIColor, parseUIMargin } from './types';
 
 const WHITE: Immutable<Vector4> = new Vector4(1, 1, 1, 1);
@@ -101,74 +101,73 @@ export class UIBox extends UIOverlay {
 }
 
 /** @public */
-export type UIButtonState = 'normal' | 'hover' | 'pressed' | 'focused' | 'disabled';
+export type UIControlState = 'normal' | 'hover' | 'pressed' | 'focused' | 'disabled';
 
-const BUTTON_COLOR: Immutable<Vector4> = new Vector4(0.2, 0.26, 0.36, 1);
-const BUTTON_RADIUS: Immutable<Vector4> = new Vector4(8, 8, 8, 8);
+const CONTROL_COLOR: Immutable<Vector4> = new Vector4(0.2, 0.26, 0.36, 1);
+const CONTROL_RADIUS: Immutable<Vector4> = new Vector4(8, 8, 8, 8);
 
 /**
- * A button. Dispatches `click` when pressed and released.
+ * A box the user works with. It looks different under the mouse, while pressed, while chosen with keys or a
+ * gamepad, and while it is not enabled. The looks that are not set follow from the normal one.
  *
- * Holds the text or image to show on it as a child. The looks of the states that are not set follow from
- * the normal ones.
+ * Base of buttons, toggles and text fields, and of controls made by a project.
  *
  * @public
  */
-export class UIButton extends UIBox {
+export class UIControl extends UIBox {
   /** What is shown while a transition goes on */
   private readonly _shownColor = new Vector4(0, 0, 0, 0);
   private readonly _shownBorder = new Vector4(0, 0, 0, 0);
   private readonly _fromColor = new Vector4(0, 0, 0, 0);
   private readonly _fromBorder = new Vector4(0, 0, 0, 0);
   private _progress = 1;
-  private _shownState: Nullable<UIButtonState> = null;
+  private _shownState: Nullable<UIControlState> = null;
   constructor() {
     super();
     this.interactive = true;
     this.focusable = true;
-    this.cursor = 'pointer';
   }
   get color(): Immutable<Vector4> {
-    return this.getStyle('color', BUTTON_COLOR);
+    return this.getStyle('color', CONTROL_COLOR);
   }
   set color(value: UIColorSource) {
     super.color = value;
   }
   get cornerRadius(): Immutable<Vector4> {
-    return this.getStyle('cornerRadius', BUTTON_RADIUS);
+    return this.getStyle('cornerRadius', CONTROL_RADIUS);
   }
   set cornerRadius(value: UIMarginSource) {
     super.cornerRadius = value;
   }
-  /** Color while a mouse is over the button; a little lighter than the normal one by default */
+  /** Color while a mouse is over the control; a little lighter than the normal one by default */
   get hoverColor(): Immutable<Vector4> {
-    return this.getStyle<Immutable<Vector4> | null>('hoverColor', null) ?? mixRGB(this.color, 1, 0.12);
+    return this.getStyle<Immutable<Vector4> | null>('hoverColor', null) ?? lighten(this.color);
   }
   set hoverColor(value: UIColorSource) {
     this.setStyle('hoverColor', parseUIColor(value));
   }
-  /** Color while the button is pressed; darker than the normal one by default */
+  /** Color while the control is pressed; darker than the normal one by default */
   get pressedColor(): Immutable<Vector4> {
-    return this.getStyle<Immutable<Vector4> | null>('pressedColor', null) ?? mixRGB(this.color, 0, 0.25);
+    return this.getStyle<Immutable<Vector4> | null>('pressedColor', null) ?? darken(this.color);
   }
   set pressedColor(value: UIColorSource) {
     this.setStyle('pressedColor', parseUIColor(value));
   }
-  /** Color while the button is chosen with the keyboard or a gamepad; the hover color by default */
+  /** Color while the control is chosen with the keyboard or a gamepad; the hover color by default */
   get focusedColor(): Immutable<Vector4> {
     return this.getStyle('focusedColor', this.hoverColor);
   }
   set focusedColor(value: UIColorSource) {
     this.setStyle('focusedColor', parseUIColor(value));
   }
-  /** Color while the button is not enabled; the normal one by default */
+  /** Color while the control is not enabled; the normal one by default */
   get disabledColor(): Immutable<Vector4> {
     return this.getStyle('disabledColor', this.color);
   }
   set disabledColor(value: UIColorSource) {
     this.setStyle('disabledColor', parseUIColor(value));
   }
-  /** Image while a mouse is over the button; the normal one by default, as for the other states */
+  /** Image while a mouse is over the control; the normal one by default, as for the other states */
   get hoverImage(): UIImageSource {
     return this.getStyle('hoverImage', this.image);
   }
@@ -193,21 +192,21 @@ export class UIButton extends UIBox {
   set disabledImage(value: UIImageSource) {
     this.setStyle('disabledImage', value ?? null);
   }
-  /** Border color while the button is chosen with the keyboard or a gamepad */
+  /** Border color while the control is chosen with the keyboard or a gamepad */
   get focusedBorderColor(): Immutable<Vector4> {
     return this.getStyle('focusedBorderColor', WHITE);
   }
   set focusedBorderColor(value: UIColorSource) {
     this.setStyle('focusedBorderColor', parseUIColor(value));
   }
-  /** Border width while the button is chosen with the keyboard or a gamepad */
+  /** Border width while the control is chosen with the keyboard or a gamepad */
   get focusedBorderWidth() {
     return this.getStyle('focusedBorderWidth', 3);
   }
   set focusedBorderWidth(value: number) {
     this.setStyle('focusedBorderWidth', value);
   }
-  /** Opacity of the button with its content while it is not enabled */
+  /** Opacity of the control with its content while it is not enabled */
   get disabledOpacity() {
     return this.getStyle('disabledOpacity', 0.45);
   }
@@ -221,7 +220,7 @@ export class UIButton extends UIBox {
   set transitionTime(value: number) {
     this.setStyle('transitionTime', value);
   }
-  get state(): UIButtonState {
+  get state(): UIControlState {
     return !this.enabledInTree
       ? 'disabled'
       : this.pressed && (this.hovered || this.showsFocus)
@@ -236,7 +235,33 @@ export class UIButton extends UIBox {
     return super.paintOpacity * (this.enabledInTree ? 1 : this.disabledOpacity);
   }
   onStateChanged(): void {
-    if (this._shownState !== null && this._shownState !== this.state && this.transitionTime > 0) {
+    if (this._shownState !== this.state) {
+      this.startTransition();
+    }
+    this.invalidatePaint();
+  }
+  update(deltaTime: number): boolean {
+    if (this._progress < 1) {
+      this._progress = Math.min(1, this._progress + deltaTime / Math.max(this.transitionTime, 1e-3));
+      this.invalidatePaint();
+    }
+    return this._progress < 1;
+  }
+  /** Whether the focus should be visible: it is not when it came from a click */
+  protected get showsFocus() {
+    return this.focused && !!this.document?.focusVisible;
+  }
+  /** The fill color in a state, for controls that have more than the usual ones */
+  protected getStateColor(state: UIControlState): Immutable<Vector4> {
+    return state === 'normal' ? this.color : this[`${state}Color`];
+  }
+  /** The image in a state */
+  protected getStateImage(state: UIControlState): UIImageSource {
+    return state === 'normal' ? this.image : this[`${state}Image`];
+  }
+  /** Blends from the colors shown now to those of the current state. To call when these change. */
+  protected startTransition() {
+    if (this._shownState !== null && this.transitionTime > 0) {
       this._fromColor.set(this._shownColor);
       this._fromBorder.set(this._shownBorder);
       this._progress = 0;
@@ -244,47 +269,65 @@ export class UIButton extends UIBox {
     }
     this.invalidatePaint();
   }
-  update(deltaTime: number): boolean {
-    this._progress = Math.min(1, this._progress + deltaTime / Math.max(this.transitionTime, 1e-3));
-    this.invalidatePaint();
-    return this._progress < 1;
-  }
-  protected adoptSlot(old: UISlot) {
-    if (old.constructor !== UISlot) {
-      return super.adoptSlot(old);
-    }
-    const slot = new UIOverlaySlot();
-    slot.hAlign = 'center';
-    slot.vAlign = 'center';
-    slot.padding = [20, 10];
-    return slot;
-  }
   protected getBoxStyle(): UIBoxStyle {
     const state = this.state;
-    const style = super.getBoxStyle();
     // The images of the other states are loaded before they are needed
     for (const other of [this.hoverImage, this.pressedImage, this.focusedImage, this.disabledImage]) {
       this.getTexture(other);
     }
-    const color = state === 'normal' ? this.color : this[`${state}Color`];
-    const border = state === 'focused' ? this.focusedBorderColor : this.borderColor;
-    const image = state === 'normal' ? this.image : this[`${state}Image`];
+    const isFocused = state === 'focused';
+    const color = this.getStateColor(state) as Vector4;
+    const border = (isFocused ? this.focusedBorderColor : this.borderColor) as Vector4;
     this._shownState = state;
-    Vector4.lerp(this._fromColor, color as Vector4, this._progress, this._shownColor);
-    Vector4.lerp(this._fromBorder, border as Vector4, this._progress, this._shownBorder);
+    Vector4.lerp(this._fromColor, color, this._progress, this._shownColor);
+    Vector4.lerp(this._fromBorder, border, this._progress, this._shownBorder);
     return {
-      ...style,
+      ...super.getBoxStyle(),
       color: this._shownColor,
-      ...this.getImageStyle(image),
+      ...this.getImageStyle(this.getStateImage(state)),
       borderColor: this._shownBorder,
-      borderWidth:
-        state === 'focused' ? Math.max(this.borderWidth, this.focusedBorderWidth) : this.borderWidth
+      borderWidth: isFocused ? Math.max(this.borderWidth, this.focusedBorderWidth) : this.borderWidth
     };
   }
-  /** Whether the focus should be visible: it is not when it came from a click */
-  private get showsFocus() {
-    return this.focused && !!this.document?.focusVisible;
+}
+
+/**
+ * A button. Dispatches `click` when pressed and released.
+ *
+ * Holds the text or image to show on it as a child.
+ *
+ * @public
+ */
+export class UIButton extends UIControl {
+  constructor() {
+    super();
+    this.cursor = 'pointer';
   }
+  protected adoptSlot(old: UISlot) {
+    return old.constructor === UISlot ? createLabelSlot() : super.adoptSlot(old);
+  }
+}
+
+/**
+ * Puts a label in the middle with some space around
+ * @internal
+ */
+export function createLabelSlot() {
+  const slot = new UIOverlaySlot();
+  slot.hAlign = 'center';
+  slot.vAlign = 'center';
+  slot.padding = [20, 10];
+  return slot;
+}
+
+/** @internal */
+export function lighten(color: Immutable<Vector4>) {
+  return mixRGB(color, 1, 0.12);
+}
+
+/** @internal */
+export function darken(color: Immutable<Vector4>) {
+  return mixRGB(color, 0, 0.25);
 }
 
 /** Mixes white (1) or black (0) into a color */
@@ -675,17 +718,40 @@ const FILL_COLOR: Immutable<Vector4> = new Vector4(0.25, 0.65, 0.95, 1);
  */
 export class UIProgressBar extends UIBox {
   private _value = 0;
+  private _min = 0;
+  private _max = 1;
   private _direction: Exclude<UIFillDirection, 'radial'> = 'right';
-  /** How full the bar is, from 0 to 1 */
+  /** How full the bar is, from {@link UIProgressBar.min} to {@link UIProgressBar.max} */
   get value() {
-    return this._value;
+    // Not when it is set, for the range may change later
+    return Math.max(Math.min(this._value, this._max), this._min);
   }
   set value(value: number) {
-    value = Math.min(Math.max(value || 0, 0), 1);
+    value = value || 0;
     if (value !== this._value) {
       this._value = value;
       this.invalidatePaint();
     }
+  }
+  /** The value of an empty bar, 0 by default */
+  get min() {
+    return this._min;
+  }
+  set min(value: number) {
+    this._min = value || 0;
+    this.invalidatePaint();
+  }
+  /** The value of a full bar, 1 by default */
+  get max() {
+    return this._max;
+  }
+  set max(value: number) {
+    this._max = value || 0;
+    this.invalidatePaint();
+  }
+  /** How full the bar is, from 0 to 1 */
+  get fraction() {
+    return this._max > this._min ? (this.value - this._min) / (this._max - this._min) : 0;
   }
   /** The direction the bar grows in */
   get direction() {
@@ -727,18 +793,26 @@ export class UIProgressBar extends UIBox {
     const vertical = this._direction === 'up' || this._direction === 'down';
     return { width: Math.max(width, vertical ? 16 : 160), height: Math.max(height, vertical ? 160 : 16) };
   }
+  /** Where the bar is in the element */
+  protected getBarRect(): UIRect {
+    return { x: 0, y: 0, width: this.actualWidth, height: this.actualHeight };
+  }
   paint(painter: UIPainter): void {
-    super.paint(painter);
+    const bar = this.getBarRect();
+    painter.drawBox(bar.x, bar.y, bar.width, bar.height, this.getBoxStyle());
     const { x, y, z, w } = this.fillPadding;
-    const width = this.actualWidth - x - z;
-    const height = this.actualHeight - y - w;
-    if (this._value <= 0 || width <= 0 || height <= 0) {
+    const left = bar.x + x;
+    const top = bar.y + y;
+    const width = bar.width - x - z;
+    const height = bar.height - y - w;
+    const fraction = this.fraction;
+    if (fraction <= 0 || width <= 0 || height <= 0) {
       return;
     }
     const radius = this.cornerRadius;
     painter.save();
-    clipFill(painter, this._direction, this._value, x, y, width, height);
-    painter.drawBox(x, y, width, height, {
+    clipFill(painter, this._direction, fraction, left, top, width, height);
+    painter.drawBox(left, top, width, height, {
       color: this.fillColor,
       ...this.getImageStyle(this.fillImage),
       mode: this.imageMode,

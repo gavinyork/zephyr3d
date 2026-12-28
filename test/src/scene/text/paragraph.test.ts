@@ -103,6 +103,40 @@ describe('layoutParagraph', () => {
     expect(result.height).toBe(30);
   });
 
+  test('tells where a text cursor can be', () => {
+    const stops = (text: string, options: Partial<ParagraphOptions> = {}) =>
+      layout(text, { stops: true, ...options }).lines.map((line) =>
+        line.stops!.map(({ textIndex, x }) => [textIndex, x])
+      );
+    expect(stops('ab')).toEqual([
+      [
+        [0, 0],
+        [1, 5],
+        [2, 10]
+      ]
+    ]);
+    // Where a line breaks, the cursor is at the start of the next one
+    expect(stops('a b', { maxWidth: 6 })).toEqual([
+      [
+        [0, 0],
+        [1, 5]
+      ],
+      [
+        [2, 0],
+        [3, 5]
+      ]
+    ]);
+    expect(stops('a\n')).toEqual([
+      [
+        [0, 0],
+        [1, 5]
+      ],
+      [[2, 0]]
+    ]);
+    expect(stops('ab', { maxWidth: 20, align: 'right' })[0].map(([, x]) => x)).toEqual([10, 15, 20]);
+    expect(layout('ab').lines[0].stops).toBeUndefined();
+  });
+
   test('takes each character from the first font that has it', () => {
     const latin = new FakeFont((g) => g < '\u2e80');
     const all = new FakeFont();

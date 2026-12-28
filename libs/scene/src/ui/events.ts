@@ -28,7 +28,7 @@ export type UIPointerInput = {
   pointerType?: 'mouse' | 'touch' | 'pen';
   /** The button that went down or up, 0 for the main one */
   button?: number;
-  /** How far the wheel turned, in pixels */
+  /** How far the wheel turned, in pixels of what the document is drawn to */
   deltaX?: number;
   deltaY?: number;
 };
@@ -55,6 +55,7 @@ export class UIPointerEvent {
   /** `navigation` for a click made with the keyboard or a gamepad */
   readonly pointerType: 'mouse' | 'touch' | 'pen' | 'navigation';
   readonly button: number;
+  /** How far the wheel turned, in the units of the document */
   readonly deltaX: number;
   readonly deltaY: number;
   private _stopped: boolean;
@@ -137,11 +138,22 @@ export type UIElementEventMap = {
   pointermove: [ev: UIPointerEvent];
   pointerenter: [ev: UIPointerEvent];
   pointerleave: [ev: UIPointerEvent];
-  /** The system took the pointer away, no `pointerup` will come */
+  /** The pointer was taken away, by the system or another element. No `pointerup` will come. */
   pointercancel: [ev: UIPointerEvent];
   /** Pressed and released on the element, or activated with the keyboard or a gamepad */
   click: [ev: UIPointerEvent];
   wheel: [ev: UIPointerEvent];
+  /**
+   * The user changed the value of a slider, a toggle or a text field. Comes again and again while a
+   * slider is dragged. Setting the value in a script does not cause it.
+   */
+  change: [];
+  /** The user is done changing the value: let go of the slider, pressed Enter, or left the text field */
+  commit: [];
+  /** Enter was pressed in a text field, or the key for it on a keyboard on the screen. After `commit`. */
+  submit: [];
+  /** What is in a {@link UIScrollView} moved */
+  scroll: [];
   /** Got the focus, does not go on to parents */
   focus: [];
   /** Lost the focus, does not go on to parents */

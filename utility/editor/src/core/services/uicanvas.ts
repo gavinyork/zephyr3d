@@ -1,7 +1,7 @@
 import type { Nullable } from '@zephyr3d/base';
 import type { UIDocument, UIElement, UISize, UIRect } from '@zephyr3d/scene';
 import type { UIStack } from '@zephyr3d/scene';
-import { UIBox, UICanvasSlot, UIHBox, UIPanel } from '@zephyr3d/scene';
+import { UIBox, UICanvasSlot, UIPanel, UIProgressBar, UITextInput } from '@zephyr3d/scene';
 import type { UIElementSpec } from './uielements';
 
 // What the canvas of the user interface editor does with elements: finding, moving, resizing and
@@ -30,8 +30,14 @@ function visit(
   const inside =
     local.x >= 0 && local.y >= 0 && local.x < element.actualWidth && local.y < element.actualHeight;
   if (element instanceof UIPanel) {
-    if (element.clipping && !inside) {
-      return null;
+    const clip = element.clipRect;
+    const isSeen =
+      local.x >= clip.x &&
+      local.y >= clip.y &&
+      local.x < clip.x + clip.width &&
+      local.y < clip.y + clip.height;
+    if (element.clipping && !isSeen) {
+      return inside && accept(element) ? element : null;
     }
     for (const child of [...element.paintOrder].reverse()) {
       const found = visit(child, x, y, accept);
@@ -71,8 +77,13 @@ export function pickContainer(document: UIDocument, x: number, y: number, except
     document.root,
     x,
     y,
-    (element) => element === document.root || (element instanceof UIPanel && !isExcepted(element))
+    (element) => element === document.root || (holdsElements(element) && !isExcepted(element))
   ) as UIPanel;
+}
+
+/** Whether other elements are put into one. Bars and text fields could have some, but seldom do. */
+function holdsElements(element: UIElement) {
+  return element instanceof UIPanel && !(element instanceof UIProgressBar || element instanceof UITextInput);
 }
 
 /** Whether both anchors of a slot are at the same place along an axis, so that the size is given */
@@ -211,7 +222,7 @@ export function snap(
 
 /** Where an element dragged to a position in a row or column goes, as an index for insertChild() */
 export function getStackIndex(stack: UIStack, element: UIElement, x: number, y: number) {
-  const horizontal = stack instanceof UIHBox;
+  const horizontal = !stack.vertical;
   const position = horizontal ? x : y;
   let index = 0;
   stack.children.forEach((child, i) => {
@@ -265,6 +276,32 @@ export function getInitialSpec(className: string): UIElementSpec & { size: [numb
           }
         ],
         size: [240, 72]
+      };
+    case 'UIToggle':
+      return {
+        class: className,
+        name: 'toggle',
+        properties: { value: true },
+        children: [{ class: 'UIText', properties: { text: 'Toggle', fontSize: 28 } }],
+        size: [240, 48]
+      };
+    case 'UISlider':
+      return { class: className, name: 'slider', properties: { value: 0.5 }, size: [400, 40] };
+    case 'UITextInput':
+      return {
+        class: className,
+        name: 'input',
+        properties: { placeholder: 'Type here', fontSize: 28 },
+        size: [400, 60]
+      };
+    case 'UIScrollView':
+      return { class: className, name: 'scroll', properties: { spacing: 8 }, size: [400, 400] };
+    case 'UIGrid':
+      return {
+        class: className,
+        name: 'grid',
+        properties: { columns: 3, columnFill: '1', columnSpacing: 8, rowSpacing: 8 },
+        size: [480, 360]
       };
     case 'UIBox':
       return {

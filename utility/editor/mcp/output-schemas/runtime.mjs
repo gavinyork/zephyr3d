@@ -186,7 +186,7 @@ export default {
             rect: vec('[x, y, width, height] in canvas pixels, as play_input takes them'),
             shown: bool('Whether it and all it is in are visible'),
             text: str('The text it shows'),
-            value: num('How full a progress bar is'),
+            value: any('How full a bar or slider is, the text in a text field, or whether a toggle is on'),
             enabled: bool('Whether it can be clicked'),
             focused: bool('Whether it is chosen with keys or a gamepad')
           }),

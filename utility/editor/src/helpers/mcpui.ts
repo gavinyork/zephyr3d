@@ -47,8 +47,17 @@ const CLASS_DESCRIPTIONS: Record<string, string> = {
   UIOverlay: 'Container: puts children on top of one another, aligned in it. To center something.',
   UIHBox: 'Container: puts children in a row.',
   UIVBox: 'Container: puts children in a column.',
+  UIGrid:
+    'Container: puts children in the cells of a table, row by row. For inventories and forms. Give columns; columnFill [1] makes them equally wide.',
+  UIScrollView:
+    'Container: a column, or a row when horizontal, that is scrolled when it is longer than the view. For lists. Its slot needs a size.',
   UIBox: 'Container that draws a rectangle behind its children: color, image, border, rounded corners.',
   UIButton: 'A box that can be clicked and chosen with keys or a gamepad. Its label is a Text in it.',
+  UIToggle:
+    'On or off: kind checkbox, radio (with group, for one choice of several), switch or button (for tabs). Its label is a Text in it, placed beside the mark.',
+  UISlider: 'A bar with a thumb to choose a value from min to max, in steps if step is set.',
+  UITextInput:
+    'A field to type text into, with kind password, number and others, or multiline. With a gamepad it opens a keyboard on the screen.',
   UIText: 'Text of one or more lines.',
   UIImage: 'An image, also nine-slice, tiled or uncovered in part.',
   UIProgressBar: 'A bar that is filled as far as its value, for health and loading.'

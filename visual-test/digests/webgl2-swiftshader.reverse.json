@@ -750,6 +750,14 @@
       },
       "size": 512
     },
+    "ui-controls": {
+      "accepted": {
+        "win32-x64": [
+          "2d87b825b00d8b304c959643b8a2d6c1"
+        ]
+      },
+      "size": 512
+    },
     "ui-shapes": {
       "accepted": {
         "win32-x64": [

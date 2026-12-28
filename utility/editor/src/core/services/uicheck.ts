@@ -17,7 +17,8 @@ export type UIIssueKind =
   /** Hard to read or to hit on that screen */
   | 'small'
   /** Uses a file that is not there */
-  | 'missing_asset';
+  | 'missing_asset'
+  | 'missing_element';
 
 export type UIIssue = {
   kind: UIIssueKind;
@@ -46,12 +47,16 @@ function isShown(element: UIElement) {
   return true;
 }
 
-/** The part of an element that is not cut off by the containers it is in */
-function getVisibleBounds(element: UIElement): Bounds {
+/**
+ * The part of an element that is not cut off by the containers it is in
+ * @param scrolled - Do not count what can be scrolled into view as cut off
+ */
+function getVisibleBounds(element: UIElement, scrolled = false): Bounds {
   let { x, y, width, height } = element.documentBounds;
   for (let parent = element.parent; parent; parent = parent.parent) {
-    if (parent.clipping) {
-      const clip = parent.documentBounds;
+    if (parent.clipping && !(scrolled && parent.scrollable)) {
+      const rect = parent.clipRect;
+      const clip = parent.documentTransform.getBounds(rect.x, rect.y, rect.width, rect.height);
       const right = Math.min(x + width, clip.x + clip.width);
       const bottom = Math.min(y + height, clip.y + clip.height);
       x = Math.max(x, clip.x);
@@ -137,7 +142,8 @@ function checkSize(document: UIDocument, report: (kind: UIIssueKind, e: UIElemen
   const targets = shown.filter((element) => element.interactive && element.focusable);
   targets.forEach((element, i) => {
     const bounds = getVisibleBounds(element);
-    const size = Math.min(bounds.width, bounds.height) * scale;
+    const whole = getVisibleBounds(element, true);
+    const size = Math.min(whole.width, whole.height) * scale;
     if (size > 0 && size < MIN_TARGET_SIZE) {
       report('small', element, `is only ${format(size)} pixels to click`);
     }
@@ -188,7 +194,7 @@ export async function checkUIDocument(
     (size: readonly [number, number] | null) => (kind: UIIssueKind, e: UIElement, text: string) => {
       const element = getElementPath(e);
       // The amount differs between screens, the first one is told
-      const key = `${kind} ${element} ${kind === 'overlap' ? text : ''}`;
+      const key = `${kind} ${element} ${kind === 'overlap' || kind === 'missing_element' ? text : ''}`;
       const issue: UIIssue = issues.get(key) ?? {
         kind,
         element,
@@ -207,7 +213,17 @@ export async function checkUIDocument(
   }
   document.setTargetSize(document.designWidth, document.designHeight);
   const report = addTo(null);
+  if (document.defaultFocus && !document.find(document.defaultFocus)) {
+    const name = document.defaultFocus;
+    report('missing_element', document.root, `is to focus '${name}' first, which does not exist`);
+  }
   for (const element of listElements(document)) {
+    for (const direction of ['up', 'down', 'left', 'right'] as const) {
+      const name = element.getFocusTarget(direction);
+      if (name && !document.find(name)) {
+        report('missing_element', element, `moves the focus ${direction} to '${name}', which does not exist`);
+      }
+    }
     for (const { property, path } of getUsedAssets(element)) {
       if (!(await vfs.exists(path))) {
         report('missing_asset', element, `uses ${path} as ${property}, which does not exist`);

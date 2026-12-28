@@ -7,12 +7,17 @@ import {
   UICanvas,
   UIDocument,
   UIElement,
+  UIGrid,
   UIHBox,
   UIImage,
   UIOverlay,
   UIProgressBar,
+  UIScrollView,
   UIShader,
+  UISlider,
   UIText,
+  UITextInput,
+  UIToggle,
   UIVBox
 } from '@zephyr3d/scene';
 import type { VisualScene } from '../types';
@@ -368,4 +373,112 @@ export const uiText: VisualScene = {
     await document.whenReady();
   },
   overlay: (target) => text!.render(target)
+};
+
+class TestInput extends UITextInput {
+  protected getFonts(): GlyphFont[] {
+    return [font as unknown as FontAsset];
+  }
+}
+
+let controls: UIDocument | null = null;
+
+export const uiControls: VisualScene = {
+  name: 'ui-controls',
+  description:
+    'User interface controls: toggles of all kinds, sliders, text fields, a grid with cells of several columns and rows, scroll views with their bars.',
+  async setup({ scene, size }) {
+    bareScene(scene);
+    controls?.dispose();
+    const { document, place } = createDocument(size);
+    controls = document;
+    const image = createFrameTexture();
+    const label = (text: string) => new TestText().set({ text, fontSize: 22 } as UIProps<TestText>);
+
+    (['checkbox', 'radio', 'switch', 'button'] as const).forEach((kind, row) => {
+      [false, true].forEach((value, column) => {
+        const toggle = new UIToggle().set({ kind, value, enabled: row !== 1 || !value });
+        toggle.addChild(label(value ? 'EL' : 'VO'));
+        place(toggle, 16 + column * 118, 12 + row * 44, 108, 38);
+      });
+    });
+    place(
+      new UIToggle().set({ value: true, markSize: 44, markColor: '#ffd98a', cornerRadius: 22 }),
+      16,
+      190,
+      44,
+      44
+    );
+    place(
+      new UIToggle().set({ value: true, markSize: 44, markImage: image, onColor: '#702828' }),
+      76,
+      190,
+      44,
+      44
+    );
+
+    [0, 0.3, 1].forEach((value, i) => {
+      place(new UISlider().set({ value }), 262, 8 + i * 36, 236, 32);
+    });
+    place(
+      new UISlider().set({
+        ...{
+          min: -10,
+          max: 10,
+          value: 4,
+          barThickness: 0,
+          thumbSize: [14, 28],
+          thumbRadius: 4,
+          cornerRadius: 6
+        },
+        ...{ thumbColor: '#ffd98a', direction: 'left' }
+      }),
+      262,
+      120,
+      236,
+      28
+    );
+    place(new UISlider().set({ value: 0.7, direction: 'up' }), 150, 186, 32, 100);
+    place(new UISlider().set({ value: 0.7, direction: 'down', enabled: false }), 200, 186, 32, 100);
+
+    const field = (props: UIProps<UITextInput>, x: number, y: number, width: number, height: number) =>
+      place(new TestInput().set(props as UIProps<TestInput>), x, y, width, height);
+    field({ placeholder: 'LOVE' }, 262, 160, 112, 40);
+    field({ value: 'OLE', align: 'right', textColor: '#ffd98a' }, 386, 160, 112, 40);
+    // Starts at the left when it is too long
+    field({ value: 'LOVE VOLE OLE OiL', align: 'center' }, 262, 208, 112, 40);
+    field(
+      { value: 'LOVE OLE VEiL OVE LiVE', multiline: true, fontSize: 18, enabled: false },
+      386,
+      208,
+      112,
+      72
+    );
+
+    const grid = place(new UIGrid(), 16, 300, 230, 196);
+    grid.set({ columns: 4, columnFill: [0, 1, 1, 2], rowFill: [1, 1, 0], columnSpacing: 6, rowSpacing: 6 });
+    const cell = (slot: object, color: string) =>
+      grid.addChild(new UIBox().set({ color, cornerRadius: 6, minSize: 30 }), slot);
+    cell({ columnSpan: 2 }, '#4a90d9');
+    cell({ rowSpan: 2, column: 2, row: 0 }, '#d9a441');
+    for (let i = 0; i < 6; i++) {
+      cell(i === 3 ? { hAlign: 'center', vAlign: 'end', padding: 4 } : {}, i % 2 ? '#50c878' : '#8a5fd0');
+    }
+
+    const fill = (view: UIScrollView, count: number) => {
+      for (let i = 0; i < count; i++) {
+        view.addChild(new UIButton().set({ width: 84, height: 40, color: '#24476f' })).addChild(label('OVE'));
+      }
+      return view.set({ spacing: 6 });
+    };
+    const down = fill(place(new UIScrollView(), 262, 300, 112, 196), 8);
+    const right = fill(place(new UIScrollView(), 386, 300, 112, 70), 5);
+    right.set({ horizontal: true, barThickness: 6, barColor: '#ffd98a' });
+    const fits = fill(place(new UIScrollView(), 386, 386, 112, 110), 2);
+    fits.bar = 'always';
+    await document.whenReady();
+    down.scrollTo(90);
+    right.scrollTo(Infinity);
+  },
+  overlay: (target) => controls!.render(target)
 };

@@ -1016,6 +1016,14 @@
       },
       "size": 512
     },
+    "ui-controls": {
+      "accepted": {
+        "win32-x64": [
+          "f09c27f2b1eb48eb33982bf4dfed9499"
+        ]
+      },
+      "size": 512
+    },
     "ui-shapes": {
       "accepted": {
         "win32-x64": [

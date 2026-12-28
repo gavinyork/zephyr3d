@@ -1,5 +1,5 @@
 import type { UIDocument, UIElement } from '@zephyr3d/scene';
-import { UIButton, UICanvasSlot, UIPanel, UIText } from '@zephyr3d/scene';
+import { UICanvasSlot, UIControl, UIPanel, UIProgressBar, UIText } from '@zephyr3d/scene';
 import type { UIEditSession } from './uieditsession';
 import type { UIElementSpec } from './uielements';
 import {
@@ -56,8 +56,9 @@ function editSelection<T>(
 /** The container something new goes into when it is not said: the selected one, or that of the selected element */
 export function getTargetContainer(session: UIEditSession): UIPanel {
   let element: UIElement | null = session.selection[session.selection.length - 1] ?? null;
-  // What is added after a button is rarely meant to be in it
-  while (element && (!(element instanceof UIPanel) || (element instanceof UIButton && element.parent))) {
+  // What is added after a button or a slider is rarely meant to be in it
+  const isControl = () => element instanceof UIControl || element instanceof UIProgressBar;
+  while (element && (!(element instanceof UIPanel) || (isControl() && element.parent))) {
     element = element.parent;
   }
   return (element ?? session.document.root) as UIPanel;

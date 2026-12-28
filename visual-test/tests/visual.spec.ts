@@ -236,7 +236,8 @@ const REGRESSION_SCENE_NAMES = [
   'physics-joints',
   'physics-vehicle',
   'ui-shapes',
-  'ui-text'
+  'ui-text',
+  'ui-controls'
 ];
 
 // Kept out of the default suite while these candidate presets await GPU review

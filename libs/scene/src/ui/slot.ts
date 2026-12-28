@@ -170,6 +170,50 @@ export class UIOverlaySlot extends UISlot {
 }
 
 /**
+ * Place of a child of a {@link UIGrid}.
+ *
+ * @public
+ */
+export class UIGridSlot extends UIOverlaySlot {
+  private _column = -1;
+  private _row = -1;
+  private _columnSpan = 1;
+  private _rowSpan = 1;
+  /** Column the child starts in, counted from 0; -1 for the next free one */
+  get column() {
+    return this._column;
+  }
+  set column(value: number) {
+    this._column = Math.max(-1, Math.floor(value));
+    this.invalidate();
+  }
+  /** Row the child starts in, counted from 0; -1 for the next free one */
+  get row() {
+    return this._row;
+  }
+  set row(value: number) {
+    this._row = Math.max(-1, Math.floor(value));
+    this.invalidate();
+  }
+  /** Number of columns the child covers */
+  get columnSpan() {
+    return this._columnSpan;
+  }
+  set columnSpan(value: number) {
+    this._columnSpan = Math.max(1, Math.floor(value));
+    this.invalidate();
+  }
+  /** Number of rows the child covers */
+  get rowSpan() {
+    return this._rowSpan;
+  }
+  set rowSpan(value: number) {
+    this._rowSpan = Math.max(1, Math.floor(value));
+    this.invalidate();
+  }
+}
+
+/**
  * Place of a child of a {@link UIHBox} or a {@link UIVBox}.
  *
  * @public

@@ -3,9 +3,12 @@ import { getRuntimeScriptProperties } from '../../app/runtimescript';
 import { ScriptAttachment } from '../../scene/script_attachment';
 import { UIDocument } from '../../ui/document';
 import { UIElement, UIPanel } from '../../ui/element';
-import { UICanvas, UIHBox, UIOverlay, UIStack, UIVBox } from '../../ui/panels';
-import { UICanvasSlot, UIOverlaySlot, UIScriptSlot, UISlot, UIStackSlot } from '../../ui/slot';
-import { UIBox, UIButton, UIImage, UIProgressBar, UIText } from '../../ui/widgets';
+import { UISlider, UIToggle } from '../../ui/controls';
+import { UICanvas, UIGrid, UIHBox, UIOverlay, UIStack, UIVBox } from '../../ui/panels';
+import { UIScrollView } from '../../ui/scroll_view';
+import { UICanvasSlot, UIGridSlot, UIOverlaySlot, UIScriptSlot, UISlot, UIStackSlot } from '../../ui/slot';
+import { UITextInput } from '../../ui/text_input';
+import { UIBox, UIButton, UIControl, UIImage, UIProgressBar, UIText } from '../../ui/widgets';
 import { JSONData } from './json';
 import type { PropertyAccessor, PropertyAccessorOptions, SerializableClass } from './types';
 
@@ -117,6 +120,25 @@ function style(name: string, type: ScalarType, description: string, options: Pro
   return prop(name, type, description, { ...options, style: true });
 }
 
+/** A list of numbers, written as text such as `1, 0, 2` */
+function numberList(name: string, description: string, options: PropertyAccessorOptions = {}) {
+  const key = name[0].toLowerCase() + name.slice(1);
+  return {
+    name,
+    type: 'string',
+    description,
+    default: '',
+    options,
+    get(this: Record<string, readonly number[]>, value) {
+      value.str[0] = this[key].join(', ');
+    },
+    set(this: Record<string, readonly number[]>, value) {
+      const parts = (value.str[0] ?? '').split(/[\s,;]+/).filter((part) => part !== '');
+      this[key] = parts.map(Number);
+    }
+  } satisfies AnyAccessor as PropertyAccessor<any>;
+}
+
 function scriptSlotConfig(slot: UISlot) {
   const config: Record<string, unknown> = {};
   for (const { name } of getRuntimeScriptProperties(slot.constructor as GenericConstructor)) {
@@ -137,7 +159,7 @@ function getElementProps(): PropertyAccessor[] {
         'How the container places the element: anchors in a canvas, alignment and padding in other containers.',
       type: 'object',
       default: null,
-      options: { objectTypes: [UICanvasSlot, UIOverlaySlot, UIStackSlot] },
+      options: { objectTypes: [UICanvasSlot, UIOverlaySlot, UIStackSlot, UIGridSlot] },
       // Edited through the properties of the slot, for the container determines the class
       isHidden: () => true,
       get(this: UIElement, value) {
@@ -182,6 +204,15 @@ function getElementProps(): PropertyAccessor[] {
       group: 'Input'
     }),
     prop('Cursor', 'string', 'CSS mouse cursor over the element, such as pointer.', { group: 'Input' }),
+    ...Object.entries({ Up: 'up', Down: 'down', Left: 'to the left', Right: 'to the right' }).map(
+      ([direction, way]) =>
+        prop(
+          `Focus${direction}`,
+          'string',
+          `Name of the element that keys and gamepads choose when going ${way} from here. The nearest one there when empty.`,
+          { group: 'Input' }
+        )
+    ),
     prop(
       'Width',
       'float',
@@ -232,6 +263,12 @@ function getElementProps(): PropertyAccessor[] {
 function getPanelProps(): PropertyAccessor[] {
   return [
     prop('Clipping', 'bool', 'Cuts off what sticks out of the element.', { group: 'Layout' }),
+    prop(
+      'FocusEdge',
+      'string',
+      'Where keys and gamepads go at the last element: Leave goes on to what is outside, Stop stays, Wrap starts again on the other side.',
+      { group: 'Input', values: ['leave', 'stop', 'wrap'] }
+    ),
     {
       name: 'Children',
       description: 'Elements in this one, drawn in this order.',
@@ -304,7 +341,7 @@ function getBoxProps(): PropertyAccessor[] {
   ];
 }
 
-function getButtonProps(): PropertyAccessor[] {
+function getControlProps(): PropertyAccessor[] {
   const states = { group: 'States' };
   const image = { ...states, mimeTypes: IMAGE_TYPES };
   return [
@@ -334,19 +371,19 @@ function getButtonProps(): PropertyAccessor[] {
     style(
       'FocusedBorderColor',
       'rgba',
-      'Color of the line around the button while chosen with keys or a gamepad.',
+      'Color of the line around the element while chosen with keys or a gamepad.',
       states
     ),
     style(
       'FocusedBorderWidth',
       'float',
-      'Width of the line around the button while chosen with keys or a gamepad.',
+      'Width of the line around the element while chosen with keys or a gamepad.',
       {
         ...states,
         minValue: 0
       }
     ),
-    style('DisabledOpacity', 'float', 'How much the button with its text fades while not enabled.', {
+    style('DisabledOpacity', 'float', 'How visible the element with its content is while not enabled.', {
       ...states,
       minValue: 0,
       maxValue: 1
@@ -470,12 +507,9 @@ function getTextProps(): PropertyAccessor[] {
 function getProgressBarProps(): PropertyAccessor[] {
   const fill = { group: 'Fill' };
   return [
-    prop('Value', 'float', 'How full the bar is.', {
-      ...fill,
-      minValue: 0,
-      maxValue: 1,
-      animatable: true
-    }),
+    prop('Value', 'float', 'How full the bar is, between Min and Max.', { ...fill, animatable: true }),
+    prop('Min', 'float', 'The value at which the bar is empty.', fill),
+    prop('Max', 'float', 'The value at which the bar is full.', fill),
     prop('Direction', 'string', 'The way the bar fills up.', {
       ...fill,
       values: ['right', 'left', 'down', 'up']
@@ -489,6 +523,174 @@ function getProgressBarProps(): PropertyAccessor[] {
       mimeTypes: IMAGE_TYPES
     }),
     style('FillPadding', 'vec4', 'Gap between the bar and the full part: left, top, right, bottom.', fill)
+  ];
+}
+
+function getToggleProps(): PropertyAccessor[] {
+  const mark = { group: 'Mark' };
+  return [
+    prop('Value', 'bool', 'Whether it is on.'),
+    prop(
+      'Kind',
+      'string',
+      'Checkbox has a check mark, Radio a dot, Switch a knob that slides to the other side. Button stays down, for tabs.',
+      { values: ['checkbox', 'radio', 'switch', 'button'] }
+    ),
+    prop('Group', 'string', 'Of all toggles with the same group, only one is on. For one choice of several.'),
+    style('OnColor', 'rgba', 'Color while it is on.', { group: 'States' }),
+    style('OnImage', 'asset', 'Image while it is on. That of the other states when not set.', {
+      group: 'States',
+      mimeTypes: IMAGE_TYPES
+    }),
+    style('MarkColor', 'rgba', 'Color of the check mark, the dot or the knob.', mark),
+    style('MarkImage', 'asset', 'Image in place of the check mark, the dot or the knob.', {
+      ...mark,
+      mimeTypes: IMAGE_TYPES
+    }),
+    style('MarkSize', 'vec2', 'Width and height of the box, the circle or the switch.', {
+      ...mark,
+      minValue: 0
+    }),
+    style('MarkSpacing', 'float', 'Gap between the box and the text beside it.', { ...mark, minValue: 0 })
+  ];
+}
+
+function getSliderProps(): PropertyAccessor[] {
+  const thumb = { group: 'Thumb' };
+  const states = { group: 'States' };
+  return [
+    prop('Step', 'float', 'The thumb jumps between values this far apart, 0 to stop anywhere.', {
+      group: 'Fill',
+      minValue: 0
+    }),
+    prop(
+      'KeyStep',
+      'float',
+      'How far one press of a key or push of the stick goes. 0 for the step, or a 20th of the bar without one.',
+      { group: 'Fill', minValue: 0 }
+    ),
+    style('BarThickness', 'float', 'Thickness of the bar behind the thumb, 0 to fill the element.', {
+      minValue: 0
+    }),
+    style('ThumbSize', 'vec2', 'Width and height of the thumb.', { ...thumb, minValue: 0 }),
+    style('ThumbColor', 'rgba', 'Color of the thumb, or tint of its image.', thumb),
+    style(
+      'ThumbHoverColor',
+      'rgba',
+      'Color of the thumb under the mouse. A little lighter when not set.',
+      thumb
+    ),
+    style('ThumbPressedColor', 'rgba', 'Color of the thumb while dragged. Darker when not set.', thumb),
+    style('ThumbImage', 'asset', 'Image of the thumb.', { ...thumb, mimeTypes: IMAGE_TYPES }),
+    style('ThumbRadius', 'vec4', 'Rounds the corners of the thumb, which is a circle when not set.', {
+      ...thumb,
+      minValue: 0
+    }),
+    style(
+      'FocusedBorderColor',
+      'rgba',
+      'Color of the line around the thumb while chosen with keys or a gamepad.',
+      states
+    ),
+    style(
+      'FocusedBorderWidth',
+      'float',
+      'Width of the line around the thumb while chosen with keys or a gamepad.',
+      { ...states, minValue: 0 }
+    ),
+    style('DisabledOpacity', 'float', 'How visible the slider is while not enabled.', {
+      ...states,
+      minValue: 0,
+      maxValue: 1
+    })
+  ];
+}
+
+function getTextInputProps(): PropertyAccessor[] {
+  const font = { group: 'Font' };
+  const text = { group: 'Text' };
+  return [
+    prop('Value', 'string', 'The text in the field.'),
+    prop('Placeholder', 'string', 'Faint text that is shown while the field is empty.'),
+    prop(
+      'Kind',
+      'string',
+      'What is typed. Password shows dots, Number and Decimal only take digits, and phones show a keyboard that suits it.',
+      { values: ['text', 'password', 'number', 'decimal', 'email', 'url', 'tel', 'search'] }
+    ),
+    prop('Multiline', 'bool', 'The text can have several lines, and Enter starts a new one.'),
+    prop('MaxLength', 'int', 'No more characters than this can be typed, 0 for no limit.', { minValue: 0 }),
+    style('TextColor', 'rgba', 'Color of the text.', text),
+    style('PlaceholderColor', 'rgba', 'Color of the text shown while the field is empty.', text),
+    style('SelectionColor', 'rgba', 'Color behind the characters that are selected.', text),
+    style('CaretColor', 'rgba', 'Color of the text cursor. That of the text when not set.', text),
+    style('CaretWidth', 'float', 'Width of the text cursor.', { ...text, minValue: 0.5 }),
+    style('TextPadding', 'vec4', 'Free space around the text: left, top, right, bottom.', text),
+    style('Align', 'string', 'Puts the text at the left, in the middle or at the right.', {
+      ...text,
+      values: ['left', 'center', 'right']
+    }),
+    style('FontSize', 'float', 'Height of a line of text, about.', { ...font, minValue: 1 }),
+    style(
+      'Font',
+      'asset',
+      'Font file. The font of the document or the project, or that of the system, when not set.',
+      { ...font, mimeTypes: FONT_TYPES }
+    ),
+    style(
+      'FontFamily',
+      'string',
+      'System font to use, as in CSS, where there is no font file or it lacks a character.',
+      font
+    ),
+    style('FontWeight', 'int', 'Thickness of the system font: 400 is regular, 700 is bold.', {
+      ...font,
+      minValue: 100,
+      maxValue: 900
+    })
+  ];
+}
+
+function getScrollViewProps(): PropertyAccessor[] {
+  const bar = { group: 'Scroll Bar' };
+  return [
+    prop('Horizontal', 'bool', 'The content is side by side and moves sideways, instead of up and down.', {
+      group: 'Layout'
+    }),
+    prop('TouchScrolling', 'bool', 'The content can be dragged with a finger, and glides on when let go.', {
+      group: 'Input'
+    }),
+    prop('Bar', 'string', 'Auto shows the scroll bar when there is more than fits in the view.', {
+      ...bar,
+      values: ['auto', 'always', 'never']
+    }),
+    style('BarThickness', 'float', 'Width of the scroll bar.', { ...bar, minValue: 0 }),
+    style('BarSpacing', 'float', 'Gap between the content and the scroll bar.', { ...bar, minValue: 0 }),
+    style('BarColor', 'rgba', 'Color of the part that moves.', bar),
+    style('TrackColor', 'rgba', 'Color behind the part that moves.', bar),
+    style('BarRadius', 'vec4', 'Rounds the corners of the scroll bar.', { ...bar, minValue: 0 })
+  ];
+}
+
+function getGridProps(): PropertyAccessor[] {
+  const layout = { group: 'Layout' };
+  return [
+    prop('Columns', 'int', 'Elements go from left to right and start a new row after this many.', {
+      ...layout,
+      minValue: 0
+    }),
+    numberList(
+      'ColumnFill',
+      'Shares of the width left over, one for each column, such as 0, 1. 0 is as narrow as the content, and a single 1 makes all columns equally wide.',
+      layout
+    ),
+    numberList(
+      'RowFill',
+      'Shares of the height left over, one for each row. 0 is as low as the content, and a single 1 makes all rows equally high.',
+      layout
+    ),
+    prop('ColumnSpacing', 'float', 'Free space between the columns.', layout),
+    prop('RowSpacing', 'float', 'Free space between the rows.', layout)
   ];
 }
 
@@ -601,7 +803,7 @@ function getDocumentProps(): PropertyAccessor[] {
   ];
 }
 
-const SLOT_CLASSES = new Set<unknown>([UICanvasSlot, UIOverlaySlot, UIStackSlot]);
+const SLOT_CLASSES = new Set<unknown>([UICanvasSlot, UIOverlaySlot, UIStackSlot, UIGridSlot]);
 
 /** @internal */
 export function getUIClasses(): SerializableClass[] {
@@ -632,9 +834,15 @@ export function getUIClasses(): SerializableClass[] {
     ]),
     define(UIHBox, 'UIHBox', UIStack),
     define(UIVBox, 'UIVBox', UIStack),
+    define(UIScrollView, 'UIScrollView', UIStack, getScrollViewProps),
+    define(UIGrid, 'UIGrid', UIPanel, getGridProps),
     define(UIBox, 'UIBox', UIOverlay, getBoxProps),
-    define(UIButton, 'UIButton', UIBox, getButtonProps),
+    define(UIControl, 'UIControl', UIBox, getControlProps),
+    define(UIButton, 'UIButton', UIControl),
+    define(UIToggle, 'UIToggle', UIControl, getToggleProps),
+    define(UITextInput, 'UITextInput', UIControl, getTextInputProps),
     define(UIProgressBar, 'UIProgressBar', UIBox, getProgressBarProps),
+    define(UISlider, 'UISlider', UIProgressBar, getSliderProps),
     define(UIImage, 'UIImage', UIElement, getImageProps),
     define(UIText, 'UIText', UIElement, getTextProps),
     define(UICanvasSlot, 'UICanvasSlot', null, getCanvasSlotProps),
@@ -648,6 +856,16 @@ export function getUIClasses(): SerializableClass[] {
           minValue: 0
         }
       )
+    ]),
+    define(UIGridSlot, 'UIGridSlot', UIOverlaySlot, () => [
+      prop('Column', 'int', 'Column the element is in, counted from 0. -1 for the next free one.', {
+        minValue: -1
+      }),
+      prop('Row', 'int', 'Row the element is in, counted from 0. -1 for the next free one.', {
+        minValue: -1
+      }),
+      prop('ColumnSpan', 'int', 'Number of columns the element covers.', { minValue: 1 }),
+      prop('RowSpan', 'int', 'Number of rows the element covers.', { minValue: 1 })
     ]),
     define(UIScriptSlot, 'UIScriptSlot', null, () => [
       {

@@ -1,7 +1,7 @@
 // End-to-end checks of in-game user interfaces: made, checked, played and built through MCP tools alone,
 // and edited in the window of a headless editor.
 //
-// Usage: node e2e/ui.mjs [tools|window|mouse ...]   (from utility/editor, after npm run build)
+// Usage: node e2e/ui.mjs [tools|controls|window|mouse ...]   (from utility/editor, after npm run build)
 // Without arguments the groups run at the same time, each in an editor of its own. Pictures for a look at
 // the result are written to the directory in ZEPHYR_E2E_SHOTS when it is set.
 import { spawn } from 'node:child_process';
@@ -16,7 +16,7 @@ import { TOOL_OUTPUT_SCHEMAS, validateOutput } from '../mcp/output-schemas/index
 const editorRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const electronBin = createRequire(path.join(editorRoot, 'package.json'))('electron');
 const TOKEN = 'e2e_token_0123456789abcdef';
-const GROUPS = { tools: 47881, window: 47882, mouse: 47883 };
+const GROUPS = { tools: 47881, window: 47882, mouse: 47883, controls: 47884 };
 const SHOTS = process.env.ZEPHYR_E2E_SHOTS;
 const MENU = '/assets/ui/menu.zui';
 const HUD = '/assets/ui/hud.zui';
@@ -483,6 +483,332 @@ async function playChecks() {
   );
 }
 
+const SETTINGS = '/assets/ui/settings.zui';
+const SETTINGS_SCRIPT = `import type { UIDocument } from '@zephyr3d/scene';
+import { RuntimeScript, UISlider, UIText, UITextInput, UIToggle } from '@zephyr3d/scene';
+
+export default class Settings extends RuntimeScript<UIDocument> {
+  onAttached(menu: UIDocument) {
+    const log = menu.get('log', UIText);
+    const note = (text: string) => (log.text = (log.text + ' ' + text).trim());
+    const volume = menu.get('volume', UISlider);
+    volume.on('commit', () => note('volume=' + volume.value));
+    for (const name of ['music', 'low', 'high', 'vsync']) {
+      const toggle = menu.get(name, UIToggle);
+      toggle.on('change', () => note(name + '=' + toggle.value));
+    }
+    const player = menu.get('player', UITextInput);
+    player.on('commit', () => note('player=' + player.value));
+    player.on('submit', () => note('submit'));
+    menu.on('cancel', () => menu.close());
+  }
+}
+`;
+// A gamepad whose buttons are held down with the keys PadA, PadDown and so on, which nothing else gets. The
+// keys PadType... do in the text field of the page what the browser does with keys of the player.
+const PAD_SCRIPT = `import type { UIDocument } from '@zephyr3d/scene';
+import { RuntimeScript } from '@zephyr3d/scene';
+
+const NAMES = ['A', 'B', 'X', 'Y', 'LB', 'RB', 'LT', 'RT', 'Back', 'Start', 'LS', 'RS', 'Up', 'Down', 'Left', 'Right'];
+
+export default class Pad extends RuntimeScript<UIDocument> {
+  onAttached() {
+    const down = new Set<string>();
+    const listen = (ev: KeyboardEvent) => {
+      if (ev.code.startsWith('Pad')) {
+        ev.stopImmediatePropagation();
+        const key = ev.code.slice(3);
+        if (key.startsWith('Type')) {
+          if (ev.type === 'keydown') {
+            const field = document.activeElement!;
+            const text = key.slice(4);
+            if (/^(?:undo|selectAll)$/.test(text)) {
+              document.execCommand(text);
+            } else if (/^(?:Enter|Escape|Tab)$/.test(text)) {
+              field.dispatchEvent(new KeyboardEvent('keydown', { code: text, key: text, bubbles: true }));
+            } else {
+              document.execCommand('insertText', false, text);
+            }
+            console.log('active: ' + document.activeElement!.tagName);
+          }
+        } else if (ev.type === 'keydown') {
+          down.add(ev.code.slice(3));
+        } else {
+          down.delete(ev.code.slice(3));
+        }
+      }
+    };
+    window.addEventListener('keydown', listen, true);
+    window.addEventListener('keyup', listen, true);
+    navigator.getGamepads = () =>
+      [
+        {
+          id: 'pad',
+          index: 0,
+          connected: true,
+          mapping: 'standard',
+          axes: [0, 0, 0, down.has('ScrollDown') ? 1 : 0],
+          buttons: NAMES.map((name) => ({ pressed: down.has(name), value: down.has(name) ? 1 : 0 }))
+        }
+      ] as unknown as Gamepad[];
+  }
+}
+`;
+
+async function makeSettings() {
+  const row = (text, control) => ({
+    class: 'Grid',
+    properties: { columns: 2, columnFill: [2, 3], rowFill: [1], height: 80 },
+    slot: { hAlign: 'fill' },
+    children: [
+      { class: 'Text', properties: { text, fontSize: 30 }, slot: { vAlign: 'center' } },
+      { ...control, slot: { vAlign: 'center' } }
+    ]
+  });
+  const toggle = (name, text, properties) => ({
+    class: 'Toggle',
+    name,
+    properties,
+    children: [{ class: 'Text', properties: { text, fontSize: 28 } }]
+  });
+  return call('ui_create', {
+    path: SETTINGS,
+    document: {
+      modal: true,
+      defaultFocus: 'player',
+      scripts: [{ script: '/assets/scripts/settings.ts' }, { script: '/assets/scripts/pad.ts' }]
+    },
+    children: [
+      {
+        class: 'Box',
+        name: 'panel',
+        properties: { color: '#141a26f0', cornerRadius: 20 },
+        slot: { anchor: 'center', size: [1000, 560] },
+        children: [
+          {
+            class: 'VBox',
+            properties: { spacing: 20 },
+            slot: { padding: 40 },
+            children: [
+              {
+                class: 'ScrollView',
+                name: 'list',
+                properties: { spacing: 12 },
+                slot: { fill: 1 },
+                children: [
+                  row('Player', {
+                    class: 'TextInput',
+                    name: 'player',
+                    properties: { placeholder: 'Your name', maxLength: 12 }
+                  }),
+                  row('Volume', {
+                    class: 'Slider',
+                    name: 'volume',
+                    properties: { max: 100, value: 50, step: 10 }
+                  }),
+                  row('Music', toggle('music', 'On', { kind: 'switch', value: true })),
+                  row('Quality', {
+                    class: 'HBox',
+                    properties: { spacing: 12 },
+                    children: [
+                      toggle('low', 'Low', { kind: 'button', group: 'quality' }),
+                      toggle('high', 'High', { kind: 'button', group: 'quality', value: true })
+                    ]
+                  }),
+                  row('Brightness', { class: 'Slider', name: 'brightness', properties: { value: 0.5 } }),
+                  row('Sync', toggle('vsync', 'Wait for the screen', {})),
+                  row('Code', { class: 'TextInput', name: 'code', properties: { kind: 'number' } })
+                ]
+              },
+              button('back', 'Back')
+            ]
+          }
+        ]
+      },
+      {
+        class: 'Text',
+        name: 'log',
+        properties: { fontSize: 24 },
+        slot: { position: [20, 20], size: [1800, 40] }
+      }
+    ]
+  });
+}
+
+async function controlChecks() {
+  await must('script_write_source', { path: '/assets/scripts/settings.ts', content: SETTINGS_SCRIPT });
+  await must('script_write_source', { path: '/assets/scripts/pad.ts', content: PAD_SCRIPT });
+  const made = await makeSettings();
+  check(
+    'S1 a menu with controls is made and has no layout problems',
+    !made.err && made.issues.length === 0,
+    made
+  );
+  keep('settings', await must('ui_screenshot', { path: SETTINGS }));
+  keep('settings-phone', await must('ui_screenshot', { path: SETTINGS, width: 844, height: 390 }));
+  await must('scene_create', { path: '/assets/main.zscn' });
+  await must('scene_set_properties', {
+    properties: [{ property_name: 'UIFiles', value: [{ properties: { File: SETTINGS } }] }]
+  });
+  await must('scene_save', {});
+  await must('project_set_settings', {
+    startup_scene: '/assets/main.zscn',
+    preferred_rhi: ['webgpu', 'WebGL2']
+  });
+  await must('play_start', { mode: 'step', timeout_ms: 90000 });
+  await must('play_step', { frames: 10 });
+
+  const press = async (name, frames = 2) => {
+    await must('play_input', { events: [{ type: 'key_down', code: `Pad${name}` }] });
+    await must('play_step', { frames });
+    await must('play_input', { events: [{ type: 'key_up', code: `Pad${name}` }] });
+    await must('play_step', { frames: 2 });
+  };
+  const focused = async (file = SETTINGS) =>
+    Object.values((await shown())[file] ?? {}).find((element) => element.focused)?.name;
+  const note = async () => (await shown())[SETTINGS]?.log.text ?? '';
+
+  await press('Down');
+  const start = await focused();
+  await press('A');
+  await must('play_step', { frames: 20 });
+  const keyboard = (await shown())[''];
+  keep('keyboard', await must('play_screenshot'));
+  check(
+    'S2 a gamepad opens the keyboard for a text field',
+    start === 'player' && keyboard?.['key-g']?.focused,
+    [start, keyboard]
+  );
+  await press('A');
+  await press('Up');
+  await press('A');
+  await press('Y');
+  await press('X');
+  const typed = (await shown())[SETTINGS].player.value;
+  await press('Start');
+  check(
+    'S3 its keys type, and Start is Enter',
+    typed === 'gt' && (await note()) === 'player=gt submit' && !(await shown())[''],
+    [typed, await note()]
+  );
+
+  await press('Down');
+  const slider = await focused();
+  await press('Right');
+  await press('Right');
+  await press('Down');
+  await press('A');
+  await press('Down');
+  const quality = await focused();
+  await press('Left');
+  await press('A');
+  check(
+    'S4 sliders, switches and choices are used with it',
+    slider === 'volume' &&
+      ['low', 'high'].includes(quality) &&
+      (await note()).endsWith('volume=60 volume=70 music=false low=true'),
+    [slider, quality, await note()]
+  );
+  await press('Down');
+  await press('Down');
+  await press('Down');
+  await must('play_step', { frames: 40 });
+  const { code, list } = (await shown())[SETTINGS];
+  keep('settings-end', await must('play_screenshot'));
+  check(
+    'S5 the focus takes the list along',
+    code.focused && code.rect[1] + code.rect[3] <= list.rect[1] + list.rect[3] + 1,
+    [code, list]
+  );
+  await press('Down');
+  check('S6 it leaves the list at its end', (await focused()) === 'back', await shown());
+
+  // With the mouse and the keys of a computer from here on
+  await must('play_input', { events: [{ type: 'wheel', element: 'code', delta_y: -2000 }] });
+  await must('play_step', { frames: 60 });
+  const top = (await shown())[SETTINGS].player.rect[1];
+  await must('play_input', { events: [{ type: 'click', element: 'vsync' }] });
+  await must('play_step', { frames: 2 });
+  check(
+    'S7 the wheel scrolls, and a click on something out of view scrolls to it',
+    top >= list.rect[1] - 1 && (await note()).endsWith('vsync=true'),
+    [top, list, await note()]
+  );
+  const set = await call('play_input', {
+    events: [
+      { type: 'set_value', element: 'player', value: 'Alexander the Great', submit: true },
+      { type: 'set_value', element: 'volume', value: 20 },
+      { type: 'set_value', element: 'music', value: true }
+    ]
+  });
+  await must('play_step', { frames: 2 });
+  const wrong = await call('play_input', { events: [{ type: 'set_value', element: 'music', value: 'yes' }] });
+  check(
+    'S8 values are set as the player would',
+    !set.err &&
+      (await note()).endsWith('player=Alexander th submit volume=20 music=true') &&
+      /true or false/.test(wrong.err),
+    [set, await note(), wrong]
+  );
+
+  // The field of the page a text field is edited with
+  const type = async (...texts) => {
+    for (const text of texts) {
+      await must('play_input', { events: [{ type: 'key_tap', code: `PadType${text}` }] });
+      await must('play_step', { frames: 2 });
+    }
+    const { entries } = await must('play_logs', {});
+    return entries
+      .filter(({ message }) => message.startsWith('active: '))
+      .pop()
+      ?.message.slice(8);
+  };
+  const values = async () => {
+    const { player, code } = (await shown())[SETTINGS];
+    return [player.value, code.value];
+  };
+  await must('play_input', { events: [{ type: 'click', element: 'player' }] });
+  await must('play_step', { frames: 2 });
+  const tag = await type('selectAll', 'Ann', ' Lee', '123456789');
+  const long = await values();
+  await type('undo');
+  const undone = await values();
+  await type('selectAll', 'Ann Lee');
+  keep('settings-typing', await must('play_screenshot'));
+  check(
+    'S11 keys type into a field of the page, no more than fits, and can be undone',
+    tag === 'INPUT' && same(long, ['Ann Lee12345', '']) && same(undone, ['Alexander th', '']),
+    [tag, long, undone]
+  );
+  await must('play_input', { events: [{ type: 'click', element: 'code' }] });
+  await must('play_step', { frames: 2 });
+  await type('1a2b');
+  const digits = await values();
+  const after = await type('Enter');
+  check(
+    'S12 a click on another field goes on there, and Enter gives the keys back to the game',
+    same(digits, ['Ann Lee', '12']) && after === 'CANVAS' && (await note()).endsWith('player=Ann Lee'),
+    [digits, after, await note()]
+  );
+  await must('play_input', { events: [{ type: 'click', element: 'player' }] });
+  await must('play_step', { frames: 2 });
+  await type('selectAll', 'Bob', 'Escape');
+  const reverted = await values();
+  await must('play_input', { events: [{ type: 'click', element: 'player' }] });
+  await must('play_step', { frames: 2 });
+  await type('Tab', '7');
+  check(
+    'S13 Escape brings the text back, and Tab goes on to the next field',
+    same(reverted, ['Ann Lee', '12']) && (await focused()) !== 'player' && (await values())[0] === 'Ann Lee',
+    [reverted, await focused(), await values()]
+  );
+  await press('B');
+  check('S9 B closes the menu', Object.keys(await shown()).length === 0, await shown());
+  const logs = await must('play_logs', { level: 'error' });
+  check('S10 nothing went wrong while playing', logs.entries.length === 0, logs);
+  await must('play_stop', {});
+}
+
 const evaluate = async (script) => {
   const result = await must('editor_eval', { script });
   return result.result ?? result.value ?? result;
@@ -763,7 +1089,8 @@ async function mouseChecks() {
   check('M7 dragging in a row changes the order', same(result.names, ['b', 'c', 'a']), result);
 
   // Rows of the list at the left: a heading, then the classes
-  const listed = ['Canvas', 'Overlay', 'HBox', 'VBox', 'Box', 'Button', 'Text', 'Image', 'ProgressBar'];
+  const { classes } = await must('ui_get_classes');
+  const listed = classes.map(({ name }) => name.replace(/^UI/, ''));
   const row = (name) => `(() => {
     const { _view: view, _leftPanel: left } = window.__ui;
     return [view._origin.x - view._pan.x - left.width + 30, view._origin.y - view._pan.y + 14 + 16 * ${listed.indexOf(name) + 1}];
@@ -843,6 +1170,49 @@ async function mouseChecks() {
     result.clicks === 1 && result.playing && !result.after && result.rect[0] === 201,
     result
   );
+  await edit(file, {
+    op: 'add',
+    spec: {
+      class: 'ScrollView',
+      name: 'list',
+      slot: { position: [1200, 100], size: [500, 300] },
+      children: [
+        { class: 'TextInput', name: 'field', properties: { value: 'one', height: 100 } },
+        { class: 'Slider', properties: { height: 200 } },
+        { class: 'Slider', name: 'last', properties: { height: 200 } }
+      ]
+    }
+  });
+  result = await act(`
+    const view = window.__ui._view;
+    await view.startPlaying();
+    await window.__frames(3);
+    const field = view._playing.find('field');
+    const list = view._playing.find('list');
+    await m.click(...at(1300, 150));
+    const editing = field.editing;
+    document.execCommand('insertText', false, 'X');
+    await window.__frames(3);
+    const typed = field.value;
+    await key('Escape', 'Escape');
+    const reverted = [field.value, field.editing, view.playing];
+    const [x, y] = at(1300, 300);
+    await m.move(x, y);
+    getDevice().canvas.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: 100, clientX: x, clientY: y }));
+    await window.__frames(20);
+    const scrolled = list.scrollOffset;
+    await key('Escape', 'Escape');
+    return { editing, typed, reverted, scrolled, after: view.playing };`);
+  check(
+    'M15 text is typed and lists are scrolled while trying it out',
+    result.editing &&
+      result.typed.length === 4 &&
+      same(result.reverted, ['one', false, true]) &&
+      result.scrolled > 0 &&
+      !result.after,
+    result
+  );
+  await call('ui_undo', { path: file });
   result = await evaluate(`
     const { _providers: providers } = controller.view._assetView.renderer._thumbnailService;
     const { texture } = await providers.find(({ id }) => id === 'ui').load({
@@ -863,7 +1233,12 @@ async function mouseChecks() {
   check('M14 nothing went wrong', (await editorErrors()).length === 0, await editorErrors());
 }
 
-const RUN = { tools: [toolChecks, playChecks], window: [windowChecks], mouse: [mouseChecks] };
+const RUN = {
+  tools: [toolChecks, playChecks],
+  controls: [controlChecks],
+  window: [windowChecks],
+  mouse: [mouseChecks]
+};
 
 async function runGroup(group) {
   port = GROUPS[group];

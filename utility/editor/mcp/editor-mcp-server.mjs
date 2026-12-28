@@ -2306,7 +2306,7 @@ const BASE_TOOLS = [
   {
     name: 'ui_create',
     description:
-      'Make an in-game user interface: a .zui file with a tree of elements, such as a HUD, a menu or a dialog. The root is a Canvas unless root is given; children go into it. An element is { class, name, properties, slot, children }: class Canvas, Overlay, HBox, VBox, Box, Button, Text, Image, ProgressBar or the path of a script of the project; name is what scripts find it by, so give one to everything that is changed or clicked; properties describe it (Text: text, fontSize, color, align; Box and Button: color, cornerRadius, image; ProgressBar: value, fillColor), ui_get_classes lists them all; slot is how its container places it. Slot in a Canvas: anchor (top_left, top, top_right, left, center, right, bottom_left, bottom, bottom_right, stretch_top, stretch_bottom, stretch_left, stretch_right, fill), position [x, y] from there to the right and down, size [width, height]; a stretch anchor covers its side without gaps, or takes offsets [left or x, top or y, right or width, bottom or height] instead of these two. Slot in the other containers: padding, hAlign, vAlign (start, center, end, fill), and fill in an HBox or VBox, the share of the free space. Colors are "#rrggbb" or "#rrggbbaa". Units are those of the design screen (document.designWidth x designHeight, 1920 x 1080 by default), scaled to the real one. Returns { path, element_count, issues, err }: issues are layout problems found on the design screen.',
+      'Make an in-game user interface: a .zui file with a tree of elements, such as a HUD, a menu or a dialog. The root is a Canvas unless root is given; children go into it. An element is { class, name, properties, slot, children }: class Canvas, Overlay, HBox, VBox, Grid, ScrollView, Box, Button, Toggle, Slider, TextInput, Text, Image, ProgressBar or the path of a script of the project; name is what scripts find it by, so give one to everything that is changed or clicked; properties describe it (Text: text, fontSize, color, align; Box and Button: color, cornerRadius, image; ProgressBar and Slider: value, min, max, fillColor; Toggle: value, kind, group; TextInput: value, placeholder), ui_get_classes lists them all; slot is how its container places it. Slot in a Canvas: anchor (top_left, top, top_right, left, center, right, bottom_left, bottom, bottom_right, stretch_top, stretch_bottom, stretch_left, stretch_right, fill), position [x, y] from there to the right and down, size [width, height]; a stretch anchor covers its side without gaps, or takes offsets [left or x, top or y, right or width, bottom or height] instead of these two. Slot in the other containers: padding, hAlign, vAlign (start, center, end, fill), and fill in an HBox or VBox, the share of the free space; in a Grid also column, row, columnSpan and rowSpan. Colors are "#rrggbb" or "#rrggbbaa". Units are those of the design screen (document.designWidth x designHeight, 1920 x 1080 by default), scaled to the real one. Returns { path, element_count, issues, err }: issues are layout problems found on the design screen.',
     inputSchema: {
       type: 'object',
       required: ['path'],
@@ -2429,7 +2429,7 @@ const BASE_TOOLS = [
   {
     name: 'ui_check',
     description:
-      'Look for layout problems of a user interface on several screens: elements that stick out of the screen (outside), text that is cut off (truncated) or sticks out of its element (overflow), buttons on top of one another (overlap), elements without a size (empty), text below 10 or buttons below 24 pixels (small), and files that do not exist (missing_asset). sizes defaults to the design screen, 1280x720, 2560x1080 and 1024x768; add phones such as [844, 390] or [390, 844] if the game runs there.',
+      'Look for layout problems of a user interface on several screens: elements that stick out of the screen (outside), text that is cut off (truncated) or sticks out of its element (overflow), buttons on top of one another (overlap), elements without a size (empty), text below 10 or buttons below 24 pixels (small), files that do not exist (missing_asset), and names of elements to focus that do not exist (missing_element). sizes defaults to the design screen, 1280x720, 2560x1080 and 1024x768; add phones such as [844, 390] or [390, 844] if the game runs there.',
     inputSchema: {
       type: 'object',
       required: ['path'],
@@ -3654,7 +3654,7 @@ const BASE_TOOLS = [
   {
     name: 'play_input',
     description:
-      'Send keyboard and pointer input to the running game, as events on its canvas that scripts read through getInput(). Events apply in order before the next frame. key_down holds a key across play_step calls until key_up; key_tap presses and releases it so getInput().keyPressed sees it on the next frame (isKeyDown does not). Keys are KeyboardEvent.code values (KeyW, Space, ArrowUp, ShiftLeft); key values (w, Shift) are accepted too. Pointer x and y are canvas pixels from the top left; click is pointer_down plus pointer_up. Pointer events take element instead of x and y: the name of an element of an open user interface, such as a button, or its path from play_query. That fails when the element is hidden or covered. Returns the held keys and buttons.',
+      'Send keyboard and pointer input to the running game, as events on its canvas that scripts read through getInput(). Events apply in order before the next frame. key_down holds a key across play_step calls until key_up; key_tap presses and releases it so getInput().keyPressed sees it on the next frame (isKeyDown does not). Keys are KeyboardEvent.code values (KeyW, Space, ArrowUp, ShiftLeft); key values (w, Shift) are accepted too. Pointer x and y are canvas pixels from the top left; click is pointer_down plus pointer_up. Pointer events take element instead of x and y: the name of an element of an open user interface, such as a button, or its path from play_query. That fails when the element is hidden or covered; one in a scroll view is scrolled to first. set_value { element, value } fills a text field (text), moves a slider (number) or switches a toggle (true or false) as the player would, with submit: true for Enter in a text field; keys do not type into text fields. Returns the held keys and buttons.',
     inputSchema: {
       type: 'object',
       required: ['events'],
@@ -3669,13 +3669,15 @@ const BASE_TOOLS = [
             properties: {
               type: {
                 type: 'string',
-                enum: ['key_down', 'key_up', 'key_tap', 'pointer_down', 'pointer_up', 'pointer_move', 'click', 'wheel']
+                enum: ['key_down', 'key_up', 'key_tap', 'pointer_down', 'pointer_up', 'pointer_move', 'click', 'wheel', 'set_value']
               },
               code: { type: 'string' },
               key: { type: 'string' },
               x: { type: 'number' },
               y: { type: 'number' },
-              element: { type: 'string', description: 'Pointer events: element of the user interface to point at.' },
+              element: { type: 'string', description: 'Pointer events and set_value: element of the user interface.' },
+              value: { description: 'set_value: a text, a number, or true or false.' },
+              submit: { type: 'boolean', description: 'set_value: press Enter in the text field afterwards.' },
               button: { type: 'integer', description: '0 primary, 1 middle, 2 secondary.' },
               delta_x: { type: 'number' },
               delta_y: { type: 'number' }
