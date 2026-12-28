@@ -73,6 +73,15 @@ function prop(name: string, type: ScalarType, description: string, options: Prop
       }
     },
     set(value) {
+      if (!value) {
+        // An asset that was taken away
+        if (style) {
+          (this as unknown as UIElement).resetStyle(key);
+        } else {
+          this[key] = '';
+        }
+        return;
+      }
       this[key] =
         type === 'bool'
           ? value.bool[0]
@@ -129,6 +138,8 @@ function getElementProps(): PropertyAccessor[] {
       type: 'object',
       default: null,
       options: { objectTypes: [UICanvasSlot, UIOverlaySlot, UIStackSlot] },
+      // Edited through the properties of the slot, for the container determines the class
+      isHidden: () => true,
       get(this: UIElement, value) {
         const slot = this.slot;
         value.object[0] =
@@ -603,10 +614,15 @@ export function getUIClasses(): SerializableClass[] {
     ctor: ctor as GenericConstructor,
     name,
     parent: (parent ?? undefined) as GenericConstructor | undefined,
+    // Shown under the name of the container
+    noTitle: SLOT_CLASSES.has(ctor),
     getProps
   });
   return [
-    define(UIDocument, 'UIDocument', null, getDocumentProps),
+    {
+      ...define(UIDocument, 'UIDocument', null, getDocumentProps),
+      createFunc: (ctx?: { designMode?: boolean }) => ({ obj: new UIDocument(null, !!ctx?.designMode) })
+    },
     define(UIElement, 'UIElement', null, getElementProps),
     define(UIPanel, 'UIPanel', UIElement, getPanelProps),
     define(UICanvas, 'UICanvas', UIPanel),

@@ -430,7 +430,8 @@ const WRITING_TOOLS = {
       height: 4,
       source: 'function pixel() { return 1; }'
     })
-  ]
+  ],
+  ui_create: ['zui', (path) => ({ path, overwrite: true })]
 };
 // Needs a server to download from; writes through asset_write_file
 const UNTESTED_WRITING_TOOLS = ['asset_import_from_url'];
@@ -449,7 +450,9 @@ const OTHER_TOOLS_WITH_PATHS = [
   'mesh_set_primitive',
   'node_animation_set',
   'foliage_set_layers',
-  'sdf_bake'
+  'sdf_bake',
+  'ui_edit',
+  'ui_undo'
 ];
 
 async function toolChecks() {

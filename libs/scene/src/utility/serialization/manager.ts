@@ -77,7 +77,7 @@ import {
   getPlaneShapeClass,
   getTetrahedronShapeClass
 } from './scene/primitive';
-import { getGrassDisturberClass, getSceneClass } from './scene/scene';
+import { getGrassDisturberClass, getSceneClass, getSceneUIFileClass } from './scene/scene';
 import { getTerrainClass } from './scene/terrain';
 import { getFoliageLayerClass, getFoliageSystemClass } from './scene/foliage';
 import { getRoadControlPointClass, getRoadSplineClass } from './scene/road';
@@ -406,6 +406,7 @@ export class ResourceManager {
         getOrthoCameraClass(),
         getBatchGroupClass(),
         getSceneClass(this),
+        getSceneUIFileClass(),
         getGrassDisturberClass(),
         ...getUIClasses(),
         getSubsurfaceProfileClass(),

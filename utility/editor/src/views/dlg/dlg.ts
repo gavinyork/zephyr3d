@@ -26,6 +26,7 @@ import {
   type CreateProjectTemplateChoice
 } from './createprojectdlg';
 import { DlgShapeEditor } from './shapeeditordlg';
+import { DlgUIEditor } from './uieditor';
 import { ProjectService } from '../../core/services/project';
 import { assetEditorTitle, currentAssetPath } from '../../core/services/assetfiles';
 
@@ -106,6 +107,17 @@ export class Dialog {
     path = currentAssetPath(path);
     title = assetEditorTitle(path, title);
     return DlgMaterialFunctionEditor.editMaterialFunction(title, path, width, height);
+  }
+  public static async editUI(path: string, width?: number, height?: number) {
+    return DlgUIEditor.editUI(currentAssetPath(path), width, height);
+  }
+  /** Asks whether to save user interfaces with changes. Returns false if the user cancels. */
+  public static async ensureUISaved() {
+    return DlgUIEditor.ensureSaved();
+  }
+  /** Gives a key to the user interface editor if its window has the focus. Returns whether it was used. */
+  public static handleUIEditorKey(ev: KeyboardEvent) {
+    return DlgUIEditor.handleKey(ev);
   }
   public static duplicateFocusedBlueprintSelection() {
     return (

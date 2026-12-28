@@ -174,6 +174,29 @@ export default {
       'The nodes found, at most 200'
     ),
     missing: arr(str('Id or name'), 'Ids or names asked for that matched no node'),
+    ui: arr(
+      obj({
+        path: str('File of the user interface, empty for one made by a script'),
+        modal: bool('Whether it keeps input from the game'),
+        elements: arr(
+          obj({
+            name: str('Name of the element'),
+            path: str('Path of the element in the document, such as /0/2'),
+            class: str('Class of the element'),
+            rect: vec('[x, y, width, height] in canvas pixels, as play_input takes them'),
+            shown: bool('Whether it and all it is in are visible'),
+            text: str('The text it shows'),
+            value: num('How full a progress bar is'),
+            enabled: bool('Whether it can be clicked'),
+            focused: bool('Whether it is chosen with keys or a gamepad')
+          }),
+          'Elements that have a name or show text, or those asked for'
+        ),
+        truncated: bool('Whether there are more than were returned')
+      }),
+      'The open user interfaces, the topmost last; only with ui'
+    ),
+    ui_missing: arr(str('Name or path'), 'Elements asked for in ui that no open user interface has'),
     truncated: bool('Whether more nodes matched than were returned')
   }),
   play_screenshot: image({

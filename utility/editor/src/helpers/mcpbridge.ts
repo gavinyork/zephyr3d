@@ -84,6 +84,8 @@ import { getAssetInfo, searchAssets } from './mcpassetquery';
 import { callAssetReferenceTool } from './mcpassetreferences';
 import { AssetReferenceService } from '../core/services/assetreferences';
 import { generateTexture } from './mcptexture';
+import { callUITool } from './mcpui';
+import { UISessions } from '../core/services/uisessions';
 import { buildProjectTool, getProjectSettingsTool, setProjectSettingsTool } from './mcpproject';
 import { captureOnNextFrame } from './capture';
 import {
@@ -1574,6 +1576,11 @@ async function openPlayWindow(editor: Editor, params: any): Promise<any> {
   }
   if (!(await ProjectService.VFS.exists(scene))) {
     return { err: `Scene file not found: ${scene}` };
+  }
+  try {
+    await UISessions.saveAll();
+  } catch (err) {
+    return { err: `Saving the user interfaces before playing failed: ${err}` };
   }
   const mode = params.mode === 'realtime' ? 'realtime' : 'step';
   const fixedDt = Number(params.fixed_dt_ms) > 0 ? Number(params.fixed_dt_ms) : 1000 / 60;
@@ -3505,6 +3512,15 @@ ${err.stack}`
       return await getAssetInfo(params);
     case 'texture_generate':
       return await generateTexture(params);
+    case 'ui_create':
+    case 'ui_get_tree':
+    case 'ui_edit':
+    case 'ui_undo':
+    case 'ui_get_classes':
+    case 'ui_screenshot':
+    case 'ui_check':
+      // Names of properties are given as the tools take them
+      return new VerbatimJson((await callUITool(method, params)) as JsonValue);
     case 'asset_read_directory': {
       try {
         const info = await ProjectService.getCurrentProjectInfo();
@@ -4596,6 +4612,11 @@ ${err.stack}`
           return { err: `Saving the scene before building failed: ${status.err}` };
         }
         savedScene = scenePath;
+      }
+      try {
+        await UISessions.saveAll();
+      } catch (err) {
+        return { err: `Saving the user interfaces before building failed: ${err}` };
       }
       return await buildProjectTool(editor, params, savedScene);
     }

@@ -1,0 +1,112 @@
+// Output schemas of the user interface tools.
+
+import { any, arr, bool, enumOf, image, int, map, obj, result, str, vec } from './schema.mjs';
+
+const ISSUES = {
+  issues: arr(
+    obj({
+      kind: enumOf(
+        ['outside', 'truncated', 'overflow', 'overlap', 'empty', 'small', 'missing_asset'],
+        'What kind of problem it is'
+      ),
+      element: str('Path of the element'),
+      name: str('Name of the element'),
+      message: str('What is wrong, in units of the document unless it says pixels'),
+      sizes: arr(vec('[width, height] in pixels'), 'Screens it happens on')
+    }),
+    'What is likely to be wrong with the layout'
+  ),
+  issues_total: int('All issues, when more were found than are listed')
+};
+
+const SAVED = {
+  saved: bool('Whether the file was written. Not when the user has changes of their own that are not saved.'),
+  note: str('Why the file was not written')
+};
+
+const property = obj({
+  name: str('Name of the property'),
+  type: str('Type of the value; asset is the path of a file'),
+  description: str('What it does'),
+  default: any('Value when it is not set'),
+  values: arr(any('Value'), 'The values it can have'),
+  min: any('Smallest value'),
+  max: any('Largest value'),
+  resettable: bool('Whether null returns it to its default')
+});
+
+const ELEMENT = {
+  path: str('Path of the element in the tree, such as /0/2: the indices from the root'),
+  class: str('Class of the element, the path of the script for those of the project'),
+  name: str('Name of the element'),
+  properties: map(any('Value'), 'Properties that are not at their defaults'),
+  slot: map(any('Value'), 'How the container places it, where not at the defaults'),
+  rect: vec('[x, y, width, height] on the design screen, in units of the document'),
+  children: arr(any('An element like this one'), 'What is in it'),
+  child_count: int('Elements in it, when depth left them out')
+};
+
+export default {
+  ui_create: result({
+    path: str('Path of the file'),
+    replaced: bool('Whether there was a file before'),
+    element_count: int('Elements in the document, the root included'),
+    next: str('How to show it'),
+    ...ISSUES
+  }),
+  ui_get_tree: result({
+    path: str('Path of the file'),
+    document: map(any('Value'), 'Properties of the document'),
+    root: obj(ELEMENT, 'The element asked for with what is in it, the root by default'),
+    unsaved_changes: bool('Whether the document has changes that are not in the file yet'),
+    selected: arr(str('Path of an element'), 'Elements the user has selected in the editor window')
+  }),
+  ui_edit: result({
+    path: str('Path of the file'),
+    applied: int('Edits made'),
+    elements: arr(
+      obj({ name: ELEMENT.name, path: ELEMENT.path, class: ELEMENT.class, rect: ELEMENT.rect }),
+      'Elements that were added, set or moved, with where they are now'
+    ),
+    ...SAVED,
+    ...ISSUES
+  }),
+  ui_undo: result({
+    path: str('Path of the file'),
+    undone: arr(obj({ desc: str('What was done'), origin: str('user or agent') }), 'Steps undone, the latest first'),
+    redone: arr(obj({ desc: str('What was done'), origin: str('user or agent') }), 'Steps redone, the earliest first'),
+    can_undo: bool('Whether there is more to undo'),
+    can_redo: bool('Whether there is something to redo'),
+    ...SAVED
+  }),
+  ui_get_classes: result({
+    classes: arr(
+      obj({
+        name: str('Class name'),
+        description: str('What it is for, in the list of all classes'),
+        container: bool('Whether it can hold other elements'),
+        script: str('Script that defines it'),
+        properties: arr(property, 'Its properties'),
+        slot: arr(property, 'What it has for each element in it')
+      }),
+      'The classes'
+    ),
+    project_classes: arr(
+      obj({ name: str('Path of the script, used as the class'), err: str('Why it can not be used') }),
+      'Classes defined by scripts of the project'
+    ),
+    anchors: arr(str('Name'), 'Names the anchor of a slot in a Canvas takes')
+  }),
+  ui_screenshot: image({
+    path: str('Path of the file'),
+    screen: vec('[width, height] of the screen shown, in pixels'),
+    width: int('Width of the image in pixels'),
+    height: int('Height of the image in pixels')
+  }),
+  ui_check: result({
+    path: str('Path of the file'),
+    sizes: arr(vec('[width, height] in pixels'), 'The screens that were checked'),
+    ok: bool('Whether nothing was found'),
+    ...ISSUES
+  })
+};

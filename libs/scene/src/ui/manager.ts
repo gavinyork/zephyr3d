@@ -3,6 +3,7 @@ import { ASSERT } from '@zephyr3d/base';
 import { getApp, getDevice } from '../app/api';
 import type { Engine } from '../app/engine';
 import type { InputEventMap, InputManager } from '../app/inputmgr';
+import type { Scene } from '../scene';
 import type { UIDocument } from './document';
 import type { UIPointerInput } from './events';
 import { registerScriptElements } from './script_element';
@@ -43,6 +44,12 @@ export class UIManager {
   private readonly _engine: Engine;
   /** In the order they were opened */
   private readonly _opened: UIDocument[] = [];
+  /** Documents that belong to scenes, whether they are shown or not */
+  private readonly _sceneDocuments: Map<Scene, Promise<UIDocument[]>> = new Map();
+  /** Documents of scenes that are not shown */
+  private readonly _waiting: Set<UIDocument> = new Set();
+  /** The scenes that are shown */
+  private _scenes: ReadonlySet<Scene> = new Set();
   /** In the order they are drawn, the last is on top */
   private _documents: readonly UIDocument[] = [];
   private _font = '';
@@ -137,6 +144,22 @@ export class UIManager {
     }
     return document;
   }
+  /**
+   * Gets the document of a file, if it is open or belongs to a scene that was loaded, see
+   * {@link Scene.uiFiles}.
+   *
+   * @param path - A `.zui` file
+   * @returns The one opened last if there are several, null if there is none
+   */
+  find(path: string): Nullable<UIDocument> {
+    const { resourceManager, VFS } = this._engine;
+    path = VFS.normalizePath(path);
+    return (
+      [...this._opened, ...this._waiting]
+        .reverse()
+        .find((document) => resourceManager.getAssetId(document) === path) ?? null
+    );
+  }
   /** Closes all documents */
   closeAll() {
     for (const document of [...this._documents].reverse()) {
@@ -153,6 +176,62 @@ export class UIManager {
       encoding: 'utf8',
       create: true
     });
+  }
+  /** @internal */
+  _loadSceneDocuments(scene: Scene): Promise<UIDocument[]> {
+    let loading = this._sceneDocuments.get(scene);
+    if (!loading) {
+      if (scene.uiFiles.length === 0) {
+        return Promise.resolve([]);
+      }
+      loading = Promise.all(
+        scene.uiFiles
+          .filter((path) => !!path)
+          .map((path) =>
+            this.load(path).catch((err) => {
+              console.error(`Load user interface '${path}' of the scene failed: ${err}`);
+              return null;
+            })
+          )
+      ).then((loaded) => {
+        const documents = loaded.filter((document) => !!document);
+        if (scene.disposed) {
+          documents.forEach((document) => document.close());
+          return [];
+        }
+        documents.forEach((document) => this._waiting.add(document));
+        return documents;
+      });
+      this._sceneDocuments.set(scene, loading);
+      scene.once('dispose', () => {
+        this._sceneDocuments.delete(scene);
+        loading!.then((documents) =>
+          documents.forEach((document) => {
+            this._waiting.delete(document);
+            document.close();
+          })
+        );
+      });
+    }
+    return loading;
+  }
+  /** @internal */
+  _renderablesChanged(renderables: Nullable<object>[]) {
+    const scenes = new Set(
+      renderables.filter((renderable): renderable is Scene => !!(renderable as Nullable<Scene>)?.uiFiles)
+    );
+    const old = this._scenes;
+    this._scenes = scenes;
+    for (const scene of old) {
+      if (!scenes.has(scene)) {
+        void this.showSceneDocuments(scene, false);
+      }
+    }
+    for (const scene of scenes) {
+      if (!old.has(scene)) {
+        void this.showSceneDocuments(scene, true);
+      }
+    }
   }
   /** @internal */
   _update(deltaTime: number) {
@@ -202,6 +281,21 @@ export class UIManager {
       document._setManager(null);
       this._documentChanged();
       this.updateCursor();
+    }
+  }
+  private async showSceneDocuments(scene: Scene, show: boolean) {
+    for (const document of await this._loadSceneDocuments(scene)) {
+      // It may have changed while they were loading, or in a script of one of them
+      if (document.disposed || show !== this._scenes.has(scene)) {
+        continue;
+      }
+      if (show) {
+        this._waiting.delete(document);
+        await this.open(document);
+      } else {
+        this._removeDocument(document);
+        this._waiting.add(document);
+      }
     }
   }
   private async prepare(document: UIDocument) {

@@ -180,7 +180,7 @@ export class SceneController extends BaseController<SceneModel, SceneView> {
       }
       case 'CLOSE_PROJECT': {
         let err: string = null;
-        if (arg?.force || (await this.ensureSceneSaved())) {
+        if (arg?.force || ((await this.ensureSceneSaved()) && (await Dialog.ensureUISaved()))) {
           err = await this._editor.closeProject(this._scenePath);
         }
         if (arg?.cb) {
@@ -252,7 +252,7 @@ export class SceneController extends BaseController<SceneModel, SceneView> {
         break;
       case 'EXPORT_PROJECT': {
         let err: string = null;
-        if (arg?.force || (await this.ensureSceneSaved())) {
+        if (arg?.force || ((await this.ensureSceneSaved()) && (await Dialog.ensureUISaved()))) {
           err = await this._editor.exportProject();
         }
         if (arg?.cb) {

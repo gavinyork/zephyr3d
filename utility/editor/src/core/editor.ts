@@ -25,6 +25,7 @@ import type { ProjectBuildOptions, ProjectInfo, ProjectSettings } from './servic
 import { ProjectService } from './services/project';
 import { ElectronFS } from './services/electronfs';
 import { Dialog } from '../views/dlg/dlg';
+import { UISessions } from './services/uisessions';
 import { ZipDownloader } from '../helpers/downloader';
 import { CodeEditor } from '../components/codeeditor';
 import { buildForEndUser, projectUsesPhysics } from './build/build';
@@ -760,6 +761,7 @@ export class Editor {
         return;
       }
       this._codeEditor = null;
+      UISessions.closeAll();
       this.deleteAllDependences();
       this._currentProject.lastEditScene = lastScenePath ?? '';
       await this.saveProject();
@@ -1148,6 +1150,9 @@ export class Editor {
         'Error',
         'Please set startup scene or startup script in <Project Settings>'
       );
+      return;
+    }
+    if (!(await Dialog.ensureUISaved())) {
       return;
     }
     const options = await this.editBuildOptions('Build', this.isDistOnDisk());

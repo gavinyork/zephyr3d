@@ -6,6 +6,7 @@ import { JSONArray } from '../utility/serialization/json';
 import type { ResourceManager } from '../utility/serialization/manager';
 import type { PropertyAccessor, SerializableClass } from '../utility/serialization/types';
 import { UIElement } from './element';
+import type { UISlot } from './slot';
 
 /**
  * Loads the element classes from scripts that the data of a document uses.
@@ -13,24 +14,53 @@ import { UIElement } from './element';
  * Elements made by a project are the default export of a script and are saved with the path of that
  * script as their class name. Their own properties are the fields declared with {@link scriptProp}.
  *
- * @param data - Data of a document, or of a part of one
+ * @param data - Data of a document, or of a part of one. Class names that are the old path of a script
+ * that was moved are changed to its current one.
  * @throws If a script does not export an element class
  *
  * @public
  */
 export async function registerScriptElements(data: unknown, engine: Engine): Promise<void> {
-  const modules = new Set<string>();
+  const modules: Map<string, { ClassName: string }[]> = new Map();
   collectModules(data, modules);
   await Promise.all(
-    [...modules].map(async (module) => {
+    [...modules].map(async ([module, nodes]) => {
       const info = await engine.loadRuntimeScriptClass(module);
       const ctor = info?.cls as unknown as GenericConstructor | undefined;
       if (!(ctor?.prototype instanceof UIElement)) {
         throw new Error(`'${module}' does not export a class derived from UIElement as default`);
       }
-      registerScriptElement(engine.resourceManager, module, ctor as GenericConstructor<UIElement>);
+      const name = getCurrentModule(module, engine);
+      registerScriptElement(engine.resourceManager, name, ctor as GenericConstructor<UIElement>);
+      nodes.forEach((node) => (node.ClassName = name));
     })
   );
+}
+
+/**
+ * Describes the properties a container has for a child: those of the classes that come with the engine,
+ * and the fields declared with {@link scriptProp} for those made by a project.
+ *
+ * @param slot - The slot of an element, see {@link UIElement.slot}
+ *
+ * @public
+ */
+export function getUISlotProperties(slot: UISlot, manager: ResourceManager): PropertyAccessor[] {
+  const cls = manager.getClassByConstructor(slot.constructor as GenericConstructor);
+  return cls
+    ? manager.getAllPropertiesByClass(cls)
+    : getScriptAccessors(slot.constructor as GenericConstructor, (target) => (target as UISlot).invalidate());
+}
+
+/** Where a script that may have been moved is now. Its path may leave out the extension. */
+function getCurrentModule(module: string, engine: Engine) {
+  for (const extension of ['.ts', '.js', '.mjs']) {
+    const path = engine.VFS.resolvePath(module + extension);
+    if (path !== module + extension) {
+      return path.slice(0, -extension.length);
+    }
+  }
+  return module;
 }
 
 /** Makes an element class from a script known under the path of the script */
@@ -39,12 +69,14 @@ function registerScriptElement(
   module: string,
   ctor: GenericConstructor<UIElement>
 ) {
-  const known = manager.getClasses().find((cls) => cls.name === module);
-  if (known?.ctor === ctor) {
+  if (manager.getClassByConstructor(ctor)?.name === module) {
     return;
   }
-  if (known) {
-    manager.unregisterClass(known.ctor);
+  // The script was moved, and the class still has the name of before
+  manager.unregisterClass(ctor);
+  const replaced = manager.getClasses().find((cls) => cls.name === module);
+  if (replaced) {
+    manager.unregisterClass(replaced.ctor);
   }
   let parent = Object.getPrototypeOf(ctor) as GenericConstructor;
   while (!manager.getClassByConstructor(parent)) {
@@ -54,27 +86,34 @@ function registerScriptElement(
     ctor,
     parent,
     name: module,
-    getProps: () =>
-      getRuntimeScriptProperties(ctor)
-        .filter(({ type }) => type !== 'node')
-        .map(createAccessor)
+    getProps: () => getScriptAccessors(ctor, (target) => (target as UIElement).invalidateLayout())
   };
   manager.registerClass(cls);
 }
 
-function collectModules(node: unknown, out: Set<string>) {
+/** @param changed - Called after a property was set, for fields do not tell what depends on them */
+function getScriptAccessors(ctor: GenericConstructor, changed: (target: object) => void) {
+  return getRuntimeScriptProperties(ctor)
+    .filter(({ type }) => type !== 'node')
+    .map((prop) => createAccessor(prop, changed));
+}
+
+function collectModules(node: unknown, out: Map<string, { ClassName: string }[]>) {
   if (Array.isArray(node)) {
     node.forEach((item) => collectModules(item, out));
   } else if (node && typeof node === 'object') {
     const { ClassName } = node as { ClassName?: unknown };
     if (typeof ClassName === 'string' && ClassName.startsWith('/')) {
-      out.add(ClassName);
+      out.set(ClassName, [...(out.get(ClassName) ?? []), node as { ClassName: string }]);
     }
     Object.values(node).forEach((value) => collectModules(value, out));
   }
 }
 
-function createAccessor(prop: RuntimeScriptPropertyInfo): PropertyAccessor {
+function createAccessor(
+  prop: RuntimeScriptPropertyInfo,
+  changed: (target: object) => void
+): PropertyAccessor {
   const { name } = prop;
   const { type, lane } = getStorage(prop.type);
   const accessor: PropertyAccessor<any, 'DUMMY'> = {
@@ -117,10 +156,10 @@ function createAccessor(prop: RuntimeScriptPropertyInfo): PropertyAccessor {
       } else if (lane === 'bool') {
         this[name] = value.bool[0];
       } else {
-        this[name] = value.str[0];
+        // None when an asset was taken away
+        this[name] = value?.str[0] ?? '';
       }
-      // Fields do not tell what depends on them
-      this.invalidateLayout();
+      changed(this);
     }
   };
   return accessor as PropertyAccessor<any>;

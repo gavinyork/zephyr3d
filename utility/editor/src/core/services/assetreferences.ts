@@ -25,6 +25,7 @@ export const REFERENCING_EXTENSIONS = new Set([
   '.zmtl',
   '.zbpt',
   '.zmf',
+  '.zui',
   '.json'
 ]);
 const SCRIPT_EXTENSIONS = ['.ts', '.js', '.mjs'];
@@ -118,6 +119,36 @@ export function mapJsonStrings(node: unknown, map: (value: string) => string): u
     );
   }
   return node;
+}
+
+/** A path in a file, where it leads now; script paths may leave out the extension */
+function followRedirects(redirects: Pick<PathRedirects, 'has' | 'resolve'>, value: string) {
+  if (!value.startsWith(`${ASSET_ROOT}/`)) {
+    return null;
+  }
+  for (const ext of ['', ...SCRIPT_EXTENSIONS]) {
+    const old = value + ext;
+    if (redirects.has(old)) {
+      const to = redirects.resolve(old);
+      return { old, value: ext && to.endsWith(ext) ? to.slice(0, -ext.length) : to };
+    }
+  }
+  return null;
+}
+
+/** Puts the current paths of moved assets into JSON text that names their old ones */
+export function updateAssetPaths(
+  text: string,
+  redirects: Pick<PathRedirects, 'has' | 'resolve' | 'size'> | null
+): string {
+  if (!redirects?.size) {
+    return text;
+  }
+  const json = JSON.parse(text);
+  const updated = JSON.stringify(
+    mapJsonStrings(json, (value) => followRedirects(redirects, value)?.value ?? value)
+  );
+  return updated === JSON.stringify(json) ? text : updated;
 }
 
 /**
@@ -596,21 +627,6 @@ export class AssetReferenceService {
       .filter((entry) => entry.type === 'file' && !isHidden(entry.path) && !under(entry.path, BUILTIN_ROOT));
   }
 
-  /** A path in a file, where it leads now; script paths may leave out the extension */
-  private static follow(redirects: PathRedirects, value: string) {
-    if (!value.startsWith(`${ASSET_ROOT}/`)) {
-      return null;
-    }
-    for (const ext of ['', ...SCRIPT_EXTENSIONS]) {
-      const old = value + ext;
-      if (redirects.has(old)) {
-        const to = redirects.resolve(old);
-        return { old, value: ext && to.endsWith(ext) ? to.slice(0, -ext.length) : to };
-      }
-    }
-    return null;
-  }
-
   /** The asset paths a file names as they are written in it. Throws when it cannot be parsed */
   private static async namesIn(vfs: VFS, path: string): Promise<Set<string>> {
     const names = new Set<string>();
@@ -709,6 +725,15 @@ export class AssetReferenceService {
       if (redirects.size === 0) {
         return result;
       }
+      if (!dryRun) {
+        const paths = new Map(redirects.entries());
+        const moved = {
+          size: paths.size,
+          has: (path: string) => paths.has(path),
+          resolve: (path: string) => paths.get(path) ?? path
+        };
+        eventBus.dispatchEvent('assets_syncing', (text) => updateAssetPaths(text, moved));
+      }
       const usedBy = new Map<string, Set<string>>();
       const keep = (old: string, file: string) => {
         const owner =
@@ -725,7 +750,7 @@ export class AssetReferenceService {
           text = (await vfs.readFile(file, { encoding: 'utf8' })) as string;
           if (isScript(file)) {
             for (const match of text.matchAll(SCRIPT_LITERAL_PATTERN)) {
-              const followed = this.follow(redirects, match[2]);
+              const followed = followRedirects(redirects, match[2]);
               if (followed) {
                 keep(followed.old, file);
               }
@@ -737,7 +762,7 @@ export class AssetReferenceService {
           }
           let changed = false;
           const json = mapJsonStrings(JSON.parse(text), (value) => {
-            const followed = this.follow(redirects, value);
+            const followed = followRedirects(redirects, value);
             changed ||= !!followed;
             return followed?.value ?? value;
           });

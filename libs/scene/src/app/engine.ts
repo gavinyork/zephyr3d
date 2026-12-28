@@ -473,6 +473,9 @@ export class Engine {
       }
       entry.hook = hook ?? null;
     }
+    this._ui._renderablesChanged(
+      this._activeRenderables.map((info) => (info?.renderable instanceof DRef ? info.renderable.get() : null))
+    );
   }
   /**
    * Gets the renderable of a render layer.
@@ -618,6 +621,10 @@ export class Engine {
     try {
       const scene = await this._resourceManager.loadScene(path);
       if (scene) {
+        if (this._enabled) {
+          // Before the scripts, which look for elements in them
+          await this._ui._loadSceneDocuments(scene);
+        }
         await this._attachDeclaredScripts(scene);
         await this.attachScriptsInSubtree(scene.rootNode);
       }

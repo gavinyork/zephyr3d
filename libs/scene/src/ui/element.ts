@@ -361,9 +361,12 @@ export class UIElement extends Observable<UIElementEventMap> implements IDisposa
   update(_deltaTime: number): boolean {
     return false;
   }
-  /** Called after the element became part of a document */
+  /**
+   * Called after the element became part of a document, but not while it is edited, see
+   * {@link UIDocument.designMode}. A good place to start an animation.
+   */
   protected onAttached(): void {}
-  /** Called before the element stops being part of a document */
+  /** Called before the element stops being part of a document, if {@link UIElement.onAttached} was */
   protected onDetached(): void {}
   protected onDispose() {
     for (const texture of this._styleTextures?.values() ?? []) {
@@ -459,12 +462,14 @@ export class UIElement extends Observable<UIElementEventMap> implements IDisposa
   _setDocument(document: Nullable<UIDocument>) {
     if (document !== this._document) {
       if (this._document) {
-        this.onDetached();
+        if (!this._document.designMode) {
+          this.onDetached();
+        }
         this._document._elementRemoved(this);
         this._hovered = this._pressed = false;
       }
       this._document = document;
-      if (document) {
+      if (document && !document.designMode) {
         this.onAttached();
       }
     }

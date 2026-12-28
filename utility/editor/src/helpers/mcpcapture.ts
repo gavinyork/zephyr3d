@@ -221,7 +221,8 @@ class ViewCaptureJob {
   }
 }
 
-function encodeImage(pixels: Uint8Array, width: number, height: number, mimeType: string, quality?: number) {
+/** A canvas with the pixels read from a render target */
+export function pixelsToCanvas(pixels: Uint8Array, width: number, height: number) {
   const rows = new Uint8ClampedArray(width * height * 4);
   // Render targets hold the image bottom row first on every backend (WebGPU draws them flipped to
   // match WebGL), and images go top row first
@@ -237,7 +238,11 @@ function encodeImage(pixels: Uint8Array, width: number, height: number, mimeType
   canvas.width = width;
   canvas.height = height;
   canvas.getContext('2d')!.putImageData(new ImageData(rows, width, height), 0, 0);
-  return canvas.toDataURL(mimeType, quality);
+  return canvas;
+}
+
+function encodeImage(pixels: Uint8Array, width: number, height: number, mimeType: string, quality?: number) {
+  return pixelsToCanvas(pixels, width, height).toDataURL(mimeType, quality);
 }
 
 function round(value: number) {

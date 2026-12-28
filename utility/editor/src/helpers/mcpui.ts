@@ -1,0 +1,553 @@
+/**
+ * The ui_* tools of the editor MCP bridge: in-game user interfaces kept in .zui files. They work on the
+ * same edit sessions as the editor window, so that the user sees what an assistant does and can undo it.
+ */
+import type { Texture2D } from '@zephyr3d/device';
+import type { UIElement } from '@zephyr3d/scene';
+import { UIDocument, UIPanel, getEngine } from '@zephyr3d/scene';
+import { ProjectService } from '../core/services/project';
+import { currentAssetPath, occupiedPathError } from '../core/services/assetfiles';
+import type { UIIssue } from '../core/services/uicheck';
+import { checkUIDocument } from '../core/services/uicheck';
+import { giveSize } from '../core/services/uieditactions';
+import type { UIEditSession } from '../core/services/uieditsession';
+import { whenDocumentReady } from '../core/services/uieditsession';
+import type { UIElementSpec } from '../core/services/uielements';
+import {
+  UI_ANCHORS,
+  UI_CLASS_NAMES,
+  addElement,
+  createElement,
+  describeDocument,
+  describeElementClass,
+  findScriptElements,
+  getDocumentValues,
+  getElementClass,
+  getElementPath,
+  getElementValues,
+  getSlotValues,
+  listElements,
+  requireElement,
+  setDocumentProperties,
+  setElementProperties,
+  setSlotProperties
+} from '../core/services/uielements';
+import { moveToContainer } from '../core/services/uicanvas';
+import { renderUIDocument } from '../core/services/uirender';
+import { UISessions } from '../core/services/uisessions';
+import { pixelsToCanvas } from './mcpcapture';
+
+const MAX_EDITS = 200;
+const MAX_ISSUES = 40;
+const MAX_IMAGE_SIZE = 2560;
+const DEFAULT_IMAGE_SIZE = 1280;
+
+const CLASS_DESCRIPTIONS: Record<string, string> = {
+  UICanvas: 'Container: each child is attached to a point or the sides of it, with an offset. For HUDs.',
+  UIOverlay: 'Container: puts children on top of one another, aligned in it. To center something.',
+  UIHBox: 'Container: puts children in a row.',
+  UIVBox: 'Container: puts children in a column.',
+  UIBox: 'Container that draws a rectangle behind its children: color, image, border, rounded corners.',
+  UIButton: 'A box that can be clicked and chosen with keys or a gamepad. Its label is a Text in it.',
+  UIText: 'Text of one or more lines.',
+  UIImage: 'An image, also nine-slice, tiled or uncovered in part.',
+  UIProgressBar: 'A bar that is filled as far as its value, for health and loading.'
+};
+
+type Edit = {
+  op?: string;
+  element?: unknown;
+  parent?: unknown;
+  index?: unknown;
+  spec?: UIElementSpec;
+  name?: string;
+  properties?: Record<string, unknown>;
+  slot?: Record<string, unknown>;
+};
+
+const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
+
+function requirePath(params: any, isNew = false) {
+  const vfs = ProjectService.VFS;
+  let path = typeof params?.path === 'string' ? vfs.normalizePath(params.path.trim()) : '';
+  if (!path.startsWith('/assets/') || !path.toLowerCase().endsWith('.zui')) {
+    throw new Error('`path` must be a .zui file under /assets, e.g. /assets/ui/hud.zui');
+  }
+  if (path.startsWith('/assets/@builtins/')) {
+    throw new Error('Built-in assets cannot be edited');
+  }
+  if (!isNew) {
+    path = currentAssetPath(path);
+  }
+  return path;
+}
+
+async function openSession(params: any) {
+  const path = requirePath(params);
+  await UISessions.settle();
+  if (!(await ProjectService.VFS.exists(path))) {
+    throw new Error(`${path} does not exist; make it with ui_create`);
+  }
+  return UISessions.open(path);
+}
+
+/** An element as ui_create takes it, with where it is on the design screen */
+function describe(element: UIElement, depth: number): Record<string, unknown> {
+  const { x, y, width, height } = element.documentBounds;
+  const children = element instanceof UIPanel ? element.children : [];
+  return {
+    path: getElementPath(element),
+    ...getOwnSpec(element),
+    rect: [x, y, width, height].map((value) => Math.round(value * 10) / 10),
+    ...(children.length === 0
+      ? {}
+      : depth > 0
+        ? { children: children.map((child) => describe(child, depth - 1)) }
+        : { child_count: children.length })
+  };
+}
+
+/** The description of an element without what is in it */
+function getOwnSpec(element: UIElement): UIElementSpec {
+  const properties = getElementValues(element);
+  const slot = element.parent ? getSlotValues(element.slot) : {};
+  return {
+    class: getElementClass(element).name,
+    ...(element.name ? { name: element.name } : {}),
+    ...(Object.keys(properties).length > 0 ? { properties } : {}),
+    ...(Object.keys(slot).length > 0 ? { slot } : {})
+  };
+}
+
+function toDesignSize({ document }: UIEditSession) {
+  document.setTargetSize(document.designWidth, document.designHeight);
+  document.updateLayout();
+}
+
+function limitIssues(issues: readonly UIIssue[]) {
+  return {
+    issues: issues.slice(0, MAX_ISSUES).map(({ sizes, ...issue }) => ({
+      ...issue,
+      ...(sizes.length > 0 ? { sizes } : {})
+    })),
+    ...(issues.length > MAX_ISSUES ? { issues_total: issues.length } : {})
+  };
+}
+
+async function checkDesignSize(session: UIEditSession) {
+  const { document } = session;
+  await whenDocumentReady(document);
+  const { designWidth, designHeight } = document;
+  return limitIssues(await checkUIDocument(document, [[designWidth, designHeight]], ProjectService.VFS));
+}
+
+/**
+ * Whether the file may be written after a change by an assistant. What the user has changed meanwhile and
+ * not saved is for them to save.
+ */
+async function maySave(session: UIEditSession) {
+  await session.commit('Edit');
+  return !session.conflict && (!session.dirty || session.dirtyByAgentOnly);
+}
+
+async function saveIfAllowed(session: UIEditSession, allowed: boolean) {
+  if (allowed) {
+    await session.save();
+    return { saved: true };
+  }
+  return {
+    saved: false,
+    note: session.conflict
+      ? 'Not saved: the file was changed outside of the editor while the user has changes that are not saved. The user decides in the window which to keep.'
+      : 'Not saved: the user has changes in the user interface editor that are not saved. They see yours there and save them together, with Ctrl+S.'
+  };
+}
+
+async function create(params: any) {
+  const path = requirePath(params, true);
+  const vfs = ProjectService.VFS;
+  const occupied = occupiedPathError(path, vfs);
+  if (occupied) {
+    throw new Error(occupied);
+  }
+  const existed = await vfs.exists(path);
+  if (existed && params.overwrite !== true) {
+    throw new Error(`${path} exists; change it with ui_edit, or pass overwrite: true to replace it`);
+  }
+  if (params.root !== undefined && params.children !== undefined) {
+    throw new Error('Give either root, or children for a Canvas as the root');
+  }
+  const spec: UIElementSpec = params.root ?? { class: 'UICanvas', children: params.children ?? [] };
+  const root = await createElement(spec);
+  if (!(root instanceof UIPanel)) {
+    root.dispose();
+    throw new Error('The root must be a container, such as a Canvas');
+  }
+  const document = new UIDocument(root, true);
+  try {
+    if (params.document !== undefined) {
+      setDocumentProperties(document, params.document);
+    }
+  } catch (err) {
+    document.dispose();
+    throw err;
+  }
+  if (existed) {
+    // Replacing it can be undone like any other edit
+    const data = (await getEngine().resourceManager.serializeObject(document)) as Record<string, unknown>;
+    document.dispose();
+    const session = await UISessions.open(path);
+    await session.replaceData('Replace', 'agent', data);
+    await session.save();
+  } else {
+    await UISessions.create(path, document);
+  }
+  const session = await UISessions.open(path);
+  toDesignSize(session);
+  return {
+    path,
+    replaced: existed,
+    element_count: listElements(session.document).length,
+    ...(await checkDesignSize(session)),
+    next: `Look at it with ui_screenshot. It is shown when a script opens it, getEngine().ui.open('${path}'), or with a scene that lists it: scene_set_properties UIFiles.`
+  };
+}
+
+async function getTree(params: any) {
+  const session = await openSession(params);
+  await session.commit('Edit');
+  toDesignSize(session);
+  const { document } = session;
+  const element =
+    params.element === undefined || params.element === null
+      ? document.root
+      : requireElement(document, params.element);
+  const depth = Number.isInteger(params.depth) && params.depth >= 0 ? params.depth : 32;
+  return {
+    path: session.path,
+    document: getDocumentValues(document),
+    root: describe(element, depth),
+    unsaved_changes: session.dirty,
+    selected: session.selection.map(getElementPath)
+  };
+}
+
+/** Applies one edit. Returns the element it is about. */
+async function applyEdit(document: UIDocument, edit: Edit): Promise<UIElement | null> {
+  const requireContainer = (ref: unknown): UIPanel => {
+    const container = ref === undefined ? document.root : requireElement(document, ref);
+    if (!(container instanceof UIPanel)) {
+      throw new Error(
+        `${String(ref)} is no container; put it into a Canvas, an Overlay, an HBox or the like`
+      );
+    }
+    return container;
+  };
+  const index = edit.index === undefined ? undefined : Number(edit.index);
+  if (index !== undefined && (!Number.isInteger(index) || index < 0)) {
+    throw new Error('index must be a whole number from 0');
+  }
+  switch (edit.op) {
+    case 'add': {
+      if (!edit.spec) {
+        throw new Error('add takes spec: { class, name, properties, slot, children }');
+      }
+      return addElement(requireContainer(edit.parent), edit.spec, index);
+    }
+    case 'set': {
+      const element = requireElement(document, edit.element);
+      if (edit.name === undefined && !edit.properties && !edit.slot) {
+        throw new Error('set takes name, properties or slot');
+      }
+      if (edit.properties) {
+        setElementProperties(element, edit.properties);
+      }
+      if (edit.slot) {
+        if (!element.parent) {
+          throw new Error('The root element has no slot, it covers the screen');
+        }
+        setSlotProperties(element.slot, edit.slot);
+      }
+      if (edit.name !== undefined) {
+        element.name = String(edit.name);
+      }
+      return element;
+    }
+    case 'remove': {
+      const element = requireElement(document, edit.element);
+      if (!element.parent) {
+        throw new Error('The root element can not be removed; remove what is in it');
+      }
+      element.dispose();
+      return null;
+    }
+    case 'move': {
+      const element = requireElement(document, edit.element);
+      if (!element.parent) {
+        throw new Error('The root element can not be moved');
+      }
+      const container = edit.parent === undefined ? element.parent : requireContainer(edit.parent);
+      document.updateLayout();
+      if (container === element.parent) {
+        const others = container.children.filter((child) => child !== element);
+        const before = others[index ?? others.length];
+        container.insertChild(
+          element,
+          before ? container.children.indexOf(before) : container.children.length
+        );
+      } else {
+        const { actualWidth, actualHeight } = element;
+        moveToContainer(element, container, index ?? container.children.length);
+        giveSize(element, actualWidth, actualHeight);
+      }
+      if (edit.slot) {
+        setSlotProperties(element.slot, edit.slot);
+      }
+      return element;
+    }
+    case 'replace': {
+      const element = requireElement(document, edit.element);
+      if (!edit.spec) {
+        throw new Error('replace takes spec: { class, name, properties, slot, children }');
+      }
+      const { parent } = element;
+      if (!parent) {
+        const root = await createElement(edit.spec);
+        if (!(root instanceof UIPanel)) {
+          throw new Error('The root must be a container, such as a Canvas');
+        }
+        document.root = root;
+        return root;
+      }
+      const at = parent.children.indexOf(element);
+      const slot = getSlotValues(element.slot);
+      const created = await addElement(parent, { ...edit.spec, slot: { ...slot, ...edit.spec.slot } }, at);
+      element.dispose();
+      return created;
+    }
+    case 'document':
+      setDocumentProperties(document, edit.properties ?? {});
+      return null;
+    default:
+      throw new Error(`Unknown op '${edit.op}'; use add, set, move, remove, replace or document`);
+  }
+}
+
+async function edit(params: any) {
+  const edits: Edit[] = Array.isArray(params.edits) ? params.edits : [];
+  if (edits.length === 0 || edits.length > MAX_EDITS) {
+    throw new Error(`\`edits\` takes 1 to ${MAX_EDITS} edits`);
+  }
+  const session = await openSession(params);
+  const allowed = await maySave(session);
+  const desc =
+    typeof params.description === 'string' && params.description.trim()
+      ? params.description.trim().slice(0, 80)
+      : `${edits.length} change${edits.length > 1 ? 's' : ''}`;
+  const touched = await session.edit(desc, 'agent', async (document) => {
+    const elements: UIElement[] = [];
+    for (const [i, item] of edits.entries()) {
+      try {
+        const element = await applyEdit(document, item ?? {});
+        if (element && !elements.includes(element)) {
+          elements.push(element);
+        }
+      } catch (err) {
+        throw new Error(`edits[${i}] (${item?.op}): ${message(err)}. Nothing was changed.`);
+      }
+    }
+    return elements;
+  });
+  const saved = await saveIfAllowed(session, allowed);
+  const issues = await checkDesignSize(session);
+  toDesignSize(session);
+  return {
+    path: session.path,
+    applied: edits.length,
+    elements: touched
+      .filter((element) => element.document === session.document)
+      .slice(0, 50)
+      .map((element) => ({ name: element.name, ...pick(describe(element, 0), ['path', 'class', 'rect']) })),
+    ...saved,
+    ...issues
+  };
+}
+
+function pick(value: Record<string, unknown>, keys: string[]) {
+  return Object.fromEntries(keys.map((key) => [key, value[key]]));
+}
+
+async function undo(params: any) {
+  const session = await openSession(params);
+  const allowed = await maySave(session);
+  const redo = params.redo === true;
+  const steps = Math.min(Math.max(Math.round(Number(params.steps) || 1), 1), 200);
+  const changed: { desc: string; origin: string }[] = [];
+  for (let i = 0; i < steps; i++) {
+    const done = session.history.filter(({ done }) => done).length;
+    const entry = session.history[redo ? done : done - 1];
+    if (!entry || !(await (redo ? session.redo() : session.undo()))) {
+      break;
+    }
+    changed.push({ desc: entry.desc, origin: entry.origin });
+  }
+  if (changed.length === 0) {
+    throw new Error(redo ? 'There is nothing to redo' : 'There is nothing to undo');
+  }
+  return {
+    path: session.path,
+    [redo ? 'redone' : 'undone']: changed,
+    can_undo: session.canUndo,
+    can_redo: session.canRedo,
+    ...(await saveIfAllowed(session, allowed))
+  };
+}
+
+async function getClasses(params: any) {
+  const names: unknown[] = Array.isArray(params?.classes) ? params.classes : [];
+  if (names.length === 0) {
+    const scripts = await findScriptElements();
+    return {
+      classes: UI_CLASS_NAMES.map((name) => ({ name, description: CLASS_DESCRIPTIONS[name] })),
+      project_classes: scripts.map(({ path, err }) => ({ name: path, ...(err ? { err } : {}) })),
+      anchors: Object.keys(UI_ANCHORS)
+    };
+  }
+  const classes: unknown[] = [];
+  for (const name of names.slice(0, 20)) {
+    if (typeof name === 'string' && name.toLowerCase().replace(/^ui/, '') === 'document') {
+      classes.push({ name: 'UIDocument', properties: describeDocument() });
+    } else {
+      classes.push(await describeElementClass(name as string));
+    }
+  }
+  return { classes };
+}
+
+function getSize(params: any, document: UIDocument): [number, number] {
+  const size = (value: unknown, initial: number, name: string) => {
+    const number = value === undefined || value === null ? initial : Number(value);
+    if (!Number.isInteger(number) || number < 16 || number > 8192) {
+      throw new Error(`\`${name}\` must be a whole number from 16 to 8192`);
+    }
+    return number;
+  };
+  return [
+    size(params.width, document.designWidth, 'width'),
+    size(params.height, document.designHeight, 'height')
+  ];
+}
+
+async function screenshot(params: any) {
+  const session = await openSession(params);
+  await session.commit('Edit');
+  const { document } = session;
+  await whenDocumentReady(document);
+  const [width, height] = getSize(params, document);
+  const limit = Math.min(Math.max(Number(params.max_size) || DEFAULT_IMAGE_SIZE, 64), MAX_IMAGE_SIZE);
+  const ratio = Math.min(1, limit / Math.max(width, height));
+  const imageWidth = Math.max(1, Math.round(width * ratio));
+  const imageHeight = Math.max(1, Math.round(height * ratio));
+  const texture: Texture2D = renderUIDocument(document, imageWidth, imageHeight, ratio);
+  const { scale } = document;
+  const outlines =
+    params.outlines === true
+      ? listElements(document)
+          .filter((element) => element.parent && element.visible)
+          .map((element) => ({
+            bounds: element.documentBounds,
+            label: element.name || getElementPath(element),
+            isContainer: element instanceof UIPanel
+          }))
+      : [];
+  const pixels = new Uint8Array(imageWidth * imageHeight * 4);
+  try {
+    await texture.readPixels(0, 0, imageWidth, imageHeight, 0, 0, pixels);
+  } finally {
+    texture.dispose();
+  }
+  const canvas = pixelsToCanvas(pixels, imageWidth, imageHeight);
+  const context = canvas.getContext('2d')!;
+  context.font = '11px sans-serif';
+  context.textBaseline = 'top';
+  for (const { bounds, label, isContainer } of outlines) {
+    const [x, y, w, h] = [bounds.x, bounds.y, bounds.width, bounds.height].map((value) => value * scale);
+    context.strokeStyle = context.fillStyle = isContainer ? '#ffb020' : '#40c0ff';
+    context.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
+    context.fillText(label, x + 2, isContainer ? y + 2 : y + h - 12);
+  }
+  toDesignSize(session);
+  return {
+    path: session.path,
+    screen: [width, height],
+    width: imageWidth,
+    height: imageHeight,
+    data_url: canvas.toDataURL('image/png')
+  };
+}
+
+async function check(params: any) {
+  const session = await openSession(params);
+  await session.commit('Edit');
+  const { document } = session;
+  await whenDocumentReady(document);
+  let sizes: [number, number][] = [
+    [document.designWidth, document.designHeight],
+    [1280, 720],
+    [2560, 1080],
+    [1024, 768]
+  ];
+  if (params.sizes !== undefined) {
+    if (!Array.isArray(params.sizes) || params.sizes.length === 0 || params.sizes.length > 20) {
+      throw new Error('`sizes` takes 1 to 20 screens as [width, height]');
+    }
+    sizes = params.sizes.map((size: unknown) => {
+      const [width, height] = Array.isArray(size) ? size : [];
+      return getSize({ width: width ?? NaN, height: height ?? NaN }, document);
+    });
+  }
+  const issues = await checkUIDocument(document, sizes, ProjectService.VFS);
+  toDesignSize(session);
+  return { path: session.path, sizes, ok: issues.length === 0, ...limitIssues(issues) };
+}
+
+const TOOLS: Record<string, (params: any) => Promise<Record<string, unknown>>> = {
+  ui_create: create,
+  ui_get_tree: getTree,
+  ui_edit: edit,
+  ui_undo: undo,
+  ui_get_classes: getClasses,
+  ui_screenshot: screenshot,
+  ui_check: check
+};
+
+export async function callUITool(method: string, params: any): Promise<Record<string, unknown>> {
+  if (!(await ProjectService.getCurrentProjectInfo())) {
+    return { err: 'No project is currently opened; create or open a project first' };
+  }
+  try {
+    return { ...(await TOOLS[method](params ?? {})), err: null };
+  } catch (err) {
+    return { err: message(err) };
+  }
+}
+
+/** What asset_info tells about a user interface file */
+export async function getUIInfo(path: string) {
+  await UISessions.settle();
+  const { document } = await UISessions.open(path);
+  const classes: Record<string, number> = {};
+  for (const element of listElements(document)) {
+    const { name } = getElementClass(element);
+    classes[name] = (classes[name] ?? 0) + 1;
+  }
+  return {
+    design_size: [document.designWidth, document.designHeight],
+    element_classes: classes,
+    element_names: listElements(document)
+      .map(({ name }) => name)
+      .filter((name) => !!name)
+      .slice(0, 100),
+    note: 'Look at it with ui_screenshot, change it with ui_edit'
+  };
+}

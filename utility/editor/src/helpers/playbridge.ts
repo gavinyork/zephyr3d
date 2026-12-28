@@ -17,6 +17,7 @@ import { canvasToDataUrl, captureOnNextFrame, flushPendingCaptures } from './cap
 import { encodeBridgeResult, getNodeClassName, serializeEditablePropertyValue } from './mcpbridge';
 import { findMcpNode, mcpNodeId } from './mcpnodeid';
 import { getObjectEditableProperties } from './mcppropertyupdates';
+import { findUIPoint, queryUI } from './playui';
 
 export type PlayMode = 'step' | 'realtime';
 
@@ -495,8 +496,15 @@ class PlaySession {
         continue;
       }
       if (type === 'pointer_down' || type === 'pointer_up' || type === 'pointer_move' || type === 'click') {
-        const x = Number.isFinite(Number(ev.x)) ? Number(ev.x) : this._pointer.x;
-        const y = Number.isFinite(Number(ev.y)) ? Number(ev.y) : this._pointer.y;
+        let x = Number.isFinite(Number(ev.x)) ? Number(ev.x) : this._pointer.x;
+        let y = Number.isFinite(Number(ev.y)) ? Number(ev.y) : this._pointer.y;
+        if (ev.element !== undefined) {
+          const target = findUIPoint(ev.element);
+          if (typeof target === 'string') {
+            return { err: `events[${i}]: ${target}` };
+          }
+          ({ x, y } = target);
+        }
         const button = Number.isInteger(ev.button) ? Number(ev.button) : 0;
         const movement = { x: x - this._pointer.x, y: y - this._pointer.y };
         this._pointer = { x, y };
@@ -638,9 +646,17 @@ class PlaySession {
   }
 
   private query(params: any) {
+    const ui = queryUI(params.ui);
     const scenes = this.scenes();
-    if (scenes.length === 0) {
-      return { nodes: [], frame: this._frame, err: 'No scene is running' };
+    const onlyUI = !!ui && params.nodes === undefined;
+    if (scenes.length === 0 || onlyUI) {
+      return {
+        nodes: [],
+        frame: this._frame,
+        time: Number(this._time.toFixed(6)),
+        ...ui,
+        err: onlyUI ? null : 'No scene is running'
+      };
     }
     const propertyNames: string[] = Array.isArray(params.properties)
       ? params.properties.filter((name: unknown) => typeof name === 'string')
@@ -693,7 +709,15 @@ class PlaySession {
         }
       }
     }
-    return { frame: this._frame, time: Number(this._time.toFixed(6)), nodes, missing, truncated, err: null };
+    return {
+      frame: this._frame,
+      time: Number(this._time.toFixed(6)),
+      nodes,
+      missing,
+      truncated,
+      ...ui,
+      err: null
+    };
   }
 }
 

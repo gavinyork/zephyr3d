@@ -65,7 +65,12 @@ import { DialogRenderer } from './modal';
 import type { Editor } from '../core/editor';
 import type { RuntimeEditorAssetContext, RuntimeEditorMenuContext } from '../core/plugin';
 import type { PropertyAccessor } from '@zephyr3d/scene';
-import { AssetThumbnailService, ImageAssetThumbnailProvider } from './assetthumbnail';
+import {
+  AssetThumbnailService,
+  ImageAssetThumbnailProvider,
+  UIAssetThumbnailProvider
+} from './assetthumbnail';
+import { UISessions } from '../core/services/uisessions';
 import { getDesktopAPI, isDesktopApp } from '../core/services/desktop';
 import { ElectronFS } from '../core/services/electronfs';
 import { rewritePathString, type PathRewriteRule } from '../helpers/assetreference';
@@ -384,6 +389,18 @@ export class ContentListView extends ListView<{}, FileInfo | DirectoryInfo> {
                 eventBus.dispatchEvent('edit_material_function', path);
               },
               { extensions: ['.zmf'], overwrite: false }
+            );
+          }
+          ImGui.Separator();
+          if (ImGui.MenuItem('User Interface...')) {
+            this.renderer.createNewFile(
+              'Create User Interface',
+              'Name',
+              async (path) => {
+                await UISessions.create(path);
+                eventBus.dispatchEvent('edit_ui', path);
+              },
+              { extensions: ['.zui'], overwrite: false }
             );
           }
           ImGui.Separator();
@@ -710,7 +727,11 @@ export class VFSRenderer extends makeObservable(Disposable)<{
     this._vfs = vfs;
     this._vfs.on('changed', this.onVFSChanged, this);
     this._treePanel = new DockPannel(0, 0, treePanelWidth, -1, 8, 200, 500, ResizeDirection.Right, 0, 99999);
-    this._thumbnailService = new AssetThumbnailService([new ImageAssetThumbnailProvider()], 256, 2);
+    this._thumbnailService = new AssetThumbnailService(
+      [new ImageAssetThumbnailProvider(), new UIAssetThumbnailProvider()],
+      256,
+      2
+    );
     this._filesystem = null;
     this._fileFilter = fileFilter?.slice() ?? [];
     this._options = {
@@ -1674,6 +1695,8 @@ export class VFSRenderer extends makeObservable(Disposable)<{
           name = `${name} (read-only)`;
         }
         eventBus.dispatchEvent('edit_primitive', name, file.meta.path);
+      } else if (file.meta.path.toLowerCase().endsWith('.zui')) {
+        eventBus.dispatchEvent('edit_ui', file.meta.path);
       } else {
         const mimeType = this._vfs.guessMIMEType(file.meta.path);
         this.openFile(file.meta.path, mimeType);
@@ -1727,7 +1750,13 @@ export class VFSRenderer extends makeObservable(Disposable)<{
     const drawMin = new ImGui.ImVec2(min.x + offsetX, min.y + offsetY);
     const drawMax = new ImGui.ImVec2(drawMin.x + alignedWidth, drawMin.y + alignedHeight);
     drawList.PushClipRect(clipMin, clipMax, true);
-    drawList.AddImage(thumbnail.texture.get(), drawMin, drawMax);
+    if (thumbnail.flipped) {
+      const uvMin = new ImGui.ImVec2(0, 1);
+      const uvMax = new ImGui.ImVec2(1, 0);
+      drawList.AddImage(thumbnail.texture.get(), drawMin, drawMax, uvMin, uvMax);
+    } else {
+      drawList.AddImage(thumbnail.texture.get(), drawMin, drawMax);
+    }
     drawList.PopClipRect();
     return true;
   }

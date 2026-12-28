@@ -80,10 +80,17 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
   private readonly _fonts: Map<string, Resource<FontAsset>> = new Map();
   private readonly _loading: Set<Promise<void>> = new Set();
   /**
-   * @param root - The element everything is in, an empty {@link UICanvas} when omitted
+   * Whether the document is being edited: elements are shown as they are set up. {@link UIElement.update}
+   * and what is called when an element becomes part of a document are left out, for these start animations.
    */
-  constructor(root?: UIElement) {
+  readonly designMode: boolean;
+  /**
+   * @param root - The element everything is in, an empty {@link UICanvas} when omitted
+   * @param designMode - See {@link UIDocument.designMode}
+   */
+  constructor(root?: Nullable<UIElement>, designMode = false) {
     super();
+    this.designMode = designMode;
     this._root = root ?? new UICanvas();
     attach(this._root, this);
   }
@@ -305,7 +312,7 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
    * @param deltaTime - Seconds since the last frame
    */
   update(deltaTime: number) {
-    if (this._updating.size > 0) {
+    if (this._updating.size > 0 && !this.designMode) {
       // Those that ask for it meanwhile start in the next frame
       for (const element of [...this._updating]) {
         if (element.document === this && !element.update(deltaTime)) {
@@ -319,8 +326,10 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
    *
    * @param target - Framebuffer to draw into, null for the screen, the current one when omitted.
    * The document covers all of it, over what is there.
+   * @param pixelRatio - Pixels for each CSS pixel, for the `none` scale mode. That of the screen when
+   * omitted, 1 for a framebuffer.
    */
-  render(target?: Nullable<FrameBuffer>) {
+  render(target?: Nullable<FrameBuffer>, pixelRatio?: number) {
     const device = getDevice();
     device.pushDeviceStates();
     try {
@@ -330,7 +339,7 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
       const framebuffer = device.getFramebuffer();
       const width = framebuffer ? framebuffer.getWidth() : device.getBackBufferWidth();
       const height = framebuffer ? framebuffer.getHeight() : device.getBackBufferHeight();
-      this.setTargetSize(width, height, framebuffer ? 1 : device.getScaleX());
+      this.setTargetSize(width, height, pixelRatio ?? (framebuffer ? 1 : device.getScaleX()));
       this.updateLayout();
       this.record();
       this._batch.render(width, height);

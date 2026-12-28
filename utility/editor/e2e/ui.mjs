@@ -1,0 +1,951 @@
+// End-to-end checks of in-game user interfaces: made, checked, played and built through MCP tools alone,
+// and edited in the window of a headless editor.
+//
+// Usage: node e2e/ui.mjs [tools|window|mouse ...]   (from utility/editor, after npm run build)
+// Without arguments the groups run at the same time, each in an editor of its own. Pictures for a look at
+// the result are written to the directory in ZEPHYR_E2E_SHOTS when it is set.
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import os from 'node:os';
+import path from 'node:path';
+import process from 'node:process';
+import { fileURLToPath } from 'node:url';
+import { TOOL_OUTPUT_SCHEMAS, validateOutput } from '../mcp/output-schemas/index.mjs';
+
+const editorRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const electronBin = createRequire(path.join(editorRoot, 'package.json'))('electron');
+const TOKEN = 'e2e_token_0123456789abcdef';
+const GROUPS = { tools: 47881, window: 47882, mouse: 47883 };
+const SHOTS = process.env.ZEPHYR_E2E_SHOTS;
+const MENU = '/assets/ui/menu.zui';
+const HUD = '/assets/ui/hud.zui';
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+let port = 0;
+let project = '';
+let failures = 0;
+let total = 0;
+let nextId = 0;
+
+function check(name, ok, detail) {
+  total++;
+  failures += ok ? 0 : 1;
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${ok ? '' : ` -- ${JSON.stringify(detail)?.slice(0, 1500)}`}`);
+}
+
+async function mcp(method, params) {
+  const response = await fetch(`http://127.0.0.1:${port}/mcp?token=${TOKEN}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: `r${++nextId}`, method, params })
+  });
+  const payload = await response.json();
+  if (payload.error) {
+    throw new Error(`${method}: ${payload.error.message}`);
+  }
+  return payload.result;
+}
+
+/** Calls a tool. The image it returned, if any, is in `image` as base64. */
+async function call(name, args = {}) {
+  const result = await mcp('tools/call', { name, arguments: args }).catch((err) => ({
+    isError: true,
+    structuredContent: { err: String(err.message) }
+  }));
+  const data = result?.structuredContent ?? { err: JSON.stringify(result?.content) };
+  if (!result?.isError && TOOL_OUTPUT_SCHEMAS[name]) {
+    const mismatches = validateOutput(TOOL_OUTPUT_SCHEMAS[name], data);
+    if (mismatches.length > 0 || data.output_schema_mismatch) {
+      check(`output of ${name} matches its schema`, false, mismatches);
+    }
+  }
+  const image = result?.content?.find((item) => item.type === 'image')?.data;
+  return image ? { ...data, image } : data;
+}
+
+/** Calls a tool that has to succeed */
+async function must(name, args) {
+  const result = await call(name, args);
+  if (result?.err) {
+    throw new Error(`${name} ${JSON.stringify(args)?.slice(0, 300)}: ${result.err}`);
+  }
+  return result;
+}
+
+function keep(name, { image } = {}) {
+  if (SHOTS && image) {
+    fs.mkdirSync(SHOTS, { recursive: true });
+    fs.writeFileSync(path.join(SHOTS, `${name}.png`), Buffer.from(image, 'base64'));
+  }
+  return image;
+}
+
+const disk = (file) => path.join(project, ...file.split('/'));
+const onDisk = (file) => fs.existsSync(disk(file));
+const diskText = (file) => fs.readFileSync(disk(file), 'utf8');
+const edit = (file, ...edits) => call('ui_edit', { path: file, edits });
+/** The elements of a tree by name */
+function byName(node, out = {}) {
+  if (node?.name) {
+    out[node.name] = node;
+  }
+  (node?.children ?? []).forEach((child) => byName(child, out));
+  return out;
+}
+const elements = async (file) => byName((await must('ui_get_tree', { path: file })).root);
+/** What play shows, by name */
+const shown = async () => {
+  const { ui } = await must('play_query', { ui: true });
+  return Object.fromEntries(ui.map(({ path: file, elements }) => [file, byName({ children: elements })]));
+};
+
+const label = (text, fontSize = 34) => ({
+  class: 'Text',
+  properties: { text, fontSize },
+  slot: { hAlign: 'center', vAlign: 'center' }
+});
+const button = (name, text) => ({
+  class: 'Button',
+  name,
+  properties: { color: '#2b5d9bff', cornerRadius: [12, 12, 12, 12], height: 72 },
+  slot: { padding: [0, 8, 0, 8], hAlign: 'fill' },
+  children: [label(text)]
+});
+
+const MENU_SCRIPT = `import type { UIDocument } from '@zephyr3d/scene';
+import { getEngine, RuntimeScript, UIButton, UIProgressBar, UIText } from '@zephyr3d/scene';
+
+export default class MainMenu extends RuntimeScript<UIDocument> {
+  private hits = 0;
+  onAttached(menu: UIDocument) {
+    menu.get('start', UIButton).on('click', () => {
+      const hud = getEngine().ui.find('/assets/ui/hud.zui');
+      if (hud) {
+        hud.get('score', UIText).text = 'started';
+      }
+      menu.close();
+    });
+    menu.get('hit', UIButton).on('click', () => {
+      this.hits++;
+      const hud = getEngine().ui.find('/assets/ui/hud.zui');
+      if (hud) {
+        hud.get('score', UIText).text = String(this.hits);
+        hud.get('health', UIProgressBar).value = 1 - this.hits * 0.25;
+      }
+    });
+  }
+}
+`;
+const GAUGE = `import type { UIPainter } from '@zephyr3d/scene';
+import { scriptProp, UIElement } from '@zephyr3d/scene';
+
+export default class Gauge extends UIElement {
+  @scriptProp({ type: 'float', default: 0.5, minValue: 0, maxValue: 1, description: 'How full it is' })
+  value = 0.5;
+  @scriptProp({ type: 'rgba', default: [0.2, 0.8, 0.4, 1] })
+  color: ArrayLike<number> = [0.2, 0.8, 0.4, 1];
+
+  onAttached() {
+    this.opacity = 0;
+    this.requestUpdate();
+  }
+  update(dt: number) {
+    this.opacity = Math.min(1, this.opacity + dt * 20);
+    return this.opacity < 1;
+  }
+  measure() {
+    return { width: 120, height: 120 };
+  }
+  paint(painter: UIPainter) {
+    const r = Math.min(this.actualWidth, this.actualHeight) / 2;
+    painter.drawArc(this.actualWidth / 2, this.actualHeight / 2, {
+      innerRadius: r * 0.7,
+      outerRadius: r,
+      startAngle: -120,
+      endAngle: -120 + 240 * this.value,
+      color: this.color
+    });
+  }
+}
+`;
+
+async function makeAssets() {
+  await must('texture_generate', {
+    path: '/assets/art/frame.png',
+    width: 48,
+    height: 48,
+    source:
+      'function pixel(p) { const d = Math.min(p.x, p.y, 47 - p.x, 47 - p.y); return d < 6 ? [0.95, 0.7, 0.2, 1] : [0.08, 0.1, 0.16, 0.9]; }',
+    preview: false
+  });
+  await must('script_write_source', { path: '/assets/scripts/main_menu.ts', content: MENU_SCRIPT });
+  await must('script_write_source', { path: '/assets/scripts/gauge.ts', content: GAUGE });
+}
+
+async function makeHud() {
+  return call('ui_create', {
+    path: HUD,
+    children: [
+      {
+        class: 'Text',
+        name: 'score',
+        properties: { text: '0', fontSize: 48, align: 'right' },
+        slot: { anchor: 'top_right', position: [-32, 24], size: [400, 64] }
+      },
+      {
+        class: 'ProgressBar',
+        name: 'health',
+        properties: { value: 1, color: '#00000090', fillColor: '#d04040' },
+        slot: { anchor: 'bottom_left', position: [32, -32], size: [420, 36] }
+      },
+      {
+        class: '/assets/scripts/gauge.ts',
+        name: 'speed',
+        properties: { value: 0.75 },
+        slot: { anchor: 'bottom_right', position: [-32, -32], size: [180, 180] }
+      }
+    ]
+  });
+}
+
+async function makeMenu() {
+  return call('ui_create', {
+    path: MENU,
+    document: { modal: true, defaultFocus: 'start', scripts: [{ script: '/assets/scripts/main_menu.ts' }] },
+    children: [
+      { class: 'Box', name: 'shade', properties: { color: '#00000080' }, slot: { anchor: 'fill' } },
+      {
+        class: 'Box',
+        name: 'panel',
+        properties: { image: '/assets/art/frame.png', imageMode: 'slice', slice: [8, 8, 8, 8] },
+        slot: { anchor: 'center', position: [0, 0], size: [560, 420] },
+        children: [
+          {
+            class: 'VBox',
+            name: 'list',
+            properties: { spacing: 12 },
+            slot: { padding: [48, 40, 48, 40], hAlign: 'fill', vAlign: 'center' },
+            children: [
+              {
+                class: 'Text',
+                name: 'title',
+                properties: { text: 'Harbour', fontSize: 64, align: 'center' }
+              },
+              button('start', 'Start'),
+              button('hit', 'Practice')
+            ]
+          }
+        ]
+      }
+    ]
+  });
+}
+
+async function toolChecks() {
+  await makeAssets();
+  const classes = await must('ui_get_classes');
+  const { classes: described } = await must('ui_get_classes', {
+    classes: ['Button', 'Canvas', '/assets/scripts/gauge.ts', 'document']
+  });
+  const names = (list) => (list ?? []).map(({ name }) => name);
+  check(
+    'A1 the classes are described, those of the project among them',
+    names(classes.classes).includes('UIProgressBar') &&
+      same(names(classes.project_classes), ['/assets/scripts/gauge']) &&
+      names(described[0].properties).includes('hoverColor') &&
+      names(described[1].slot).includes('offsets') &&
+      described[2].properties.find(({ name }) => name === 'value')?.default === 0.5 &&
+      names(described[3].properties).includes('modal'),
+    [classes, described]
+  );
+
+  const hud = await makeHud();
+  const menu = await makeMenu();
+  check(
+    'A2 a HUD and a menu are made and have no layout problems',
+    !hud.err && !menu.err && hud.issues.length === 0 && menu.issues.length === 0 && menu.element_count === 9,
+    [hud, menu]
+  );
+  check('A3 the files are written', onDisk(HUD) && diskText(MENU).includes('main_menu.ts'), null);
+  const hudElements = await elements(HUD);
+  const menuElements = await elements(MENU);
+  check(
+    'A15 an element that starts with an animation is kept as it was set up',
+    same(hudElements.speed.properties, { value: 0.75 }),
+    hudElements.speed
+  );
+  check(
+    'A4 anchors put elements at the sides of the screen',
+    same(hudElements.score.rect, [1488, 24, 400, 64]) &&
+      same(hudElements.health.rect, [32, 1012, 420, 36]) &&
+      same(hudElements.speed.rect, [1708, 868, 180, 180]) &&
+      same(menuElements.shade.rect, [0, 0, 1920, 1080]),
+    [hudElements, menuElements]
+  );
+
+  const wrong = await call('ui_create', { path: '/assets/ui/x.zui', children: [{ class: 'Label' }] });
+  const unknown = await edit(HUD, { op: 'set', element: 'score', properties: { colour: '#fff' } });
+  const half = await edit(
+    HUD,
+    { op: 'set', element: 'score', properties: { text: 'never' } },
+    { op: 'remove', element: 'nothing' }
+  );
+  check(
+    'A5 mistakes are explained and change nothing',
+    /Label/.test(wrong.err) &&
+      !onDisk('/assets/ui/x.zui') &&
+      /colour/.test(unknown.err) &&
+      /nothing/.test(half.err) &&
+      !diskText(HUD).includes('never') &&
+      (await elements(HUD)).score.properties.text === '0',
+    [wrong, unknown, half]
+  );
+
+  const picture = keep('menu', await must('ui_screenshot', { path: MENU }));
+  const narrow = await must('ui_screenshot', { path: HUD, width: 390, height: 844, outlines: true });
+  keep('hud-narrow', narrow);
+  check(
+    'A6 pictures of any screen can be taken',
+    picture?.length > 5000 && same([narrow.width, narrow.height], [390, 844]) && narrow.image?.length > 1000,
+    [picture?.length, narrow.width, narrow.height]
+  );
+
+  await must('asset_move', { moves: [{ from: '/assets/art/frame.png', to: '/assets/art/gold.png' }] });
+  const moved = keep('menu-moved', await must('ui_screenshot', { path: MENU }));
+  const checked = await must('ui_check', { path: MENU });
+  const users = await must('asset_search', { type: 'ui', referencing: '/assets/art/gold.png' });
+  check(
+    'A7 it looks the same after its image was moved, and is found as its user',
+    moved === picture &&
+      checked.ok &&
+      same(
+        users.assets.map((asset) => asset.path),
+        [MENU]
+      ),
+    [moved === picture, checked, users]
+  );
+  await edit(HUD, { op: 'set', element: 'speed', properties: { value: 0.5 } });
+  await must('asset_move', { moves: [{ from: '/assets/scripts/gauge.ts', to: '/assets/code/gauge.ts' }] });
+  const redrawn = await must('ui_screenshot', { path: HUD });
+  await must('asset_sync_references', { force: true });
+  check(
+    'A8 syncing references writes the new path into the file',
+    diskText(MENU).includes('/assets/art/gold.png') &&
+      !diskText(MENU).includes('frame.png') &&
+      diskText(HUD).includes('/assets/code/gauge') &&
+      !diskText(HUD).includes('/assets/scripts/gauge'),
+    [diskText(MENU).slice(0, 700), diskText(HUD).slice(0, 700)]
+  );
+  check(
+    'A9 it still looks the same after that',
+    keep('menu-synced', await must('ui_screenshot', { path: MENU })) === picture &&
+      (await must('ui_screenshot', { path: HUD })).image === redrawn.image,
+    null
+  );
+
+  const back = await call('ui_undo', { path: HUD });
+  check(
+    'A10 what was done before can be undone with the new paths',
+    back.saved &&
+      (await elements(HUD)).speed.properties.value === 0.75 &&
+      diskText(HUD).includes('/assets/code/gauge') &&
+      !diskText(HUD).includes('/assets/scripts/gauge'),
+    [back, diskText(HUD).slice(0, 700)]
+  );
+
+  const before = diskText(HUD);
+  const changed = await edit(
+    HUD,
+    {
+      op: 'add',
+      spec: {
+        class: 'Text',
+        name: 'hint',
+        properties: { text: 'A very long hint that does not fit', fontSize: 40, wrap: false },
+        slot: { anchor: 'top_left', position: [1700, 40], size: [120, 50] }
+      }
+    },
+    { op: 'set', element: 'health', slot: { size: [500, 36] } }
+  );
+  const hint = changed.issues?.filter(({ name }) => name === 'hint') ?? [];
+  check(
+    'A11 an edit saves the file and reports text that does not fit',
+    changed.saved && hint.length > 0 && diskText(HUD).includes('A very long hint'),
+    changed
+  );
+  const undone = await call('ui_undo', { path: HUD });
+  check(
+    'A12 undo takes back the whole edit, in the file too',
+    undone.saved && undone.undone?.length === 1 && undone.can_redo && diskText(HUD) === before,
+    undone
+  );
+  await must('asset_write_file', { path: HUD, content: diskText(HUD).replace('"0"', '"12"') });
+  const written = await elements(HUD);
+  check(
+    'A13 a file written by something else is what tools work on from then on',
+    written.score.properties.text === '12',
+    written
+  );
+  await call('ui_undo', { path: HUD });
+  const info = await must('asset_info', { path: HUD });
+  check('A14 asset_info tells what is in the file', JSON.stringify(info).includes('speed'), info);
+}
+
+async function playChecks() {
+  await must('scene_create', { path: '/assets/main.zscn' });
+  await must('scene_set_properties', {
+    properties: [
+      {
+        property_name: 'UIFiles',
+        value: [{ properties: { File: HUD } }, { class: 'SceneUIFile', properties: { File: MENU } }]
+      }
+    ]
+  });
+  await must('scene_save', {});
+  await must('project_set_settings', {
+    startup_scene: '/assets/main.zscn',
+    preferred_rhi: ['webgpu', 'WebGL2']
+  });
+  const started = await must('play_start', { mode: 'step', timeout_ms: 90000 });
+  await must('play_step', { frames: 10 });
+  let ui = await shown();
+  check(
+    'B1 the user interfaces of the scene open with it, in their order',
+    (started.errors ?? []).length === 0 &&
+      same(Object.keys(ui), [HUD, MENU]) &&
+      ui[HUD].score?.text === '0' &&
+      ui[MENU].start?.text === 'Start' &&
+      ui[MENU].start.enabled,
+    [started, ui]
+  );
+  keep('play', await must('play_screenshot'));
+  await must('play_input', { events: [{ type: 'click', element: 'hit' }] });
+  await must('play_step', { frames: 3 });
+  ui = await shown();
+  check(
+    'B2 clicking a button by its name runs its script',
+    ui[HUD].score?.text === '1' && ui[HUD].health?.value === 0.75,
+    ui
+  );
+  const [x, y, w, h] = ui[MENU].hit.rect;
+  await must('play_input', { events: [{ type: 'click', x: x + w / 2, y: y + h / 2 }] });
+  await must('play_step', { frames: 3 });
+  ui = await shown();
+  check('B3 the rect it is at takes clicks as well', ui[HUD].score?.text === '2', ui);
+  const covered = await call('play_input', { events: [{ type: 'click', element: 'score' }] });
+  const missing = await call('play_input', { events: [{ type: 'click', element: 'quit' }] });
+  check(
+    'B4 clicks a player could not make are refused with the reason',
+    !!covered.err && /quit/.test(missing.err),
+    [covered, missing]
+  );
+  await must('play_input', { events: [{ type: 'key_tap', code: 'ArrowDown' }] });
+  await must('play_step', { frames: 2 });
+  ui = await shown();
+  const first = Object.values(ui[MENU]).find(({ focused }) => focused)?.name;
+  await must('play_input', { events: [{ type: 'key_tap', code: 'ArrowUp' }] });
+  await must('play_step', { frames: 2 });
+  await must('play_input', { events: [{ type: 'key_tap', code: 'ArrowUp' }] });
+  await must('play_step', { frames: 2 });
+  await must('play_input', { events: [{ type: 'key_tap', code: 'Enter' }] });
+  await must('play_step', { frames: 3 });
+  ui = await shown();
+  check(
+    'B5 keys choose a button and press it, which closes the menu',
+    !!first && same(Object.keys(ui), [HUD]) && ui[HUD].score?.text === 'started',
+    [first, ui]
+  );
+  keep('play-hud', await must('play_screenshot'));
+  const gone = await must('play_query', { ui: ['score', 'start'] });
+  check(
+    'B6 elements asked for by name are returned, or reported when they are not there',
+    gone.ui.flatMap(({ elements }) => elements).length === 1 && same(gone.ui_missing, ['start']),
+    gone
+  );
+  const logs = await must('play_logs', { level: 'error' });
+  check('B7 nothing went wrong while playing', logs.entries.length === 0, logs);
+  await must('play_stop', {});
+
+  const built = await call('project_build', { check_timeout_ms: 90000, timeout_ms: 240000 });
+  const dist = built.dist_path ?? '';
+  check(
+    'C1 the built game starts with its user interfaces and misses no file',
+    !built.err && built.check?.ok === true && (built.check?.missing_files ?? []).length === 0,
+    built
+  );
+  check(
+    'C2 the files it needs are in the build',
+    !!dist &&
+      [HUD, MENU, '/assets/art/gold.png'].every((file) => fs.existsSync(path.join(dist, ...file.split('/')))),
+    dist
+  );
+}
+
+const evaluate = async (script) => {
+  const result = await must('editor_eval', { script });
+  return result.result ?? result.value ?? result;
+};
+const editorErrors = async () => (await evaluate('return window.__errors;')) ?? [];
+
+async function watchWindows() {
+  // Notes errors, and the window as it is put into the list of windows
+  await evaluate(`
+    window.__errors = [];
+    const { error } = console;
+    console.error = (...args) => { window.__errors.push(args.map(String).join(' ')); error.apply(console, args); };
+    window.addEventListener('error', (ev) => window.__errors.push(String(ev.message)));
+    window.addEventListener('unhandledrejection', (ev) => window.__errors.push(String(ev.reason?.stack ?? ev.reason)));
+    const push = Array.prototype.push;
+    Array.prototype.push = function (...items) {
+      for (const item of items) {
+        if (item && item._session && item._view && item._slotView) {
+          window.__ui = item;
+        }
+      }
+      return push.apply(this, items);
+    };
+    return true;`);
+}
+
+/** Opens the window of a file and waits until it has been drawn */
+const openWindow = (file) =>
+  evaluate(`
+    const { __ui: last } = window;
+    controller.view.editUI('${file}');
+    for (let i = 0; i < 200 && (window.__ui === last || !window.__ui._view._viewSize.width); i++) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    return window.__ui !== last && window.__ui._session.path;`);
+
+async function windowChecks() {
+  await makeAssets();
+  await must('scene_create', { path: '/assets/ed.zscn' });
+  await makeHud();
+  await makeMenu();
+  await watchWindows();
+  const opened = await openWindow(MENU);
+  check('W1 a file opens in a window', opened === MENU, opened);
+  const plain = keep('window', await must('editor_screenshot'));
+  check(
+    'W2 the window draws without errors',
+    plain && (await editorErrors()).length === 0,
+    await editorErrors()
+  );
+
+  await evaluate(`
+    const { _session: session } = window.__ui;
+    session.select([session.document.find('hit')]);
+    return true;`);
+  await sleep(500);
+  keep('window-button', await must('editor_screenshot'));
+  await evaluate(`
+    const { _session: session } = window.__ui;
+    session.select([session.document.find('panel')]);
+    return true;`);
+  await sleep(500);
+  keep('window-panel', await must('editor_screenshot'));
+  check(
+    'W3 elements are selected and shown in the panels',
+    (await editorErrors()).length === 0,
+    await editorErrors()
+  );
+
+  const typed = await edit(MENU, { op: 'set', element: 'title', properties: { text: 'Changed by a tool' } });
+  await sleep(300);
+  const title = await evaluate(`return window.__ui._session.document.find('title').text;`);
+  check('W4 the window shows what a tool changes', typed.saved && title === 'Changed by a tool', [
+    typed,
+    title
+  ]);
+
+  await evaluate(`
+    const { _session: session } = window.__ui;
+    await session.edit('Set Text', 'user', (document) => { document.find('title').text = 'By the user'; });
+    return true;`);
+  const kept = await edit(MENU, { op: 'set', element: 'hit', properties: { opacity: 0.5 } });
+  check(
+    'W5 a tool does not save changes the user has not saved',
+    kept.saved === false && !diskText(MENU).includes('By the user'),
+    kept
+  );
+  const steps = await call('ui_undo', { path: MENU, steps: 2 });
+  check(
+    'W6 the history tells who made each step',
+    same(
+      steps.undone?.map(({ origin }) => origin),
+      ['agent', 'user']
+    ),
+    steps
+  );
+  await evaluate(`window.__ui._session.undo && await window.__ui._session.redo(); return true;`);
+  keep('window-end', await must('editor_screenshot'));
+
+  // The second window
+  const second = await openWindow(HUD);
+  await evaluate(`
+    const { _session: session } = window.__ui;
+    session.select([session.document.find('speed')]);
+    return true;`);
+  await sleep(500);
+  keep('window-hud', await must('editor_screenshot'));
+  check(
+    'W7 another file opens beside it, with an element of the project',
+    second === HUD && (await editorErrors()).length === 0,
+    [second, await editorErrors()]
+  );
+}
+
+/** Uses the window as a person would, with events on the canvas of the editor */
+async function mouseChecks() {
+  const file = '/assets/ui/mouse.zui';
+  await must('scene_create', { path: '/assets/ed.zscn' });
+  await must('ui_create', {
+    path: file,
+    children: [
+      {
+        class: 'Button',
+        name: 'box',
+        properties: { color: '#2b5d9b' },
+        slot: { anchor: 'top_left', position: [200, 200], size: [400, 300] }
+      },
+      {
+        class: 'HBox',
+        name: 'row',
+        properties: { spacing: 20 },
+        slot: { anchor: 'bottom', position: [0, -100], size: [900, 200] },
+        children: ['a', 'b', 'c'].map((name) => ({
+          class: 'Box',
+          name,
+          properties: { color: '#50708f', width: 260 }
+        }))
+      }
+    ]
+  });
+  await watchWindows();
+  await openWindow(file);
+  await evaluate(`
+    const canvas = getDevice().canvas;
+    // There is no such pointer for the browser
+    canvas.setPointerCapture = canvas.releasePointerCapture = () => {};
+    // Not with requestAnimationFrame, which is slow in a window nobody sees
+    const frames = async (n) => {
+      const until = getDevice().frameInfo.frameCounter + n;
+      while (getDevice().frameInfo.frameCounter < until) {
+        await new Promise((r) => setTimeout(r, 4));
+      }
+    };
+    window.__frames = frames;
+    let buttons = 0;
+    const send = async (type, x, y, button, extra, wait = 2) => {
+      const box = canvas.getBoundingClientRect();
+      canvas.dispatchEvent(new PointerEvent(type, {
+        bubbles: true, cancelable: true, pointerId: 1, pointerType: 'mouse', isPrimary: true,
+        clientX: box.left + x, clientY: box.top + y, button, buttons, ...extra
+      }));
+      await frames(wait);
+    };
+    window.__mouse = {
+      move: (x, y, extra) => send('pointermove', x, y, -1, extra),
+      down: (x, y, button = 0, extra, wait) => { buttons |= button === 2 ? 2 : 1; return send('pointerdown', x, y, button, extra, wait); },
+      up: (x, y, button = 0, extra, wait) => { buttons = 0; return send('pointerup', x, y, button, extra, wait); },
+      async click(x, y, button = 0) { await this.move(x, y); await this.down(x, y, button); await this.up(x, y, button); await frames(2); },
+      async doubleClick(x, y) {
+        await this.move(x, y);
+        for (let i = 0; i < 2; i++) {
+          await this.down(x, y, 0, null, 1);
+          await this.up(x, y, 0, null, 1);
+        }
+        await frames(2);
+      },
+      async drag(from, to) {
+        await this.move(...from);
+        await this.down(...from);
+        for (let i = 1; i <= 6; i++) {
+          await this.move(from[0] + ((to[0] - from[0]) * i) / 6, from[1] + ((to[1] - from[1]) * i) / 6);
+        }
+        await this.up(...to);
+        await frames(6);
+      }
+    };
+    window.__key = async (code, key, extra = {}) => {
+      for (const type of ['keydown', 'keyup']) {
+        (document.activeElement ?? document.body).dispatchEvent(
+          new KeyboardEvent(type, { bubbles: true, cancelable: true, code, key, ...extra })
+        );
+        await frames(2);
+      }
+      if (extra.ctrlKey) {
+        document.activeElement.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, code: 'ControlLeft', key: 'Control' }));
+      }
+      // Typing and nudging become a step after a pause
+      await new Promise((r) => setTimeout(r, 700));
+      await frames(2);
+    };
+    const view = window.__ui._view;
+    /** Units of the document to pixels of the canvas */
+    window.__at = (x, y) => [view._origin.x + x * view._unit, view._origin.y + y * view._unit];
+    window.__rect = (name) => {
+      const { document } = window.__ui._session;
+      document.updateLayout();
+      const { x, y, width, height } = document.find(name)?.documentBounds ?? {};
+      return [x, y, width, height].map(Math.round);
+    };
+    window.__state = () => ({
+      selected: window.__ui._session.selection.map((e) => e.name),
+      steps: window.__ui._session.history.filter((s) => s.done).map((s) => s.desc),
+      dirty: window.__ui._session.dirty
+    });
+    window.__names = (name) => window.__ui._session.document.find(name).children.map((e) => e.name);
+    return true;`);
+  const act = (script) =>
+    evaluate(`const m = window.__mouse, at = window.__at, rect = window.__rect, key = window.__key;
+      return (await (async () => { ${script} })()) ?? true;`);
+
+  let result = await act(`await m.click(...at(300, 300)); return window.__state();`);
+  check('M1 a click selects the element under it', same(result.selected, ['box']), result);
+  await act(`window.__ui._view.snapping = false; await m.drag(at(300, 300), at(500, 400));`);
+  result = await act(`return { rect: rect('box'), ...window.__state() };`);
+  check(
+    'M2 dragging moves it, as one step',
+    Math.abs(result.rect[0] - 400) < 8 && Math.abs(result.rect[1] - 300) < 8 && result.steps.length === 1,
+    result
+  );
+  result = await act(`
+    const before = rect('box');
+    const corner = at(before[0] + before[2], before[1] + before[3]);
+    await m.drag(corner, at(before[0] + before[2] + 200, before[1] + before[3] + 100));
+    return { before, rect: rect('box'), ...window.__state() };`);
+  check(
+    'M3 its corner resizes it',
+    Math.abs(result.rect[2] - 600) < 10 &&
+      Math.abs(result.rect[3] - 400) < 10 &&
+      same(result.rect.slice(0, 2), result.before.slice(0, 2)) &&
+      result.steps.length === 2,
+    result
+  );
+  result = await act(`
+    await key('KeyZ', 'z', { ctrlKey: true });
+    await key('KeyZ', 'z', { ctrlKey: true });
+    return { rect: rect('box'), ...window.__state() };`);
+  check(
+    'M4 Ctrl+Z takes both back',
+    same(result.rect, [200, 200, 400, 300]) && result.steps.length === 0 && !result.dirty,
+    result
+  );
+  result = await act(`
+    await m.click(...at(300, 300));
+    await key('ArrowRight', 'ArrowRight');
+    await key('KeyD', 'd', { ctrlKey: true });
+    return { rect: rect('box'), copy: rect('box_2'), ...window.__state() };`);
+  check(
+    'M5 arrow keys move it and Ctrl+D copies it',
+    result.rect[0] === 201 && result.copy[2] === 400 && same(result.selected, ['box_2']),
+    result
+  );
+  result = await act(`
+    await key('Delete', 'Delete');
+    const gone = window.__ui._session.document.find('box_2');
+    await key('KeyS', 's', { ctrlKey: true });
+    return { gone: !gone, ...window.__state() };`);
+  check(
+    'M6 Delete removes it and Ctrl+S saves the file',
+    result.gone && !result.dirty && diskText(file).includes('201'),
+    result
+  );
+
+  result = await act(`
+    const [x, y, w, h] = rect('a');
+    const c = rect('c');
+    await m.drag(at(x + w / 2, y + h / 2), at(c[0] + c[2] - 10, c[1] + c[3] / 2));
+    return { names: window.__names('row'), ...window.__state() };`);
+  check('M7 dragging in a row changes the order', same(result.names, ['b', 'c', 'a']), result);
+
+  // Rows of the list at the left: a heading, then the classes
+  const listed = ['Canvas', 'Overlay', 'HBox', 'VBox', 'Box', 'Button', 'Text', 'Image', 'ProgressBar'];
+  const row = (name) => `(() => {
+    const { _view: view, _leftPanel: left } = window.__ui;
+    return [view._origin.x - view._pan.x - left.width + 30, view._origin.y - view._pan.y + 14 + 16 * ${listed.indexOf(name) + 1}];
+  })()`;
+  result = await act(`
+    await m.drag(${row('Button')}, at(1200, 400));
+    return { rect: rect('button'), ...window.__state() };`);
+  keep('mouse-dropped', await must('editor_screenshot'));
+  check(
+    'M8 a class dragged from the list is added where it is dropped',
+    Math.abs(result.rect[0] + result.rect[2] / 2 - 1200) < 10 &&
+      Math.abs(result.rect[1] + result.rect[3] / 2 - 400) < 10 &&
+      same(result.selected, ['button']),
+    result
+  );
+  result = await act(`
+    await m.click(...at(1500, 900));
+    // Or this click counts as the first of the two
+    await new Promise((r) => setTimeout(r, 400));
+    await m.doubleClick(...${row('Text')});
+    await window.__frames(4);
+    return { rect: rect('text'), ...window.__state() };`);
+  check('M9 a double click adds one too', result.rect[2] > 0 && same(result.selected, ['text']), result);
+
+  result = await act(`
+    const before = window.__ui._view.zoom;
+    const [x, y] = at(960, 540);
+    await m.move(x, y);
+    getDevice().canvas.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: -100, clientX: x, clientY: y }));
+    await window.__frames(4);
+    const zoomed = window.__ui._view.zoom;
+    const [x2, y2] = at(960, 540);
+    await key('KeyF', 'f');
+    return { before, zoomed, moved: Math.hypot(x2 - x, y2 - y), fitted: window.__ui._view.zoom };`);
+  check(
+    'M10 the wheel zooms at the mouse and F shows everything again',
+    result.zoomed > result.before && result.moved < 2 && result.fitted === result.before,
+    result
+  );
+
+  result = await act(`
+    await m.click(...at(300, 300), 2);
+    return window.__state();`);
+  keep('mouse-menu', await must('editor_screenshot'));
+  await act(`await key('Escape', 'Escape');`);
+  check('M11 a right click selects and opens a menu', same(result.selected, ['box']), result);
+
+  // The popups are not drawn before they are opened, so that mistakes in them show only then
+  result = await act(`
+    const { _view: view, _rightPanel: right } = window.__ui;
+    const top = view._origin.y - view._pan.y;
+    await m.click(...at(300, 300));
+    const x = view._origin.x - view._pan.x + view._viewSize.width + 4;
+    await m.click(x + 38, top + 66);
+    await window.__frames(4);
+    return true;`);
+  keep('mouse-anchors', await must('editor_screenshot'));
+  await act(
+    `await key('Escape', 'Escape'); await m.click(...at(1800, 1000)); await m.click(175, 67); await window.__frames(4);`
+  );
+  keep('mouse-screens', await must('editor_screenshot'));
+  await act(`await key('Escape', 'Escape'); await m.click(...at(1800, 1000));`);
+
+  result = await act(`
+    const view = window.__ui._view;
+    await view.startPlaying();
+    await window.__frames(3);
+    const button = view._playing.find('box');
+    let clicks = 0;
+    button.on('click', () => clicks++);
+    await m.click(...at(300, 300));
+    const playing = view.playing;
+    await key('Escape', 'Escape');
+    return { clicks, playing, after: view.playing, rect: rect('box') };`);
+  check(
+    'M12 while trying it out clicks go to the buttons, Escape goes back',
+    result.clicks === 1 && result.playing && !result.after && result.rect[0] === 201,
+    result
+  );
+  result = await evaluate(`
+    const { _providers: providers } = controller.view._assetView.renderer._thumbnailService;
+    const { texture } = await providers.find(({ id }) => id === 'ui').load({
+      path: '${file}', vfs: window.__ui._vfs, thumbnailSize: 128
+    });
+    await window.__frames(3);
+    const pixels = new Uint8Array(texture.width * texture.height * 4);
+    await texture.readPixels(0, 0, texture.width, texture.height, 0, 0, pixels);
+    texture.dispose();
+    // The box, from the bottom up
+    const at = ((texture.height - 1 - Math.round(350 / 15)) * texture.width + Math.round(400 / 15)) * 4;
+    return [...pixels.slice(at, at + 4)];`);
+  check(
+    'M13 the content browser has a small picture of it',
+    [0x2b, 0x5d, 0x9b, 0xff].every((value, i) => Math.abs(value - result[i]) < 4),
+    result
+  );
+  check('M14 nothing went wrong', (await editorErrors()).length === 0, await editorErrors());
+}
+
+const RUN = { tools: [toolChecks, playChecks], window: [windowChecks], mouse: [mouseChecks] };
+
+async function runGroup(group) {
+  port = GROUPS[group];
+  // Outside the repository: an IDE watching it keeps new directories open, which then cannot be renamed
+  const root = path.join(os.tmpdir(), `zephyr3d-ui-${group}`);
+  fs.rmSync(root, { recursive: true, force: true });
+  fs.mkdirSync(root, { recursive: true });
+  project = path.join(root, 'project').replaceAll('\\', '/');
+  const child = spawn(electronBin, ['.', '--headless', '--mcp-port', String(port)], {
+    cwd: editorRoot,
+    env: {
+      ...process.env,
+      ZEPHYR_EDITOR_PORTABLE: '1',
+      ZEPHYR_EDITOR_PORTABLE_DIR: path.join(root, 'userdata'),
+      ZEPHYR_EDITOR_MCP_TOKEN: TOKEN,
+      // editor_eval stands in for the user in the window, in the editors of these groups only
+      ...(group !== 'tools' ? { EDITOR_MCP_ENABLE_UNSAFE_TOOLS: '1' } : {}),
+      ZEPHYR_EDITOR_LOG_PATH: path.join(root, 'editor.log')
+    },
+    stdio: 'ignore'
+  });
+  try {
+    for (let i = 0; ; i++) {
+      try {
+        await mcp('initialize', { protocolVersion: '2024-11-05', capabilities: {} });
+        break;
+      } catch (err) {
+        if (i >= 60) {
+          throw err;
+        }
+        await sleep(1000);
+      }
+    }
+    await must('editor_wait_ready', {});
+    const created = await must('project_create', { name: 'UI', path: project });
+    project = created.id;
+    for (const run of RUN[group]) {
+      try {
+        await run();
+      } catch (err) {
+        check(`${run.name} runs to its end`, false, String(err?.stack ?? err));
+      }
+    }
+  } finally {
+    if (process.platform === 'win32') {
+      await new Promise((resolve) => {
+        spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' }).on('exit', resolve);
+      });
+    } else {
+      child.kill();
+    }
+    await sleep(1000);
+  }
+  console.log(`=== ${group}: ${total - failures}/${total} passed ===`);
+  if (failures === 0) {
+    fs.rmSync(root, { recursive: true, force: true });
+  } else {
+    console.log(`Kept for debugging: ${root}`);
+  }
+}
+
+const groups = process.argv.slice(2);
+if (groups.length === 1 && RUN[groups[0]]) {
+  try {
+    await runGroup(groups[0]);
+  } catch (err) {
+    console.error(err);
+    failures++;
+  }
+  process.exit(failures ? 1 : 0);
+} else {
+  // An editor each: a group does not see the files of another
+  const codes = await Promise.all(
+    (groups.length > 0 ? groups : Object.keys(RUN)).map(
+      (group) =>
+        new Promise((resolve) =>
+          spawn(process.execPath, [fileURLToPath(import.meta.url), group], { stdio: 'inherit' }).on(
+            'exit',
+            resolve
+          )
+        )
+    )
+  );
+  process.exit(codes.some((code) => code !== 0) ? 1 : 0);
+}

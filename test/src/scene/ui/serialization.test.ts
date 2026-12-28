@@ -1,4 +1,4 @@
-import { MemoryFS } from '@zephyr3d/base';
+import { MemoryFS, PathRedirects } from '@zephyr3d/base';
 import { scriptProp } from '../../../../libs/scene/src/app/runtimescript';
 import { ScriptAttachment } from '../../../../libs/scene/src/scene/script_attachment';
 import { UIDocument } from '../../../../libs/scene/src/ui/document';
@@ -107,6 +107,7 @@ describe('.zui data', () => {
     const module = '/assets/ui/radial_menu';
     const engine = {
       resourceManager: manager,
+      VFS: manager.VFS,
       loadRuntimeScriptClass: async () => ({ url: module, cls: RadialMenu })
     } as any;
     const data = {
@@ -145,11 +146,67 @@ describe('.zui data', () => {
     expect((again.children[0].slot as RadialSlot).angle).toBe(45);
   });
 
+  test('elements are not animated while a document is edited', async () => {
+    const calls: string[] = [];
+    class Animated extends UIPanel {
+      protected onAttached() {
+        calls.push('attached');
+        this.opacity = 0;
+      }
+      protected onDetached() {
+        calls.push('detached');
+      }
+    }
+    const data = {
+      ClassName: 'UIDocument',
+      Object: { Root: { ClassName: '/assets/animated', Object: { Name: 'root' } } }
+    };
+    await registerScriptElements(data, {
+      resourceManager: manager,
+      VFS: manager.VFS,
+      loadRuntimeScriptClass: async () => ({ url: '', cls: Animated })
+    } as any);
+    const edited = (await manager.deserializeObject<UIDocument>({ designMode: true }, data))!;
+    expect([edited.designMode, edited.root.opacity]).toEqual([true, 1]);
+    edited.dispose();
+    expect(calls).toEqual([]);
+    const shown = (await manager.deserializeObject<UIDocument>(null, data))!;
+    expect([shown.designMode, shown.root.opacity]).toEqual([false, 0]);
+    shown.dispose();
+    expect(calls).toEqual(['attached', 'detached']);
+  });
+
+  test('a script that was moved is found by its old and its new path', async () => {
+    const vfs = new MemoryFS();
+    vfs.redirects = new PathRedirects();
+    class Moved extends UIPanel {}
+    const make = async (module: string) => {
+      const data = { ClassName: module, Object: {} };
+      await registerScriptElements(data, {
+        resourceManager: manager,
+        VFS: vfs,
+        loadRuntimeScriptClass: async () => ({ url: module, cls: Moved })
+      } as any);
+      return (await manager.deserializeObject<Moved>(null, data))!;
+    };
+    const nameOf = async (element: object) => ((await manager.serializeObject(element)) as any).ClassName;
+    const before = await make('/assets/ui/moved');
+    expect(await nameOf(before)).toBe('/assets/ui/moved');
+    await vfs.redirects.addMoves([['/assets/ui/moved.ts', '/assets/code/moved.ts']]);
+    for (const module of ['/assets/ui/moved', '/assets/code/moved', '/assets/ui/moved']) {
+      const element = await make(module);
+      expect(element).toBeInstanceOf(Moved);
+      expect(await nameOf(element)).toBe('/assets/code/moved');
+    }
+    expect(await nameOf(before)).toBe('/assets/code/moved');
+  });
+
   test('a script that is built again replaces its class', async () => {
     const module = '/assets/ui/other';
     const load = (cls: unknown) =>
       registerScriptElements({ ClassName: module }, {
         resourceManager: manager,
+        VFS: manager.VFS,
         loadRuntimeScriptClass: async () => ({ url: module, cls })
       } as any);
     class First extends UIPanel {}

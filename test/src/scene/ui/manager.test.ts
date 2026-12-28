@@ -1,4 +1,4 @@
-import { MemoryFS } from '@zephyr3d/base';
+import { MemoryFS, Observable } from '@zephyr3d/base';
 import { setApp } from '../../../../libs/scene/src/app/api';
 import { ScriptAttachment } from '../../../../libs/scene/src/scene/script_attachment';
 import { UIDocument } from '../../../../libs/scene/src/ui/document';
@@ -220,5 +220,57 @@ describe('UIManager', () => {
     expect(attached).toEqual(['/assets/menu']);
     await VFS.writeFile('/other.zui', '{"type":"Scene"}', { encoding: 'utf8' });
     await expect(ui.open('/other.zui')).rejects.toThrow('not a user interface');
+  });
+
+  test('documents of a scene are loaded with it, and open while it is shown', async () => {
+    const { ui, make, attached } = setup();
+    const hud = make('hud').document;
+    hud.scripts = [new ScriptAttachment('/assets/hud', {})];
+    await ui.save(hud, '/hud.zui');
+    await ui.save(make('map').document, '/map.zui');
+    const error = jest.spyOn(console, 'error').mockImplementation(() => {});
+    const scene = Object.assign(new Observable<{ dispose: [] }>(), {
+      uiFiles: ['/hud.zui', '', '/missing.zui', '/map.zui'],
+      disposed: false
+    });
+    const show = async (...renderables: unknown[]) => {
+      ui._renderablesChanged(renderables as any);
+      await ui._loadSceneDocuments(scene as any);
+      await new Promise((resolve) => setTimeout(resolve));
+    };
+    await ui._loadSceneDocuments(scene as any);
+    expect(error).toHaveBeenCalledTimes(1);
+    error.mockRestore();
+    // Scripts of the scene are attached now and can look for elements
+    const document = ui.find('/hud.zui')!;
+    expect(document.get('hud', UIButton)).toBeTruthy();
+    expect(ui.documents.length).toBe(0);
+    expect(attached).toEqual([]);
+
+    await show(scene, null);
+    expect(ui.documents.length).toBe(2);
+    expect(ui.documents[0] === document).toBe(true);
+    expect(attached).toEqual(['/assets/hud']);
+    // In another layer it is still shown
+    await show(null, scene);
+    expect(ui.documents[0] === document).toBe(true);
+    // Shown again as it was left
+    await show(null, null);
+    expect(ui.documents.length).toBe(0);
+    expect(ui.find('/hud.zui') === document).toBe(true);
+    await show(scene);
+    expect(ui.documents[0] === document).toBe(true);
+    // One the game closed stays closed
+    ui.find('/map.zui')!.close();
+    await show(null);
+    await show(scene);
+    expect(ui.documents.length).toBe(1);
+
+    scene.disposed = true;
+    scene.dispatchEvent('dispose');
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(document.disposed).toBe(true);
+    expect(ui.find('/hud.zui')).toBeNull();
+    expect(ui.documents.length).toBe(0);
   });
 });

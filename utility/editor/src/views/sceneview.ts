@@ -1621,7 +1621,10 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
     this._exposureAssistant.render();
   }
   play(recordPipelines = false) {
-    ensureDependencies().then(() => {
+    ensureDependencies().then(async () => {
+      if (!(await Dialog.ensureUISaved())) {
+        return;
+      }
       this.controller.editor.getProjectSettings().then((settings) => {
         if (!settings!.startupScene && !settings!.startupScript) {
           DlgMessage.messageBox('Error', 'Please set startup scene or startup script in <Project Settings>');
@@ -1642,7 +1645,7 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
   }
   async playCurrentScene() {
     await ensureDependencies();
-    if (!(await this.controller.ensureSceneSaved())) {
+    if (!(await this.controller.ensureSceneSaved()) || !(await Dialog.ensureUISaved())) {
       return;
     }
     const scenePath = this.controller.scenePath;
@@ -1778,6 +1781,9 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
     ImGui.PopStyleVar(2);
   }
   handleEvent(ev: Event, type?: string): boolean {
+    if (ev instanceof KeyboardEvent && Dialog.handleUIEditorKey(ev)) {
+      return true;
+    }
     if (this.shortcut(ev)) {
       return true;
     }
@@ -2126,6 +2132,7 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
     eventBus.on('edit_material', this.editMaterial, this);
     eventBus.on('edit_primitive', this.editPrimitive, this);
     eventBus.on('edit_material_function', this.editMaterialFunction, this);
+    eventBus.on('edit_ui', this.editUI, this);
     this.reset();
     this._sceneHierarchy!.selectNode(this.controller.model.scene.rootNode);
   }
@@ -2162,6 +2169,7 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
     eventBus.off('assets_deleting', this.handleAssetsDeleting, this);
     eventBus.off('edit_material', this.editMaterial, this);
     eventBus.off('edit_material_function', this.editMaterialFunction, this);
+    eventBus.off('edit_ui', this.editUI, this);
     eventBus.off('edit_primitive', this.editPrimitive, this);
     this.endEditAll();
     this.sceneFinialize();
@@ -3420,6 +3428,11 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
   }
   private editMaterialFunction(path: string) {
     Dialog.editMaterialFunction(path, path, 800, 600);
+  }
+  private editUI(path: string) {
+    Dialog.editUI(path).catch((err) => {
+      void DlgMessage.messageBox('Error', `Open user interface failed: ${err}`);
+    });
   }
   private editPrimitive(label: string, path: string) {
     Dialog.editShape(label, path, 800, 600);

@@ -361,6 +361,7 @@ export class PropertyEditor extends Observable<{
   private _activeStringEditors: Set<string>;
   private _pendingStringEditorFocus: Nullable<string>;
   private _showLeadingColumn: boolean;
+  private _showReset: boolean;
   private _virtualClipMinY: number;
   private _virtualClipMaxY: number;
   private _rowHeight: number;
@@ -395,6 +396,7 @@ export class PropertyEditor extends Observable<{
     this._activeStringEditors = new Set();
     this._pendingStringEditorFocus = null;
     this._showLeadingColumn = true;
+    this._showReset = false;
     this._virtualClipMinY = 0;
     this._virtualClipMaxY = 0;
     this._rowHeight = 0;
@@ -425,6 +427,14 @@ export class PropertyEditor extends Observable<{
       const version = ++this._extraPropertiesVersion;
       void this.appendExtraProperties(value, version);
     }
+  }
+  /** Shows another object like the one shown before, with the same groups open */
+  replaceObject(value: any) {
+    const openStates = new Map(this._groupOpenStates);
+    const scrollToTop = this._scrollToTopRequested;
+    this.object = value;
+    this._groupOpenStates = openStates;
+    this._scrollToTopRequested = scrollToTop;
   }
   get root() {
     return this._rootGroup;
@@ -574,6 +584,20 @@ export class PropertyEditor extends Observable<{
   }
   get showLeadingColumn() {
     return this._showLeadingColumn;
+  }
+  /**
+   * Whether properties that can be unset have a button for it, and are dimmed while they are not set.
+   * Only `object_property_changed` tells that one was unset.
+   */
+  set showReset(value: boolean) {
+    this._showReset = !!value;
+  }
+  get showReset() {
+    return this._showReset;
+  }
+  /** Height of all rows, as of the last frame */
+  get contentHeight() {
+    return this._totalRowsHeight;
   }
   refresh() {
     this._dirty = true;
@@ -1694,7 +1718,14 @@ export class PropertyEditor extends Observable<{
     if (!value) {
       ImGui.TextDisabled(name ?? '');
     } else {
-      ImGui.Text(value.options?.label ?? name);
+      const labelWidth = ImGui.GetContentRegionAvail().x + (level > 0 ? level * 10 : 0);
+      const resettable = this._showReset && !!value.unset && !!value.isSet;
+      const isSet = !resettable || value.isSet!.call(object);
+      if (isSet) {
+        ImGui.Text(value.options?.label ?? name);
+      } else {
+        ImGui.TextDisabled(value.options?.label ?? name);
+      }
       if (ImGui.IsItemClicked(ImGui.MouseButton.Left)) {
         this.inspectGroup(owner);
         this.revealAssetFromProperty(object, value);
@@ -1709,6 +1740,22 @@ export class PropertyEditor extends Observable<{
           ImGui.SetTooltip(
             'Written at runtime by a playing animation or a simulation. Shows the current value; the value it had before is what gets saved.'
           );
+        }
+      }
+      if (resettable && isSet) {
+        const size = ImGui.GetFrameHeight();
+        ImGui.SameLine(0, 0);
+        ImGui.SetCursorPosX(baseX + labelWidth - size);
+        this.pushInlineActionButtonStyle();
+        if (ImGui.Button(`${FontGlyph.glyphs['ccw']}##reset`, new ImGui.ImVec2(size, 0))) {
+          this.inspectGroup(owner);
+          value.unset!.call(object);
+          this.refresh();
+          this.dispatchEvent('object_property_changed', object, value);
+        }
+        this.popInlineActionButtonStyle();
+        if (ImGui.IsItemHovered()) {
+          ImGui.SetTooltip('Return to the default');
         }
       }
       if (level > 0) {
