@@ -16,7 +16,8 @@ export type AssetRequestType =
   | 'font'
   | 'binary'
   | 'text'
-  | 'json';
+  | 'json'
+  | 'audio';
 
 /**
  * One fetch of {@link AssetManager}, recorded so it can be made again ahead of time
@@ -277,6 +278,8 @@ export class AssetPreloadTask {
         return manager.fetchTextData(request.url, undefined, undefined, options);
       case 'json':
         return manager.fetchJsonData(request.url, undefined, null, options);
+      case 'audio':
+        return manager.fetchAudioClip(request.url, options);
       default:
         throw new Error(`Unknown asset request type ${request.type}`);
     }

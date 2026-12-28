@@ -33,6 +33,7 @@ import { AssetPreloader } from '../asset/asset_preload';
 import { MSDFTextAtlasManager } from '../text/runtime';
 import type { AssetSourceResolver } from '../asset/assetmanager';
 import type { AssetManifest } from '../asset/asset_manifest';
+import { AudioSystem } from '../audio/audio_system';
 import {
   ASSET_MANIFEST_FILE,
   ASSET_SIDECAR_SUFFIXES,
@@ -94,6 +95,7 @@ export class Engine {
   private _screen: ScreenAdapter;
   private readonly _pipelineCache: PipelineCacheManager;
   private readonly _assetPreloader: AssetPreloader;
+  private readonly _audio: AudioSystem;
   /** Resolver this engine installed from a build's asset manifest */
   private _manifestResolver: Nullable<AssetSourceResolver> = null;
   /** The manifest that resolver serves */
@@ -125,6 +127,7 @@ export class Engine {
       () => this.VFS,
       () => this._resourceManager.assetManager
     );
+    this._audio = new AudioSystem(() => this._resourceManager.assetManager);
   }
   /**
    * Exposes the instance of {@link ScriptingSystem}.
@@ -275,10 +278,18 @@ export class Engine {
   get assetPreloader() {
     return this._assetPreloader;
   }
+  /**
+   * Plays sound: clips, buses, volumes and fades. Set up through the `audio` runtime option of
+   * the application.
+   */
+  get audio() {
+    return this._audio;
+  }
   /** @internal */
   async init() {
     await this.ensureBuiltinVFS();
     await this.loadAssetManifest();
+    this._audio._init();
   }
   /**
    * Detaches all scripts from all hosts, if enabled.

@@ -1,0 +1,670 @@
+import type { Nullable } from '@zephyr3d/base';
+import { Observable } from '@zephyr3d/base';
+import { AudioBus } from './bus';
+import { AudioClip } from './clip';
+import { SoundHandle } from './sound';
+import type {
+  AudioOptions,
+  AudioState,
+  AudioSystemEventMap,
+  PlayOptions,
+  SoundEndReason,
+  StopOptions
+} from './types';
+import { warnUnsupported } from '../utility/unsupported';
+import type { AssetManager } from '../asset/assetmanager';
+
+/** Buses the system starts with, under `Master` */
+const DEFAULT_BUSES = ['Music', 'SFX', 'Ambient', 'Voice', 'UI'] as const;
+/** Bus a sound plays through when none is given */
+const DEFAULT_BUS = 'SFX';
+/** Seconds after being asked to play beyond which a sound loaded on demand counts as late */
+const LATE_START_WARNING = 0.1;
+/** Events of a user interacting with the page that browsers let start audio after */
+const ACTIVATION_EVENTS = ['pointerdown', 'pointerup', 'mousedown', 'touchend', 'keydown', 'click'] as const;
+
+type ResolvedAudioOptions = {
+  enabled: boolean;
+  maxVoices: number;
+  muteWhenHidden: boolean;
+  latencyHint: 'interactive' | 'balanced' | 'playback' | number;
+  sampleRate: number | undefined;
+  audioSession: 'auto' | 'ambient' | 'playback';
+};
+
+/**
+ * Sound for the game: plays clips, mixes them through buses and fades them, reachable as
+ * {@link Engine.audio}.
+ *
+ * @remarks
+ * Built on the Web Audio API. Where it is missing, fails to start or is turned off with
+ * {@link AudioOptions.enabled}, the system is {@link AudioSystem.available | unavailable}: every
+ * method still works and does nothing, loading clips gives null and sounds end at once, so a
+ * game runs the same without sound.
+ *
+ * Browsers only let a page play sound after the user interacts with it. Until then the state is
+ * `locked`: the first click, tap or key press anywhere on the page unlocks it. Repeating sounds
+ * asked for meanwhile wait and start then; one-shots are dropped, since they would come late
+ * (see {@link PlayOptions.whenLocked}). {@link AudioSystemEventMap.blocked} tells a game when to
+ * show a hint.
+ *
+ * Clips are decoded into memory before they play, which takes a moment: load the ones a scene
+ * needs ahead with {@link AudioSystem.preload}.
+ *
+ * Events of the system and of sounds are reported once a frame, after the frame has rendered.
+ *
+ * @public
+ */
+export class AudioSystem extends Observable<AudioSystemEventMap> {
+  private readonly _getAssetManager: () => AssetManager;
+  private readonly _buses: Map<string, AudioBus>;
+  private readonly _master: AudioBus;
+  private readonly _handles: Set<SoundHandle>;
+  private readonly _voices: Set<SoundHandle>;
+  private readonly _deferred: Set<SoundHandle>;
+  private readonly _lateWarned: Set<string>;
+  private readonly _decodeWarned: Set<string>;
+  private _options: ResolvedAudioOptions;
+  private _deferContext: boolean;
+  private _initialized: boolean;
+  private _context: Nullable<AudioContext>;
+  private _state: AudioState;
+  private _events: (() => void)[];
+  private _everRunning: boolean;
+  private _blockedReported: boolean;
+  private _hiddenSuspend: boolean;
+  private _unlockListening: boolean;
+  private _visibilityListening: boolean;
+  /** @internal */
+  constructor(getAssetManager: () => AssetManager) {
+    super();
+    this._getAssetManager = getAssetManager;
+    this._buses = new Map();
+    this._master = new AudioBus(this, 'Master', null);
+    this._buses.set('Master', this._master);
+    for (const name of DEFAULT_BUSES) {
+      this._buses.set(name, new AudioBus(this, name, this._master));
+    }
+    this._handles = new Set();
+    this._voices = new Set();
+    this._deferred = new Set();
+    this._lateWarned = new Set();
+    this._decodeWarned = new Set();
+    this._options = {
+      enabled: true,
+      maxVoices: 32,
+      muteWhenHidden: true,
+      latencyHint: 'interactive',
+      sampleRate: undefined,
+      audioSession: 'auto'
+    };
+    this._deferContext = false;
+    this._initialized = false;
+    this._context = null;
+    this._state = 'locked';
+    this._events = [];
+    this._everRunning = false;
+    this._blockedReported = false;
+    this._hiddenSuspend = false;
+    this._unlockListening = false;
+    this._visibilityListening = false;
+  }
+  /** Whether there is an audio output; false when Web Audio is missing, failed or turned off. */
+  get available() {
+    return this._state !== 'unavailable';
+  }
+  /** State of the output; see {@link AudioState}. */
+  get state() {
+    return this._state;
+  }
+  /** The Web Audio context, for nodes of one's own; null while there is no audio output. */
+  get context() {
+    return this._context;
+  }
+  /**
+   * Seconds on the clock sounds are scheduled with ({@link PlayOptions.when},
+   * {@link SoundHandle.endTime}); it stands still while the output does not run.
+   */
+  get currentTime() {
+    return this._context?.currentTime ?? 0;
+  }
+  /** The bus all others play into */
+  get master() {
+    return this._master;
+  }
+  /** Most sounds playing at once; when more are asked for, the least important give way. */
+  get maxVoices() {
+    return this._options.maxVoices;
+  }
+  set maxVoices(val: number) {
+    this._options.maxVoices = Math.max(1, Math.floor(val) || 1);
+  }
+  /** Number of sounds playing, fading out included */
+  get playingCount() {
+    return this._voices.size;
+  }
+  /** Sounds that have not ended yet, waiting, paused or playing */
+  get sounds(): SoundHandle[] {
+    return [...this._handles];
+  }
+  /**
+   * Gets a bus by name.
+   * @param name - Name of the bus
+   * @returns The bus, or null if there is none of that name
+   */
+  bus(name: string): Nullable<AudioBus> {
+    return this._buses.get(name) ?? null;
+  }
+  /** All buses, `Master` first */
+  get buses(): AudioBus[] {
+    return [...this._buses.values()];
+  }
+  /**
+   * Adds a bus.
+   * @param name - Name of the bus, unique among buses
+   * @param parent - Bus it plays into, by name or object. Default `Master`.
+   * @returns The new bus, or the existing one of that name
+   */
+  createBus(name: string, parent: string | AudioBus = 'Master'): AudioBus {
+    const existing = this._buses.get(name);
+    if (existing) {
+      console.warn(`[zephyr3d] Audio bus '${name}' exists already.`);
+      return existing;
+    }
+    const parentBus = typeof parent === 'string' ? this._buses.get(parent) : parent;
+    if (!parentBus) {
+      throw new Error(`Audio bus '${parent}' does not exist.`);
+    }
+    const bus = new AudioBus(this, name, parentBus);
+    this._buses.set(name, bus);
+    if (this._context) {
+      bus._attach(this._context);
+    }
+    return bus;
+  }
+  /**
+   * Loads a clip, decoding it into memory, or gets it from the cache.
+   * @param path - VFS path of an audio file
+   * @returns The clip, or null if it cannot be loaded or decoded, or there is no audio output
+   */
+  async loadClip(path: string): Promise<Nullable<AudioClip>> {
+    if (!this.ensureContext()) {
+      return null;
+    }
+    return this._getAssetManager().fetchAudioClip(path);
+  }
+  /**
+   * Gets a clip already loaded.
+   * @param path - VFS path of an audio file
+   * @returns The clip, or null if it is not loaded (yet)
+   */
+  getLoadedClip(path: string): Nullable<AudioClip> {
+    return this._getAssetManager().getAudioClip(path);
+  }
+  /**
+   * Drops a clip from the cache, so its memory can be freed once no sound plays it.
+   * @param path - VFS path of an audio file
+   * @returns true if it was in the cache
+   */
+  releaseClip(path: string) {
+    return this._getAssetManager().releaseAudioClip(path);
+  }
+  /**
+   * Loads clips ahead, so they play at once when asked to.
+   * @param paths - VFS paths of audio files
+   * @returns The clips in the same order, null for those that could not be loaded
+   */
+  async preload(paths: string[]): Promise<Nullable<AudioClip>[]> {
+    return Promise.all(paths.map((path) => this.loadClip(path)));
+  }
+  /**
+   * Decodes the contents of an audio file into a clip, without caching it.
+   * @param data - Contents of the file; left unchanged
+   * @param name - Name of the clip, for messages
+   * @returns The clip, or null if it cannot be decoded or there is no audio output
+   */
+  async decode(data: ArrayBuffer, name = ''): Promise<Nullable<AudioClip>> {
+    const context = this.ensureContext();
+    if (!context) {
+      return null;
+    }
+    try {
+      // Decoding takes the buffer over, which may be the one a file system keeps
+      const buffer = await context.decodeAudioData(data.slice(0));
+      return new AudioClip(buffer, name);
+    } catch (err) {
+      const key = name || '(unnamed)';
+      if (!this._decodeWarned.has(key)) {
+        this._decodeWarned.add(key);
+        console.warn(`[zephyr3d] Cannot decode audio ${key}: ${err instanceof Error ? err.message : err}`);
+      }
+      return null;
+    }
+  }
+  /**
+   * Makes a clip of samples already decoded or generated.
+   * @param buffer - The samples
+   * @param name - Name of the clip, for messages
+   */
+  createClip(buffer: AudioBuffer, name = '') {
+    return new AudioClip(buffer, name);
+  }
+  /**
+   * Plays a clip, or a part of it.
+   *
+   * @remarks
+   * A clip given by path plays once it is loaded; load it ahead with {@link AudioSystem.preload}
+   * for it to play at once. If too many sounds play, the least important one gives way, or this
+   * one does not start ({@link PlayOptions.priority}).
+   *
+   * @param source - The clip, or the VFS path of an audio file
+   * @param options - How it plays
+   * @returns A handle to control the sound and listen to its events
+   */
+  play(source: AudioClip | string, options?: PlayOptions): SoundHandle {
+    const opts = options ?? {};
+    const handle = new SoundHandle(this, this.resolveBus(opts.bus), opts);
+    if (!this.ensureContext()) {
+      handle._dispose('unavailable');
+      return handle;
+    }
+    this._handles.add(handle);
+    if (typeof source !== 'string') {
+      handle._setClip(source);
+      return handle;
+    }
+    const loaded = this.getLoadedClip(source);
+    if (loaded) {
+      handle._setClip(loaded);
+      return handle;
+    }
+    const requested = this.wallClock();
+    this.loadClip(source).then(
+      (clip) => {
+        const delay = this.wallClock() - requested;
+        if (clip && delay > LATE_START_WARNING && !handle.loop && !this._lateWarned.has(source)) {
+          this._lateWarned.add(source);
+          console.warn(
+            `[zephyr3d] Sound ${source} started ${delay.toFixed(2)} s late because it was not loaded; load it ahead with AudioSystem.preload().`
+          );
+        }
+        handle._setClip(clip);
+      },
+      () => handle._setClip(null)
+    );
+    return handle;
+  }
+  /**
+   * Stops sounds.
+   * @param options - Fade out first; only the sounds of a bus and the buses under it
+   */
+  stopAll(options?: StopOptions & { bus?: string | AudioBus }) {
+    for (const handle of this.selectSounds(options?.bus)) {
+      handle.stop(options);
+    }
+  }
+  /**
+   * Pauses sounds, for {@link AudioSystem.resumeAll} to resume them.
+   * @param bus - Only the sounds of this bus and the buses under it
+   */
+  pauseAll(bus?: string | AudioBus) {
+    for (const handle of this.selectSounds(bus)) {
+      handle.pause();
+    }
+  }
+  /**
+   * Resumes paused sounds.
+   * @param bus - Only the sounds of this bus and the buses under it
+   */
+  resumeAll(bus?: string | AudioBus) {
+    for (const handle of this.selectSounds(bus)) {
+      handle.resume();
+    }
+  }
+  /**
+   * Tries to start the output at once; it only works while handling a click, tap or key press,
+   * or after the user interacted with the page before. The system also does this by itself on
+   * the first interaction.
+   * @returns Whether the output runs
+   */
+  async unlock(): Promise<boolean> {
+    const context = this.ensureContext();
+    if (!context) {
+      return false;
+    }
+    if (context.state !== 'running') {
+      this.kick(context);
+    }
+    try {
+      await context.resume();
+    } catch {
+      // Not allowed yet
+    }
+    return context.state === 'running';
+  }
+  /** @internal Takes the settings of the application, before {@link AudioSystem._init} */
+  _configure(options: Nullable<AudioOptions> | undefined, deferContext: boolean) {
+    const o = options ?? {};
+    this._options = {
+      enabled: o.enabled ?? true,
+      maxVoices: Math.max(1, Math.floor(o.maxVoices ?? 32) || 1),
+      muteWhenHidden: o.muteWhenHidden ?? true,
+      latencyHint: o.latencyHint ?? 'interactive',
+      sampleRate: o.sampleRate,
+      audioSession: o.audioSession ?? 'auto'
+    };
+    this._deferContext = deferContext;
+  }
+  /** @internal Starts the output, unless deferred until a sound needs it */
+  _init() {
+    if (this._initialized) {
+      return;
+    }
+    this._initialized = true;
+    if (!this._options.enabled) {
+      this.setState('unavailable');
+      return;
+    }
+    // Clips load through the asset manager, which may be asked before anything plays
+    this._getAssetManager().audioDecoder = this.decodeForAssets;
+    if (!this._deferContext) {
+      this.ensureContext();
+    }
+  }
+  /** @internal Called once a frame after rendering: reports what happened since the last frame */
+  _update() {
+    for (const handle of this._voices) {
+      handle._update();
+    }
+    if (this._events.length > 0) {
+      // Events queued by listeners wait for the next frame
+      const events = this._events;
+      this._events = [];
+      for (const event of events) {
+        try {
+          event();
+        } catch (err) {
+          console.error(err);
+        }
+      }
+    }
+  }
+  /** @internal */
+  _queue(event: () => void) {
+    this._events.push(event);
+  }
+  /** @internal Takes a voice for a sound about to start, or refuses */
+  _acquireVoice(handle: SoundHandle) {
+    if (this._voices.has(handle)) {
+      return true;
+    }
+    if (this._voices.size >= this._options.maxVoices) {
+      const victim = this.selectVictim(handle);
+      if (!victim) {
+        return false;
+      }
+      victim._steal();
+    }
+    this._voices.add(handle);
+    return true;
+  }
+  /** @internal */
+  _releaseVoice(handle: SoundHandle) {
+    this._voices.delete(handle);
+  }
+  /** @internal The sound waits for the output to run */
+  _defer(handle: SoundHandle) {
+    this._deferred.add(handle);
+  }
+  /** @internal */
+  _undefer(handle: SoundHandle) {
+    this._deferred.delete(handle);
+  }
+  /** @internal The sound ended */
+  _forget(handle: SoundHandle) {
+    this._handles.delete(handle);
+  }
+  /** @internal A sound could not start because the output waits for the user */
+  _notifyBlocked() {
+    if (this._state === 'locked' && !this._blockedReported) {
+      this._blockedReported = true;
+      this._queue(() => this.dispatchEvent('blocked'));
+    }
+  }
+  /** @internal Ends all sounds and closes the output */
+  _dispose(reason: SoundEndReason = 'disposed') {
+    for (const handle of [...this._handles]) {
+      handle._dispose(reason);
+    }
+    this.removeUnlockListeners();
+    if (this._visibilityListening && typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.onVisibilityChange);
+      this._visibilityListening = false;
+    }
+    const assetManager = this._getAssetManager();
+    if (assetManager.audioDecoder === this.decodeForAssets) {
+      assetManager.audioDecoder = null;
+    }
+    const context = this._context;
+    this._context = null;
+    if (context) {
+      context.onstatechange = null;
+      context.close().catch(() => {});
+    }
+    this.setState('unavailable');
+  }
+  private ensureContext(): Nullable<AudioContext> {
+    if (this._context || this._state === 'unavailable') {
+      return this._context;
+    }
+    if (!this._options.enabled) {
+      this.setState('unavailable');
+      return null;
+    }
+    const Ctor = typeof AudioContext !== 'undefined' ? AudioContext : null;
+    if (!Ctor) {
+      warnUnsupported('Sound', 'the Web Audio API', 'nothing is played');
+      this.setState('unavailable');
+      return null;
+    }
+    let context: AudioContext;
+    try {
+      context = new Ctor({
+        latencyHint: this._options.latencyHint,
+        ...(this._options.sampleRate ? { sampleRate: this._options.sampleRate } : {})
+      });
+    } catch (err) {
+      console.warn(`[zephyr3d] Cannot start the audio output, nothing is played: ${err}`);
+      this.setState('unavailable');
+      return null;
+    }
+    this._context = context;
+    // Parents come before their children in the map
+    for (const bus of this._buses.values()) {
+      bus._attach(context);
+    }
+    this._getAssetManager().audioDecoder = this.decodeForAssets;
+    this.applyAudioSession();
+    if (!this._visibilityListening && typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', this.onVisibilityChange);
+      this._visibilityListening = true;
+    }
+    context.onstatechange = () => this.syncState();
+    this.syncState();
+    if (this._state === 'locked') {
+      // Locked was the state before there was a context, so it did not change
+      this.installUnlockListeners();
+    }
+    if (context.state !== 'running') {
+      // Runs at once if the user interacted with the page before
+      context.resume().catch(() => {});
+    }
+    return context;
+  }
+  private readonly decodeForAssets = (data: ArrayBuffer, url: string) => this.decode(data, url);
+  private syncState() {
+    const context = this._context;
+    if (!context) {
+      return;
+    }
+    const s = context.state as string;
+    let state: AudioState;
+    if (s === 'running') {
+      state = 'running';
+    } else if (s === 'closed') {
+      state = 'unavailable';
+    } else if (s === 'interrupted') {
+      state = 'interrupted';
+    } else if (this._hiddenSuspend) {
+      state = 'suspended';
+    } else {
+      state = this._everRunning ? 'interrupted' : 'locked';
+    }
+    this.setState(state);
+  }
+  private setState(state: AudioState) {
+    if (state === this._state) {
+      return;
+    }
+    this._state = state;
+    this._queue(() => this.dispatchEvent('statechange', state));
+    if (state === 'running') {
+      this.removeUnlockListeners();
+      this._blockedReported = false;
+      if (!this._everRunning) {
+        this._everRunning = true;
+        this._queue(() => this.dispatchEvent('unlocked'));
+      }
+      for (const handle of [...this._deferred]) {
+        this._deferred.delete(handle);
+        handle._outputRunning();
+      }
+    } else if (state === 'locked' || state === 'interrupted') {
+      this.installUnlockListeners();
+    } else if (state === 'unavailable') {
+      this.removeUnlockListeners();
+      for (const handle of [...this._handles]) {
+        handle._dispose('unavailable');
+      }
+    }
+  }
+  private installUnlockListeners() {
+    if (this._unlockListening || typeof window === 'undefined') {
+      return;
+    }
+    this._unlockListening = true;
+    for (const type of ACTIVATION_EVENTS) {
+      window.addEventListener(type, this.onActivation, { capture: true, passive: true });
+    }
+  }
+  private removeUnlockListeners() {
+    if (!this._unlockListening) {
+      return;
+    }
+    this._unlockListening = false;
+    for (const type of ACTIVATION_EVENTS) {
+      window.removeEventListener(type, this.onActivation, { capture: true });
+    }
+  }
+  private readonly onActivation = () => {
+    const context = this._context;
+    if (context && context.state !== 'running') {
+      if (typeof document === 'undefined' || !document.hidden) {
+        this._hiddenSuspend = false;
+      }
+      this.kick(context);
+      context.resume().catch(() => {});
+    }
+  };
+  /** Starts a silent source: some browsers only start the output from one started by the user */
+  private kick(context: AudioContext) {
+    try {
+      const source = context.createBufferSource();
+      source.buffer = context.createBuffer(1, 1, context.sampleRate);
+      source.connect(context.destination);
+      source.onended = () => source.disconnect();
+      source.start();
+    } catch {
+      // Nothing to do
+    }
+  }
+  private readonly onVisibilityChange = () => {
+    const context = this._context;
+    if (!context) {
+      return;
+    }
+    if (document.hidden) {
+      if (this._options.muteWhenHidden && context.state === 'running') {
+        this._hiddenSuspend = true;
+        context.suspend().catch(() => {});
+      }
+    } else if (this._hiddenSuspend) {
+      this._hiddenSuspend = false;
+      // Should the browser want an interaction to resume, the next one does it
+      this.installUnlockListeners();
+      context.resume().catch(() => {});
+    }
+  };
+  private applyAudioSession() {
+    const session = this._options.audioSession;
+    const nav = (typeof navigator !== 'undefined' ? navigator : null) as Nullable<
+      Navigator & { audioSession?: { type: string } }
+    >;
+    if (session !== 'auto' && nav?.audioSession) {
+      try {
+        nav.audioSession.type = session;
+      } catch {
+        // Not supported
+      }
+    }
+  }
+  private resolveBus(bus: string | AudioBus | undefined): AudioBus {
+    if (bus instanceof AudioBus) {
+      return bus;
+    }
+    const found = this._buses.get(bus ?? DEFAULT_BUS);
+    if (!found) {
+      console.warn(`[zephyr3d] Audio bus '${bus}' does not exist, playing through ${DEFAULT_BUS}.`);
+      return this._buses.get(DEFAULT_BUS)!;
+    }
+    return found;
+  }
+  private selectSounds(bus: string | AudioBus | undefined) {
+    const target = bus === undefined ? null : this.resolveBus(bus);
+    return [...this._handles].filter((handle) => !target || handle.bus.isUnder(target));
+  }
+  /**
+   * The sound to give way to a new one: one fading out already, else the least important, the
+   * oldest among equals; none if all are more important than the new one.
+   */
+  private selectVictim(incoming: SoundHandle): Nullable<SoundHandle> {
+    let victim: Nullable<SoundHandle> = null;
+    for (const handle of this._voices) {
+      if (!victim) {
+        victim = handle;
+        continue;
+      }
+      const a = handle.state === 'stopping';
+      const b = victim.state === 'stopping';
+      if (a !== b) {
+        if (a) {
+          victim = handle;
+        }
+        continue;
+      }
+      if (
+        handle._priority < victim._priority ||
+        (handle._priority === victim._priority && handle._startOrder < victim._startOrder)
+      ) {
+        victim = handle;
+      }
+    }
+    if (victim && victim.state !== 'stopping' && victim._priority > incoming._priority) {
+      return null;
+    }
+    return victim;
+  }
+  private wallClock() {
+    return typeof performance !== 'undefined' ? performance.now() * 0.001 : Date.now() * 0.001;
+  }
+}
