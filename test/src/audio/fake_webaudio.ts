@@ -29,6 +29,10 @@ export class FakeParam {
     this.value = values[values.length - 1];
     this.calls.push(['curve', values, t, d]);
   }
+  setTargetAtTime(v: number, t: number, timeConstant: number) {
+    this.value = v;
+    this.calls.push(['target', v, t, timeConstant]);
+  }
 }
 
 export class FakeNode {
@@ -44,6 +48,43 @@ export class FakeNode {
 
 export class FakeGain extends FakeNode {
   gain = new FakeParam(1);
+  channelCount = 2;
+  channelCountMode = 'max';
+}
+
+export class FakePanner extends FakeNode {
+  static all: FakePanner[] = [];
+  panningModel = 'equalpower';
+  distanceModel = 'inverse';
+  rolloffFactor = 1;
+  refDistance = 1;
+  maxDistance = 10000;
+  coneInnerAngle = 360;
+  coneOuterAngle = 360;
+  channelCount = 2;
+  channelCountMode = 'clamped-max';
+  positionX = new FakeParam(0);
+  positionY = new FakeParam(0);
+  positionZ = new FakeParam(0);
+  constructor() {
+    super();
+    FakePanner.all.push(this);
+  }
+  /** Direction it places the sound in */
+  get direction() {
+    return [this.positionX.value, this.positionY.value, this.positionZ.value];
+  }
+}
+
+export class FakeFilter extends FakeNode {
+  static all: FakeFilter[] = [];
+  type = 'lowpass';
+  frequency = new FakeParam(350);
+  Q = new FakeParam(1);
+  constructor() {
+    super();
+    FakeFilter.all.push(this);
+  }
 }
 
 export class FakeSource extends FakeNode {
@@ -99,6 +140,12 @@ export class FakeContext {
   }
   createBufferSource() {
     return new FakeSource();
+  }
+  createPanner() {
+    return new FakePanner();
+  }
+  createBiquadFilter() {
+    return new FakeFilter();
   }
   createMediaElementSource(element: FakeAudio) {
     const node = new FakeNode() as FakeNode & { context: FakeContext; element: FakeAudio };
@@ -208,6 +255,8 @@ export function install() {
   FakeContext.autoplay = false;
   FakeContext.activation = false;
   FakeSource.all = [];
+  FakePanner.all = [];
+  FakeFilter.all = [];
   FakeAudio.all = [];
   FakeAudio.refuse = null;
   g.AudioContext = FakeContext;

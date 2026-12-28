@@ -322,7 +322,7 @@ export class Application extends Observable<appEventMap> {
       this._engine.update(dt * 0.001, elapsed * 0.001);
       this._debugOverlay?.update(dt * 0.001);
       this._engine.render();
-      this._engine.audio._update();
+      this._engine.audio._update(dt * 0.001);
       if (this._frameWaiters.length > 0) {
         // Resolution callbacks run as microtasks, after the caller's endFrame()
         const waiters = this._frameWaiters;

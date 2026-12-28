@@ -1,5 +1,8 @@
+import type { Vector3 } from '@zephyr3d/base';
 import type { FadeCurve } from './fader';
 import type { AudioBus } from './bus';
+import type { SceneNode } from '../scene/scene_node';
+import type { AttenuationSettings, DirectivitySettings } from './attenuation';
 
 /**
  * State of the audio output.
@@ -25,6 +28,7 @@ export type AudioState = 'unavailable' | 'locked' | 'running' | 'suspended' | 'i
  * - `stolen`: a more important sound took its place when too many were playing.
  * - `rejected`: it did not start, too many more important sounds were playing.
  * - `blocked`: it did not start, the output was not running (see {@link PlayOptions.whenLocked}).
+ * - `inaudible`: a short 3D sound did not start, too far away to be heard.
  * - `disposed`: what it belonged to went away.
  * - `error`: its clip failed to load.
  * - `unavailable`: there is no audio output.
@@ -37,6 +41,7 @@ export type SoundEndReason =
   | 'stolen'
   | 'rejected'
   | 'blocked'
+  | 'inaudible'
   | 'disposed'
   | 'error'
   | 'unavailable';
@@ -63,6 +68,33 @@ export type SoundState = 'pending' | 'playing' | 'paused' | 'stopping' | 'ended'
  * @public
  */
 export type SoundWhenLocked = 'defer' | 'drop';
+
+/**
+ * How a 3D sound is placed left or right:
+ *
+ * - `equalpower`: by the balance between the speakers; cheap, but cannot tell ahead from behind
+ *   or above from below.
+ * - `hrtf`: as the head and ears shape sound, best heard on headphones; ahead, behind, above and
+ *   below can be told apart, at a higher cost.
+ *
+ * @public
+ */
+export type PanningModel = 'equalpower' | 'hrtf';
+
+/**
+ * What a repeating 3D sound does while too far away to be heard:
+ *
+ * - `restart`: stops without using a voice, and starts over from the beginning once back in range.
+ * - `seekRestart`: stops without using a voice, and plays on from where it would have been.
+ * - `playWhenSilent`: keeps playing, unheard, using a voice.
+ * - `disabled`: keeps playing, and is not kept for later when too many sounds play.
+ *
+ * Sounds that do not repeat keep playing out of range, unheard; those of a second or less do not
+ * start at all when out of range.
+ *
+ * @public
+ */
+export type VirtualizationMode = 'disabled' | 'playWhenSilent' | 'restart' | 'seekRestart';
 
 /**
  * Settings of the audio output, given when the application is created.
@@ -160,6 +192,49 @@ export interface PlayOptions {
    * all the same. Only for sounds played by path. Default false.
    */
   stream?: boolean;
+  /**
+   * Name of the part of a sound bank to play, when playing a sound bank (`.zsnd`); see
+   * {@link SoundBank}.
+   */
+  cue?: string;
+  /**
+   * Position in world units the sound comes from, making it a 3D sound; see
+   * {@link SoundHandle.position}.
+   */
+  position?: Vector3;
+  /**
+   * Node the sound comes from and follows, facing its -Z axis, making it a 3D sound. The sound
+   * stops when the node is disposed.
+   */
+  attachTo?: SceneNode;
+  /** How a 3D sound fades out with distance. Default a sphere of 4 m fading out over 36 m. */
+  attenuation?: AttenuationSettings;
+  /** How a 3D sound is louder in front of it. Default the same all round. */
+  directivity?: DirectivitySettings;
+  /**
+   * Whether a 3D sound comes from its direction; false only fades it with distance, centred.
+   * Default true.
+   */
+  spatialize?: boolean;
+  /** How a 3D sound is placed left or right. Default `equalpower`. */
+  panning?: PanningModel;
+  /**
+   * How much the pitch of a 3D sound changes as it and the listener move towards or away from
+   * each other: 0 for not at all, 1 for as in reality. Default 0.
+   */
+  doppler?: number;
+  /**
+   * How quickly the Doppler pitch follows changes of speed; higher is quicker, 0 at once. Smooths
+   * the pitch when speeds are uneven from frame to frame. Default 5.
+   */
+  dopplerSmoothing?: number;
+  /** What a repeating 3D sound does while too far away to be heard. Default `restart`. */
+  virtualization?: VirtualizationMode;
+  /**
+   * Name of the concurrency group limiting how many sounds of its kind play at once; see
+   * {@link AudioSystem.defineConcurrency}.
+   */
+  concurrency?: string;
 }
 
 /**

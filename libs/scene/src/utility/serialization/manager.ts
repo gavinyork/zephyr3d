@@ -93,6 +93,7 @@ import {
 } from './scene/water';
 import { getHairNodeClass } from './scene/hair';
 import { getLocalFogVolumeClass } from './scene/local_fog_volume';
+import { getSoundEmitterClass } from './scene/sound_emitter';
 import { getMSDFTextClass, getMSDFTextSpriteClass, getTextSpriteClass } from './scene/text';
 import {
   getAnimationClass,
@@ -395,6 +396,7 @@ export class ResourceManager {
         getPointLightClass(),
         getRectLightClass(),
         getLocalFogVolumeClass(),
+        getSoundEmitterClass(),
         getCameraClass(),
         getPerspectiveCameraClass(),
         getOrthoCameraClass(),

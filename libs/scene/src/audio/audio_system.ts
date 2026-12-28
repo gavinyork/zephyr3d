@@ -7,6 +7,11 @@ import { BufferSound } from './buffer_sound';
 import { StreamSound } from './stream_sound';
 import { MediaElementPool, StreamSourceCache } from './stream';
 import { MusicPlayer } from './music';
+import { AudioListener } from './listener';
+import { SpatialVoice, resolveSpatialSettings } from './spatial_voice';
+import type { ConcurrencySettings, ResolvedConcurrency } from './concurrency';
+import { decideConcurrency, resolveConcurrency } from './concurrency';
+import { SoundBank, applyCue, parseSoundBank } from './sound_bank';
 import type {
   AudioOptions,
   AudioState,
@@ -17,6 +22,7 @@ import type {
 } from './types';
 import { warnUnsupported } from '../utility/unsupported';
 import type { AssetManager } from '../asset/assetmanager';
+import type { Camera } from '../camera/camera';
 
 /** Buses the system starts with, under `Master` */
 const DEFAULT_BUSES = ['Music', 'SFX', 'Ambient', 'Voice', 'UI'] as const;
@@ -26,6 +32,31 @@ const DEFAULT_BUS = 'SFX';
 const LATE_START_WARNING = 0.1;
 /** Events of a user interacting with the page that browsers let start audio after */
 const ACTIVATION_EVENTS = ['pointerdown', 'pointerup', 'mousedown', 'touchend', 'keydown', 'click'] as const;
+/** Seconds a sound may last at most for it not to start when out of range */
+const ONE_SHOT_CULL_LENGTH = 1;
+
+/**
+ * Sounds of a concurrency group counting together: all of them, or those of one node.
+ * @internal
+ */
+export interface ConcurrencyGroupState {
+  settings: ResolvedConcurrency;
+  members: Set<SoundHandle>;
+  /** Wall clock time the last sound started at, seconds */
+  lastPlayed: number;
+}
+
+type ConcurrencyDefinition = {
+  settings: ResolvedConcurrency;
+  /** The group of sounds attached to no node, or all sounds when not counted by node */
+  shared: ConcurrencyGroupState;
+  byOwner: WeakMap<object, ConcurrencyGroupState>;
+};
+
+/** Whether a path is that of a sound bank */
+function isBankPath(path: string) {
+  return /\.zsnd$/i.test(path);
+}
 
 type ResolvedAudioOptions = {
   enabled: boolean;
@@ -62,6 +93,13 @@ type ResolvedAudioOptions = {
  */
 export class AudioSystem extends Observable<AudioSystemEventMap> {
   private readonly _getAssetManager: () => AssetManager;
+  private readonly _findListenerCamera: () => Nullable<Camera>;
+  private readonly _listener: AudioListener;
+  private readonly _concurrency: Map<string, ConcurrencyDefinition>;
+  private readonly _concurrencyWarned: Set<string>;
+  private readonly _banks: Map<string, SoundBank>;
+  private readonly _bankObjects: WeakMap<object, SoundBank>;
+  private readonly _bankWarned: Set<string>;
   private readonly _buses: Map<string, AudioBus>;
   private readonly _master: AudioBus;
   private readonly _handles: Set<SoundHandle>;
@@ -88,9 +126,16 @@ export class AudioSystem extends Observable<AudioSystemEventMap> {
   private _unlockListening: boolean;
   private _visibilityListening: boolean;
   /** @internal */
-  constructor(getAssetManager: () => AssetManager) {
+  constructor(getAssetManager: () => AssetManager, findListenerCamera?: () => Nullable<Camera>) {
     super();
     this._getAssetManager = getAssetManager;
+    this._findListenerCamera = findListenerCamera ?? (() => null);
+    this._listener = new AudioListener();
+    this._concurrency = new Map();
+    this._concurrencyWarned = new Set();
+    this._banks = new Map();
+    this._bankObjects = new WeakMap();
+    this._bankWarned = new Set();
     this._buses = new Map();
     this._master = new AudioBus(this, 'Master', null);
     this._buses.set('Master', this._master);
@@ -148,6 +193,39 @@ export class AudioSystem extends Observable<AudioSystemEventMap> {
   /** Plays music one track at a time, crossfading between them */
   get music() {
     return this._music;
+  }
+  /** Where 3D sounds are heard from */
+  get listener() {
+    return this._listener;
+  }
+  /**
+   * Defines a concurrency group, or changes its settings: sounds played with its name in
+   * {@link PlayOptions.concurrency} count in it, and no more than its maximum play at once.
+   * @param name - Name of the group
+   * @param settings - How many sounds may play and which give way
+   */
+  defineConcurrency(name: string, settings?: ConcurrencySettings) {
+    const resolved = resolveConcurrency(settings);
+    const def = this._concurrency.get(name);
+    if (def) {
+      // Groups already counting take the new settings
+      Object.assign(def.settings, resolved);
+    } else {
+      this._concurrency.set(name, {
+        settings: resolved,
+        shared: { settings: resolved, members: new Set(), lastPlayed: -Infinity },
+        byOwner: new WeakMap()
+      });
+    }
+  }
+  /**
+   * Gets the settings of a concurrency group.
+   * @param name - Name of the group
+   * @returns The settings, or null if no group of that name is defined
+   */
+  getConcurrency(name: string): Nullable<Readonly<ConcurrencySettings>> {
+    const def = this._concurrency.get(name);
+    return def ? { ...def.settings } : null;
   }
   /** The bus all others play into */
   get master() {
@@ -236,7 +314,60 @@ export class AudioSystem extends Observable<AudioSystemEventMap> {
    * @returns The clips in the same order, null for those that could not be loaded
    */
   async preload(paths: string[]): Promise<Nullable<AudioClip>[]> {
-    return Promise.all(paths.map((path) => this.loadClip(path)));
+    return Promise.all(
+      paths.map(async (path) =>
+        isBankPath(path) ? ((await this.loadBank(path))?.clip ?? null) : this.loadClip(path)
+      )
+    );
+  }
+  /**
+   * Loads a sound bank (`.zsnd`) and decodes its audio file, or gets it from the cache.
+   * @param path - VFS path of the bank
+   * @returns The bank, or null if it cannot be loaded, its audio file cannot be decoded, or there
+   *   is no audio output
+   */
+  async loadBank(path: string): Promise<Nullable<SoundBank>> {
+    if (!this.ensureContext()) {
+      return null;
+    }
+    const cached = this._banks.get(path);
+    if (cached?.clip) {
+      return cached;
+    }
+    let json: unknown;
+    try {
+      json = await this._getAssetManager().fetchJsonData(path);
+    } catch (err) {
+      this.warnBank(path, `cannot be read: ${err instanceof Error ? err.message : err}`);
+      return null;
+    }
+    let bank = json && typeof json === 'object' ? (this._bankObjects.get(json) ?? null) : null;
+    if (!bank) {
+      bank = parseSoundBank(json, path);
+      if (!bank) {
+        this.warnBank(path, 'is not a sound bank');
+        return null;
+      }
+      this._bankObjects.set(json as object, bank);
+    }
+    if (!bank.clip) {
+      bank._setClip(await this.loadClip(bank.source));
+      if (!bank.clip) {
+        this.warnBank(path, `cannot load its audio file ${bank.source}`);
+        return null;
+      }
+    }
+    this._banks.set(path, bank);
+    return bank;
+  }
+  /**
+   * Gets a sound bank already loaded.
+   * @param path - VFS path of the bank
+   * @returns The bank, or null if it is not loaded (yet)
+   */
+  getLoadedBank(path: string): Nullable<SoundBank> {
+    const bank = this._banks.get(path);
+    return bank?.clip ? bank : null;
   }
   /**
    * Decodes the contents of an audio file into a clip, without caching it.
@@ -278,15 +409,24 @@ export class AudioSystem extends Observable<AudioSystemEventMap> {
    * for it to play at once. If too many sounds play, the least important one gives way, or this
    * one does not start ({@link PlayOptions.priority}).
    *
-   * @param source - The clip, or the VFS path of an audio file
+   * A sound given a {@link PlayOptions.position} or attached to a node with
+   * {@link PlayOptions.attachTo} is a 3D sound: it comes from that place, fading out with
+   * distance from the {@link AudioSystem.listener}.
+   *
+   * @param source - The clip, a sound bank, or the VFS path of an audio file or sound bank
+   *   (`.zsnd`); a part of a bank is chosen with {@link PlayOptions.cue}
    * @param options - How it plays
    * @returns A handle to control the sound and listen to its events
    */
-  play(source: AudioClip | string, options?: PlayOptions): SoundHandle {
+  play(source: AudioClip | SoundBank | string, options?: PlayOptions): SoundHandle {
     const opts = options ?? {};
+    if (source instanceof SoundBank || (typeof source === 'string' && isBankPath(source))) {
+      return this.playBank(source, opts);
+    }
     const bus = this.resolveBus(opts.bus);
     if (typeof source === 'string' && opts.stream && this.canStream(source, opts)) {
       const stream = new StreamSound(this, bus, opts, source);
+      this.setupSpatial(stream, opts);
       if (!this.ensureContext()) {
         stream._dispose('unavailable');
         return stream;
@@ -299,6 +439,7 @@ export class AudioSystem extends Observable<AudioSystemEventMap> {
       return stream;
     }
     const handle = new BufferSound(this, bus, opts);
+    this.setupSpatial(handle, opts);
     if (!this.ensureContext()) {
       handle._dispose('unavailable');
       return handle;
@@ -406,8 +547,20 @@ export class AudioSystem extends Observable<AudioSystemEventMap> {
       this.ensureContext();
     }
   }
-  /** @internal Called once a frame after rendering: reports what happened since the last frame */
-  _update() {
+  /**
+   * @internal Called once a frame after rendering: places 3D sounds and reports what happened
+   * since the last frame
+   * @param dt - Seconds since the last frame
+   */
+  _update(dt = 0) {
+    if (this._context) {
+      this._listener._update(dt, this._findListenerCamera);
+      for (const handle of [...this._handles]) {
+        if (handle._spatial) {
+          handle._updateSpatial(this._listener, dt);
+        }
+      }
+    }
     for (const handle of [...this._handles]) {
       handle._update();
     }
@@ -446,6 +599,49 @@ export class AudioSystem extends Observable<AudioSystemEventMap> {
   /** @internal */
   _releaseVoice(handle: SoundHandle) {
     this._voices.delete(handle);
+  }
+  /**
+   * @internal Decides how a sound about to start plays: heard, unheard for now, or not at all
+   * @param handle - The sound
+   * @param realizing - Whether it plays unheard and is about to be heard again
+   */
+  _admit(
+    handle: SoundHandle,
+    realizing: boolean
+  ): 'play' | 'virtual' | 'rejected' | 'inaudible' | 'disposed' {
+    const spatial = handle._spatial;
+    let canVirtualize = false;
+    if (spatial) {
+      if (!spatial.evaluate(this._listener, 0)) {
+        return 'disposed';
+      }
+      canVirtualize = handle.loop && spatial.settings.virtualization !== 'disabled';
+      if (!realizing && !spatial.audible()) {
+        const duration = handle.duration;
+        if (!handle.loop && duration > 0 && duration <= ONE_SHOT_CULL_LENGTH) {
+          return 'inaudible';
+        }
+        if (canVirtualize && spatial.virtualizesOutOfRange) {
+          return 'virtual';
+        }
+      }
+    }
+    if (!this.joinGroup(handle, realizing)) {
+      return canVirtualize ? 'virtual' : 'rejected';
+    }
+    if (!this._acquireVoice(handle)) {
+      this._leaveGroup(handle);
+      return canVirtualize ? 'virtual' : 'rejected';
+    }
+    return 'play';
+  }
+  /** @internal The sound stops counting in its concurrency group */
+  _leaveGroup(handle: SoundHandle) {
+    const group = handle._group;
+    if (group) {
+      group.members.delete(handle);
+      handle._group = null;
+    }
   }
   /** @internal The sound waits for the output to run */
   _defer(handle: SoundHandle) {
@@ -713,6 +909,107 @@ export class AudioSystem extends Observable<AudioSystemEventMap> {
       }
       return false;
     }
+    return true;
+  }
+  private setupSpatial(handle: SoundHandle, options: PlayOptions) {
+    if (options.attachTo || options.position) {
+      handle._spatial = new SpatialVoice(
+        resolveSpatialSettings(options),
+        options.attachTo ?? null,
+        options.position ?? null
+      );
+    }
+  }
+  private playBank(source: SoundBank | string, options: PlayOptions): SoundHandle {
+    const handle = new BufferSound(this, this.resolveBus(options.bus), options);
+    this.setupSpatial(handle, options);
+    if (!this.ensureContext()) {
+      handle._dispose('unavailable');
+      return handle;
+    }
+    this._handles.add(handle);
+    const start = (bank: Nullable<SoundBank>) => {
+      if (!bank?.clip) {
+        handle._setClip(null);
+        return;
+      }
+      const name = options.cue;
+      if (name) {
+        const cue = bank.getCue(name);
+        if (!cue) {
+          this.warnBank(`${bank.path}#${name}`, 'has no such cue');
+          handle._setClip(null);
+          return;
+        }
+        const merged = applyCue(options, cue);
+        handle._reconfigure(merged, this.resolveBus(merged.bus), cue.volume ?? 1);
+      }
+      handle._setClip(bank.clip);
+    };
+    const path = source instanceof SoundBank ? source.path : source;
+    const loaded = source instanceof SoundBank && source.clip ? source : this.getLoadedBank(path);
+    if (loaded) {
+      start(loaded);
+    } else {
+      this.loadBank(path).then(start, () => start(null));
+    }
+    return handle;
+  }
+  private warnBank(key: string, message: string) {
+    if (!this._bankWarned.has(key)) {
+      this._bankWarned.add(key);
+      console.warn(`[zephyr3d] Sound bank ${key} ${message}.`);
+    }
+  }
+  /** Adds a sound about to start to its concurrency group, unless the group refuses it */
+  private joinGroup(handle: SoundHandle, realizing: boolean) {
+    const name = handle._concurrencyName;
+    if (!name) {
+      return true;
+    }
+    const def = this._concurrency.get(name);
+    if (!def) {
+      if (!this._concurrencyWarned.has(name)) {
+        this._concurrencyWarned.add(name);
+        console.warn(
+          `[zephyr3d] Concurrency group '${name}' is not defined; define it with AudioSystem.defineConcurrency().`
+        );
+      }
+      return true;
+    }
+    const settings = def.settings;
+    const owner = settings.limitToOwner ? (handle._spatial?.node ?? null) : null;
+    let group = def.shared;
+    if (owner) {
+      group = def.byOwner.get(owner) ?? { settings, members: new Set(), lastPlayed: -Infinity };
+      def.byOwner.set(owner, group);
+    }
+    const now = this.wallClock();
+    if (settings.retriggerTime > 0 && now - group.lastPlayed < settings.retriggerTime) {
+      return false;
+    }
+    group.lastPlayed = now;
+    const entry = (h: SoundHandle) => ({
+      distanceSq: h._spatial?.distanceSq ?? 0,
+      order: h._startOrder,
+      priority: h._priority,
+      volume: h._heardVolume,
+      handle: h
+    });
+    const incoming = entry(handle);
+    if (!realizing) {
+      // Newer than all others
+      incoming.order = Number.MAX_SAFE_INTEGER;
+    }
+    const result = decideConcurrency(settings, [...group.members].map(entry), incoming, realizing);
+    if (!result.admit) {
+      return false;
+    }
+    for (const e of result.evict) {
+      e.handle._steal();
+    }
+    group.members.add(handle);
+    handle._group = group;
     return true;
   }
   private resolveBus(bus: string | AudioBus | undefined): AudioBus {

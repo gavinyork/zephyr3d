@@ -7,6 +7,7 @@ import type { Host } from './scriptingsystem';
 import type { RuntimeScript, RuntimeScriptConfig } from './runtimescript';
 import { ResourceManager } from '../utility/serialization/manager';
 import type { Scene, SceneNode } from '../scene';
+import type { Camera } from '../camera/camera';
 import {
   BoxShape,
   CapsuleShape,
@@ -127,7 +128,10 @@ export class Engine {
       () => this.VFS,
       () => this._resourceManager.assetManager
     );
-    this._audio = new AudioSystem(() => this._resourceManager.assetManager);
+    this._audio = new AudioSystem(
+      () => this._resourceManager.assetManager,
+      () => this.findListenerCamera()
+    );
   }
   /**
    * Exposes the instance of {@link ScriptingSystem}.
@@ -567,6 +571,18 @@ export class Engine {
         );
       }
     });
+  }
+  /** Main camera of the scene in the lowest render layer holding one, which hears 3D sounds */
+  private findListenerCamera(): Nullable<Camera> {
+    for (const info of this._activeRenderables) {
+      const renderable = info?.renderable;
+      const obj = renderable instanceof DRef ? renderable.get() : null;
+      const camera = (obj as Nullable<{ mainCamera?: Nullable<Camera> }>)?.mainCamera;
+      if (camera) {
+        return camera;
+      }
+    }
+    return null;
   }
   private async ensureBuiltinVFS() {
     if (!this._builtinsVFS) {

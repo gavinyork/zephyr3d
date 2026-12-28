@@ -34,7 +34,7 @@ export class BufferSound extends SoundHandle {
     if (this._state !== 'playing' || !this._span || this._span.loop || !this._source) {
       return NaN;
     }
-    return this._segmentStart + (this._span.duration - this._segmentFrom) / this._pitch;
+    return this._segmentStart + (this._span.duration - this._segmentFrom) / this.rate;
   }
   /** @internal The clip is loaded, or failed to load */
   _setClip(clip: Nullable<AudioClip>) {
@@ -54,12 +54,12 @@ export class BufferSound extends SoundHandle {
   protected get span() {
     return this._span;
   }
-  protected applyPitch(pitch: number) {
+  protected applyRate(rate: number) {
     const context = this._system.context;
     if (this._source && context && this._span) {
       const now = context.currentTime;
       this.rebase(now);
-      this._source.playbackRate.setValueAtTime(pitch, now);
+      this._source.playbackRate.setValueAtTime(rate, now);
     }
   }
   protected applyLoop(loop: boolean) {
@@ -127,7 +127,7 @@ export class BufferSound extends SoundHandle {
     }
   }
   protected positionAt(time: number): PlaybackPosition {
-    const played = Math.max(0, time - this._segmentStart) * this._pitch;
+    const played = Math.max(0, time - this._segmentStart) * this.rate;
     const p = advancePlayback(this._span!, this._segmentFrom, played);
     return { loops: this._segmentLoops + p.loops, time: p.time };
   }
@@ -154,7 +154,7 @@ export class BufferSound extends SoundHandle {
     const span = this._span!;
     const source = context.createBufferSource();
     source.buffer = this._clip!.buffer;
-    source.playbackRate.value = this._pitch;
+    source.playbackRate.value = this.rate;
     if (span.loop) {
       source.loop = true;
       source.loopStart = this._offset + span.loopStart;

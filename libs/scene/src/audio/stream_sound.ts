@@ -81,7 +81,7 @@ export class StreamSound extends SoundHandle {
       element.addEventListener(type, this.onMediaEvent);
     }
     element.loop = this._loop;
-    setRate(element, this._pitch);
+    setRate(element, this.rate);
     element.src = source.url;
     media.node.connect(this.ensureGain(context!));
     // The length is known once the element read the start of the file
@@ -94,6 +94,7 @@ export class StreamSound extends SoundHandle {
   _retryPlay() {
     if (
       this._media &&
+      !this._virtual &&
       (this._state === 'playing' || this._state === 'stopping') &&
       this._media.element.paused &&
       !this._suspendedByOutput
@@ -104,7 +105,7 @@ export class StreamSound extends SoundHandle {
   /** @internal */
   _outputStateChanged(running: boolean) {
     const media = this._media;
-    if (!media || (this._state !== 'playing' && this._state !== 'stopping')) {
+    if (!media || this._virtual || (this._state !== 'playing' && this._state !== 'stopping')) {
       return;
     }
     if (!running) {
@@ -120,9 +121,9 @@ export class StreamSound extends SoundHandle {
   protected get span() {
     return this._span;
   }
-  protected applyPitch(pitch: number) {
+  protected applyRate(rate: number) {
     if (this._media) {
-      setRate(this._media.element, pitch);
+      setRate(this._media.element, rate);
     }
   }
   protected applyLoop(loop: boolean) {
@@ -146,6 +147,8 @@ export class StreamSound extends SoundHandle {
       }
     }
     this._lastTime = element.currentTime;
+    // Playing on after being unheard counts the repeats from where it got to
+    this._loops = this._cursor.loops;
     this.ensureGain(context);
     const fade = { duration: fadeIn, curve };
     if (!element.paused && !this._suspendedByOutput) {
