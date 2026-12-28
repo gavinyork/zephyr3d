@@ -1,4 +1,4 @@
-import { MemoryFS, Vector3, Vector4 } from '@zephyr3d/base';
+import { MemoryFS, PathRedirects, Vector3, Vector4 } from '@zephyr3d/base';
 import {
   Scene,
   Application,
@@ -65,41 +65,53 @@ function addTone(out, start, length, freqAt, gain, shape = Math.sin) {
 const square = (p) => (Math.sin(p) >= 0 ? 0.6 : -0.6);
 const note = (n) => 440 * Math.pow(2, (n - 69) / 12);
 
-// Music at 120 bpm: a bar of intro, then three bars that repeat. Every note
-// dies away within its eighth, so the end of the loop meets its start cleanly.
-const BEAT = 0.5;
-const INTRO = 4 * BEAT;
-const MUSIC_LENGTH = INTRO + 12 * BEAT;
-function makeMusic() {
-  const out = new Float32Array(Math.round(MUSIC_LENGTH * RATE));
-  // Intro: a rising arpeggio
-  [57, 60, 64, 69, 72, 76, 81, 84].forEach((n, i) => addTone(out, i * 0.25, 0.25, () => note(n), 0.18));
-  const chords = [
+// Two pieces of music: a bar of intro, then bars that repeat. Every note dies
+// away within its eighth, so the end of each meets its start cleanly.
+function makeMusic(beat, intro, chords, arpShape) {
+  const eighth = beat / 2;
+  const introLength = 4 * beat;
+  const out = new Float32Array(Math.round((introLength + chords.length * 4 * beat) * RATE));
+  intro.forEach((n, i) => addTone(out, i * eighth, eighth, () => note(n), 0.18, arpShape));
+  chords.forEach((chord, bar) => {
+    const t0 = introLength + bar * 4 * beat;
+    for (let i = 0; i < 8; i++) {
+      addTone(out, t0 + i * eighth, eighth, () => note(chord[i % 4] + 12), 0.14, arpShape);
+    }
+    for (let b = 0; b < 4; b++) {
+      // Kick on every beat, bass through the bar
+      addTone(out, t0 + b * beat, 0.22, (x) => 130 - 80 * x, 0.55);
+    }
+    addTone(out, t0, 4 * beat, () => note(chord[0] - 12), 0.25);
+  });
+  // Markers on each beat of the repeating part, reported while it plays
+  const markers = [];
+  for (let i = 0; i < chords.length * 4; i++) {
+    markers.push({ name: i % 4 === 0 ? 'bar' : 'beat', time: introLength + i * beat });
+  }
+  return { samples: out, intro: introLength, markers };
+}
+const softSquare = (p) => Math.sin(p) * 0.7 + Math.sin(3 * p) * 0.2;
+const MUSIC_A = makeMusic(
+  0.5,
+  [57, 60, 64, 69, 72, 76, 81, 84],
+  [
     [57, 60, 64, 67],
     [53, 57, 60, 65],
     [55, 59, 62, 67]
-  ];
-  for (let bar = 0; bar < 3; bar++) {
-    const t0 = INTRO + bar * 4 * BEAT;
-    const chord = chords[bar];
-    for (let i = 0; i < 8; i++) {
-      addTone(out, t0 + i * 0.25, 0.25, () => note(chord[i % 4] + 12), 0.14);
-    }
-    for (let b = 0; b < 4; b++) {
-      // Kick on every beat, bass on the first of the bar
-      addTone(out, t0 + b * BEAT, 0.22, (x) => 130 - 80 * x, 0.55);
-      if (b === 0) {
-        addTone(out, t0, 4 * BEAT, () => note(chord[0] - 12), 0.25);
-      }
-    }
-  }
-  return out;
-}
-// Markers on each beat of the repeating part, reported while it plays
-const MUSIC_MARKERS = [];
-for (let i = 0; i < 12; i++) {
-  MUSIC_MARKERS.push({ name: i % 4 === 0 ? 'bar' : 'beat', time: INTRO + i * BEAT });
-}
+  ],
+  Math.sin
+);
+const MUSIC_B = makeMusic(
+  0.6,
+  [84, 79, 76, 72, 67, 64, 60, 55],
+  [
+    [48, 52, 55, 60],
+    [45, 48, 52, 57],
+    [41, 45, 48, 53],
+    [43, 47, 50, 55]
+  ],
+  softSquare
+);
 
 function makeBlip() {
   const out = new Float32Array(Math.round(0.12 * RATE));
@@ -153,7 +165,8 @@ function makeAmbient() {
 }
 
 const sounds = new MemoryFS();
-await sounds.writeFile('/music.wav', encodeWav(makeMusic()));
+await sounds.writeFile('/music-a.wav', encodeWav(MUSIC_A.samples));
+await sounds.writeFile('/music-b.wav', encodeWav(MUSIC_B.samples));
 await sounds.writeFile('/blip.wav', encodeWav(makeBlip()));
 await sounds.writeFile('/sprite.wav', encodeWav(makeSprite()));
 await sounds.writeFile('/ambient.wav', encodeWav(makeAmbient()));
@@ -192,7 +205,7 @@ myApp.ready().then(async function () {
     document.querySelector('#log').textContent = logLines.join('\n');
   }
   function watch(handle, label, quiet = []) {
-    for (const type of ['ready', 'play', 'pause', 'resume', 'loop', 'marker', 'ended']) {
+    for (const type of ['ready', 'buffering', 'play', 'pause', 'resume', 'loop', 'marker', 'ended']) {
       if (!quiet.includes(type)) {
         handle.on(type, (...args) => log(`${label} ${type}${args.length ? ' ' + args.join(' ') : ''}`));
       }
@@ -207,46 +220,74 @@ myApp.ready().then(async function () {
   await audio.preload(['/sounds/blip.wav', '/sounds/sprite.wav', '/sounds/ambient.wav']);
 
   // #region music
+  // A file moved in the editor keeps working by its old path; a build ships
+  // such redirects in its manifest
+  const vfs = getEngine().VFS;
+  if (!vfs.redirects) {
+    vfs.redirects = new PathRedirects();
+  }
+  vfs.redirects.load([['/sounds/old/music-a.wav', '/sounds/music-a.wav']]);
+  const tracks = {
+    a: { name: 'A', path: '/sounds/music-a.wav', intro: MUSIC_A.intro, markers: MUSIC_A.markers },
+    b: { name: 'B', path: '/sounds/music-b.wav', intro: MUSIC_B.intro, markers: MUSIC_B.markers },
+    old: {
+      name: 'A (old path)',
+      path: '/sounds/old/music-a.wav',
+      intro: MUSIC_A.intro,
+      markers: MUSIC_A.markers
+    }
+  };
+  const trackSelect = document.querySelector('#track-select');
+  const streamCheck = document.querySelector('#stream-check');
   const curveSelect = document.querySelector('#curve-select');
   const fadeRange = document.querySelector('#fade-range');
   const pitchRange = document.querySelector('#pitch-range');
   const loopCheck = document.querySelector('#loop-check');
-  let musicPath = '/sounds/music.wav';
   let music = null;
   let pulse = 0;
   let flash = 0;
-  function playMusic() {
-    music?.stop({ fadeOut: Number(fadeRange.value), curve: curveSelect.value });
-    const own = musicPath !== '/sounds/music.wav';
-    // Repeating sounds asked for before the user interacted wait and start then
-    music = audio.play(musicPath, {
-      bus: 'Music',
-      loop: loopCheck.checked,
-      loopStart: own ? 0 : INTRO,
-      pitch: Number(pitchRange.value),
+  function playTrack() {
+    const track = tracks[trackSelect.value];
+    const stream = streamCheck.checked;
+    // Crossfades from the track playing. Repeating sounds asked for before the
+    // user interacted wait and start then
+    const handle = getEngine().audio.music.play(track.path, {
+      crossfade: Number(fadeRange.value),
+      crossfadeCurve: curveSelect.value,
       fadeIn: Number(fadeRange.value),
       fadeInCurve: curveSelect.value,
-      priority: 10,
-      markers: own ? [] : MUSIC_MARKERS
+      loop: loopCheck.checked,
+      // Decoded, the intro plays once and the bars after it repeat; streamed,
+      // the whole file repeats
+      loopStart: stream || !track.intro ? undefined : track.intro,
+      stream,
+      pitch: Number(pitchRange.value),
+      markers: track.markers
     });
-    watch(music, 'music', ['marker']);
-    music.on('marker', (name) => {
+    if (handle === music) {
+      return;
+    }
+    music = handle;
+    watch(handle, `music ${track.name}`, ['marker']);
+    handle.on('marker', (name) => {
       pulse = 1;
       if (name === 'bar') {
         flash = 1;
       }
     });
   }
-  document.querySelector('#music-play').addEventListener('click', playMusic);
+  audio.music.on('trackchange', (handle) => log(`music now ${handle.streaming ? 'streamed' : 'decoded'}`));
+  document.querySelector('#music-play').addEventListener('click', playTrack);
+  trackSelect.addEventListener('change', playTrack);
   document.querySelector('#music-pause').addEventListener('click', () => {
     if (music?.state === 'paused') {
-      music.resume();
+      audio.music.resume();
     } else {
-      music?.pause();
+      audio.music.pause();
     }
   });
   document.querySelector('#music-stop').addEventListener('click', () => {
-    music?.stop({ fadeOut: Number(fadeRange.value), curve: curveSelect.value });
+    audio.music.stop({ fadeOut: Number(fadeRange.value), curve: curveSelect.value });
   });
   pitchRange.addEventListener('input', () => {
     if (music) {
@@ -258,6 +299,18 @@ myApp.ready().then(async function () {
       music.loop = loopCheck.checked;
     }
   });
+  function addTrack(key, name, path) {
+    tracks[key] = { name, path, intro: 0, markers: [] };
+    let option = trackSelect.querySelector(`option[value="${key}"]`);
+    if (!option) {
+      option = document.createElement('option');
+      option.value = key;
+      trackSelect.appendChild(option);
+    }
+    option.textContent = name;
+    trackSelect.value = key;
+    playTrack();
+  }
   let ownFiles = 0;
   document.querySelector('#file-input').addEventListener('change', async (ev) => {
     const file = ev.target.files[0];
@@ -267,9 +320,14 @@ myApp.ready().then(async function () {
     const dot = file.name.lastIndexOf('.');
     const path = `/own-${++ownFiles}${dot >= 0 ? file.name.slice(dot).toLowerCase() : ''}`;
     await sounds.writeFile(path, await file.arrayBuffer());
-    musicPath = `/sounds${path}`;
-    log(`loading ${file.name}`);
-    playMusic();
+    addTrack(`own-${ownFiles}`, file.name, `/sounds${path}`);
+  });
+  // Files of other sites stream only if their server allows it (CORS)
+  document.querySelector('#url-play').addEventListener('click', () => {
+    const url = document.querySelector('#url-input').value.trim();
+    if (url) {
+      addTrack('url', url.slice(url.lastIndexOf('/') + 1) || url, url);
+    }
   });
   // #endregion music
 
@@ -337,7 +395,9 @@ myApp.ready().then(async function () {
   myApp.on('tick', (dt) => {
     fadeValue.textContent = `${Number(fadeRange.value).toFixed(1)} s`;
     pitchValue.textContent = Number(pitchRange.value).toFixed(2);
-    const time = music ? `${music.time.toFixed(2)} / ${music.duration.toFixed(2)} s  ${music.state}` : '-';
+    const time = music
+      ? `${music.time.toFixed(2)} / ${music.duration.toFixed(2)} s  ${music.state}  ${music.streaming ? 'streamed' : 'decoded'}`
+      : '-';
     status.textContent = `State   ${audio.state}\nVoices  ${audio.playingCount} / ${audio.maxVoices}\nMusic   ${time}`;
     hint.hidden = audio.state !== 'locked' && audio.state !== 'interrupted';
     // The ball beats with the markers of the music
@@ -348,7 +408,7 @@ myApp.ready().then(async function () {
   });
 
   // Asked before the user interacted: starts on the first click or key press
-  playMusic();
+  playTrack();
 
   getEngine().setRenderable(scene, 0);
   myApp.run();

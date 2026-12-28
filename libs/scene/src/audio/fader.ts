@@ -5,12 +5,19 @@
  * - `logarithmic`: the volume changes at a steady rate in decibels, which the ear hears as even;
  *   fades out sound natural, fades in start slowly.
  * - `scurve`: starts and ends gently, fastest in the middle.
- * - `sin`: equal power; changes fastest at the start. Two of them crossfading keep the loudness
- *   steady.
+ * - `sin`: along a quarter sine, changes fastest at the start. Music crossfading with it keeps the
+ *   loudness steady (see {@link MusicPlayer}).
  *
  * @public
  */
 export type FadeCurve = 'linear' | 'logarithmic' | 'scurve' | 'sin';
+
+/**
+ * Shapes fades are scheduled with: the curves, and `cos`, the fade out matching a `sin` fade in
+ * at equal power, the two gains being the sine and the cosine of the same angle.
+ * @internal
+ */
+export type FadeShape = FadeCurve | 'cos';
 
 /** Volume of the floor of logarithmic fades, -80 dB */
 const LOG_FADE_FLOOR = 1e-4;
@@ -39,7 +46,7 @@ function toLinear(decibels: number) {
  *
  * @internal
  */
-export function fadeValue(curve: FadeCurve, from: number, to: number, progress: number) {
+export function fadeValue(curve: FadeShape, from: number, to: number, progress: number) {
   const p = Math.min(Math.max(progress, 0), 1);
   if (p >= 1) {
     return to;
@@ -54,6 +61,8 @@ export function fadeValue(curve: FadeCurve, from: number, to: number, progress: 
       return Math.max(0, from + (to - from) * (0.5 * Math.sin(Math.PI * p - Math.PI * 0.5) + 0.5));
     case 'sin':
       return Math.max(0, from + (to - from) * Math.sin(Math.PI * 0.5 * p));
+    case 'cos':
+      return Math.max(0, from + (to - from) * (1 - Math.cos(Math.PI * 0.5 * p)));
     default:
       return from + (to - from) * p;
   }
@@ -70,7 +79,7 @@ export function fadeValue(curve: FadeCurve, from: number, to: number, progress: 
  *
  * @internal
  */
-export function sampleFade(curve: FadeCurve, from: number, to: number, duration: number) {
+export function sampleFade(curve: FadeShape, from: number, to: number, duration: number) {
   const count = Math.min(Math.max(Math.ceil(duration * 240), 2), 1024);
   const samples = new Float32Array(count);
   for (let i = 0; i < count; i++) {
@@ -94,7 +103,7 @@ export class FadeTrack {
   private _to: number;
   private _start: number;
   private _duration: number;
-  private _curve: FadeCurve;
+  private _curve: FadeShape;
   constructor(value: number) {
     this._from = value;
     this._to = value;
@@ -136,7 +145,7 @@ export class FadeTrack {
    * @param duration - Seconds to reach it in
    * @param curve - Shape of the fade
    */
-  fadeTo(param: AudioParam | null, now: number, target: number, duration: number, curve: FadeCurve) {
+  fadeTo(param: AudioParam | null, now: number, target: number, duration: number, curve: FadeShape) {
     const current = this.valueAt(now);
     this._from = current;
     this._to = target;

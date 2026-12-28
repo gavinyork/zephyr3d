@@ -151,6 +151,15 @@ export interface PlayOptions {
   syncToTimeline?: boolean;
   /** Points in time to report with {@link SoundEventMap.marker} when playback passes them. */
   markers?: SoundMarker[];
+  /**
+   * Stream the file as it plays instead of decoding it whole first: it starts without loading it
+   * all and takes only its compressed size in memory, for music and long ambiences. A streamed
+   * sound repeats the whole file, maybe with a short gap depending on the browser, and starts as
+   * soon as it can rather than at {@link PlayOptions.when}. Sounds playing a part of a file
+   * ({@link PlayOptions.offset} and the like), WebM files and clips already loaded are decoded
+   * all the same. Only for sounds played by path. Default false.
+   */
+  stream?: boolean;
 }
 
 /**
@@ -181,8 +190,14 @@ export interface StopOptions {
  * @public
  */
 export type SoundEventMap = {
-  /** The clip is loaded and the sound can be heard as soon as the output runs. */
+  /**
+   * The sound can be heard as soon as the output runs: its clip is loaded, or enough of its
+   * stream arrived. A streamed sound reports it again when it plays on after
+   * {@link SoundEventMap.buffering}.
+   */
   ready: [];
+  /** A streamed sound stopped to wait for more of its file to arrive. */
+  buffering: [];
   /** The sound started to play: once loaded, once the output runs, or when resumed. */
   play: [];
   /** The sound was paused. */

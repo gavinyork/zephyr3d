@@ -2,7 +2,11 @@ import type { Nullable } from '@zephyr3d/base';
 import { Observable } from '@zephyr3d/base';
 import { AudioBus } from './bus';
 import { AudioClip } from './clip';
-import { SoundHandle } from './sound';
+import type { SoundHandle } from './sound';
+import { BufferSound } from './buffer_sound';
+import { StreamSound } from './stream_sound';
+import { MediaElementPool, StreamSourceCache } from './stream';
+import { MusicPlayer } from './music';
 import type {
   AudioOptions,
   AudioState,
@@ -49,7 +53,8 @@ type ResolvedAudioOptions = {
  * show a hint.
  *
  * Clips are decoded into memory before they play, which takes a moment: load the ones a scene
- * needs ahead with {@link AudioSystem.preload}.
+ * needs ahead with {@link AudioSystem.preload}. Music and long ambiences can stream instead
+ * ({@link PlayOptions.stream}); {@link AudioSystem.music} plays music that way.
  *
  * Events of the system and of sounds are reported once a frame, after the frame has rendered.
  *
@@ -64,6 +69,13 @@ export class AudioSystem extends Observable<AudioSystemEventMap> {
   private readonly _deferred: Set<SoundHandle>;
   private readonly _lateWarned: Set<string>;
   private readonly _decodeWarned: Set<string>;
+  private readonly _streamWarned: Set<string>;
+  /** Streamed sounds the browser refused to play, waiting for the user to interact */
+  private readonly _mediaRetries: Set<StreamSound>;
+  private readonly _streamSources: StreamSourceCache;
+  private readonly _music: MusicPlayer;
+  /** @internal */
+  readonly _mediaPool: MediaElementPool;
   private _options: ResolvedAudioOptions;
   private _deferContext: boolean;
   private _initialized: boolean;
@@ -90,6 +102,11 @@ export class AudioSystem extends Observable<AudioSystemEventMap> {
     this._deferred = new Set();
     this._lateWarned = new Set();
     this._decodeWarned = new Set();
+    this._streamWarned = new Set();
+    this._mediaRetries = new Set();
+    this._streamSources = new StreamSourceCache();
+    this._mediaPool = new MediaElementPool();
+    this._music = new MusicPlayer(this);
     this._options = {
       enabled: true,
       maxVoices: 32,
@@ -127,6 +144,10 @@ export class AudioSystem extends Observable<AudioSystemEventMap> {
    */
   get currentTime() {
     return this._context?.currentTime ?? 0;
+  }
+  /** Plays music one track at a time, crossfading between them */
+  get music() {
+    return this._music;
   }
   /** The bus all others play into */
   get master() {
@@ -263,7 +284,21 @@ export class AudioSystem extends Observable<AudioSystemEventMap> {
    */
   play(source: AudioClip | string, options?: PlayOptions): SoundHandle {
     const opts = options ?? {};
-    const handle = new SoundHandle(this, this.resolveBus(opts.bus), opts);
+    const bus = this.resolveBus(opts.bus);
+    if (typeof source === 'string' && opts.stream && this.canStream(source, opts)) {
+      const stream = new StreamSound(this, bus, opts, source);
+      if (!this.ensureContext()) {
+        stream._dispose('unavailable');
+        return stream;
+      }
+      this._handles.add(stream);
+      this._streamSources.acquire(this._getAssetManager().vfs, source).then(
+        (src) => stream._setSource(src),
+        () => stream._setSource(null)
+      );
+      return stream;
+    }
+    const handle = new BufferSound(this, bus, opts);
     if (!this.ensureContext()) {
       handle._dispose('unavailable');
       return handle;
@@ -373,7 +408,7 @@ export class AudioSystem extends Observable<AudioSystemEventMap> {
   }
   /** @internal Called once a frame after rendering: reports what happened since the last frame */
   _update() {
-    for (const handle of this._voices) {
+    for (const handle of [...this._handles]) {
       handle._update();
     }
     if (this._events.length > 0) {
@@ -419,6 +454,16 @@ export class AudioSystem extends Observable<AudioSystemEventMap> {
   /** @internal */
   _undefer(handle: SoundHandle) {
     this._deferred.delete(handle);
+    this._mediaRetries.delete(handle as StreamSound);
+  }
+  /** @internal The browser refused to play a streamed sound: the next interaction plays it */
+  _retryOnInteraction(handle: StreamSound) {
+    this._mediaRetries.add(handle);
+    this.installUnlockListeners();
+    if (!this._blockedReported) {
+      this._blockedReported = true;
+      this._queue(() => this.dispatchEvent('blocked'));
+    }
   }
   /** @internal The sound ended */
   _forget(handle: SoundHandle) {
@@ -441,6 +486,9 @@ export class AudioSystem extends Observable<AudioSystemEventMap> {
       document.removeEventListener('visibilitychange', this.onVisibilityChange);
       this._visibilityListening = false;
     }
+    this._mediaRetries.clear();
+    this._mediaPool.clear();
+    this._streamSources.clear();
     const assetManager = this._getAssetManager();
     if (assetManager.audioDecoder === this.decodeForAssets) {
       assetManager.audioDecoder = null;
@@ -528,8 +576,14 @@ export class AudioSystem extends Observable<AudioSystemEventMap> {
     }
     this._state = state;
     this._queue(() => this.dispatchEvent('statechange', state));
-    if (state === 'running') {
-      this.removeUnlockListeners();
+    const running = state === 'running';
+    for (const handle of [...this._handles]) {
+      handle._outputStateChanged(running);
+    }
+    if (running) {
+      if (this._mediaRetries.size === 0) {
+        this.removeUnlockListeners();
+      }
       this._blockedReported = false;
       if (!this._everRunning) {
         this._everRunning = true;
@@ -568,12 +622,28 @@ export class AudioSystem extends Observable<AudioSystemEventMap> {
   }
   private readonly onActivation = () => {
     const context = this._context;
-    if (context && context.state !== 'running') {
+    if (!context) {
+      return;
+    }
+    // Elements first used now may play later without an interaction
+    this._mediaPool.prime(context);
+    if (context.state !== 'running') {
       if (typeof document === 'undefined' || !document.hidden) {
         this._hiddenSuspend = false;
       }
       this.kick(context);
       context.resume().catch(() => {});
+    }
+    if (this._mediaRetries.size > 0) {
+      const retries = [...this._mediaRetries];
+      this._mediaRetries.clear();
+      this._blockedReported = false;
+      for (const handle of retries) {
+        handle._retryPlay();
+      }
+      if (context.state === 'running') {
+        this.removeUnlockListeners();
+      }
     }
   };
   /** Starts a silent source: some browsers only start the output from one started by the user */
@@ -617,6 +687,33 @@ export class AudioSystem extends Observable<AudioSystemEventMap> {
         // Not supported
       }
     }
+  }
+  /** Whether a sound asked to stream can, warning once when it is decoded instead */
+  private canStream(path: string, options: PlayOptions) {
+    if (this.getLoadedClip(path)) {
+      // In memory already
+      return false;
+    }
+    let reason = '';
+    if (
+      options.offset !== undefined ||
+      options.duration !== undefined ||
+      options.loopStart !== undefined ||
+      options.loopEnd !== undefined
+    ) {
+      reason = 'streamed sounds play whole files only';
+    } else if (/\.(webm|weba)$/i.test(this._getAssetManager().vfs.resolvePath(path))) {
+      // Some browsers play WebM elements past the audio graph, out of reach of buses and fades
+      reason = 'WebM files do not stream through the audio graph in every browser';
+    }
+    if (reason) {
+      if (!this._streamWarned.has(path)) {
+        this._streamWarned.add(path);
+        console.warn(`[zephyr3d] ${path} is decoded instead of streamed: ${reason}.`);
+      }
+      return false;
+    }
+    return true;
   }
   private resolveBus(bus: string | AudioBus | undefined): AudioBus {
     if (bus instanceof AudioBus) {

@@ -79,6 +79,17 @@
         font: inherit;
         cursor: pointer;
       }
+      .panel input[type='url'] {
+        flex: 3;
+        min-width: 0;
+        min-height: 22px;
+        padding: 0 4px;
+        border: 1px solid rgba(255, 255, 255, 0.2);
+        border-radius: 4px;
+        background: #222b36;
+        color: inherit;
+        font: inherit;
+      }
       .panel option {
         background: #1b2430;
         color: #f4f7fb;
@@ -155,6 +166,18 @@
     <div id="ui" class="panel" aria-label="Audio options">
       <div id="status"></div>
       <h2>Music</h2>
+      <label>
+        <span>Track</span>
+        <select id="track-select">
+          <option value="a" selected>A</option>
+          <option value="b">B</option>
+          <option value="old">A (old path)</option>
+        </select>
+      </label>
+      <label>
+        <span>Stream</span>
+        <input id="stream-check" type="checkbox" checked />
+      </label>
       <div class="buttons">
         <button type="button" id="music-play">Play</button>
         <button type="button" id="music-pause">Pause</button>
@@ -170,7 +193,7 @@
         </select>
       </label>
       <label>
-        <span>Fade time</span>
+        <span>Crossfade</span>
         <input id="fade-range" type="range" min="0" max="4" step="0.1" value="1.5" />
         <span id="fade-value" class="value"></span>
       </label>
@@ -186,6 +209,11 @@
       <label>
         <span>Own file</span>
         <input id="file-input" type="file" accept="audio/*,.ogg,.opus,.m4a,.flac" />
+      </label>
+      <label>
+        <span>URL</span>
+        <input id="url-input" type="url" placeholder="https://… (needs CORS)" />
+        <button type="button" id="url-play">Play</button>
       </label>
       <h2>Effects</h2>
       <div class="buttons">
@@ -203,6 +231,8 @@
       <div id="buses"></div>
       <div class="note">
         Music starts on the first click or key press: browsers keep pages silent until the user interacts.
+        Choosing a track crossfades to it. Streamed, a track repeats whole, intro included; decoded, its intro
+        plays once.
       </div>
     </div>
     <div id="log-panel" class="panel" aria-label="Audio events">

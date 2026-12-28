@@ -303,7 +303,7 @@ export class ScriptRegistry {
           ? `${id.slice(0, -3)}.js${suffix}`
           : `${id}.js${suffix}`;
     // Built scripts sit beside the assets, wherever the VFS fetches them from
-    return this._vfs instanceof HttpFS ? this._vfs.getURL(file) : file;
+    return this._vfs instanceof HttpFS ? (this._vfs.getURL(file) ?? file) : file;
   }
 
   /** Where a module is now, when its file was moved; its id may leave out the extension */
