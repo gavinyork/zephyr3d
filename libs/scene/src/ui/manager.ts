@@ -1,0 +1,438 @@
+import type { Nullable } from '@zephyr3d/base';
+import { ASSERT } from '@zephyr3d/base';
+import { getApp, getDevice } from '../app/api';
+import type { Engine } from '../app/engine';
+import type { InputEventMap, InputManager } from '../app/inputmgr';
+import type { UIDocument } from './document';
+import type { UIPointerInput } from './events';
+import { registerScriptElements } from './script_element';
+
+/** @public */
+export type UIOpenOptions = {
+  /** Sets {@link UIDocument.zOrder} */
+  zOrder?: number;
+  /** Sets {@link UIDocument.modal} */
+  modal?: boolean;
+};
+
+/** How far a stick has to be pushed to move the focus */
+const STICK_THRESHOLD = 0.5;
+const ARROWS: Partial<Record<string, readonly [number, number]>> = {
+  ArrowLeft: [-1, 0],
+  ArrowRight: [1, 0],
+  ArrowUp: [0, -1],
+  ArrowDown: [0, 1]
+};
+const ACTIVATE_KEYS = ['Enter', 'NumpadEnter', 'Space'];
+
+/**
+ * The user interface over the game: opens documents, draws them on top of everything else, and gives
+ * them input before the game gets it. Available as {@link Engine.ui}.
+ *
+ * @example
+ * ```ts
+ * const hud = await getEngine().ui.open('/assets/ui/hud.zui');
+ * hud.get('score', UIText).text = '100';
+ * hud.get('pause', UIButton).on('click', () => pause());
+ * hud.close();
+ * ```
+ *
+ * @public
+ */
+export class UIManager {
+  private readonly _engine: Engine;
+  /** In the order they were opened */
+  private readonly _opened: UIDocument[] = [];
+  /** In the order they are drawn, the last is on top */
+  private _documents: readonly UIDocument[] = [];
+  private _font = '';
+  private _fontFamily = '';
+  private _input: Nullable<InputManager> = null;
+  /** Pointers that were pressed on something behind the interface, which keeps them until released */
+  private readonly _foreignPointers: Set<number> = new Set();
+  /** Pointers whose last release went to a document, and so does the click that comes with it */
+  private readonly _usedReleases: Set<number> = new Set();
+  /** Where the mouse was last, null when it is not over the canvas */
+  private _mouse: Nullable<UIPointerInput> = null;
+  /** Whether something else may be under the mouse than when it moved last */
+  private _hoverDirty = false;
+  private _relockPointer = false;
+  private _cursor = '';
+  private _direction = '';
+  private _repeatTime = 0;
+  private _repeats = 0;
+  /** @internal */
+  constructor(engine: Engine) {
+    this._engine = engine;
+  }
+  /** The open documents, from the bottom to the top */
+  get documents(): readonly UIDocument[] {
+    return this._documents;
+  }
+  /**
+   * Font file for text where neither the element nor the document has one. When empty, or for characters
+   * it does not have, the fonts of the system are used.
+   */
+  get font() {
+    return this._font;
+  }
+  set font(value: string) {
+    this._font = value ?? '';
+    this._documents.forEach((document) => (document.font = document.font));
+  }
+  /** CSS family of the system font, where neither the element nor the document has one */
+  get fontFamily() {
+    return this._fontFamily;
+  }
+  set fontFamily(value: string) {
+    this._fontFamily = value ?? '';
+    this._documents.forEach((document) => (document.fontFamily = document.fontFamily));
+  }
+  /**
+   * Loads a document without showing it. Its images and fonts are loaded when the promise resolves.
+   *
+   * @param path - A `.zui` file
+   * @throws If the file can not be read or is not a user interface
+   */
+  async load(path: string): Promise<UIDocument> {
+    const { resourceManager, VFS } = this._engine;
+    path = VFS.normalizePath(path);
+    const content = JSON.parse((await VFS.readFile(path, { encoding: 'utf8' })) as string);
+    if (content?.type !== 'UIDocument' || !content.data) {
+      throw new Error(`UIManager: '${path}' is not a user interface`);
+    }
+    await registerScriptElements(content.data, this._engine);
+    const document = await resourceManager.deserializeObject<UIDocument>(null, content.data);
+    if (!document) {
+      throw new Error(`UIManager: can not load '${path}'`);
+    }
+    resourceManager.setAssetId(document, path);
+    await this.prepare(document);
+    return document;
+  }
+  /**
+   * Shows a document over the game, on top of the ones with the same {@link UIDocument.zOrder}.
+   *
+   * @param source - A `.zui` file, or a document made by code
+   * @returns The document, to be closed with {@link UIDocument.close}
+   * @throws If the file can not be read or is not a user interface
+   */
+  async open(source: string | UIDocument, options?: UIOpenOptions): Promise<UIDocument> {
+    const document = typeof source === 'string' ? await this.load(source) : source;
+    if (options?.zOrder !== undefined) {
+      document.zOrder = options.zOrder;
+    }
+    if (options?.modal !== undefined) {
+      document.modal = options.modal;
+    }
+    if (!this._opened.includes(document)) {
+      this.listen();
+      this._opened.push(document);
+      document._setManager(this);
+      this._documentChanged();
+      if (typeof source !== 'string') {
+        await this.prepare(document);
+      }
+      await this._engine._attachDeclaredScripts(document);
+    }
+    return document;
+  }
+  /** Closes all documents */
+  closeAll() {
+    for (const document of [...this._documents].reverse()) {
+      document.close();
+    }
+  }
+  /**
+   * Writes a document to a `.zui` file.
+   */
+  async save(document: UIDocument, path: string) {
+    const { resourceManager, VFS } = this._engine;
+    const data = await resourceManager.serializeObject(document);
+    await VFS.writeFile(path, JSON.stringify({ type: 'UIDocument', data }, null, 2), {
+      encoding: 'utf8',
+      create: true
+    });
+  }
+  /** @internal */
+  _update(deltaTime: number) {
+    if (this._documents.length > 0) {
+      this.pollGamepad(deltaTime);
+      for (const document of [...this._documents]) {
+        document.update(deltaTime);
+      }
+      this.refreshHover();
+    }
+  }
+  /** @internal */
+  _render() {
+    for (const document of this._documents) {
+      document.render(null);
+    }
+  }
+  /** @internal */
+  _documentChanged() {
+    // Stable, so that among equals the one opened last is on top
+    this._documents = [...this._opened].sort((a, b) => a.zOrder - b.zOrder);
+    this._hoverDirty = true;
+    const modal = this._documents.some((document) => document.modal);
+    const input = this._input;
+    if (!input) {
+      return;
+    }
+    input._setCaptured(modal);
+    if (modal && input.pointerLocked) {
+      this._relockPointer = true;
+      input.exitPointerLock();
+    } else if (!modal && this._relockPointer) {
+      this._relockPointer = false;
+      // The browser may refuse when the document was not closed by something the user did
+      input.requestPointerLock().catch(() => {});
+    }
+  }
+  /** @internal */
+  _elementsMoved() {
+    this._hoverDirty = true;
+  }
+  /** @internal */
+  _removeDocument(document: UIDocument) {
+    const index = this._opened.indexOf(document);
+    if (index >= 0) {
+      this._opened.splice(index, 1);
+      document._setManager(null);
+      this._documentChanged();
+      this.updateCursor();
+    }
+  }
+  private async prepare(document: UIDocument) {
+    const device = getDevice();
+    document.setTargetSize(device.getBackBufferWidth(), device.getBackBufferHeight(), device.getScaleX());
+    await document.whenReady();
+  }
+  private listen() {
+    if (!this._input) {
+      const app = getApp();
+      ASSERT(!!app, 'UIManager: there is no application');
+      this._input = app.inputManager;
+      // Before the game, whenever its handlers were added
+      this._input.useFirst(this.handleInput, this);
+      app.options.canvas.addEventListener('pointerleave', (ev) => {
+        this._documents.forEach((document) => document.leavePointer(ev.pointerId));
+        this._mouse = null;
+        this.updateCursor();
+      });
+    }
+  }
+  /** Documents that can get input: those from the topmost modal one up, the last on top */
+  private getInputDocuments() {
+    let first = this._documents.length - 1;
+    while (first > 0 && !this._documents[first].modal) {
+      first--;
+    }
+    return this._documents.slice(Math.max(0, first));
+  }
+  private get hasModal() {
+    return this._documents.some((document) => document.modal);
+  }
+  /** The document that gets keys and gamepad input, if any */
+  private getNavigationDocument() {
+    const documents = this.getInputDocuments();
+    for (let i = documents.length - 1; i >= 0; i--) {
+      if (documents[i].modal || documents[i].focusedElement) {
+        return documents[i];
+      }
+    }
+    return null;
+  }
+  private handleInput(ev: InputEventMap[keyof InputEventMap], type?: string): boolean {
+    if (this._documents.length === 0) {
+      return false;
+    }
+    switch (type ?? ev.type) {
+      case 'pointerdown':
+      case 'pointermove':
+      case 'pointerup':
+      case 'pointercancel':
+      case 'wheel':
+        return this.handlePointer(ev as PointerEvent | WheelEvent) || this.hasModal;
+      case 'click':
+      case 'dblclick':
+        return this._usedReleases.has((ev as PointerEvent).pointerId) || this.hasModal;
+      case 'contextmenu': {
+        const { x, y } = getPixelPosition(ev as PointerEvent);
+        return (
+          this.hasModal ||
+          this.getInputDocuments().some((document) =>
+            document.hitTest(x / document.scale, y / document.scale)
+          )
+        );
+      }
+      case 'keydown':
+      case 'keyup':
+        return this.handleKey(ev as KeyboardEvent) || this.hasModal;
+      default:
+        return this.hasModal;
+    }
+  }
+  private handlePointer(ev: PointerEvent | WheelEvent): boolean {
+    const type = ev.type as UIPointerInput['type'];
+    const isWheel = type === 'wheel';
+    const wheel = ev as WheelEvent;
+    // The wheel belongs to the mouse, whose pointer id is not known here and does not matter
+    const pointerId = isWheel ? -1 : (ev as PointerEvent).pointerId;
+    const released = type === 'pointerup' || type === 'pointercancel';
+    if (type === 'pointerup') {
+      this._usedReleases.delete(pointerId);
+    }
+    if (this._foreignPointers.has(pointerId)) {
+      if (released) {
+        this._foreignPointers.delete(pointerId);
+      }
+      return false;
+    }
+    if (this._input!.pointerLocked) {
+      // There is no pointer on the screen
+      this._mouse = null;
+      this._documents.forEach((document) => document.leavePointer(pointerId));
+      return false;
+    }
+    const lineSize = wheel.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 : 1;
+    const input: UIPointerInput = {
+      type,
+      ...getPixelPosition(ev),
+      pointerId,
+      pointerType: isWheel ? 'mouse' : ((ev as PointerEvent).pointerType as UIPointerInput['pointerType']),
+      button: Math.max(0, ev.button),
+      deltaX: isWheel ? wheel.deltaX * lineSize : 0,
+      deltaY: isWheel ? wheel.deltaY * lineSize : 0
+    };
+    if (!isWheel && input.pointerType === 'mouse') {
+      this._mouse = { ...input, type: 'pointermove' };
+    }
+    const used = this.routePointer(input);
+    if (type === 'pointerdown' && !used && !this.hasModal) {
+      this._foreignPointers.add(pointerId);
+    }
+    if (type === 'pointerup' && used) {
+      this._usedReleases.add(pointerId);
+    }
+    this.updateCursor(pointerId);
+    return used;
+  }
+  /** Gives a pointer to the topmost document that uses it, and takes it from the others */
+  private routePointer(input: UIPointerInput) {
+    const pointerId = input.pointerId ?? 0;
+    const documents = this.getInputDocuments();
+    let used = false;
+    const owner = documents.find((document) => document.isPointerCaptured(pointerId));
+    if (owner) {
+      used = owner.dispatchPointer(input);
+    } else {
+      for (const document of [...this._documents].reverse()) {
+        if (used || !documents.includes(document)) {
+          document.leavePointer(pointerId);
+        } else {
+          used = document.dispatchPointer(input);
+        }
+      }
+    }
+    return used;
+  }
+  /** Finds out what is under a mouse that does not move after the interface did */
+  private refreshHover() {
+    this._documents.forEach((document) => document.updateLayout());
+    const mouse = this._mouse;
+    if (
+      this._hoverDirty &&
+      mouse &&
+      !this._foreignPointers.has(mouse.pointerId ?? 0) &&
+      // Not while keys or a gamepad are used, or the mouse lying around would take over
+      !this._documents.some((document) => document.focusVisible)
+    ) {
+      this.routePointer(mouse);
+      this.updateCursor(mouse.pointerId);
+    }
+    this._hoverDirty = false;
+  }
+  private handleKey(ev: KeyboardEvent): boolean {
+    const document = this.getNavigationDocument();
+    if (!document) {
+      return false;
+    }
+    let used = false;
+    const arrow = ARROWS[ev.code];
+    if (arrow) {
+      used = ev.type === 'keydown' && document.navigate(arrow[0], arrow[1]);
+    } else if (ACTIVATE_KEYS.includes(ev.code)) {
+      // Keys that repeat while held down press only once
+      used = ev.repeat || document.activate(ev.type === 'keydown');
+    } else if (ev.code === 'Escape' && ev.type === 'keydown' && !ev.repeat) {
+      document.cancel();
+      used = true;
+    }
+    if (used) {
+      ev.preventDefault();
+    }
+    return used;
+  }
+  private pollGamepad(deltaTime: number) {
+    const document = this.getNavigationDocument();
+    const pad = document && this._input?._uiGamepad;
+    if (!document || !pad?.connected) {
+      this._direction = '';
+      return;
+    }
+    let x = (pad.isDown('DPadRight') ? 1 : 0) - (pad.isDown('DPadLeft') ? 1 : 0);
+    let y = (pad.isDown('DPadDown') ? 1 : 0) - (pad.isDown('DPadUp') ? 1 : 0);
+    if (x === 0 && y === 0) {
+      const stick = pad.stick('LS');
+      x = stick.x;
+      y = -stick.y;
+    }
+    const pressure = Math.max(Math.abs(x), Math.abs(y));
+    if (pressure > 0) {
+      const direction =
+        pressure < STICK_THRESHOLD ? '' : Math.abs(x) > Math.abs(y) ? (x > 0 ? 'r' : 'l') : y > 0 ? 'd' : 'u';
+      this._repeatTime -= deltaTime;
+      const step = !!direction && (direction !== this._direction || this._repeatTime <= 0);
+      if (step) {
+        this._repeats = direction === this._direction ? this._repeats + 1 : 0;
+        this._repeatTime = (this._repeats === 0 ? 0.5 : 0.25) * (pressure > 0.9 ? 0.5 : 1);
+      }
+      this._direction = direction;
+      document.navigate(x, y, step);
+    } else {
+      this._direction = '';
+    }
+    if (pad.pressed('A')) {
+      document.activate(true);
+    } else if (pad.released('A')) {
+      document.activate(false);
+    }
+    if (pad.pressed('B')) {
+      document.cancel();
+    }
+  }
+  private updateCursor(pointerId?: number) {
+    const canvas = getApp()?.options.canvas;
+    if (!canvas) {
+      return;
+    }
+    let cursor = '';
+    if (pointerId !== undefined) {
+      for (const document of this._documents) {
+        cursor = document.getCursor(pointerId) || cursor;
+      }
+    }
+    if (cursor !== this._cursor) {
+      // Leaves the cursor of the page alone except where the interface has one
+      canvas.style.cursor = cursor;
+      this._cursor = cursor;
+    }
+  }
+}
+
+function getPixelPosition(ev: MouseEvent) {
+  const device = getDevice();
+  return { x: ev.offsetX * device.getScaleX(), y: ev.offsetY * device.getScaleY() };
+}

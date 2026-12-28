@@ -1016,6 +1016,22 @@
       },
       "size": 512
     },
+    "ui-shapes": {
+      "accepted": {
+        "win32-x64": [
+          "555b397fc218467903bc5af3863f95d1"
+        ]
+      },
+      "size": 512
+    },
+    "ui-text": {
+      "accepted": {
+        "win32-x64": [
+          "4d762a1d75b6b4c933ec7c32c8e89cdb"
+        ]
+      },
+      "size": 512
+    },
     "unlit-textured": {
       "accepted": {
         "linux-x64": [

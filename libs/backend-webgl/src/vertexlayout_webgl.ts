@@ -112,25 +112,16 @@ export class WebGLVertexLayout
         }
         gl.bindBuffer(WebGLEnum.ARRAY_BUFFER, buffer.object!);
         gl.enableVertexAttribArray(loc);
+        gl.vertexAttribPointer(
+          loc,
+          bufferInfo.type.cols,
+          typeMap[bufferInfo.type.scalarType],
+          bufferInfo.type.normalized,
+          bufferInfo.stride,
+          bufferInfo.drawOffset + bufferInfo.offset
+        );
         if (bufferInfo.stepMode === 'instance' && this._device.instancedArraysExt) {
-          gl.vertexAttribPointer(
-            loc,
-            bufferInfo.type.cols,
-            typeMap[bufferInfo.type.scalarType],
-            bufferInfo.type.normalized,
-            bufferInfo.stride,
-            bufferInfo.offset
-          );
           this._device.instancedArraysExt.vertexAttribDivisor(loc, 1);
-        } else {
-          gl.vertexAttribPointer(
-            loc,
-            bufferInfo.type.cols,
-            typeMap[bufferInfo.type.scalarType],
-            bufferInfo.type.normalized,
-            bufferInfo.stride,
-            bufferInfo.drawOffset + bufferInfo.offset
-          );
         }
       } else {
         gl.disableVertexAttribArray(loc);

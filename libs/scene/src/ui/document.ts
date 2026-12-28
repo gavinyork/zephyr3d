@@ -1,0 +1,976 @@
+import type { GenericConstructor, IDisposable, Immutable, Nullable } from '@zephyr3d/base';
+import { DRef, Observable } from '@zephyr3d/base';
+import type { FrameBuffer, Texture2D } from '@zephyr3d/device';
+import { getApp, getDevice, getEngine } from '../app/api';
+import { normalizeScriptAttachments, type ScriptAttachment } from '../scene/script_attachment';
+import type { FontAsset } from '../text/font';
+import type { GlyphFont } from '../text/runtime/glyph_font';
+import { SystemFont } from '../text/runtime/system_font';
+import type { UIElement } from './element';
+import { UIPanel } from './element';
+import type { UINavigationDirection, UINavigationEvent, UIPointerInput } from './events';
+import { UIPointerEvent } from './events';
+import type { UIManager } from './manager';
+import { UIPainter } from './painter';
+import { UICanvas } from './panels';
+import { QuadBatch } from './quad_batch';
+import type { UIRect, UIScaleMode, UISize } from './types';
+import { UITransform } from './types';
+
+/** @public */
+export type UIDocumentEventMap = {
+  /** Escape or the B button of a gamepad was pressed. Menus usually close. */
+  cancel: [];
+  /** The document was closed, just before it is disposed */
+  close: [];
+  dispose: [];
+};
+
+type PointerState = {
+  /** The element the pointer is over and what it is in, from the inside out */
+  hovered: UIElement[];
+  /** The element the pointer was pressed on */
+  captured: Nullable<UIElement>;
+};
+
+type Resource<T> = {
+  value: Nullable<T>;
+  /** To lay out again when the resource is there */
+  waiting: Nullable<Set<UIElement>>;
+};
+
+/**
+ * A tree of elements that is shown together, such as a menu or a HUD.
+ *
+ * Usually loaded from a file and shown over the game with {@link UIManager.open}. It can as well be drawn
+ * into a texture with {@link UIDocument.render} and get its input from {@link UIDocument.dispatchPointer}.
+ *
+ * @public
+ */
+export class UIDocument extends Observable<UIDocumentEventMap> implements IDisposable {
+  private _root: UIElement;
+  private _disposed = false;
+  private _manager: Nullable<UIManager> = null;
+  private _designWidth = 1920;
+  private _designHeight = 1080;
+  private _scaleMode: UIScaleMode = 'scaleToFit';
+  private _scaleFactor = 1;
+  private _modal = false;
+  private _zOrder = 0;
+  private _font = '';
+  private _fontFamily = '';
+  private _defaultFocus = '';
+  private _scripts: ScriptAttachment[] = [];
+  private _targetWidth = 0;
+  private _targetHeight = 0;
+  private _pixelRatio = 1;
+  private _scale = 1;
+  private _layoutDirty = true;
+  private _transformDirty = true;
+  private _paintDirty = true;
+  private readonly _batch = new QuadBatch();
+  private readonly _painter = new UIPainter(this._batch);
+  private readonly _pixelTransform = new UITransform();
+  private readonly _pointers: Map<number, PointerState> = new Map();
+  private _focused: Nullable<UIElement> = null;
+  private _focusVisible = false;
+  private _activated: Nullable<UIElement> = null;
+  private readonly _updating: Set<UIElement> = new Set();
+  private readonly _textures: Map<string, Resource<DRef<Texture2D>>> = new Map();
+  private readonly _fonts: Map<string, Resource<FontAsset>> = new Map();
+  private readonly _loading: Set<Promise<void>> = new Set();
+  /**
+   * @param root - The element everything is in, an empty {@link UICanvas} when omitted
+   */
+  constructor(root?: UIElement) {
+    super();
+    this._root = root ?? new UICanvas();
+    attach(this._root, this);
+  }
+  get disposed() {
+    return this._disposed;
+  }
+  /** The element everything is in. It covers the whole screen. The old one is disposed when set. */
+  get root(): UIElement {
+    return this._root;
+  }
+  set root(root: UIElement) {
+    if (root !== this._root) {
+      const old = this._root;
+      attach(old, null);
+      old.dispose();
+      root.remove();
+      this._root = root;
+      attach(root, this);
+      root.invalidateLayout();
+    }
+  }
+  /** Size of the screen the document was made for */
+  get designWidth() {
+    return this._designWidth;
+  }
+  set designWidth(value: number) {
+    this._designWidth = Math.max(1, value);
+    this._layoutDirty = true;
+  }
+  /** Size of the screen the document was made for */
+  get designHeight() {
+    return this._designHeight;
+  }
+  set designHeight(value: number) {
+    this._designHeight = Math.max(1, value);
+    this._layoutDirty = true;
+  }
+  /** How the document is scaled for screens of another size than the one it was made for */
+  get scaleMode() {
+    return this._scaleMode;
+  }
+  set scaleMode(value: UIScaleMode) {
+    this._scaleMode = value;
+    this._layoutDirty = true;
+  }
+  /** Scale on top of that of the scale mode, for a setting that makes the interface larger or smaller */
+  get scaleFactor() {
+    return this._scaleFactor;
+  }
+  set scaleFactor(value: number) {
+    this._scaleFactor = value > 0 ? value : 1;
+    this._layoutDirty = true;
+  }
+  /**
+   * Whether the document keeps all input to itself while it is open: neither the game nor the documents
+   * below it get any, and the mouse is released if the game had locked it.
+   */
+  get modal() {
+    return this._modal;
+  }
+  set modal(value: boolean) {
+    if (!!value !== this._modal) {
+      this._modal = !!value;
+      this._manager?._documentChanged();
+    }
+  }
+  /** Documents with a higher value are shown over those with a lower one */
+  get zOrder() {
+    return this._zOrder;
+  }
+  set zOrder(value: number) {
+    if (value !== this._zOrder) {
+      this._zOrder = value;
+      this._manager?._documentChanged();
+    }
+  }
+  /** Font file for text that has none itself, that of {@link UIManager.font} when empty */
+  get font() {
+    return this._font;
+  }
+  set font(value: string) {
+    this._font = value ?? '';
+    this.invalidateText();
+  }
+  /** CSS family of the system font for text that has none itself */
+  get fontFamily() {
+    return this._fontFamily;
+  }
+  set fontFamily(value: string) {
+    this._fontFamily = value ?? '';
+    this.invalidateText();
+  }
+  /** Name of the element that gets the focus first when the keyboard or a gamepad is used */
+  get defaultFocus() {
+    return this._defaultFocus;
+  }
+  set defaultFocus(value: string) {
+    this._defaultFocus = value ?? '';
+  }
+  /** Scripts that are attached to the document when it is opened */
+  get scripts(): ScriptAttachment[] {
+    return this._scripts;
+  }
+  set scripts(value: ScriptAttachment[]) {
+    this._scripts = normalizeScriptAttachments(value);
+  }
+  /** Pixels for each unit of the document */
+  get scale() {
+    return this._scale;
+  }
+  /** Size of the screen in units of the document */
+  get size(): UISize {
+    return { width: this._targetWidth / this._scale, height: this._targetHeight / this._scale };
+  }
+  /** Draw calls and quads of the last frame */
+  get statistics() {
+    return { drawCalls: this._batch.drawCallCount, quads: this._batch.quadCount };
+  }
+  /** Finds the first element with a name, null if there is none */
+  find(name: string): Nullable<UIElement> {
+    return this._root.name === name
+      ? this._root
+      : this._root instanceof UIPanel
+        ? this._root.find(name)
+        : null;
+  }
+  /**
+   * Gets an element by name.
+   *
+   * @param name - Name of the element
+   * @param type - The class it should have
+   * @throws If there is no such element, or if it is of another class
+   */
+  get<T extends UIElement = UIElement>(name: string, type?: GenericConstructor<T>): T {
+    const element = this.find(name);
+    if (!element) {
+      throw new Error(`UIDocument: there is no element '${name}'`);
+    }
+    if (type && !(element instanceof type)) {
+      throw new Error(`UIDocument: '${name}' is a ${element.constructor.name}, not a ${type.name}`);
+    }
+    return element as T;
+  }
+  /** Closes the document if it is open, and disposes it */
+  close() {
+    if (!this._disposed) {
+      this._manager?._removeDocument(this);
+      this.dispatchEvent('close');
+      this.dispose();
+    }
+  }
+  dispose() {
+    if (!this._disposed) {
+      this._manager?._removeDocument(this);
+      this.dispatchEvent('dispose');
+      this._disposed = true;
+      this._root.dispose();
+      attach(this._root, null);
+      this._batch.dispose();
+      for (const { value } of this._textures.values()) {
+        value?.dispose();
+      }
+      this._textures.clear();
+      this._fonts.clear();
+    }
+  }
+  /** Resolves when all images and fonts used so far are loaded, and all text can be drawn */
+  async whenReady(): Promise<void> {
+    while (!this._disposed) {
+      // Elements ask for what they need when they are laid out and drawn
+      this.updateLayout();
+      this.record();
+      if (this._loading.size === 0) {
+        break;
+      }
+      await Promise.all(this._loading);
+    }
+    // Glyphs are drawn into their atlases in the background and would appear one after the other
+    await getApp()?.engine?.msdfTextAtlasManager?.whenReady();
+  }
+
+  // Layout and drawing
+
+  /**
+   * Sets the size of what the document is drawn to. {@link UIDocument.render} does this by itself.
+   *
+   * @param width - In pixels
+   * @param height - In pixels
+   * @param pixelRatio - Pixels for each CSS pixel, for the `none` scale mode
+   */
+  setTargetSize(width: number, height: number, pixelRatio = 1) {
+    if (width !== this._targetWidth || height !== this._targetHeight || pixelRatio !== this._pixelRatio) {
+      this._targetWidth = width;
+      this._targetHeight = height;
+      this._pixelRatio = pixelRatio;
+      this._layoutDirty = true;
+    }
+  }
+  /** Brings the places of all elements up to date, if anything changed since the last time */
+  updateLayout() {
+    if (this._layoutDirty) {
+      this._layoutDirty = false;
+      this._scale = this.calcScale();
+      const width = this._targetWidth / this._scale;
+      const height = this._targetHeight / this._scale;
+      this._root._measure(width, height);
+      this._root._arrange(0, 0, width, height, 0);
+      this._transformDirty = true;
+    }
+    if (this._transformDirty) {
+      this._transformDirty = false;
+      this._paintDirty = true;
+      updateTransforms(this._root, null);
+      this._manager?._elementsMoved();
+    }
+  }
+  /**
+   * Advances animations. Documents opened with {@link UIManager.open} are updated by it.
+   * @param deltaTime - Seconds since the last frame
+   */
+  update(deltaTime: number) {
+    if (this._updating.size > 0) {
+      // Those that ask for it meanwhile start in the next frame
+      for (const element of [...this._updating]) {
+        if (element.document === this && !element.update(deltaTime)) {
+          this._updating.delete(element);
+        }
+      }
+    }
+  }
+  /**
+   * Draws the document. Documents opened with {@link UIManager.open} are drawn by it.
+   *
+   * @param target - Framebuffer to draw into, null for the screen, the current one when omitted.
+   * The document covers all of it, over what is there.
+   */
+  render(target?: Nullable<FrameBuffer>) {
+    const device = getDevice();
+    device.pushDeviceStates();
+    try {
+      if (target !== undefined) {
+        device.setFramebuffer(target);
+      }
+      const framebuffer = device.getFramebuffer();
+      const width = framebuffer ? framebuffer.getWidth() : device.getBackBufferWidth();
+      const height = framebuffer ? framebuffer.getHeight() : device.getBackBufferHeight();
+      this.setTargetSize(width, height, framebuffer ? 1 : device.getScaleX());
+      this.updateLayout();
+      this.record();
+      this._batch.render(width, height);
+    } finally {
+      device.popDeviceStates();
+    }
+  }
+  private calcScale() {
+    const width = this._targetWidth;
+    const height = this._targetHeight;
+    const scaleX = width / this._designWidth;
+    const scaleY = height / this._designHeight;
+    let scale: number;
+    switch (this._scaleMode) {
+      case 'horizontal':
+        scale = scaleX;
+        break;
+      case 'vertical':
+        scale = scaleY;
+        break;
+      case 'shortestSide':
+        scale = Math.min(width, height) / Math.min(this._designWidth, this._designHeight);
+        break;
+      case 'longestSide':
+        scale = Math.max(width, height) / Math.max(this._designWidth, this._designHeight);
+        break;
+      case 'none':
+        scale = this._pixelRatio;
+        break;
+      default:
+        scale = Math.min(scaleX, scaleY);
+        break;
+    }
+    scale *= this._scaleFactor;
+    return scale > 0 ? scale : 1;
+  }
+  private record() {
+    if (this._paintDirty || this._batch.hasDisposedTextures()) {
+      this._paintDirty = false;
+      this._batch.clear();
+      this.paintElement(this._root, 1, true);
+    }
+  }
+  private paintElement(element: UIElement, opacity: number, pixelSnapping: boolean) {
+    opacity *= element.paintOpacity;
+    if (!element.visible || !(opacity > 0)) {
+      return;
+    }
+    pixelSnapping = pixelSnapping && !element._isTransformed;
+    const painter = this._painter;
+    const { a, b, c, d, tx, ty } = element.documentTransform;
+    const s = this._scale;
+    const transform = this._pixelTransform.set(a * s, b * s, c * s, d * s, tx * s, ty * s);
+    const depth = painter._depth;
+    painter.save();
+    painter._setTransform(transform);
+    painter._setFonts(this._getFonts('', '', 400, false, element));
+    painter.opacity = opacity;
+    painter.pixelSnapping = pixelSnapping;
+    painter.shader = element.shader;
+    if (element instanceof UIPanel) {
+      painter.save();
+      this.paintSelf(element);
+      while (painter._depth > depth + 1) {
+        painter.restore();
+      }
+      if (element.clipping) {
+        painter.clip(0, 0, element.actualWidth, element.actualHeight);
+      }
+      for (const child of element.paintOrder) {
+        this.paintElement(child, opacity, pixelSnapping);
+      }
+    } else {
+      this.paintSelf(element);
+    }
+    while (painter._depth > depth) {
+      painter.restore();
+    }
+  }
+  private paintSelf(element: UIElement) {
+    try {
+      element.paint(this._painter);
+    } catch (err) {
+      // The rest of the interface can still be drawn
+      console.error(`UI element '${element.name || element.constructor.name}' failed to paint:`, err);
+    }
+  }
+
+  // Pointers
+
+  /** Finds the topmost element at a position that receives pointers, in the units of the document */
+  hitTest(x: number, y: number): Nullable<UIElement> {
+    this.updateLayout();
+    return hitTest(this._root, x, y);
+  }
+  /**
+   * Handles what a pointer did. Documents opened with {@link UIManager.open} get their input from it.
+   *
+   * @param input - What the pointer did, in pixels of what the document is drawn to
+   * @returns Whether the document used it. If not, it can go to what is behind the document.
+   */
+  dispatchPointer(input: UIPointerInput): boolean {
+    this.updateLayout();
+    const x = input.x / this._scale;
+    const y = input.y / this._scale;
+    const pointerId = input.pointerId ?? 0;
+    const pointerType = input.pointerType ?? 'mouse';
+    const init = { ...input, x, y, pointerId, pointerType };
+    const hit = hitTest(this._root, x, y);
+    if (input.type === 'wheel') {
+      if (hit) {
+        this.dispatch(new UIPointerEvent('wheel', hit, init));
+      }
+      return !!hit;
+    }
+    let state = this._pointers.get(pointerId);
+    if (!state) {
+      state = { hovered: [], captured: null };
+      this._pointers.set(pointerId, state);
+    }
+    const captured = state.captured;
+    // A pressed pointer is only over the element it was pressed on, or over nothing
+    const over = captured ? (hit && contains(captured, hit) ? captured : null) : hit;
+    switch (input.type) {
+      case 'pointermove': {
+        this.setHovered(state, over, init);
+        if (pointerType === 'mouse') {
+          this.setFocusVisible(false);
+        }
+        const target = captured ?? hit;
+        if (target) {
+          this.dispatch(new UIPointerEvent('pointermove', target, init));
+        }
+        return !!target;
+      }
+      case 'pointerdown': {
+        if (captured || !hit) {
+          return !!captured;
+        }
+        state.captured = hit;
+        this.setHovered(state, hit, init);
+        this.updatePressed(hit);
+        this.setFocusVisible(false);
+        if (this._modal) {
+          this.focusedElement = findInPath(hit, isFocusable);
+        }
+        this.dispatch(new UIPointerEvent('pointerdown', hit, init));
+        return true;
+      }
+      default: {
+        const cancelled = input.type === 'pointercancel';
+        if (pointerType === 'mouse' && !cancelled) {
+          state.captured = null;
+          this.setHovered(state, hit, init);
+        } else {
+          // A finger is nowhere once it is lifted
+          state.captured = null;
+          this.setHovered(state, null, init);
+          this._pointers.delete(pointerId);
+        }
+        if (!captured) {
+          return false;
+        }
+        this.updatePressed(captured);
+        this.dispatch(new UIPointerEvent(input.type, captured, init));
+        if (over && !cancelled && !captured.disposed && captured.document === this) {
+          this.dispatch(new UIPointerEvent('click', captured, init));
+        }
+        return true;
+      }
+    }
+  }
+  /** Tells the document that a pointer is over something else now */
+  leavePointer(pointerId = 0) {
+    const state = this._pointers.get(pointerId);
+    if (state && !state.captured && state.hovered.length > 0) {
+      this.setHovered(state, null, { x: NaN, y: NaN, pointerId, pointerType: 'mouse' });
+    }
+  }
+  /** Whether a pointer is pressed on an element of the document */
+  isPointerCaptured(pointerId = 0) {
+    return !!this._pointers.get(pointerId)?.captured;
+  }
+  /** Mouse cursor for the element a pointer is over, empty for the default one */
+  getCursor(pointerId = 0) {
+    return this._pointers.get(pointerId)?.hovered.find((element) => element.cursor)?.cursor ?? '';
+  }
+  private dispatch(event: UIPointerEvent) {
+    if (!event.target.enabledInTree) {
+      return;
+    }
+    for (let element: Nullable<UIElement> = event.target; element; element = element.parent) {
+      event.currentTarget = element;
+      element.onPointer(event);
+      element.dispatchEvent(event.type, event);
+      if (event.propagationStopped || element.disposed) {
+        return;
+      }
+    }
+  }
+  private setHovered(
+    state: PointerState,
+    target: Nullable<UIElement>,
+    init: ConstructorParameters<typeof UIPointerEvent>[2]
+  ) {
+    const old = state.hovered;
+    if (target === (old[0] ?? null)) {
+      return;
+    }
+    const next = getPath(target);
+    state.hovered = next;
+    for (const element of old) {
+      if (!next.includes(element)) {
+        this.notifyHovered(element, 'pointerleave', init);
+      }
+    }
+    for (const element of [...next].reverse()) {
+      if (!old.includes(element)) {
+        this.notifyHovered(element, 'pointerenter', init);
+      }
+    }
+  }
+  private notifyHovered(
+    element: UIElement,
+    type: 'pointerenter' | 'pointerleave',
+    init: ConstructorParameters<typeof UIPointerEvent>[2]
+  ) {
+    element._setState(
+      'hovered',
+      [...this._pointers.values()].some(({ hovered }) => hovered.includes(element))
+    );
+    if (element.enabledInTree) {
+      const event = new UIPointerEvent(type, element, init);
+      element.onPointer(event);
+      element.dispatchEvent(type, event);
+    }
+  }
+  private updatePressed(target: Nullable<UIElement>) {
+    for (const element of getPath(target)) {
+      element._setState(
+        'pressed',
+        (!!this._activated && contains(element, this._activated)) ||
+          [...this._pointers.values()].some(({ captured }) => captured && contains(element, captured))
+      );
+    }
+  }
+
+  // Focus
+
+  /** The element that gets input from the keyboard and gamepads */
+  get focusedElement(): Nullable<UIElement> {
+    return this._focused;
+  }
+  set focusedElement(element: Nullable<UIElement>) {
+    if (element && (element.document !== this || !isFocusable(element))) {
+      return;
+    }
+    const old = this._focused;
+    if (element !== old) {
+      this._focused = element;
+      this.releaseActivated();
+      if (old) {
+        old.onStateChanged();
+        old.dispatchEvent('blur');
+      }
+      if (element && this._focused === element) {
+        element.onStateChanged();
+        element.dispatchEvent('focus');
+      }
+    }
+  }
+  /** Whether the focused element should stand out: only while the keyboard or a gamepad is used */
+  get focusVisible() {
+    return this._focusVisible;
+  }
+  /**
+   * Handles a direction given with the keyboard or a gamepad: the focused element and its parents get it
+   * first, then the focus moves to the nearest element in that direction.
+   *
+   * @param x - The direction, the length is how far a stick is pushed
+   * @param y - Points down
+   * @param step - See {@link UINavigationEvent}
+   */
+  navigate(x: number, y: number, step = true): boolean {
+    if (x === 0 && y === 0) {
+      return false;
+    }
+    this.updateLayout();
+    const direction: UINavigationDirection =
+      Math.abs(x) > Math.abs(y) ? (x > 0 ? 'right' : 'left') : y > 0 ? 'down' : 'up';
+    const start = this._focused;
+    if (step) {
+      if (!start) {
+        this.focusedElement = this.findDefaultFocus();
+      }
+      this.setFocusVisible(true);
+    }
+    const focused = this._focused;
+    const event: UINavigationEvent = { direction, x, y, step, focused };
+    for (let element: Nullable<UIElement> = focused; element; element = element.parent) {
+      if (element.navigate(event)) {
+        return true;
+      }
+    }
+    if (step && start && focused === start) {
+      const next = this.findNextFocus(start, direction);
+      if (next) {
+        this.focusedElement = next;
+      }
+    }
+    return step && !!focused;
+  }
+  /**
+   * Presses or releases the focused element with a key or a gamepad button. It is clicked when released.
+   */
+  activate(pressed: boolean): boolean {
+    this.updateLayout();
+    if (pressed) {
+      if (!this._focused) {
+        this.focusedElement = this.findDefaultFocus();
+      }
+      this.setFocusVisible(true);
+      if (this._focused && this._activated !== this._focused) {
+        this._activated = this._focused;
+        this.updatePressed(this._activated);
+      }
+      return !!this._focused;
+    }
+    const target = this._activated;
+    this.releaseActivated();
+    if (target?.document === this) {
+      const { x, y, width, height } = target.documentBounds;
+      this.dispatch(
+        new UIPointerEvent('click', target, {
+          x: x + width / 2,
+          y: y + height / 2,
+          pointerId: -1,
+          pointerType: 'navigation'
+        })
+      );
+    }
+    return !!target;
+  }
+  /** Tells that Escape or the B button was pressed */
+  cancel() {
+    this.dispatchEvent('cancel');
+  }
+  /** The nearest element in a direction that can have the focus */
+  findNextFocus(from: UIElement, direction: UINavigationDirection): Nullable<UIElement> {
+    this.updateLayout();
+    const candidates: UIElement[] = [];
+    collectFocusable(this._root, null, candidates);
+    const horizontal = direction === 'left' || direction === 'right';
+    const sign = direction === 'right' || direction === 'down' ? 1 : -1;
+    const source = getSides(from.documentBounds, horizontal);
+    // The side facing the direction, counted along it
+    const start = sign > 0 ? source.end : -source.start;
+    let best: Nullable<UIElement> = null;
+    let bestDistance = Infinity;
+    let bestOffset = Infinity;
+    for (const candidate of candidates) {
+      const sides = getSides(candidate.documentBounds, horizontal);
+      const distance = (sign > 0 ? sides.start : -sides.end) - start;
+      const overlaps = sides.sideStart < source.sideEnd - 0.5 && sides.sideEnd > source.sideStart + 0.5;
+      if (candidate === from || !overlaps || distance < -0.1) {
+        continue;
+      }
+      const offset = Math.hypot(sides.center - source.center, sides.sideCenter - source.sideCenter);
+      if (distance < bestDistance - 0.1 || (distance < bestDistance + 0.1 && offset < bestOffset)) {
+        best = candidate;
+        bestDistance = distance;
+        bestOffset = offset;
+      }
+    }
+    return best;
+  }
+  private findDefaultFocus(): Nullable<UIElement> {
+    const element = this._defaultFocus ? this.find(this._defaultFocus) : null;
+    if (element && isFocusable(element)) {
+      return element;
+    }
+    const candidates: UIElement[] = [];
+    collectFocusable(this._root, null, candidates);
+    return candidates[0] ?? null;
+  }
+  private setFocusVisible(visible: boolean) {
+    if (visible !== this._focusVisible) {
+      this._focusVisible = visible;
+      this._focused?.onStateChanged();
+    }
+  }
+  private releaseActivated() {
+    const target = this._activated;
+    if (target) {
+      this._activated = null;
+      this.updatePressed(target);
+    }
+  }
+
+  // For the framework
+
+  /** @internal */
+  get _uiManager() {
+    return this._manager;
+  }
+  /** @internal */
+  _setManager(manager: Nullable<UIManager>) {
+    if (manager !== this._manager) {
+      this._manager = manager;
+      this.invalidateText();
+    }
+  }
+  /** @internal */
+  _layoutChanged() {
+    this._layoutDirty = true;
+  }
+  /** @internal */
+  _transformChanged() {
+    this._transformDirty = true;
+  }
+  /** @internal */
+  _paintChanged() {
+    this._paintDirty = true;
+  }
+  /** @internal */
+  _requestUpdate(element: UIElement) {
+    this._updating.add(element);
+  }
+  /** @internal */
+  _elementRemoved(element: UIElement) {
+    this._updating.delete(element);
+    this.releaseInput(element);
+  }
+  /** @internal */
+  _enabledChanged(element: UIElement) {
+    if (!element.enabled) {
+      this.releaseInput(element, true);
+    }
+    forEach(element, (e) => e.onStateChanged());
+  }
+  /** @internal */
+  _getTexture(path: string, element: UIElement): Nullable<Texture2D> {
+    return (
+      this.getResource(this._textures, path, element, async () => {
+        const texture = await getEngine().resourceManager.fetchTexture<Texture2D>(path);
+        if (!texture?.isTexture2D()) {
+          throw new Error('not a 2D image');
+        }
+        return this._disposed ? null : new DRef<Texture2D>(texture);
+      })?.get() ?? null
+    );
+  }
+  /** @internal */
+  _getFonts(font: string, family: string, weight: number, italic: boolean, element: UIElement): GlyphFont[] {
+    const manager = this._manager ?? getApp()?.engine?.ui ?? null;
+    const path = font || this._font || manager?.font;
+    const asset = path
+      ? this.getResource(this._fonts, path, element, () => getEngine().resourceManager.fetchFontAsset(path))
+      : null;
+    const system = SystemFont.get({
+      family: family || this._fontFamily || manager?.fontFamily,
+      weight,
+      italic
+    });
+    return asset ? [asset, system] : [system];
+  }
+  private getResource<T>(
+    resources: Map<string, Resource<T>>,
+    path: string,
+    element: UIElement,
+    load: () => Promise<Nullable<T>>
+  ): Nullable<T> {
+    const known = resources.get(path);
+    if (known) {
+      known.waiting?.add(element);
+      return known.value;
+    }
+    const resource: Resource<T> = { value: null, waiting: new Set([element]) };
+    resources.set(path, resource);
+    const loading = load()
+      .then((value) => {
+        resource.value = value;
+      })
+      .catch((err) => {
+        console.error(`UI: can not load '${path}': ${err}`);
+      })
+      .finally(() => {
+        this._loading.delete(loading);
+        const waiting = resource.waiting!;
+        resource.waiting = null;
+        for (const e of waiting) {
+          if (e.document === this) {
+            e.invalidateLayout();
+          }
+        }
+      });
+    this._loading.add(loading);
+    return null;
+  }
+  /** Lets go of pointers and the focus on an element and what is in it */
+  private releaseInput(root: UIElement, keepHover = false) {
+    for (const [pointerId, state] of this._pointers) {
+      const { captured } = state;
+      if (captured && contains(root, captured)) {
+        state.captured = null;
+        this.updatePressed(captured);
+        const init = { x: NaN, y: NaN, pointerId, pointerType: 'mouse' } as const;
+        captured.onPointer(new UIPointerEvent('pointercancel', captured, init));
+        captured.dispatchEvent('pointercancel', new UIPointerEvent('pointercancel', captured, init));
+      }
+      if (!keepHover) {
+        state.hovered = state.hovered.filter((element) => !contains(root, element));
+      }
+    }
+    if (this._activated && contains(root, this._activated)) {
+      this.releaseActivated();
+    }
+    if (this._focused && contains(root, this._focused)) {
+      this.focusedElement = null;
+    }
+  }
+  private invalidateText() {
+    // Any element may show text
+    forEach(this._root, (element) => element.invalidateLayout());
+  }
+}
+
+function attach(root: UIElement, document: Nullable<UIDocument>) {
+  forEach(root, (element) => element._setDocument(document));
+}
+
+function forEach(element: UIElement, callback: (element: UIElement) => void) {
+  callback(element);
+  if (element instanceof UIPanel) {
+    for (const child of element.children) {
+      forEach(child, callback);
+    }
+  }
+}
+
+function updateTransforms(element: UIElement, parent: Nullable<Immutable<UITransform>>) {
+  element._updateTransform(parent);
+  if (element instanceof UIPanel) {
+    for (const child of element.children) {
+      updateTransforms(child, element.documentTransform);
+    }
+  }
+}
+
+function hitTest(element: UIElement, x: number, y: number): Nullable<UIElement> {
+  if (!element.visible || element.visibility === 'hitTestInvisible') {
+    return null;
+  }
+  const local = element.documentToLocal(x, y);
+  if (Number.isNaN(local.x)) {
+    return null;
+  }
+  if (element instanceof UIPanel) {
+    const { actualWidth, actualHeight } = element;
+    if (
+      element.clipping &&
+      !(local.x >= 0 && local.y >= 0 && local.x < actualWidth && local.y < actualHeight)
+    ) {
+      return null;
+    }
+    const children = element.paintOrder;
+    for (let i = children.length - 1; i >= 0; i--) {
+      const hit = hitTest(children[i], x, y);
+      if (hit) {
+        return hit;
+      }
+    }
+  }
+  return element.interactive && element.visibility === 'visible' && element.hitTest(local.x, local.y)
+    ? element
+    : null;
+}
+
+function contains(parent: UIElement, element: UIElement) {
+  return !!findInPath(element, (e) => e === parent);
+}
+
+function findInPath(element: Nullable<UIElement>, match: (element: UIElement) => boolean) {
+  while (element && !match(element)) {
+    element = element.parent;
+  }
+  return element;
+}
+
+function getPath(element: Nullable<UIElement>) {
+  const path: UIElement[] = [];
+  for (; element; element = element.parent) {
+    path.push(element);
+  }
+  return path;
+}
+
+function isFocusable(element: UIElement) {
+  return element.focusable && element.enabledInTree && !findInPath(element, (e) => !e.visible);
+}
+
+/** Collects the elements that can have the focus and are not completely cut off */
+function collectFocusable(element: UIElement, clip: Nullable<UIRect>, out: UIElement[]) {
+  if (!element.visible || !element.enabled) {
+    return;
+  }
+  const bounds = element.documentBounds;
+  if (element.focusable && (!clip || !!intersect(bounds, clip))) {
+    out.push(element);
+  }
+  if (element instanceof UIPanel) {
+    if (element.clipping) {
+      clip = clip ? intersect(bounds, clip) : bounds;
+      if (!clip) {
+        return;
+      }
+    }
+    for (const child of element.children) {
+      collectFocusable(child, clip, out);
+    }
+  }
+}
+
+function intersect(a: UIRect, b: UIRect): Nullable<UIRect> {
+  const x = Math.max(a.x, b.x);
+  const y = Math.max(a.y, b.y);
+  const width = Math.min(a.x + a.width, b.x + b.width) - x;
+  const height = Math.min(a.y + a.height, b.y + b.height) - y;
+  return width > 0 && height > 0 ? { x, y, width, height } : null;
+}
+
+/** Extent along an axis and to the side of it */
+function getSides({ x, y, width, height }: UIRect, horizontal: boolean) {
+  const [start, size, sideStart, sideSize] = horizontal ? [x, width, y, height] : [y, height, x, width];
+  return {
+    start,
+    end: start + size,
+    center: start + size / 2,
+    sideStart,
+    sideEnd: sideStart + sideSize,
+    sideCenter: sideStart + sideSize / 2
+  };
+}

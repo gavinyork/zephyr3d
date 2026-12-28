@@ -1,0 +1,224 @@
+import { MemoryFS } from '@zephyr3d/base';
+import { setApp } from '../../../../libs/scene/src/app/api';
+import { ScriptAttachment } from '../../../../libs/scene/src/scene/script_attachment';
+import { UIDocument } from '../../../../libs/scene/src/ui/document';
+import { UIManager } from '../../../../libs/scene/src/ui/manager';
+import { UICanvas } from '../../../../libs/scene/src/ui/panels';
+import { UIButton } from '../../../../libs/scene/src/ui/widgets';
+import { ResourceManager } from '../../../../libs/scene/src/utility/serialization/manager';
+
+// Only its constant is needed
+(globalThis as any).WheelEvent ??= { DOM_DELTA_LINE: 1 };
+
+/** An application with nothing but a canvas of 400 x 300 CSS pixels at two pixels each */
+function setup() {
+  const VFS = new MemoryFS();
+  const attached: string[] = [];
+  const engine = {
+    VFS,
+    resourceManager: new ResourceManager(VFS),
+    _attachDeclaredScripts: async (document: UIDocument) => {
+      attached.push(...document.scripts.map(({ script }) => script));
+    }
+  };
+  const ui = new UIManager(engine as any);
+  let handler: (ev: unknown, type?: string) => boolean = () => false;
+  const input = {
+    pointerLocked: false,
+    captured: false,
+    _uiGamepad: null as any,
+    useFirst(fn: typeof handler, ctx: unknown) {
+      handler = fn.bind(ctx);
+    },
+    _setCaptured(on: boolean) {
+      input.captured = on;
+    },
+    exitPointerLock: jest.fn(() => (input.pointerLocked = false)),
+    requestPointerLock: jest.fn(async () => {
+      input.pointerLocked = true;
+    })
+  };
+  const canvas = {
+    style: { cursor: '' },
+    listeners: {} as Record<string, (ev: unknown) => void>,
+    addEventListener(type: string, fn: (ev: unknown) => void) {
+      canvas.listeners[type] = fn;
+    }
+  };
+  setApp({
+    engine: Object.assign(engine, { ui }),
+    inputManager: input,
+    options: { canvas },
+    device: {
+      getBackBufferWidth: () => 800,
+      getBackBufferHeight: () => 600,
+      getScaleX: () => 2,
+      getScaleY: () => 2
+    }
+  } as any);
+  const pointer = (type: string, x: number, y: number, pointerId = 1, pointerType = 'mouse') =>
+    handler({ type, offsetX: x, offsetY: y, pointerId, pointerType, button: 0 });
+  const key = (code: string, type = 'keydown', repeat = false) => {
+    const ev = { type, code, repeat, preventDefault: jest.fn() };
+    return handler(ev);
+  };
+  const make = (name = 'button', x = 0, y = 0) => {
+    const root = new UICanvas();
+    const document = new UIDocument(root);
+    document.scaleMode = 'none';
+    const button = root.addChild(new UIButton(), { offsets: [x, y, 100, 50] });
+    button.name = name;
+    const clicks = jest.fn();
+    button.on('click', clicks);
+    return { document, button, clicks, root };
+  };
+  return { ui, input, canvas, pointer, key, make, engine, attached, VFS };
+}
+
+describe('UIManager', () => {
+  test('the interface gets pointers first and leaves the rest for the game', async () => {
+    const { ui, pointer, make, canvas } = setup();
+    const { document, clicks } = make();
+    expect(pointer('pointerdown', 10, 10)).toBe(false);
+    pointer('pointerup', 10, 10);
+    await ui.open(document);
+    expect(pointer('pointermove', 10, 10)).toBe(true);
+    expect(canvas.style.cursor).toBe('pointer');
+    expect(pointer('pointerdown', 10, 10)).toBe(true);
+    expect(pointer('pointerup', 10, 10)).toBe(true);
+    expect(clicks).toHaveBeenCalledTimes(1);
+    // The click the browser makes of it too
+    expect(pointer('click', 10, 10)).toBe(true);
+    expect(pointer('pointermove', 200, 200)).toBe(false);
+    expect(canvas.style.cursor).toBe('');
+    // Pressed on the game: it stays with the game over the button too
+    expect(pointer('pointerdown', 200, 200)).toBe(false);
+    expect(pointer('pointermove', 10, 10)).toBe(false);
+    expect(pointer('pointerup', 10, 10)).toBe(false);
+    expect(pointer('click', 10, 10)).toBe(false);
+    expect(clicks).toHaveBeenCalledTimes(1);
+    document.close();
+    expect(ui.documents.length).toBe(0);
+    expect(pointer('pointerdown', 10, 10)).toBe(false);
+  });
+
+  test('a modal document takes all input and gives the locked mouse back', async () => {
+    const { ui, input, pointer, key, make } = setup();
+    const hud = make('hud');
+    const menu = make('menu', 200, 0);
+    await ui.open(hud.document);
+    input.pointerLocked = true;
+    expect(key('ArrowDown')).toBe(false);
+    await ui.open(menu.document, { modal: true });
+    expect([input.captured, input.pointerLocked]).toEqual([true, false]);
+    // On the button below it, and on nothing
+    pointer('pointerdown', 10, 10);
+    pointer('pointerup', 10, 10);
+    expect(pointer('pointerdown', 390, 290)).toBe(true);
+    expect(pointer('pointerup', 390, 290)).toBe(true);
+    expect(hud.clicks).not.toHaveBeenCalled();
+    expect(key('KeyW')).toBe(true);
+    key('ArrowDown');
+    key('Enter');
+    key('Enter', 'keydown', true);
+    key('Enter', 'keyup');
+    expect(menu.clicks).toHaveBeenCalledTimes(1);
+    const cancel = jest.fn();
+    menu.document.on('cancel', cancel);
+    key('Escape');
+    expect(cancel).toHaveBeenCalledTimes(1);
+    menu.document.close();
+    expect([input.captured, input.pointerLocked]).toEqual([false, true]);
+  });
+
+  test('order follows zOrder, then the time of opening', async () => {
+    const { ui, make } = setup();
+    const [a, b, c] = ['a', 'b', 'c'].map((name) => make(name).document);
+    await ui.open(a, { zOrder: 1 });
+    await ui.open(b);
+    await ui.open(c);
+    const order = () => ui.documents.map((document) => 'abc'[[a, b, c].indexOf(document)]).join('');
+    expect(order()).toBe('bca');
+    b.zOrder = 1;
+    expect(order()).toBe('cab');
+    ui.closeAll();
+    expect(order()).toBe('');
+  });
+
+  test('hovering follows elements that move under a still mouse', async () => {
+    const { ui, pointer, key, make } = setup();
+    const first = make('first');
+    await ui.open(first.document);
+    pointer('pointermove', 250, 10);
+    expect(first.button.hovered).toBe(false);
+    first.button.translation = [200, 0];
+    ui._update(0.01);
+    expect(first.button.hovered).toBe(true);
+    // Something opens over it
+    const menu = make('menu', 200, 0);
+    await ui.open(menu.document, { modal: true });
+    ui._update(0.01);
+    expect([first.button.hovered, menu.button.hovered]).toEqual([false, true]);
+    menu.document.close();
+    ui._update(0.01);
+    expect(first.button.hovered).toBe(true);
+    // While keys are used, the mouse does not interfere
+    first.document.modal = true;
+    key('ArrowDown');
+    first.button.translation = 0;
+    ui._update(0.01);
+    expect(first.button.state).toBe('hover');
+    expect(first.document.focusVisible).toBe(true);
+  });
+
+  test('gamepads step at once, then repeat while held', async () => {
+    const { ui, input, make } = setup();
+    const { document, root, clicks, button } = make();
+    const others = [1, 2, 3].map((i) => root.addChild(new UIButton(), { offsets: [0, i * 60, 100, 50] }));
+    await ui.open(document, { modal: true });
+    const down = new Set<string>();
+    const pressed = new Set<string>();
+    const released = new Set<string>();
+    input._uiGamepad = {
+      connected: true,
+      isDown: (name: string) => down.has(name),
+      pressed: (name: string) => pressed.has(name),
+      released: (name: string) => released.has(name),
+      stick: () => ({ x: 0, y: 0 })
+    };
+    down.add('DPadDown');
+    ui._update(0.016);
+    expect(document.focusedElement).toBe(button);
+    down.clear();
+    pressed.add('A');
+    ui._update(0.016);
+    pressed.clear();
+    released.add('A');
+    ui._update(0.016);
+    released.clear();
+    expect(clicks).toHaveBeenCalledTimes(1);
+    down.add('DPadDown');
+    ui._update(0.016);
+    expect(document.focusedElement).toBe(others[0]);
+    for (let t = 0; t < 0.2; t += 0.1) {
+      ui._update(0.1);
+    }
+    expect(document.focusedElement).toBe(others[0]);
+    for (let t = 0; t < 1; t += 0.1) {
+      ui._update(0.1);
+    }
+    expect(document.focusedElement).toBe(others[2]);
+  });
+
+  test('saves and opens files, with their scripts', async () => {
+    const { ui, make, attached, VFS } = setup();
+    const { document } = make('ok');
+    document.scripts = [new ScriptAttachment('/assets/menu', {})];
+    await ui.save(document, '/menu.zui');
+    const opened = await ui.open('/menu.zui');
+    expect(opened.get('ok', UIButton).slot).toMatchObject({ autoSize: false });
+    expect(attached).toEqual(['/assets/menu']);
+    await VFS.writeFile('/other.zui', '{"type":"Scene"}', { encoding: 'utf8' });
+    await expect(ui.open('/other.zui')).rejects.toThrow('not a user interface');
+  });
+});

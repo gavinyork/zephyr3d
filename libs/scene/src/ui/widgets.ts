@@ -1,0 +1,757 @@
+import type { Immutable, Nullable } from '@zephyr3d/base';
+import { Vector2, Vector4 } from '@zephyr3d/base';
+import type { ParagraphLayout } from '../text/runtime/paragraph';
+import { layoutParagraph } from '../text/runtime/paragraph';
+import { UIElement } from './element';
+import type { UIBoxStyle, UIImageMode, UIPainter } from './painter';
+import { UIOverlay } from './panels';
+import { UIOverlaySlot, UISlot } from './slot';
+import type { UIColorSource, UIImageSource, UIMarginSource, UISize } from './types';
+import { parseUIColor, parseUIMargin } from './types';
+
+const WHITE: Immutable<Vector4> = new Vector4(1, 1, 1, 1);
+const BLACK: Immutable<Vector4> = new Vector4(0, 0, 0, 1);
+const TRANSPARENT: Immutable<Vector4> = new Vector4(0, 0, 0, 0);
+const ZERO: Immutable<Vector4> = new Vector4(0, 0, 0, 0);
+
+/**
+ * A rectangle with a color, an image, rounded corners and a border, with other elements in it.
+ *
+ * @public
+ */
+export class UIBox extends UIOverlay {
+  /** Fill color, multiplied with the image if there is one */
+  get color(): Immutable<Vector4> {
+    return this.getStyle('color', WHITE);
+  }
+  set color(value: UIColorSource) {
+    this.setStyle('color', parseUIColor(value));
+  }
+  get image(): UIImageSource {
+    return this.getStyle<UIImageSource>('image', null);
+  }
+  set image(value: UIImageSource) {
+    this.setStyle('image', value ?? null);
+  }
+  /** How the image fills the rectangle */
+  get imageMode() {
+    return this.getStyle<UIImageMode>('imageMode', 'stretch');
+  }
+  set imageMode(value: UIImageMode) {
+    this.setStyle('imageMode', value);
+  }
+  /**
+   * For the `slice` mode, widths of the borders of the image that do not stretch, in pixels of the
+   * image: left, top, right, bottom.
+   */
+  get slice(): Immutable<Vector4> {
+    return this.getStyle('slice', ZERO);
+  }
+  set slice(value: UIMarginSource) {
+    this.setStyle('slice', parseUIMargin(value));
+  }
+  /** Size of a pixel of the image in the `slice` and `tile` modes */
+  get imageScale() {
+    return this.getStyle('imageScale', 1);
+  }
+  set imageScale(value: number) {
+    this.setStyle('imageScale', value);
+  }
+  /** Radius of the top left, top right, bottom right and bottom left corner */
+  get cornerRadius(): Immutable<Vector4> {
+    return this.getStyle('cornerRadius', ZERO);
+  }
+  set cornerRadius(value: UIMarginSource) {
+    this.setStyle('cornerRadius', parseUIMargin(value));
+  }
+  /** Width of the border. It is drawn inside of the rectangle and takes no space. */
+  get borderWidth() {
+    return this.getStyle('borderWidth', 0);
+  }
+  set borderWidth(value: number) {
+    this.setStyle('borderWidth', value);
+  }
+  get borderColor(): Immutable<Vector4> {
+    return this.getStyle('borderColor', BLACK);
+  }
+  set borderColor(value: UIColorSource) {
+    this.setStyle('borderColor', parseUIColor(value));
+  }
+  paint(painter: UIPainter): void {
+    painter.drawBox(0, 0, this.actualWidth, this.actualHeight, this.getBoxStyle());
+  }
+  /** How the rectangle looks now */
+  protected getBoxStyle(): UIBoxStyle {
+    return {
+      color: this.color,
+      ...this.getImageStyle(this.image),
+      mode: this.imageMode,
+      slice: this.slice,
+      imageScale: this.imageScale,
+      radius: this.cornerRadius,
+      borderWidth: this.borderWidth,
+      borderColor: this.borderColor
+    };
+  }
+  protected getImageStyle(image: UIImageSource): Pick<UIBoxStyle, 'texture' | 'color'> {
+    const texture = this.getTexture(image);
+    // Nothing rather than a plain rectangle until the image is there
+    return image && !texture ? { texture, color: TRANSPARENT } : { texture };
+  }
+}
+
+/** @public */
+export type UIButtonState = 'normal' | 'hover' | 'pressed' | 'focused' | 'disabled';
+
+const BUTTON_COLOR: Immutable<Vector4> = new Vector4(0.2, 0.26, 0.36, 1);
+const BUTTON_RADIUS: Immutable<Vector4> = new Vector4(8, 8, 8, 8);
+
+/**
+ * A button. Dispatches `click` when pressed and released.
+ *
+ * Holds the text or image to show on it as a child. The looks of the states that are not set follow from
+ * the normal ones.
+ *
+ * @public
+ */
+export class UIButton extends UIBox {
+  /** What is shown while a transition goes on */
+  private readonly _shownColor = new Vector4(0, 0, 0, 0);
+  private readonly _shownBorder = new Vector4(0, 0, 0, 0);
+  private readonly _fromColor = new Vector4(0, 0, 0, 0);
+  private readonly _fromBorder = new Vector4(0, 0, 0, 0);
+  private _progress = 1;
+  private _shownState: Nullable<UIButtonState> = null;
+  constructor() {
+    super();
+    this.interactive = true;
+    this.focusable = true;
+    this.cursor = 'pointer';
+  }
+  get color(): Immutable<Vector4> {
+    return this.getStyle('color', BUTTON_COLOR);
+  }
+  set color(value: UIColorSource) {
+    super.color = value;
+  }
+  get cornerRadius(): Immutable<Vector4> {
+    return this.getStyle('cornerRadius', BUTTON_RADIUS);
+  }
+  set cornerRadius(value: UIMarginSource) {
+    super.cornerRadius = value;
+  }
+  /** Color while a mouse is over the button; a little lighter than the normal one by default */
+  get hoverColor(): Immutable<Vector4> {
+    return this.getStyle<Immutable<Vector4> | null>('hoverColor', null) ?? mixRGB(this.color, 1, 0.12);
+  }
+  set hoverColor(value: UIColorSource) {
+    this.setStyle('hoverColor', parseUIColor(value));
+  }
+  /** Color while the button is pressed; darker than the normal one by default */
+  get pressedColor(): Immutable<Vector4> {
+    return this.getStyle<Immutable<Vector4> | null>('pressedColor', null) ?? mixRGB(this.color, 0, 0.25);
+  }
+  set pressedColor(value: UIColorSource) {
+    this.setStyle('pressedColor', parseUIColor(value));
+  }
+  /** Color while the button is chosen with the keyboard or a gamepad; the hover color by default */
+  get focusedColor(): Immutable<Vector4> {
+    return this.getStyle('focusedColor', this.hoverColor);
+  }
+  set focusedColor(value: UIColorSource) {
+    this.setStyle('focusedColor', parseUIColor(value));
+  }
+  /** Color while the button is not enabled; the normal one by default */
+  get disabledColor(): Immutable<Vector4> {
+    return this.getStyle('disabledColor', this.color);
+  }
+  set disabledColor(value: UIColorSource) {
+    this.setStyle('disabledColor', parseUIColor(value));
+  }
+  /** Image while a mouse is over the button; the normal one by default, as for the other states */
+  get hoverImage(): UIImageSource {
+    return this.getStyle('hoverImage', this.image);
+  }
+  set hoverImage(value: UIImageSource) {
+    this.setStyle('hoverImage', value ?? null);
+  }
+  get pressedImage(): UIImageSource {
+    return this.getStyle('pressedImage', this.image);
+  }
+  set pressedImage(value: UIImageSource) {
+    this.setStyle('pressedImage', value ?? null);
+  }
+  get focusedImage(): UIImageSource {
+    return this.getStyle('focusedImage', this.image);
+  }
+  set focusedImage(value: UIImageSource) {
+    this.setStyle('focusedImage', value ?? null);
+  }
+  get disabledImage(): UIImageSource {
+    return this.getStyle('disabledImage', this.image);
+  }
+  set disabledImage(value: UIImageSource) {
+    this.setStyle('disabledImage', value ?? null);
+  }
+  /** Border color while the button is chosen with the keyboard or a gamepad */
+  get focusedBorderColor(): Immutable<Vector4> {
+    return this.getStyle('focusedBorderColor', WHITE);
+  }
+  set focusedBorderColor(value: UIColorSource) {
+    this.setStyle('focusedBorderColor', parseUIColor(value));
+  }
+  /** Border width while the button is chosen with the keyboard or a gamepad */
+  get focusedBorderWidth() {
+    return this.getStyle('focusedBorderWidth', 3);
+  }
+  set focusedBorderWidth(value: number) {
+    this.setStyle('focusedBorderWidth', value);
+  }
+  /** Opacity of the button with its content while it is not enabled */
+  get disabledOpacity() {
+    return this.getStyle('disabledOpacity', 0.45);
+  }
+  set disabledOpacity(value: number) {
+    this.setStyle('disabledOpacity', value);
+  }
+  /** Seconds the colors take to change with the state */
+  get transitionTime() {
+    return this.getStyle('transitionTime', 0.1);
+  }
+  set transitionTime(value: number) {
+    this.setStyle('transitionTime', value);
+  }
+  get state(): UIButtonState {
+    return !this.enabledInTree
+      ? 'disabled'
+      : this.pressed && (this.hovered || this.showsFocus)
+        ? 'pressed'
+        : this.hovered
+          ? 'hover'
+          : this.showsFocus
+            ? 'focused'
+            : 'normal';
+  }
+  get paintOpacity() {
+    return super.paintOpacity * (this.enabledInTree ? 1 : this.disabledOpacity);
+  }
+  onStateChanged(): void {
+    if (this._shownState !== null && this._shownState !== this.state && this.transitionTime > 0) {
+      this._fromColor.set(this._shownColor);
+      this._fromBorder.set(this._shownBorder);
+      this._progress = 0;
+      this.requestUpdate();
+    }
+    this.invalidatePaint();
+  }
+  update(deltaTime: number): boolean {
+    this._progress = Math.min(1, this._progress + deltaTime / Math.max(this.transitionTime, 1e-3));
+    this.invalidatePaint();
+    return this._progress < 1;
+  }
+  protected adoptSlot(old: UISlot) {
+    if (old.constructor !== UISlot) {
+      return super.adoptSlot(old);
+    }
+    const slot = new UIOverlaySlot();
+    slot.hAlign = 'center';
+    slot.vAlign = 'center';
+    slot.padding = [20, 10];
+    return slot;
+  }
+  protected getBoxStyle(): UIBoxStyle {
+    const state = this.state;
+    const style = super.getBoxStyle();
+    // The images of the other states are loaded before they are needed
+    for (const other of [this.hoverImage, this.pressedImage, this.focusedImage, this.disabledImage]) {
+      this.getTexture(other);
+    }
+    const color = state === 'normal' ? this.color : this[`${state}Color`];
+    const border = state === 'focused' ? this.focusedBorderColor : this.borderColor;
+    const image = state === 'normal' ? this.image : this[`${state}Image`];
+    this._shownState = state;
+    Vector4.lerp(this._fromColor, color as Vector4, this._progress, this._shownColor);
+    Vector4.lerp(this._fromBorder, border as Vector4, this._progress, this._shownBorder);
+    return {
+      ...style,
+      color: this._shownColor,
+      ...this.getImageStyle(image),
+      borderColor: this._shownBorder,
+      borderWidth:
+        state === 'focused' ? Math.max(this.borderWidth, this.focusedBorderWidth) : this.borderWidth
+    };
+  }
+  /** Whether the focus should be visible: it is not when it came from a click */
+  private get showsFocus() {
+    return this.focused && !!this.document?.focusVisible;
+  }
+}
+
+/** Mixes white (1) or black (0) into a color */
+function mixRGB(color: Immutable<Vector4>, target: number, amount: number) {
+  const mix = (c: number) => c + (target - c) * amount;
+  return new Vector4(mix(color.x), mix(color.y), mix(color.z), color.w);
+}
+
+/**
+ * Which part of an image is shown when it is not filled completely.
+ *
+ * - `right`, `left`, `down`, `up`: grows in this direction.
+ * - `radial`: grows clockwise from the top.
+ *
+ * @public
+ */
+export type UIFillDirection = 'right' | 'left' | 'down' | 'up' | 'radial';
+
+/**
+ * An image.
+ *
+ * @public
+ */
+export class UIImage extends UIElement {
+  private _fillAmount = 1;
+  private _fillDirection: UIFillDirection = 'right';
+  private readonly _uvRect = new Vector4(0, 0, 1, 1);
+  get image(): UIImageSource {
+    return this.getStyle<UIImageSource>('image', null);
+  }
+  set image(value: UIImageSource) {
+    this.setStyle('image', value ?? null, 'layout');
+  }
+  /** Multiplied with the image. A plain rectangle in this color is shown when there is no image. */
+  get color(): Immutable<Vector4> {
+    return this.getStyle('color', WHITE);
+  }
+  set color(value: UIColorSource) {
+    this.setStyle('color', parseUIColor(value));
+  }
+  /** How the image fills the element */
+  get imageMode() {
+    return this.getStyle<UIImageMode>('imageMode', 'stretch');
+  }
+  set imageMode(value: UIImageMode) {
+    this.setStyle('imageMode', value);
+  }
+  /**
+   * For the `slice` mode, widths of the borders of the image that do not stretch, in pixels of the
+   * image: left, top, right, bottom.
+   */
+  get slice(): Immutable<Vector4> {
+    return this.getStyle('slice', ZERO);
+  }
+  set slice(value: UIMarginSource) {
+    this.setStyle('slice', parseUIMargin(value));
+  }
+  /** Size of a pixel of the image, for the size of the element and the `slice` and `tile` modes */
+  get imageScale() {
+    return this.getStyle('imageScale', 1);
+  }
+  set imageScale(value: number) {
+    this.setStyle('imageScale', value, 'layout');
+  }
+  /** Radius of the top left, top right, bottom right and bottom left corner */
+  get cornerRadius(): Immutable<Vector4> {
+    return this.getStyle('cornerRadius', ZERO);
+  }
+  set cornerRadius(value: UIMarginSource) {
+    this.setStyle('cornerRadius', parseUIMargin(value));
+  }
+  /**
+   * Part of the image to show: left, top, right, bottom, as fractions of its size. Exchange top and
+   * bottom for textures that were rendered to, which are stored upside down.
+   */
+  get uvRect(): Immutable<Vector4> {
+    return this._uvRect;
+  }
+  set uvRect(value: ArrayLike<number>) {
+    this._uvRect.setXYZW(value[0], value[1], value[2], value[3]);
+    this.invalidateLayout();
+  }
+  /** How much of the image is shown, from 0 to 1, for bars and cooldowns */
+  get fillAmount() {
+    return this._fillAmount;
+  }
+  set fillAmount(value: number) {
+    value = Math.min(Math.max(value, 0), 1);
+    if (value !== this._fillAmount) {
+      this._fillAmount = value;
+      this.invalidatePaint();
+    }
+  }
+  get fillDirection() {
+    return this._fillDirection;
+  }
+  set fillDirection(value: UIFillDirection) {
+    this._fillDirection = value;
+    this.invalidatePaint();
+  }
+  measure(): UISize {
+    const texture = this.getTexture(this.image);
+    const { x, y, z, w } = this._uvRect;
+    return texture
+      ? {
+          width: texture.width * Math.abs(z - x) * this.imageScale,
+          height: texture.height * Math.abs(w - y) * this.imageScale
+        }
+      : { width: 0, height: 0 };
+  }
+  paint(painter: UIPainter): void {
+    const image = this.image;
+    const texture = this.getTexture(image);
+    const width = this.actualWidth;
+    const height = this.actualHeight;
+    const amount = this._fillAmount;
+    if ((image && !texture) || amount <= 0) {
+      return;
+    }
+    if (amount < 1 && this._fillDirection === 'radial') {
+      const { x, y, z, w } = this._uvRect;
+      const { positions, fractions } = getRadialFan(width, height, amount);
+      painter.drawMesh({
+        positions,
+        uvs: fractions.map((f, i) => (i % 2 === 0 ? x + (z - x) * f : y + (w - y) * f)),
+        color: this.color,
+        texture
+      });
+      return;
+    }
+    if (amount < 1) {
+      painter.save();
+      clipFill(painter, this._fillDirection, amount, 0, 0, width, height);
+    }
+    painter.drawBox(0, 0, width, height, {
+      color: this.color,
+      texture,
+      uv: this._uvRect,
+      mode: this.imageMode,
+      slice: this.slice,
+      imageScale: this.imageScale,
+      radius: this.cornerRadius
+    });
+    if (amount < 1) {
+      painter.restore();
+    }
+  }
+}
+
+function clipFill(
+  painter: UIPainter,
+  direction: UIFillDirection,
+  amount: number,
+  x: number,
+  y: number,
+  width: number,
+  height: number
+) {
+  const horizontal = direction === 'left' || direction === 'right';
+  const w = horizontal ? width * amount : width;
+  const h = horizontal ? height : height * amount;
+  painter.clip(direction === 'left' ? x + width - w : x, direction === 'up' ? y + height - h : y, w, h);
+}
+
+/** Triangles covering the part of a rectangle swept clockwise from the top around its center */
+function getRadialFan(width: number, height: number, amount: number) {
+  const positions: number[] = [];
+  const fractions: number[] = [];
+  const end = amount * 2;
+  // In half turns: the end, and the corners that come before it
+  const angles = [0, 0.25, 0.75, 1.25, 1.75].filter((angle) => angle < end);
+  angles.push(end);
+  const points = angles.map((angle) => {
+    const dx = Math.sin(angle * Math.PI);
+    const dy = -Math.cos(angle * Math.PI);
+    const reach = 0.5 / Math.max(Math.abs(dx), Math.abs(dy));
+    return [0.5 + dx * reach, 0.5 + dy * reach];
+  });
+  for (let i = 1; i < points.length; i++) {
+    for (const [u, v] of [[0.5, 0.5], points[i - 1], points[i]]) {
+      positions.push(u * width, v * height);
+      fractions.push(u, v);
+    }
+  }
+  return { positions, fractions };
+}
+
+/** @public */
+export type UITextOverflow = 'visible' | 'ellipsis' | 'shrink';
+
+/**
+ * Some text.
+ *
+ * @public
+ */
+export class UIText extends UIElement {
+  private _text = '';
+  private _layout: Nullable<ParagraphLayout> = null;
+  get text() {
+    return this._text;
+  }
+  set text(value: string) {
+    value = String(value ?? '');
+    if (value !== this._text) {
+      this._text = value;
+      this.invalidateLayout();
+    }
+  }
+  /** Font file. When empty, that of the document or the project, or the system font. */
+  get font() {
+    return this.getStyle('font', '');
+  }
+  set font(value: string) {
+    this.setStyle('font', value ?? '', 'layout');
+  }
+  /** CSS font family among the fonts of the system, for characters the font file does not have */
+  get fontFamily() {
+    return this.getStyle('fontFamily', '');
+  }
+  set fontFamily(value: string) {
+    this.setStyle('fontFamily', value ?? '', 'layout');
+  }
+  /** Weight of the system font, 400 is regular and 700 is bold */
+  get fontWeight() {
+    return this.getStyle('fontWeight', 400);
+  }
+  set fontWeight(value: number) {
+    this.setStyle('fontWeight', value, 'layout');
+  }
+  /** Whether the system font is slanted */
+  get italic() {
+    return this.getStyle('italic', false);
+  }
+  set italic(value: boolean) {
+    this.setStyle('italic', !!value, 'layout');
+  }
+  get fontSize() {
+    return this.getStyle('fontSize', 24);
+  }
+  set fontSize(value: number) {
+    this.setStyle('fontSize', value, 'layout');
+  }
+  get color(): Immutable<Vector4> {
+    return this.getStyle('color', WHITE);
+  }
+  set color(value: UIColorSource) {
+    this.setStyle('color', parseUIColor(value));
+  }
+  /** Place of the lines in the element */
+  get align() {
+    return this.getStyle<'left' | 'center' | 'right'>('align', 'left');
+  }
+  set align(value: 'left' | 'center' | 'right') {
+    this.setStyle('align', value, 'layout');
+  }
+  get verticalAlign() {
+    return this.getStyle<'top' | 'center' | 'bottom'>('verticalAlign', 'top');
+  }
+  set verticalAlign(value: 'top' | 'center' | 'bottom') {
+    this.setStyle('verticalAlign', value);
+  }
+  /** Whether lines break when the text is wider than the space there is */
+  get wrap() {
+    return this.getStyle('wrap', false);
+  }
+  set wrap(value: boolean) {
+    this.setStyle('wrap', !!value, 'layout');
+  }
+  /**
+   * What to do with text that does not fit: draw it anyway, end it with an ellipsis, or make it smaller,
+   * down to {@link UIText.minFontSize}.
+   */
+  get overflow() {
+    return this.getStyle<UITextOverflow>('overflow', 'visible');
+  }
+  set overflow(value: UITextOverflow) {
+    this.setStyle('overflow', value, 'layout');
+  }
+  /** Smallest font size for the `shrink` overflow */
+  get minFontSize() {
+    return this.getStyle('minFontSize', 10);
+  }
+  set minFontSize(value: number) {
+    this.setStyle('minFontSize', value, 'layout');
+  }
+  /** Largest number of lines, 0 for no limit */
+  get maxLines() {
+    return this.getStyle('maxLines', 0);
+  }
+  set maxLines(value: number) {
+    this.setStyle('maxLines', value, 'layout');
+  }
+  /** Distance between lines, relative to that of the font */
+  get lineHeight() {
+    return this.getStyle('lineHeight', 1);
+  }
+  set lineHeight(value: number) {
+    this.setStyle('lineHeight', value, 'layout');
+  }
+  /** Extra space after each character */
+  get letterSpacing() {
+    return this.getStyle('letterSpacing', 0);
+  }
+  set letterSpacing(value: number) {
+    this.setStyle('letterSpacing', value, 'layout');
+  }
+  /** Width of the outline around the characters, at most about an eighth of the font size */
+  get outlineWidth() {
+    return this.getStyle('outlineWidth', 0);
+  }
+  set outlineWidth(value: number) {
+    this.setStyle('outlineWidth', value);
+  }
+  get outlineColor(): Immutable<Vector4> {
+    return this.getStyle('outlineColor', BLACK);
+  }
+  set outlineColor(value: UIColorSource) {
+    this.setStyle('outlineColor', parseUIColor(value));
+  }
+  /** Color of the shadow; its alpha is 0 by default, which means no shadow */
+  get shadowColor(): Immutable<Vector4> {
+    return this.getStyle('shadowColor', TRANSPARENT);
+  }
+  set shadowColor(value: UIColorSource) {
+    this.setStyle('shadowColor', parseUIColor(value));
+  }
+  /** How far the shadow is to the right of the text and below it */
+  get shadowOffset(): Immutable<Vector2> {
+    return this.getStyle('shadowOffset', SHADOW_OFFSET);
+  }
+  set shadowOffset(value: ArrayLike<number>) {
+    this.setStyle('shadowOffset', new Vector2(value[0], value[1]));
+  }
+  /** The text as it was laid out last */
+  get paragraph(): Nullable<ParagraphLayout> {
+    return this._layout;
+  }
+  measure(availableWidth: number): UISize {
+    const { width, height } = this.layoutText(availableWidth, 0);
+    return { width, height };
+  }
+  arrange(width: number, height: number): void {
+    this._layout = this.layoutText(width, height);
+  }
+  paint(painter: UIPainter): void {
+    if (!this._layout) {
+      return;
+    }
+    const free = this.actualHeight - this._layout.height;
+    const share = this.verticalAlign === 'center' ? 0.5 : this.verticalAlign === 'bottom' ? 1 : 0;
+    painter.drawParagraph(this._layout, 0, free * share, {
+      color: this.color,
+      outlineWidth: this.outlineWidth,
+      outlineColor: this.outlineColor,
+      shadowColor: this.shadowColor,
+      shadowOffset: this.shadowOffset
+    });
+  }
+  private layoutText(width: number, height: number) {
+    const overflow = this.overflow;
+    return layoutParagraph(this._text, {
+      fonts: this.getFonts(this.font, this.fontFamily, this.fontWeight, this.italic),
+      fontSize: this.fontSize,
+      minFontSize: overflow === 'shrink' ? this.minFontSize : undefined,
+      lineHeight: this.lineHeight,
+      letterSpacing: this.letterSpacing,
+      // A little more than there is: the width often is the one that was measured, up to rounding
+      maxWidth: width === Infinity ? 0 : width + 0.01,
+      maxHeight: overflow === 'visible' || height === 0 ? 0 : height + 0.01,
+      maxLines: this.maxLines,
+      wrap: this.wrap,
+      overflow: overflow === 'ellipsis' ? 'ellipsis' : 'visible',
+      align: this.align
+    });
+  }
+}
+
+const SHADOW_OFFSET: Immutable<Vector2> = new Vector2(2, 2);
+
+const TRACK_COLOR: Immutable<Vector4> = new Vector4(0, 0, 0, 0.5);
+const FILL_COLOR: Immutable<Vector4> = new Vector4(0.25, 0.65, 0.95, 1);
+
+/**
+ * A bar that shows a value. The properties of {@link UIBox} are for the bar when it is empty, what is in
+ * it is drawn on top.
+ *
+ * @public
+ */
+export class UIProgressBar extends UIBox {
+  private _value = 0;
+  private _direction: Exclude<UIFillDirection, 'radial'> = 'right';
+  /** How full the bar is, from 0 to 1 */
+  get value() {
+    return this._value;
+  }
+  set value(value: number) {
+    value = Math.min(Math.max(value || 0, 0), 1);
+    if (value !== this._value) {
+      this._value = value;
+      this.invalidatePaint();
+    }
+  }
+  /** The direction the bar grows in */
+  get direction() {
+    return this._direction;
+  }
+  set direction(value: Exclude<UIFillDirection, 'radial'>) {
+    this._direction = value;
+    this.invalidatePaint();
+  }
+  get color(): Immutable<Vector4> {
+    return this.getStyle('color', TRACK_COLOR);
+  }
+  set color(value: UIColorSource) {
+    super.color = value;
+  }
+  /** Color of the full part, multiplied with its image if there is one */
+  get fillColor(): Immutable<Vector4> {
+    return this.getStyle('fillColor', FILL_COLOR);
+  }
+  set fillColor(value: UIColorSource) {
+    this.setStyle('fillColor', parseUIColor(value));
+  }
+  /** Image of the full part. It is as large as the bar, the part that is not full is cut off. */
+  get fillImage(): UIImageSource {
+    return this.getStyle<UIImageSource>('fillImage', null);
+  }
+  set fillImage(value: UIImageSource) {
+    this.setStyle('fillImage', value ?? null);
+  }
+  /** Space between the sides of the bar and the full part */
+  get fillPadding(): Immutable<Vector4> {
+    return this.getStyle('fillPadding', ZERO);
+  }
+  set fillPadding(value: UIMarginSource) {
+    this.setStyle('fillPadding', parseUIMargin(value));
+  }
+  measure(availableWidth: number, availableHeight: number): UISize {
+    const { width, height } = super.measure(availableWidth, availableHeight);
+    const vertical = this._direction === 'up' || this._direction === 'down';
+    return { width: Math.max(width, vertical ? 16 : 160), height: Math.max(height, vertical ? 160 : 16) };
+  }
+  paint(painter: UIPainter): void {
+    super.paint(painter);
+    const { x, y, z, w } = this.fillPadding;
+    const width = this.actualWidth - x - z;
+    const height = this.actualHeight - y - w;
+    if (this._value <= 0 || width <= 0 || height <= 0) {
+      return;
+    }
+    const radius = this.cornerRadius;
+    painter.save();
+    clipFill(painter, this._direction, this._value, x, y, width, height);
+    painter.drawBox(x, y, width, height, {
+      color: this.fillColor,
+      ...this.getImageStyle(this.fillImage),
+      mode: this.imageMode,
+      slice: this.slice,
+      imageScale: this.imageScale,
+      // Parallel to the corners of the bar
+      radius: [
+        Math.max(0, radius.x - Math.max(x, y)),
+        Math.max(0, radius.y - Math.max(z, y)),
+        Math.max(0, radius.z - Math.max(z, w)),
+        Math.max(0, radius.w - Math.max(x, w))
+      ]
+    });
+    painter.restore();
+  }
+}

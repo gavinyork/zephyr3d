@@ -17,7 +17,7 @@ export class SystemGlyphAtlas extends GlyphFieldAtlas {
     glyphSize = 64,
     atlasSize = 1024,
     range = 8,
-    padding = 6
+    padding = 9
   ) {
     super(device, glyphSize, atlasSize, range, padding);
     this._font = font;

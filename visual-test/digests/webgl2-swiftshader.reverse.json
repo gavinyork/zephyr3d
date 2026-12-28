@@ -750,6 +750,22 @@
       },
       "size": 512
     },
+    "ui-shapes": {
+      "accepted": {
+        "win32-x64": [
+          "fd9dc950e6a72733959d2ff60d4d539f"
+        ]
+      },
+      "size": 512
+    },
+    "ui-text": {
+      "accepted": {
+        "win32-x64": [
+          "296d5d2d46dd26c429591c77611ddb5c"
+        ]
+      },
+      "size": 512
+    },
     "unlit-textured": {
       "accepted": {
         "linux-x64": [

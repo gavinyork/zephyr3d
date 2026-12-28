@@ -243,6 +243,13 @@ export type PropertyAccessor<T = object, U extends string = ''> = {
    */
   isPersistent?: (this: T) => boolean;
   /**
+   * For properties that can be left unset and then follow something else, such as a theme: whether
+   * the property was set on this object. Unset ones are neither saved nor touched when loading.
+   */
+  isSet?: (this: T) => boolean;
+  /** Makes a property with {@link PropertyAccessor.isSet} unset again. */
+  unset?: (this: T) => void;
+  /**
    * For a scene node property that is only another view of a part of the node transform, such as
    * Euler angles of the rotation saved as a quaternion: the name of the persistent property of
    * that part (Position, QuatRotation or Scale). Animating this property drives that one, so

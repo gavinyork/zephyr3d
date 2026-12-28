@@ -1,0 +1,761 @@
+import type { GenericConstructor, IDisposable, Immutable, Nullable } from '@zephyr3d/base';
+import { DRef, Observable, Vector2 } from '@zephyr3d/base';
+import type { Texture2D } from '@zephyr3d/device';
+import type { RuntimeScriptConfig } from '../app/runtimescript';
+import { getRuntimeScriptProperties } from '../app/runtimescript';
+import type { GlyphFont } from '../text/runtime/glyph_font';
+import { SystemFont } from '../text/runtime/system_font';
+import type { UIDocument } from './document';
+import type { UIElementEventMap, UINavigationEvent, UIPointerEvent } from './events';
+import type { UIPainter } from './painter';
+import type { UIShader } from './shader';
+import { UIOverlaySlot, UIScriptSlot, UISlot } from './slot';
+import type { UIImageSource, UIProps, UIRect, UISize, UIVisibility } from './types';
+import { parseUIVector2, UITransform } from './types';
+
+/**
+ * Something shown in a user interface.
+ *
+ * Elements form a tree. Containers ({@link UIPanel}) place their children, in two steps: `measure`
+ * tells how much space an element wants, then `arrange` tells it how much it got.
+ *
+ * To make a new kind of element, derive from this class or from any other element and override
+ * {@link UIElement.measure}, {@link UIElement.paint}, {@link UIElement.hitTest} or
+ * {@link UIElement.onPointer}. The elements that come with the engine are made in the same way.
+ *
+ * @public
+ */
+export class UIElement extends Observable<UIElementEventMap> implements IDisposable {
+  private _name = '';
+  private _parent: Nullable<UIPanel> = null;
+  private _document: Nullable<UIDocument> = null;
+  private _slot: UISlot;
+  private _disposed = false;
+  private _visibility: UIVisibility = 'visible';
+  private _enabled = true;
+  private _interactive = false;
+  private _focusable = false;
+  private _cursor = '';
+  private _opacity = 1;
+  private _width = 0;
+  private _height = 0;
+  private readonly _minSize = new Vector2(0, 0);
+  private readonly _maxSize = new Vector2(0, 0);
+  private readonly _translation = new Vector2(0, 0);
+  private readonly _scale = new Vector2(1, 1);
+  private readonly _pivot = new Vector2(0.5, 0.5);
+  private _rotation = 0;
+  private _hasRenderTransform = false;
+  private _shader: Nullable<UIShader> = null;
+  /** Values of style properties that were set, by name */
+  private readonly _style: Map<string, unknown> = new Map();
+  private _styleTextures: Nullable<Map<string, DRef<Texture2D>>> = null;
+  private _measured = false;
+  private _measuredWidth = -1;
+  private _measuredHeight = -1;
+  private readonly _desiredSize: UISize = { width: 0, height: 0 };
+  private _arranged = false;
+  private readonly _rect: UIRect = { x: 0, y: 0, width: 0, height: 0 };
+  private _angle = 0;
+  private readonly _world = new UITransform();
+  private _hovered = false;
+  private _pressed = false;
+  constructor() {
+    super();
+    this._slot = new UISlot();
+    this._slot._setElement(this);
+  }
+  /** Name to find the element by, see {@link UIDocument.get} */
+  get name() {
+    return this._name;
+  }
+  set name(value: string) {
+    this._name = value ?? '';
+  }
+  /** The container the element is in */
+  get parent() {
+    return this._parent;
+  }
+  /** The document the element is in */
+  get document() {
+    return this._document;
+  }
+  get disposed() {
+    return this._disposed;
+  }
+  /**
+   * How the container places this element. The class depends on the container and changes when the
+   * element moves to a container of another kind.
+   */
+  get slot(): UISlot {
+    return this._slot;
+  }
+  set slot(slot: UISlot) {
+    if (slot !== this._slot) {
+      this._slot._setElement(null);
+      this._slot = slot;
+      slot._setElement(this);
+      this.invalidateLayout();
+    }
+  }
+  /** Sets several properties at once */
+  set(props: UIProps<this>): this {
+    return Object.assign(this, props);
+  }
+  get visibility() {
+    return this._visibility;
+  }
+  set visibility(value: UIVisibility) {
+    if (value !== this._visibility) {
+      const collapsed = value === 'collapsed' || this._visibility === 'collapsed';
+      this._visibility = value;
+      if (collapsed) {
+        this.invalidateLayout();
+      } else {
+        this.invalidatePaint();
+      }
+    }
+  }
+  /** Whether the element is drawn. Hiding it this way makes it take no space. */
+  get visible() {
+    return this._visibility !== 'collapsed' && this._visibility !== 'hidden';
+  }
+  set visible(value: boolean) {
+    if (value !== this.visible) {
+      this.visibility = value ? 'visible' : 'collapsed';
+    }
+  }
+  /** Elements that are not enabled, or in one that is not, get no pointer events and no focus */
+  get enabled() {
+    return this._enabled;
+  }
+  set enabled(value: boolean) {
+    if (!!value !== this._enabled) {
+      this._enabled = !!value;
+      this._document?._enabledChanged(this);
+      this.invalidatePaint();
+    }
+  }
+  /** Whether this element and everything it is in are enabled */
+  get enabledInTree(): boolean {
+    return this._enabled && (this._parent?.enabledInTree ?? true);
+  }
+  /**
+   * Whether pointers stop at this element. Those that are not let clicks through to what is behind
+   * them, such as the game.
+   */
+  get interactive() {
+    return this._interactive;
+  }
+  set interactive(value: boolean) {
+    this._interactive = !!value;
+  }
+  /** Whether the element can be reached with the keyboard or a gamepad */
+  get focusable() {
+    return this._focusable;
+  }
+  set focusable(value: boolean) {
+    this._focusable = !!value;
+  }
+  /** CSS mouse cursor over the element, that of the parent when empty */
+  get cursor() {
+    return this._cursor;
+  }
+  set cursor(value: string) {
+    this._cursor = value ?? '';
+  }
+  /** Opacity of the element with everything in it, from 0 to 1 */
+  get opacity() {
+    return this._opacity;
+  }
+  set opacity(value: number) {
+    if (value !== this._opacity) {
+      this._opacity = value;
+      this.invalidatePaint();
+    }
+  }
+  /** Width the element asks its container for, 0 to take it from the content */
+  get width() {
+    return this._width;
+  }
+  set width(value: number) {
+    this._width = Math.max(0, value || 0);
+    this.invalidateLayout();
+  }
+  /** Height the element asks its container for, 0 to take it from the content */
+  get height() {
+    return this._height;
+  }
+  set height(value: number) {
+    this._height = Math.max(0, value || 0);
+    this.invalidateLayout();
+  }
+  /** Smallest width and height the element asks for */
+  get minSize(): Immutable<Vector2> {
+    return this._minSize;
+  }
+  set minSize(value: number | ArrayLike<number>) {
+    this._minSize.set(parseUIVector2(value));
+    this.invalidateLayout();
+  }
+  /** Largest width and height the element asks for, 0 for no limit */
+  get maxSize(): Immutable<Vector2> {
+    return this._maxSize;
+  }
+  set maxSize(value: number | ArrayLike<number>) {
+    this._maxSize.set(parseUIVector2(value));
+    this.invalidateLayout();
+  }
+  /** Moves the element without affecting the layout */
+  get translation(): Immutable<Vector2> {
+    return this._translation;
+  }
+  set translation(value: number | ArrayLike<number>) {
+    this._translation.set(parseUIVector2(value));
+    this.renderTransformChanged();
+  }
+  /** Turns the element without affecting the layout, in degrees, clockwise */
+  get rotation() {
+    return this._rotation;
+  }
+  set rotation(value: number) {
+    this._rotation = value;
+    this.renderTransformChanged();
+  }
+  /** Scales the element without affecting the layout */
+  get scale(): Immutable<Vector2> {
+    return this._scale;
+  }
+  set scale(value: number | ArrayLike<number>) {
+    this._scale.set(parseUIVector2(value));
+    this.renderTransformChanged();
+  }
+  /** Point the element is turned and scaled around, as a fraction of its size */
+  get pivot(): Immutable<Vector2> {
+    return this._pivot;
+  }
+  set pivot(value: number | ArrayLike<number>) {
+    this._pivot.set(parseUIVector2(value));
+    this.renderTransformChanged();
+  }
+  /** Opacity the element and what is in it are drawn with */
+  get paintOpacity() {
+    return this._opacity;
+  }
+  /** Colors what the element draws, not what is in it. Several elements can share one. */
+  get shader() {
+    return this._shader;
+  }
+  set shader(shader: Nullable<UIShader>) {
+    if (shader !== this._shader) {
+      this._shader = shader;
+      this.invalidatePaint();
+    }
+  }
+  /** Size the element asked for in the last layout */
+  get desiredSize(): Immutable<UISize> {
+    return this._desiredSize;
+  }
+  /** Place in the container, in its units, from the last layout; without rotation and scale */
+  get rect(): Immutable<UIRect> {
+    return this._rect;
+  }
+  /** Width from the last layout */
+  get actualWidth() {
+    return this._rect.width;
+  }
+  /** Height from the last layout */
+  get actualHeight() {
+    return this._rect.height;
+  }
+  /** From the units of this element to those of the document, from the last layout */
+  get documentTransform(): Immutable<UITransform> {
+    return this._world;
+  }
+  /** Smallest upright rectangle around the element in the units of the document */
+  get documentBounds(): UIRect {
+    return this._world.getBounds(0, 0, this._rect.width, this._rect.height);
+  }
+  /** Converts a position in the document to one in this element */
+  documentToLocal(x: number, y: number): { x: number; y: number } {
+    const out = { x: NaN, y: NaN };
+    this._world.inverseTransformPoint(x, y, out);
+    return out;
+  }
+  /** Whether a mouse is over the element, or over something in it */
+  get hovered() {
+    return this._hovered;
+  }
+  /** Whether a pointer, a key or a gamepad button is pressed on the element, or on something in it */
+  get pressed() {
+    return this._pressed;
+  }
+  /** Whether the element has the focus */
+  get focused() {
+    return this._document?.focusedElement === this;
+  }
+  /** Gives the focus to this element, so that it gets input from the keyboard and gamepads */
+  focus() {
+    if (this._document) {
+      this._document.focusedElement = this;
+    }
+  }
+  /** Takes the element out of its container. It can be put into another one. */
+  remove() {
+    this._parent?.removeChild(this);
+    return this;
+  }
+  dispose() {
+    if (!this._disposed) {
+      this.remove();
+      this.dispatchEvent('dispose');
+      this.onDispose();
+      this._disposed = true;
+    }
+  }
+
+  // To override
+
+  /**
+   * Tells how much space the content of the element needs. {@link UIElement.width} and the other size
+   * properties are applied to the result.
+   *
+   * @param availableWidth - Width the container can give, Infinity when there is no limit. Text breaks
+   * its lines to fit in it.
+   * @param availableHeight - Height the container can give, Infinity when there is no limit
+   */
+  measure(_availableWidth: number, _availableHeight: number): UISize {
+    return { width: 0, height: 0 };
+  }
+  /** Called with the space the element got. Containers place their children in it. */
+  arrange(_width: number, _height: number): void {}
+  /** Draws the element, before its children are drawn */
+  paint(_painter: UIPainter): void {}
+  /**
+   * Whether a pointer is on the element. Override it for other shapes than rectangles.
+   *
+   * @param x - Position in the units of the element, from its top left corner
+   * @param y - Position in the units of the element, from its top left corner
+   */
+  hitTest(x: number, y: number): boolean {
+    return x >= 0 && y >= 0 && x < this._rect.width && y < this._rect.height;
+  }
+  /** Called when a pointer event gets to the element, before the listeners are */
+  onPointer(_ev: UIPointerEvent): void {}
+  /**
+   * Called for a direction given with the keyboard or a gamepad while the focus is on this element or on
+   * something in it. Return true if the element took care of it; false lets the parents have it, and in
+   * the end moves the focus to the nearest element in that direction.
+   */
+  navigate(_ev: UINavigationEvent): boolean {
+    return false;
+  }
+  /** Called when the hovered, pressed, focused or enabled state changes */
+  onStateChanged(): void {}
+  /**
+   * Called in every frame after {@link UIElement.requestUpdate}, until it returns false.
+   * For animations.
+   *
+   * @param deltaTime - Seconds since the last frame
+   */
+  update(_deltaTime: number): boolean {
+    return false;
+  }
+  /** Called after the element became part of a document */
+  protected onAttached(): void {}
+  /** Called before the element stops being part of a document */
+  protected onDetached(): void {}
+  protected onDispose() {
+    for (const texture of this._styleTextures?.values() ?? []) {
+      texture.dispose();
+    }
+    this._styleTextures = null;
+  }
+
+  // For derived classes
+
+  /** To call when something changed that affects the size of the element or the places of its children */
+  invalidateLayout() {
+    let element: Nullable<UIElement> = this as UIElement;
+    while (element) {
+      element._measured = false;
+      element._arranged = false;
+      element = element._parent;
+    }
+    this._document?._layoutChanged();
+  }
+  /** To call when the element should look different */
+  invalidatePaint() {
+    this._document?._paintChanged();
+  }
+  /** Asks for {@link UIElement.update} to be called in every frame, starting with the next one */
+  requestUpdate() {
+    this._document?._requestUpdate(this);
+  }
+  /**
+   * Reads a style property: the value set on this element, or else the default.
+   *
+   * Style properties remember whether they were set. Those that were not can get their value from
+   * somewhere else and are not saved.
+   */
+  getStyle<T>(name: string, defaultValue: T): T {
+    return this._style.has(name) ? (this._style.get(name) as T) : defaultValue;
+  }
+  /** Sets a style property */
+  setStyle(name: string, value: unknown, affects: 'paint' | 'layout' = 'paint') {
+    if (this._style.has(name) && sameStyle(this._style.get(name), value)) {
+      return;
+    }
+    this._style.set(name, value);
+    this.retainStyleTexture(name, value);
+    if (affects === 'layout') {
+      this.invalidateLayout();
+    } else {
+      this.invalidatePaint();
+    }
+  }
+  /** Whether a style property was set on this element */
+  isStyleSet(name: string) {
+    return this._style.has(name);
+  }
+  /** Returns a style property to its default */
+  resetStyle(name: string) {
+    if (this._style.delete(name)) {
+      this.retainStyleTexture(name, null);
+      this.invalidateLayout();
+    }
+  }
+  /**
+   * Gets the texture of an image, or null while it is loading. The layout is updated when it is there.
+   */
+  protected getTexture(source: UIImageSource): Nullable<Texture2D> {
+    return typeof source === 'string'
+      ? source
+        ? (this._document?._getTexture(source, this) ?? null)
+        : null
+      : source && !source.disposed
+        ? source
+        : null;
+  }
+  /**
+   * Gets the fonts for some text by preference: a font file, that of the document or the project when
+   * none is given, then the fonts of the system.
+   */
+  protected getFonts(font = '', family = '', weight = 400, italic = false): GlyphFont[] {
+    return (
+      this._document?._getFonts(font, family, weight, italic, this) ?? [
+        SystemFont.get({ family, weight, italic })
+      ]
+    );
+  }
+
+  // For the framework
+
+  /** @internal */
+  _setParent(parent: Nullable<UIPanel>) {
+    this._parent = parent;
+  }
+  /** @internal */
+  _setDocument(document: Nullable<UIDocument>) {
+    if (document !== this._document) {
+      if (this._document) {
+        this.onDetached();
+        this._document._elementRemoved(this);
+        this._hovered = this._pressed = false;
+      }
+      this._document = document;
+      if (document) {
+        this.onAttached();
+      }
+    }
+  }
+  /** @internal */
+  _setState(state: 'hovered' | 'pressed', on: boolean) {
+    const key = `_${state}` as const;
+    if (this[key] !== on) {
+      this[key] = on;
+      this.onStateChanged();
+    }
+  }
+  /** @internal */
+  _measure(availableWidth: number, availableHeight: number): UISize {
+    if (
+      this._measured &&
+      availableWidth === this._measuredWidth &&
+      availableHeight === this._measuredHeight
+    ) {
+      return this._desiredSize;
+    }
+    this._measured = true;
+    this._measuredWidth = availableWidth;
+    this._measuredHeight = availableHeight;
+    // What is measured for another space has to be placed again even if the size stays the same
+    this._arranged = false;
+    const desired = this._desiredSize;
+    if (this._visibility === 'collapsed') {
+      desired.width = desired.height = 0;
+      return desired;
+    }
+    const maxWidth = this._maxSize.x || Infinity;
+    const maxHeight = this._maxSize.y || Infinity;
+    const content = this.measure(
+      this._width || Math.min(Math.max(availableWidth, this._minSize.x), maxWidth),
+      this._height || Math.min(Math.max(availableHeight, this._minSize.y), maxHeight)
+    );
+    desired.width = Math.max(Math.min(this._width || content.width, maxWidth), this._minSize.x);
+    desired.height = Math.max(Math.min(this._height || content.height, maxHeight), this._minSize.y);
+    return desired;
+  }
+  /** @internal */
+  _arrange(x: number, y: number, width: number, height: number, angle: number) {
+    const rect = this._rect;
+    width = Math.max(0, width);
+    height = Math.max(0, height);
+    const resized = width !== rect.width || height !== rect.height;
+    rect.x = x;
+    rect.y = y;
+    rect.width = width;
+    rect.height = height;
+    this._angle = angle;
+    if (resized || !this._arranged) {
+      this._arranged = true;
+      if (this._visibility !== 'collapsed') {
+        this.arrange(width, height);
+      }
+    }
+  }
+  /** @internal */
+  _updateTransform(parent: Nullable<Immutable<UITransform>>) {
+    const { x, y, width, height } = this._rect;
+    const world = this._world;
+    if (parent) {
+      world.copyFrom(parent).translate(x, y);
+    } else {
+      world.set(1, 0, 0, 1, x, y);
+    }
+    if (this._angle !== 0) {
+      world
+        .translate(width * 0.5, height * 0.5)
+        .rotate(this._angle)
+        .translate(-width * 0.5, -height * 0.5);
+    }
+    if (this._hasRenderTransform) {
+      const pivotX = width * this._pivot.x;
+      const pivotY = height * this._pivot.y;
+      world
+        .translate(pivotX + this._translation.x, pivotY + this._translation.y)
+        .rotate(this._rotation)
+        .scale(this._scale.x, this._scale.y)
+        .translate(-pivotX, -pivotY);
+    }
+  }
+  /** @internal */
+  get _isTransformed() {
+    return this._hasRenderTransform || this._angle !== 0;
+  }
+  private renderTransformChanged() {
+    this._hasRenderTransform =
+      this._translation.x !== 0 ||
+      this._translation.y !== 0 ||
+      this._rotation !== 0 ||
+      this._scale.x !== 1 ||
+      this._scale.y !== 1;
+    this._document?._transformChanged();
+  }
+  private retainStyleTexture(name: string, value: unknown) {
+    this._styleTextures?.get(name)?.dispose();
+    this._styleTextures?.delete(name);
+    if (value && typeof value === 'object' && (value as Texture2D).isTexture2D?.()) {
+      (this._styleTextures ??= new Map()).set(name, new DRef(value as Texture2D));
+    }
+  }
+}
+
+/**
+ * An element that holds others and places them.
+ *
+ * To place children in a new way, derive from this class and override {@link UIPanel.measure} and
+ * {@link UIPanel.arrange}, using {@link UIPanel.measureChild} and {@link UIPanel.arrangeChild}. Children
+ * can go anywhere, in any size and at any angle. Properties of each child, such as its angle in a
+ * circle, go into a class derived from {@link UISlot}, see {@link UIPanel.slotClass}.
+ *
+ * @public
+ */
+export class UIPanel<S extends UISlot = UISlot> extends UIElement {
+  private readonly _children: UIElement[] = [];
+  private _clipping = false;
+  /** Class with the properties this container has for each child */
+  get slotClass(): new () => S {
+    return UISlot as new () => S;
+  }
+  get children(): readonly UIElement[] {
+    return this._children;
+  }
+  /** Children that take part in the layout: all that are not collapsed */
+  get layoutChildren(): UIElement[] {
+    return this._children.filter((child) => child.visibility !== 'collapsed');
+  }
+  /** Whether what children draw outside of this element is cut off */
+  get clipping() {
+    return this._clipping;
+  }
+  set clipping(value: boolean) {
+    this._clipping = !!value;
+    this.invalidatePaint();
+  }
+  /**
+   * Puts an element into this container.
+   *
+   * @param child - The element. It is taken out of the container it is in.
+   * @param slot - Properties of {@link UIPanel.slotClass} to set
+   * @returns The element
+   */
+  addChild<T extends UIElement>(child: T, slot?: UIProps<S>): T {
+    return this.insertChild(child, this._children.length, slot);
+  }
+  /** Puts an element into this container, before the one at an index */
+  insertChild<T extends UIElement>(child: T, index: number, slot?: UIProps<S>): T {
+    for (let p: Nullable<UIElement> = this; p; p = p.parent) {
+      if (p === child) {
+        throw new Error('UIPanel: an element can not be put into itself');
+      }
+    }
+    const old = child.parent === this ? this._children.indexOf(child) : -1;
+    if (old >= 0 && old < index) {
+      index--;
+    }
+    child.remove();
+    this._children.splice(Math.min(Math.max(index, 0), this._children.length), 0, child);
+    child._setParent(this);
+    if (child.slot.constructor !== this.slotClass) {
+      child.slot = this.adoptSlot(child.slot);
+    }
+    if (slot) {
+      Object.assign(child.slot, slot);
+    }
+    setDocument(child, this.document);
+    this.invalidateLayout();
+    return child;
+  }
+  /** Takes an element out of this container, without disposing it */
+  removeChild(child: UIElement) {
+    const index = this._children.indexOf(child);
+    if (index >= 0) {
+      setDocument(child, null);
+      this._children.splice(index, 1);
+      child._setParent(null);
+      this.invalidateLayout();
+    }
+    return child;
+  }
+  /** Disposes all elements in this container */
+  clearChildren() {
+    for (const child of [...this._children]) {
+      child.dispose();
+    }
+  }
+  /** Finds the first element with a name in this one */
+  find(name: string): Nullable<UIElement> {
+    for (const child of this._children) {
+      const found = child.name === name ? child : child instanceof UIPanel ? child.find(name) : null;
+      if (found) {
+        return found;
+      }
+    }
+    return null;
+  }
+
+  // To override
+
+  /** The children in the order they are drawn, the last on top */
+  get paintOrder(): readonly UIElement[] {
+    return this._children;
+  }
+  /** Children overlap in the whole container by default */
+  measure(availableWidth: number, availableHeight: number): UISize {
+    const size = { width: 0, height: 0 };
+    for (const child of this.layoutChildren) {
+      const { width, height } = this.measureChild(child, availableWidth, availableHeight);
+      size.width = Math.max(size.width, width);
+      size.height = Math.max(size.height, height);
+    }
+    return size;
+  }
+  arrange(width: number, height: number): void {
+    for (const child of this.layoutChildren) {
+      this.arrangeChild(child, 0, 0, width, height);
+    }
+  }
+  /**
+   * Makes a slot for a child that comes with one of another class.
+   * @param slot - The slot the child has
+   */
+  protected adoptSlot(slot: UISlot): S {
+    const result = new this.slotClass();
+    if (slot instanceof UIScriptSlot) {
+      applyScriptProps(result, slot.config);
+    } else if (slot instanceof UIOverlaySlot && result instanceof UIOverlaySlot) {
+      result.padding = slot.padding;
+      result.hAlign = slot.hAlign;
+      result.vAlign = slot.vAlign;
+    }
+    return result;
+  }
+
+  // For derived classes
+
+  /**
+   * Gets the size a child wants.
+   * @param availableWidth - Width it can have at most, Infinity for no limit
+   * @param availableHeight - Height it can have at most, Infinity for no limit
+   */
+  protected measureChild(
+    child: UIElement,
+    availableWidth: number,
+    availableHeight: number
+  ): Immutable<UISize> {
+    return child._measure(Math.max(0, availableWidth), Math.max(0, availableHeight));
+  }
+  /**
+   * Places a child. Every child that is not collapsed has to be placed in {@link UIPanel.arrange}.
+   *
+   * @param x - Left side in the units of this container
+   * @param y - Top side in the units of this container
+   * @param angle - Turns the child around its center, in degrees, clockwise
+   */
+  protected arrangeChild(child: UIElement, x: number, y: number, width: number, height: number, angle = 0) {
+    child._arrange(x, y, width, height, angle);
+  }
+  protected onDispose() {
+    this.clearChildren();
+    super.onDispose();
+  }
+}
+
+/** Sets the properties a class declares with {@link scriptProp} */
+function applyScriptProps(target: object, config: RuntimeScriptConfig) {
+  for (const { name } of getRuntimeScriptProperties(target.constructor as GenericConstructor)) {
+    if (config[name] !== undefined) {
+      (target as Record<string, unknown>)[name] = config[name];
+    }
+  }
+}
+
+function sameStyle(a: unknown, b: unknown) {
+  return (
+    a === b ||
+    (a instanceof Float32Array &&
+      b instanceof Float32Array &&
+      a.length === b.length &&
+      a.every((component, i) => component === b[i]))
+  );
+}
+
+function setDocument(element: UIElement, document: Nullable<UIDocument>) {
+  element._setDocument(document);
+  if (element instanceof UIPanel) {
+    for (const child of element.children) {
+      setDocument(child, document);
+    }
+  }
+}

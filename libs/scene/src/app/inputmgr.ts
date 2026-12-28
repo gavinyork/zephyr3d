@@ -160,6 +160,8 @@ export class InputManager implements InputStateSource {
   private _activeGamepad: Nullable<GamepadState>;
   private _lastDevice: Nullable<InputDeviceKind>;
   private readonly _actionMaps: InputActionMap<any>[];
+  /** Whether the user interface keeps all input to itself */
+  private _captured: boolean;
   /**
    * Creates an instance of InputManager bound to the given application/canvas.
    *
@@ -211,6 +213,7 @@ export class InputManager implements InputStateSource {
     this._activeGamepad = null;
     this._lastDevice = null;
     this._actionMaps = [];
+    this._captured = false;
   }
   /**
    * Begin listening to DOM events on the target element.
@@ -346,14 +349,34 @@ export class InputManager implements InputStateSource {
   /**
    * The active gamepad: the one operated most recently, or the first connected
    * one. Null if no gamepad with the standard layout has been used yet - browsers
-   * only expose a gamepad after one of its buttons has been pressed.
+   * only expose a gamepad after one of its buttons has been pressed - or while a modal user
+   * interface is open.
    */
   get gamepad(): Nullable<GamepadState> {
+    return this._captured ? null : this._activeGamepad;
+  }
+  /** All connected gamepads with the standard layout; none while a modal user interface is open. */
+  get gamepads(): GamepadState[] {
+    return this._captured ? [] : this._gamepads.filter((pad) => pad?.connected);
+  }
+  /**
+   * The active gamepad, for the user interface.
+   * @internal
+   */
+  get _uiGamepad(): Nullable<GamepadState> {
     return this._activeGamepad;
   }
-  /** All connected gamepads with the standard layout. */
-  get gamepads(): GamepadState[] {
-    return this._gamepads.filter((pad) => pad?.connected);
+  /**
+   * Keeps polled input from the game while a modal user interface is open. What is held down is released.
+   * @internal
+   */
+  _setCaptured(captured: boolean) {
+    if (captured !== this._captured) {
+      if (captured) {
+        this._releaseKeysAndButtons();
+      }
+      this._captured = captured;
+    }
   }
   /**
    * Device that was operated most recently, e.g. to show matching button
@@ -445,7 +468,7 @@ export class InputManager implements InputStateSource {
       this._lastDevice = 'keyboardMouse';
     }
     this._pollGamepads();
-    let blocked = false;
+    let blocked = this._captured;
     for (let i = this._actionMaps.length - 1; i >= 0; i--) {
       const map = this._actionMaps[i];
       map._evaluate(blocked ? null : this, deltaTime);
@@ -472,15 +495,18 @@ export class InputManager implements InputStateSource {
     }
   }
   private _releaseAll() {
+    this._releaseKeysAndButtons();
+    for (const pad of this._gamepads) {
+      pad?._reset();
+    }
+  }
+  private _releaseKeysAndButtons() {
     for (const ev of [...this._keysDown.values()]) {
       const up = new KeyboardEvent('keyup', { code: ev.code, key: ev.key, location: ev.location });
       this._keyboardHandler.call(this._target, up);
     }
     for (const pointerId of [...this._pointerButtons.keys()]) {
       this._setPointerButtons(pointerId, 0, false);
-    }
-    for (const pad of this._gamepads) {
-      pad?._reset();
     }
   }
   private _setPointerButtons(pointerId: number, mask: number, consumed: boolean) {

@@ -127,6 +127,7 @@ import {
   getJSONStringClass,
   getJSONArrayClass
 } from './json';
+import { getUIClasses } from './ui';
 import { getScriptAttachmentClass } from './scene/script';
 import {
   ConstantBooleanNode,
@@ -253,6 +254,11 @@ import type { Primitive } from '../../render';
 import { FunctionCallNode, FunctionInputNode, FunctionOutputNode } from '../blueprint/material/func';
 import { getSpriteClass } from './scene/sprite';
 import type { FontAssetFetchOptions } from '../../asset';
+
+/** Whether a property is saved even when it has the default value, or has none to compare with */
+function isAlwaysSaved(prop: PropertyAccessor<any>) {
+  return !!prop.isSet || (prop.default === undefined && !prop.getDefaultValue);
+}
 
 const defaultValues: Record<PropertyType, any> = {
   bool: false,
@@ -401,6 +407,7 @@ export class ResourceManager {
         getBatchGroupClass(),
         getSceneClass(this),
         getGrassDisturberClass(),
+        ...getUIClasses(),
         getSubsurfaceProfileClass(),
         getSSSProfileClass(),
         ...getMeshMaterialClass(),
@@ -717,6 +724,26 @@ export class ResourceManager {
     if (!this._classMap.has(cls.ctor)) {
       this._classMap.set(cls.ctor, cls);
       this.registerProps(cls);
+    }
+  }
+  /**
+   * Forget a class registered with {@link ResourceManager.registerClass}, for a class made by a
+   * script that was built again.
+   *
+   * @param ctor - The class
+   */
+  unregisterClass(ctor: GenericConstructor) {
+    const cls = this._classMap.get(ctor);
+    if (cls) {
+      for (const prop of this._clsPropMap.get(cls) ?? []) {
+        const path = this._propNameMap.get(prop);
+        if (path) {
+          delete this._propMap[path];
+          this._propNameMap.delete(prop);
+        }
+      }
+      this._clsPropMap.delete(cls);
+      this._classMap.delete(ctor);
     }
   }
   /**
@@ -1742,6 +1769,9 @@ export class ResourceManager {
         continue;
       }
       const k = prop.name;
+      if (prop.isSet && json[k] === undefined) {
+        continue;
+      }
       promises.push(
         (async () => {
           try {
@@ -1860,7 +1890,7 @@ export class ResourceManager {
         continue;
       }
       const persistent = prop.isPersistent?.call(obj) ?? true;
-      if (!persistent) {
+      if (!persistent || (prop.isSet && !prop.isSet.call(obj))) {
         continue;
       }
       const tmpVal: RequireOptionals<PropertyValue> = {
@@ -1927,32 +1957,23 @@ export class ResourceManager {
         }
         case 'float':
         case 'int':
-          if (
-            (prop.default === undefined && !prop.getDefaultValue) ||
-            this.getDefaultValue(obj, prop) !== tmpVal.num[0]
-          ) {
+          if (isAlwaysSaved(prop) || this.getDefaultValue(obj, prop) !== tmpVal.num[0]) {
             json[k] = tmpVal.num[0];
           }
           break;
         case 'string':
-          if (
-            (prop.default === undefined && !prop.getDefaultValue) ||
-            this.getDefaultValue(obj, prop) !== tmpVal.str[0]
-          ) {
+          if (isAlwaysSaved(prop) || this.getDefaultValue(obj, prop) !== tmpVal.str[0]) {
             json[k] = tmpVal.str[0];
           }
           break;
         case 'bool':
-          if (
-            (prop.default === undefined && !prop.getDefaultValue) ||
-            this.getDefaultValue(obj, prop) !== tmpVal.bool[0]
-          ) {
+          if (isAlwaysSaved(prop) || this.getDefaultValue(obj, prop) !== tmpVal.bool[0]) {
             json[k] = tmpVal.bool[0];
           }
           break;
         case 'vec2':
         case 'int2':
-          if (prop.default !== undefined || !!prop.getDefaultValue) {
+          if (!isAlwaysSaved(prop)) {
             const v = this.getDefaultValue(obj, prop);
             if (v[0] === tmpVal.num[0] && v[1] === tmpVal.num[1]) {
               break;
@@ -1963,7 +1984,7 @@ export class ResourceManager {
         case 'vec3':
         case 'int3':
         case 'rgb':
-          if (prop.default !== undefined || !!prop.getDefaultValue) {
+          if (!isAlwaysSaved(prop)) {
             const v = this.getDefaultValue(obj, prop);
             if (v[0] === tmpVal.num[0] && v[1] === tmpVal.num[1] && v[2] === tmpVal.num[2]) {
               break;
@@ -1974,7 +1995,7 @@ export class ResourceManager {
         case 'vec4':
         case 'int4':
         case 'rgba':
-          if (prop.default !== undefined || !!prop.getDefaultValue) {
+          if (!isAlwaysSaved(prop)) {
             const v = this.getDefaultValue(obj, prop);
             if (
               v[0] === tmpVal.num[0] &&

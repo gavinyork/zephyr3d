@@ -1,5 +1,5 @@
 import type { PerspectiveCamera, Scene } from '@zephyr3d/scene';
-import type { TimestampQueryStatus } from '@zephyr3d/device';
+import type { FrameBuffer, TimestampQueryStatus } from '@zephyr3d/device';
 
 /** Backends the harness can drive. Extend alongside playwright.config.ts. */
 export type BackendId = 'webgl2' | 'webgpu';
@@ -58,6 +58,11 @@ export interface VisualScene {
    * be pure: the harness replays scenes in arbitrary order.
    */
   onFrame?: (ctx: SceneContext, frame: number) => void;
+  /**
+   * Called after each frame was rendered, to draw over it into the capture framebuffer. The engine
+   * draws user interfaces to the screen, which is not captured.
+   */
+  overlay?: (target: FrameBuffer) => void;
   tolerance?: Tolerance;
   /**
    * Set to false for a scene whose output is known to vary from run to run.

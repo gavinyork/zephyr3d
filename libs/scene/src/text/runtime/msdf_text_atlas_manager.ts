@@ -5,8 +5,10 @@ import { MSDFGlyphAtlas } from './msdf_glyph_atlas';
 import { SystemFont } from './system_font';
 import { SystemGlyphAtlas } from './system_glyph_atlas';
 
+/** Outlines can be as wide as this: an eighth of the font size for glyphs of 64 texels */
 const DEFAULT_DISTANCE_RANGE = 8;
-const DEFAULT_PADDING = 6;
+/** The range and a texel for filtering */
+const DEFAULT_PADDING = 9;
 
 /**
  * Manages the glyph atlases of font assets and system fonts.
