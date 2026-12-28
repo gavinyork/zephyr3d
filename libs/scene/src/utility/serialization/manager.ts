@@ -730,7 +730,9 @@ export class ResourceManager {
    * @returns The asset ID string, or `null` if unknown.
    */
   getAssetId(asset: unknown) {
-    return this._allocated.get(asset) ?? null;
+    const id = this._allocated.get(asset) ?? null;
+    // A moved asset is known by where it is now
+    return id?.startsWith('/') ? this._vfs.resolvePath(id) : id;
   }
   /**
    * Associate an asset ID to a loaded/allocated asset.
@@ -1133,7 +1135,7 @@ export class ResourceManager {
    * @returns A Promise resolving to the loaded model object, or `null` if failed.
    */
   async fetchModel(path: string, scene: Scene, options?: ModelFetchOptions) {
-    const id = this.VFS.normalizePath(path);
+    const id = this.VFS.resolvePath(path);
     const model = await this._assetManager.fetchModel(scene, id, options);
     if (model) {
       model.prefabId = id;
@@ -1284,7 +1286,7 @@ export class ResourceManager {
    * @returns A Promise resolving to the prefab json object, or `null` on failure.
    */
   async loadPrefabContent(path: string): Promise<Nullable<{ type: string; data: object }>> {
-    const normalizedPath = this._vfs.normalizePath(path);
+    const normalizedPath = this._vfs.resolvePath(path);
     const cached = this._prefabContentCache?.get(normalizedPath);
     if (cached) {
       return cached;
@@ -1316,7 +1318,7 @@ export class ResourceManager {
       ASSERT(json?.type === 'SceneNode', 'Invalid prefab format');
       const tmpNode = new DRef(new SceneNode(parent.scene));
       tmpNode.get()!.remove();
-      tmpNode.get()!.prefabId = this._vfs.normalizePath(path);
+      tmpNode.get()!.prefabId = this._vfs.resolvePath(path);
       const node = (await this.deserializeObject<SceneNode>(
         tmpNode.get(),
         json['data'] as Record<string, unknown>
@@ -1557,6 +1559,21 @@ export class ResourceManager {
     this._prefabContentCache?.clear();
     this._assetManager.clearCache();
   }
+  /** Files the tracked materials under where their assets are now, as getAssetId() names them */
+  private followMovedMaterials() {
+    for (const [id, refs] of [...this._materialsByAssetId]) {
+      const current = id.startsWith('/') ? this._vfs.resolvePath(id) : id;
+      if (current !== id) {
+        this._materialsByAssetId.delete(id);
+        const existing = this._materialsByAssetId.get(current);
+        if (existing) {
+          refs.forEach((ref) => existing.add(ref));
+        } else {
+          this._materialsByAssetId.set(current, refs);
+        }
+      }
+    }
+  }
   private handleVFSChanged(
     type: 'created' | 'deleted' | 'moved' | 'modified',
     path: string,
@@ -1569,6 +1586,7 @@ export class ResourceManager {
         this._assetManager.clearCache();
         return;
       }
+      this.followMovedMaterials();
       const normalizedOldPath = this._vfs.normalizePath(oldPath);
       const normalizedPath = this._vfs.normalizePath(path);
       const recursive = itemType === 'directory';

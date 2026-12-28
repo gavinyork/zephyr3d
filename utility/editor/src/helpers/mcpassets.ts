@@ -10,6 +10,7 @@ import { ProjectService } from '../core/services/project';
 import { ResourceService } from '../core/services/resource';
 import { DerivedAssetService } from '../core/services/derivedassets';
 import { eventBus } from '../core/eventbus';
+import { occupiedPathError } from '../core/services/assetfiles';
 import { findMcpNode } from './mcpnodeid';
 
 function checkWritableDir(dir: string) {
@@ -42,6 +43,7 @@ export async function importModelAsset(_editor: Editor, params: any) {
       if (dir && dir !== '/' && !(await fs.exists(dir))) {
         await fs.makeDirectory(dir, true);
       }
+      // eslint-disable-next-line no-restricted-syntax -- in memory
       await fs.writeFile(path, base64ToUint8Array(String(file.content)).buffer as ArrayBuffer, {
         encoding: 'binary',
         create: true
@@ -63,6 +65,10 @@ export async function importModelAsset(_editor: Editor, params: any) {
     typeof params.name === 'string' && params.name.trim()
       ? params.name.trim().replace(/\.zprefab$/i, '')
       : PathUtils.basename(srcPath, ext);
+  const occupied = occupiedPathError(ProjectService.VFS.join(dest.path, `${name}.zprefab`));
+  if (occupied) {
+    return { prefab_path: null, err: occupied };
+  }
   const model = await ResourceService.importModel(srcVFS, srcPath);
   const generateLods = params.generate_lods !== false;
   await ResourceService.savePrefab(model, getEngine().resourceManager, name, dest.path, srcVFS, {

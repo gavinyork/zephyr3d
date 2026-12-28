@@ -226,7 +226,8 @@ export type ZephyrEditorDesktopAPI = {
       path: string,
       options?: DesktopFSListOptions
     ): Promise<DesktopFileMetadata[]>;
-    deleteDirectory(scope: DesktopFSScope, path: string, recursive?: boolean): Promise<void>;
+    /** trash: into the system trash instead of for good */
+    deleteDirectory(scope: DesktopFSScope, path: string, recursive?: boolean, trash?: boolean): Promise<void>;
     readFile(
       scope: DesktopFSScope,
       path: string,
@@ -238,7 +239,7 @@ export type ZephyrEditorDesktopAPI = {
       data: ArrayBuffer | string,
       options?: DesktopFSWriteOptions
     ): Promise<void>;
-    deleteFile(scope: DesktopFSScope, path: string): Promise<void>;
+    deleteFile(scope: DesktopFSScope, path: string, trash?: boolean): Promise<void>;
     exists(scope: DesktopFSScope, path: string): Promise<boolean>;
     stat(scope: DesktopFSScope, path: string): Promise<DesktopFileStat>;
     move(

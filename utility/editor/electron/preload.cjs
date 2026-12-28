@@ -35,10 +35,11 @@ contextBridge.exposeInMainWorld('zephyrEditorDesktop', {
     pickDirectory: (options) => invokeFS('pickDirectory', { options }),
     pickFile: (options) => invokeFS('pickFile', { options }),
     readDirectory: (scope, path, options) => invokeFS('readDirectory', { scope, path, options }),
-    deleteDirectory: (scope, path, recursive) => invokeFS('deleteDirectory', { scope, path, recursive }),
+    deleteDirectory: (scope, path, recursive, trash) =>
+      invokeFS('deleteDirectory', { scope, path, recursive, trash }),
     readFile: (scope, path, options) => invokeFS('readFile', { scope, path, options }),
     writeFile: (scope, path, data, options) => invokeFS('writeFile', { scope, path, data, options }),
-    deleteFile: (scope, path) => invokeFS('deleteFile', { scope, path }),
+    deleteFile: (scope, path, trash) => invokeFS('deleteFile', { scope, path, trash }),
     exists: (scope, path) => invokeFS('exists', { scope, path }),
     stat: (scope, path) => invokeFS('stat', { scope, path }),
     move: (scope, sourcePath, targetPath, options) =>

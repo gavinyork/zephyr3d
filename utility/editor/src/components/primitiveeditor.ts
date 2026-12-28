@@ -15,7 +15,7 @@ import {
   PerspectiveCamera
 } from '@zephyr3d/scene';
 import { Scene } from '@zephyr3d/scene';
-import { ProjectService } from '../core/services/project';
+import type { AssetFile } from '../core/services/assetfiles';
 import { Dialog } from '../views/dlg/dlg';
 import { GraphEditor } from './blueprint/grapheditor';
 
@@ -110,26 +110,26 @@ export class PrimitiveEditor extends GraphEditor {
   get saved() {
     return this._version === 0;
   }
-  async save(path: string) {
-    if (path) {
-      const VFS = ProjectService.VFS;
-      const primitive = this._primitive.get();
-      if (!primitive) {
-        return;
-      }
-      try {
-        const json = {
-          type: 'Default',
-          data: await getEngine().resourceManager.serializeObject(primitive)
-        };
-        await VFS.writeFile(path, JSON.stringify(json, null, 2), { encoding: 'utf8', create: true });
-      } catch (err) {
-        const msg = `Save primitive failed: ${err}`;
-        console.error(msg);
-        Dialog.messageBox('Error', msg);
-      }
-      this._version = 0;
+  /** @returns False if saving failed */
+  async save(file: AssetFile): Promise<boolean> {
+    const primitive = this._primitive.get();
+    if (!primitive) {
+      return true;
     }
+    try {
+      const json = {
+        type: 'Default',
+        data: await getEngine().resourceManager.serializeObject(primitive)
+      };
+      await file.write(JSON.stringify(json, null, 2));
+    } catch (err) {
+      const msg = `Save primitive failed: ${err}`;
+      console.error(msg);
+      Dialog.messageBox('Error', msg);
+      return false;
+    }
+    this._version = 0;
+    return true;
   }
   async init(path: string) {
     const shape = await getEngine().resourceManager.fetchPrimitive(path);

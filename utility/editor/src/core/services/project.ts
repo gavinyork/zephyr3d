@@ -16,6 +16,7 @@ import {
   setSkinInfluenceLimit,
   tryGetApp
 } from '@zephyr3d/scene';
+import { AssetReferenceService } from './assetreferences';
 import { fileListFileName, libDir, projectFileName } from '../build/templates';
 import { DlgMessage } from '../../views/dlg/messagedlg';
 import { installDeps } from '../build/dep';
@@ -405,6 +406,7 @@ export class ProjectService {
       this._currentProject = '';
       this._currentProjectInfo = null;
       this.VFS = metaVFS;
+      await AssetReferenceService.attach(null);
     }
   }
   static async openProject(uuid: string): Promise<ProjectInfo> {
@@ -426,6 +428,7 @@ export class ProjectService {
     await this.writeManifest(manifest);
 
     this.VFS = createProjectVFS(getProjectStorageId(info));
+    await AssetReferenceService.attach(this.VFS);
 
     this._currentProject = uuid;
     this._currentProjectInfo = { ...info };
@@ -437,6 +440,7 @@ export class ProjectService {
       throw new Error('Current project must be closed before opening another project');
     }
     this.VFS = new HttpFS(url, { directoryReader });
+    await AssetReferenceService.attach(this.VFS);
     const settings = await this.getCurrentProjectSettings();
     const deps = Object.keys(settings.dependencies ?? {});
     if (deps.length > 0) {

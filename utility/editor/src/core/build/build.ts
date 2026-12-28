@@ -13,6 +13,7 @@ import type { AssetManifest, AssetSourceKind } from '@zephyr3d/scene';
 import { DerivedAssetService, getDerivedAssetKind } from '../services/derivedassets';
 import { shipPipelineCache } from '../services/pipelinecache';
 import { isScenePreloadPath, recordAllScenePreloads, shipScenePreloads } from '../services/assetpreload';
+import { REDIRECTS_PATH } from '../services/assetreferences';
 import { isAssistantCheckpointPath } from '../services/checkpoints';
 import { minifyBuildScripts } from '../services/jsminify';
 import type { ScriptMinifyReport } from '../services/jsminify';
@@ -430,12 +431,20 @@ export async function buildForEndUser(options: {
     (path) =>
       path.type === 'file' &&
       !isAssetMetaPath(path.path) &&
+      // In the manifest
+      path.path !== REDIRECTS_PATH &&
       // Shipped below with the sizes of the shipped files
       !isScenePreloadPath(path.path) &&
       // Editor state, not the project's
       !isAssistantCheckpointPath(path.path)
   );
-  const manifest: Required<AssetManifest> = { version: 1, textures: {}, primitives: {}, meshSDFs: [] };
+  const manifest: Required<AssetManifest> = {
+    version: 1,
+    textures: {},
+    primitives: {},
+    meshSDFs: [],
+    redirects: Object.fromEntries(vfs.redirects?.entries() ?? [])
+  };
   const assetReport: BuildAssetReport[] = [];
   for (let i = 0; i < assetFiles.length; i++) {
     const file = assetFiles[i];
@@ -483,6 +492,12 @@ export async function buildForEndUser(options: {
   await shipScenePreloads(vfs, distDir, preloadLists, { ...manifest.textures, ...manifest.primitives });
 
   const settings = await ProjectService.getCurrentProjectSettings();
+  // The page and the loading screen use these before the redirects are read
+  for (const key of ['favicon', 'startupScene', 'startupScript'] as const) {
+    if (settings[key]) {
+      settings[key] = vfs.resolvePath(settings[key]);
+    }
+  }
   const info = await ProjectService.getCurrentProjectInfo();
   const favicon = settings.favicon
     ? `<link rel="icon" type="${vfs.guessMIMEType(settings.favicon)}" href=".${settings.favicon}" />`

@@ -48,6 +48,7 @@ import { ImGui } from '@zephyr3d/imgui';
 import type { FrameBuffer, Texture2D, TextureAddressMode, TextureFilterMode } from '@zephyr3d/device';
 import { getInputNodeCategories } from './inputs';
 import { ProjectService } from '../../../core/services/project';
+import { type AssetFile, getBlueprintPath, writeAsset } from '../../../core/services/assetfiles';
 import { Dialog } from '../../../views/dlg/dlg';
 import type { NodeEditor } from '../nodeeditor';
 import { Command, CommandManager } from '../../../core/command';
@@ -139,7 +140,6 @@ export class PBRMaterialEditor extends GraphEditor {
   private _previewBuildGeneration: number;
   private _saveChain: Promise<void>;
   private _outputName: string;
-  private _blueprintPath: string;
   private readonly _cmdManager: CommandManager;
   private _savedState: Nullable<{
     props: any;
@@ -164,7 +164,6 @@ export class PBRMaterialEditor extends GraphEditor {
     this._previewTex = new DRef();
     this._blitter = new CopyBlitter();
     this._blitter.srgbOut = true;
-    this._blueprintPath = '';
     this._cmdManager = new CommandManager();
     this._savedState = null;
     this.propEditor.on('object_property_edit_finished', this.handlePropertyEditFinished, this);
@@ -379,114 +378,107 @@ export class PBRMaterialEditor extends GraphEditor {
     }
     return sanitized;
   }
-  save(path: string) {
-    const task = this._saveChain.then(() => this.saveInternal(path));
-    this._saveChain = task.catch(() => undefined);
+  /** @returns False if saving failed */
+  save(file: AssetFile): Promise<boolean> {
+    const task = this._saveChain.then(() => this.saveInternal(file));
+    this._saveChain = task.then(
+      () => undefined,
+      () => undefined
+    );
     return task;
   }
-  private async saveInternal(path: string) {
-    if (path) {
-      const VFS = ProjectService.VFS;
-      const mat = this._editMaterial.get();
-      if (!mat) {
-        return;
-      }
-      const saveRevision = this._editRevision;
-      if (mat instanceof PBRBluePrintMaterial || mat instanceof SpriteBlueprintMaterial) {
-        // Save from a freshly compiled graph snapshot, not a possibly stale preview IR.
-        ++this._previewBuildGeneration;
-        this._irChanged = false;
-        const irFrag = await this.createIR(this.fragmentEditor);
-        const irVert = mat instanceof PBRBluePrintMaterial ? await this.createIR(this.vertexEditor) : null;
-        if (!irFrag || (mat instanceof PBRBluePrintMaterial && !irVert)) {
-          Dialog.messageBox('Error', 'Save material failed: material graph contains errors');
-          return;
-        }
-        const bpPath =
-          this._blueprintPath ||
-          VFS.normalizePath(VFS.join(VFS.dirname(path), `${VFS.basename(path, VFS.extname(path))}.zbpt`));
-        // Save blueprint
-        const fragmentState = irFrag.editorState;
-        const vertexState = mat instanceof PBRBluePrintMaterial ? irVert!.editorState : undefined;
-        try {
-          await VFS.writeFile(
-            bpPath,
-            JSON.stringify(
-              {
-                type: mat instanceof PBRBluePrintMaterial ? 'PBRMaterial' : 'SpriteMaterial',
-                state: { fragment: fragmentState, vertex: vertexState }
-              },
-              null,
-              2
-            ),
-            {
-              encoding: 'utf8',
-              create: true
-            }
-          );
-          getEngine().resourceManager.invalidateBluePrint(bpPath);
-        } catch (err) {
-          const msg = `Save BluePrint failed: ${err}`;
-          console.error(msg);
-          Dialog.messageBox('Error', msg);
-          return;
-        }
-        // Save material
-        const uniforms = this.getUniforms(irFrag, irVert);
-        const content: {
-          type: string;
-          props: any;
-          data: {
-            IR: string;
-            uniformValues: BluePrintUniformValue[];
-            uniformTextures: BluePrintUniformTexture[];
-          };
-        } = {
-          type: mat instanceof PBRBluePrintMaterial ? 'PBRBluePrintMaterial' : 'SpriteBluePrintMaterial',
-          props: this.sanitizeBlueprintMaterialProps(
-            mat,
-            (await getEngine().resourceManager.serializeObjectProps(this._editMaterial.get())) as Record<
-              string,
-              unknown
-            >
-          ),
-          data: {
-            IR: bpPath,
-            uniformValues: uniforms.uniformValues,
-            uniformTextures: uniforms.uniformTextures
-          }
-        };
-        try {
-          await VFS.writeFile(path, JSON.stringify(content, null, 2), {
-            encoding: 'utf8',
-            create: true
-          });
-        } catch (err) {
-          const msg = `Save material failed: ${err}`;
-          console.error(msg);
-          Dialog.messageBox('Error', msg);
-          return;
-        }
-        await getEngine().resourceManager.reloadBluePrintMaterials();
-      } else if (mat) {
-        try {
-          const json = {
-            type: 'Default',
-            data: await getEngine().resourceManager.serializeObject(mat)
-          };
-          await VFS.writeFile(path, JSON.stringify(json, null, 2), { encoding: 'utf8', create: true });
-        } catch (err) {
-          const msg = `Save material failed: ${err}`;
-          console.error(msg);
-          Dialog.messageBox('Error', msg);
-          return;
-        }
-      }
-      if (this._editRevision === saveRevision) {
-        this._version = 0;
-      }
-      this._savedState = await this.getSavedState(mat);
+  private async saveInternal(file: AssetFile): Promise<boolean> {
+    const mat = this._editMaterial.get();
+    if (!mat) {
+      return false;
     }
+    const saveRevision = this._editRevision;
+    if (mat instanceof PBRBluePrintMaterial || mat instanceof SpriteBlueprintMaterial) {
+      // Save from a freshly compiled graph snapshot, not a possibly stale preview IR.
+      ++this._previewBuildGeneration;
+      this._irChanged = false;
+      const irFrag = await this.createIR(this.fragmentEditor);
+      const irVert = mat instanceof PBRBluePrintMaterial ? await this.createIR(this.vertexEditor) : null;
+      if (!irFrag || (mat instanceof PBRBluePrintMaterial && !irVert)) {
+        Dialog.messageBox('Error', 'Save material failed: material graph contains errors');
+        return false;
+      }
+      const bpPath = await getBlueprintPath(file.path);
+      // Save blueprint
+      const fragmentState = irFrag.editorState;
+      const vertexState = mat instanceof PBRBluePrintMaterial ? irVert!.editorState : undefined;
+      try {
+        await writeAsset(
+          bpPath,
+          JSON.stringify(
+            {
+              type: mat instanceof PBRBluePrintMaterial ? 'PBRMaterial' : 'SpriteMaterial',
+              state: { fragment: fragmentState, vertex: vertexState }
+            },
+            null,
+            2
+          )
+        );
+        getEngine().resourceManager.invalidateBluePrint(bpPath);
+      } catch (err) {
+        const msg = `Save BluePrint failed: ${err}`;
+        console.error(msg);
+        Dialog.messageBox('Error', msg);
+        return false;
+      }
+      // Save material
+      const uniforms = this.getUniforms(irFrag, irVert);
+      const content: {
+        type: string;
+        props: any;
+        data: {
+          IR: string;
+          uniformValues: BluePrintUniformValue[];
+          uniformTextures: BluePrintUniformTexture[];
+        };
+      } = {
+        type: mat instanceof PBRBluePrintMaterial ? 'PBRBluePrintMaterial' : 'SpriteBluePrintMaterial',
+        props: this.sanitizeBlueprintMaterialProps(
+          mat,
+          (await getEngine().resourceManager.serializeObjectProps(this._editMaterial.get())) as Record<
+            string,
+            unknown
+          >
+        ),
+        data: {
+          IR: bpPath,
+          uniformValues: uniforms.uniformValues,
+          uniformTextures: uniforms.uniformTextures
+        }
+      };
+      try {
+        await file.write(JSON.stringify(content, null, 2));
+      } catch (err) {
+        const msg = `Save material failed: ${err}`;
+        console.error(msg);
+        Dialog.messageBox('Error', msg);
+        return false;
+      }
+      await getEngine().resourceManager.reloadBluePrintMaterials();
+    } else if (mat) {
+      try {
+        const json = {
+          type: 'Default',
+          data: await getEngine().resourceManager.serializeObject(mat)
+        };
+        await file.write(JSON.stringify(json, null, 2));
+      } catch (err) {
+        const msg = `Save material failed: ${err}`;
+        console.error(msg);
+        Dialog.messageBox('Error', msg);
+        return false;
+      }
+    }
+    if (this._editRevision === saveRevision) {
+      this._version = 0;
+    }
+    this._savedState = await this.getSavedState(mat);
+    return true;
   }
   getUniforms(fragmentIR: MaterialBlueprintIR, vertexIR?: Nullable<MaterialBlueprintIR>) {
     const uniformValues: BluePrintUniformValue[] = [];

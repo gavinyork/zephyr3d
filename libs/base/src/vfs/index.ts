@@ -1,5 +1,6 @@
 export * from './common';
 export * from './vfs';
+export * from './redirects';
 export * from './httpfs';
 export * from './idbfs';
 export * from './memfs';

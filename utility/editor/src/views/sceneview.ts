@@ -131,6 +131,7 @@ import { ResourceService } from '../core/services/resource';
 import { DlgMessage } from './dlg/messagedlg';
 import type { RuntimeEditorMenuContext, RuntimeEditorSceneContext } from '../core/plugin';
 import type { RuntimeEditorMenuItem } from '../core/plugin';
+import { currentAssetPath } from '../core/services/assetfiles';
 import type { EditorCommands, EditorProxy } from '../core/pluginapi';
 
 type MultiTransformItem = {
@@ -499,6 +500,20 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
               label: 'Project Settings...',
               action: () => {
                 eventBus.dispatchEvent('action', 'PROJECT_SETTINGS');
+                return true;
+              }
+            },
+            {
+              label: 'Sync Asset References',
+              action: () => {
+                eventBus.dispatchEvent('action', 'SYNC_ASSET_REFERENCES');
+                return true;
+              }
+            },
+            {
+              label: 'Check Asset Links',
+              action: () => {
+                eventBus.dispatchEvent('action', 'CHECK_ASSET_LINKS');
                 return true;
               }
             },
@@ -3399,7 +3414,9 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
     }
   }
   private editMaterial(label: string, name: string, type: GenericConstructor<MeshMaterial>, path: string) {
-    Dialog.editMaterial(label, name, type, path, 800, 600);
+    Dialog.editMaterial(label, name, type, path, 800, 600).catch((err) => {
+      void DlgMessage.messageBox('Error', `Open material failed: ${err}`);
+    });
   }
   private editMaterialFunction(path: string) {
     Dialog.editMaterialFunction(path, path, 800, 600);
@@ -3539,9 +3556,7 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
         return false;
       }
       const prefabNode = node.getPrefabNode();
-      const prefabPath = prefabNode?.prefabId?.startsWith('/')
-        ? ProjectService.VFS.normalizePath(prefabNode.prefabId)
-        : '';
+      const prefabPath = prefabNode?.prefabId?.startsWith('/') ? currentAssetPath(prefabNode.prefabId) : '';
       const assetId = getEngine().resourceManager.getAssetId(node);
       const assetPath =
         typeof assetId === 'string' && assetId.startsWith('/')
@@ -4242,6 +4257,7 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
     if (answer !== 'Delete') {
       return;
     }
+    // eslint-disable-next-line no-restricted-syntax -- not an asset
     await vfs.deleteFile(PIPELINE_CACHE_FILE);
   }
   private handleTogglePipelineWarmup(camera: Camera) {

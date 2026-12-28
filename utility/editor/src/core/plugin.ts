@@ -46,6 +46,7 @@ import type {
 import { Dialog } from '../views/dlg/dlg';
 import { SceneController } from '../controllers/scenecontroller';
 import type { SceneView } from '../views/sceneview';
+import { writeAsset } from './services/assetfiles';
 import { DialogRenderer } from '../components/modal';
 
 class EditorPluginSubscription extends Disposable {
@@ -899,8 +900,7 @@ export class EditorPluginManager extends Observable<EditorEventMap> {
         readBinary: async (path) =>
           (await ProjectService.VFS.readFile(path, { encoding: 'binary' })) as ArrayBuffer,
         writeText: (path, content) => this._editor.writeProjectTextFile(path, content),
-        writeBinary: async (path, data) =>
-          await ProjectService.VFS.writeFile(path, data, { encoding: 'binary' }),
+        writeBinary: async (path, data) => await writeAsset(path, data),
         openCode: (path, language) => this._editor.openProjectCodeFile(path, language)
       },
       system: {

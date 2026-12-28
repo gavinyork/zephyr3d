@@ -252,6 +252,12 @@ export class AssetManager {
    * loads pick it up.
    */
   assetSourceResolver: Nullable<AssetSourceResolver> = null;
+  /** Where an asset is now, for cache keys: a moved one is the same asset under its old path */
+  private resolveUrl(url: string, options?: BaseFetchOptions) {
+    return (options?.overrideVFS ?? this.vfs).redirects
+      ? (options?.overrideVFS ?? this.vfs).resolvePath(url)
+      : url;
+  }
   /** @internal */
   private async resolveAssetSource(url: string, kind: AssetSourceKind, vfs?: VFS) {
     // An explicit VFS means the caller wants that file system's bytes, not a substitute
@@ -588,7 +594,7 @@ export class AssetManager {
    * @returns `true` if a cache entry existed and was removed.
    */
   releaseFontAsset(url: string, options?: BaseFetchOptions) {
-    return this.removeCacheEntry('font', this.getScopedCacheKey(url, options));
+    return this.removeCacheEntry('font', this.getScopedCacheKey(this.resolveUrl(url, options), options));
   }
   /**
    * Remove one material entry from cache.
@@ -597,7 +603,7 @@ export class AssetManager {
    * @returns `true` if an entry existed and was removed.
    */
   invalidateMaterial(url: string, options?: BaseFetchOptions) {
-    return this.removeCacheEntry('material', this.getScopedCacheKey(url, options));
+    return this.removeCacheEntry('material', this.getScopedCacheKey(this.resolveUrl(url, options), options));
   }
   /**
    * Register a texture loader (highest priority first).
@@ -637,6 +643,7 @@ export class AssetManager {
     httpRequest?: HttpRequest,
     options?: BaseFetchOptions
   ) {
+    url = this.resolveUrl(url, options);
     this.notifyRequest('text', url, options, !postProcess && !httpRequest);
     const hash = this.getScopedCacheKey(httpRequest?.urlResolver?.(url) ?? url, options);
     let P = this._textDatas[hash];
@@ -663,6 +670,7 @@ export class AssetManager {
     httpRequest?: Nullable<HttpRequest>,
     options?: BaseFetchOptions
   ): Promise<T> {
+    url = this.resolveUrl(url, options);
     this.notifyRequest('json', url, options, !postProcess && !httpRequest);
     const hash = this.getScopedCacheKey(httpRequest?.urlResolver?.(url) ?? url, options);
     let P = this._jsonDatas[hash] as Promise<T>;
@@ -689,6 +697,7 @@ export class AssetManager {
     httpRequest?: Nullable<HttpRequest>,
     options?: BaseFetchOptions
   ) {
+    url = this.resolveUrl(url, options);
     this.notifyRequest('binary', url, options, !postProcess && !httpRequest);
     const hash = this.getScopedCacheKey(httpRequest?.urlResolver?.(url) ?? url, options);
     let P = this._binaryDatas[hash];
@@ -710,6 +719,7 @@ export class AssetManager {
    * @returns A promise that resolves to the loaded (and optionally processed) font asset.
    */
   async fetchFontAsset(url: string, options?: FontAssetFetchOptions) {
+    url = this.resolveUrl(url, options);
     this.notifyRequest('font', url, options);
     const hash = this.getScopedCacheKey(url, options);
     let P = this._fontAssets[hash];
@@ -736,10 +746,11 @@ export class AssetManager {
    * @returns The cached FontAsset if it exists and is loaded, or null if not cached or still loading.
    */
   getFontAsset(url: string, options?: BaseFetchOptions): Nullable<FontAsset> {
-    const hash = this.getScopedCacheKey(url, options);
+    const hash = this.getScopedCacheKey(this.resolveUrl(url, options), options);
     return this._fontAssets[hash] instanceof Promise ? null : (this._fontAssets[hash] ?? null);
   }
   async fetchBluePrint(url: string, options?: BaseFetchOptions) {
+    url = this.resolveUrl(url, options);
     this.notifyRequest('blueprint', url, options);
     const hash = this.getScopedCacheKey(url, options);
     let P = this._bluePrints[hash];
@@ -760,6 +771,7 @@ export class AssetManager {
     url: string,
     options?: BaseFetchOptions
   ): Promise<Nullable<T>> {
+    url = this.resolveUrl(url, options);
     this.notifyRequest('material', url, options);
     const hash = this.getScopedCacheKey(url, options);
     let P = this._materials[hash] as Promise<Nullable<T>> | DWeakRef<T>;
@@ -786,6 +798,7 @@ export class AssetManager {
     url: string,
     options?: BaseFetchOptions
   ): Promise<Nullable<T>> {
+    url = this.resolveUrl(url, options);
     this.notifyRequest('primitive', url, options);
     const hash = this.getScopedCacheKey(url, options, true);
     let P = this._primitives[hash] as Promise<Nullable<T>> | DWeakRef<T>;
@@ -816,6 +829,7 @@ export class AssetManager {
    * @returns A promise that resolves to the loaded texture.
    */
   async fetchTexture<T extends BaseTexture>(url: string, options?: TextureFetchOptions<T>): Promise<T> {
+    url = this.resolveUrl(url, options);
     this.notifyRequest('texture', url, options);
     if (options?.texture) {
       return this.loadTexture(
@@ -861,6 +875,7 @@ export class AssetManager {
    * @internal
    */
   async fetchModelData(url: string, options?: ModelFetchOptions) {
+    url = this.resolveUrl(url, options);
     this.notifyRequest('model', url, options);
     // The same model with and without levels of detail are different models
     const hash = this.getScopedCacheKey(
@@ -1519,7 +1534,7 @@ export class AssetManager {
     };
   }
   invalidateBluePrint(path: string, options?: BaseFetchOptions) {
-    this.removeCacheEntry('blueprint', this.getScopedCacheKey(path, options));
+    this.removeCacheEntry('blueprint', this.getScopedCacheKey(this.resolveUrl(path, options), options));
   }
   async loadBluePrint(path: string, vfs?: VFS) {
     try {

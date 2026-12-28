@@ -3,6 +3,8 @@ import { DialogRenderer } from '../../components/modal';
 import type { DirectoryInfo, FileInfo } from '../../components/vfsrenderer';
 import { VFSRenderer } from '../../components/vfsrenderer';
 import { PathUtils, type VFS } from '@zephyr3d/base';
+import { DlgMessage } from './messagedlg';
+import { occupiedPathError } from '../../core/services/assetfiles';
 import { CustomInputTextFlags, customTextInput } from '../../components/textinput';
 
 export class DlgSaveFile extends DialogRenderer<string | null> {
@@ -123,6 +125,17 @@ export class DlgSaveFile extends DialogRenderer<string | null> {
       const sanitizedName = PathUtils.sanitizeFilename(name);
       if (sanitizedName === name) {
         const path = this._renderer.VFS.join(this._renderer.selectedDir.path, this._name[0]);
+        // Callers append the extension when it was left out
+        const extension = this._filterPatterns[this._selected[0]].slice(1);
+        const occupied =
+          occupiedPathError(path, this._renderer.VFS) ??
+          (/^\.\w+$/.test(extension) && !path.toLowerCase().endsWith(extension)
+            ? occupiedPathError(path + extension, this._renderer.VFS)
+            : null);
+        if (occupied) {
+          void DlgMessage.messageBox('Error', occupied);
+          return;
+        }
         this._renderer.off('selection_changed', this.updateSelection, this);
         this._renderer.dispose();
         this.close(path);

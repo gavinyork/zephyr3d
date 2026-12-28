@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Assets, prefabs and scripts load by the old paths of moved assets, as listed by VFS.redirects or by the redirects of a build's asset manifest, and are saved by their current paths.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}

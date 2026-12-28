@@ -38,6 +38,18 @@ export class ElectronFS extends VFS {
     await this.api().makeDirectory(this.scope, path, recursive);
   }
 
+  private _trash = 0;
+
+  /** Runs file operations with what they delete going to the system trash */
+  async withTrash<T>(run: () => Promise<T>): Promise<T> {
+    this._trash++;
+    try {
+      return await run();
+    } finally {
+      this._trash--;
+    }
+  }
+
   async revealPath(path: string) {
     await this.api().revealPath(this.scope, path);
   }
@@ -52,7 +64,7 @@ export class ElectronFS extends VFS {
   }
 
   protected async _deleteDirectory(path: string, recursive: boolean) {
-    await this.api().deleteDirectory(this.scope, path, recursive);
+    await this.api().deleteDirectory(this.scope, path, recursive, this._trash > 0);
   }
 
   protected async _readFile(path: string, options?: ReadOptions) {
@@ -64,7 +76,7 @@ export class ElectronFS extends VFS {
   }
 
   protected async _deleteFile(path: string) {
-    await this.api().deleteFile(this.scope, path);
+    await this.api().deleteFile(this.scope, path, this._trash > 0);
   }
 
   protected async _exists(path: string) {

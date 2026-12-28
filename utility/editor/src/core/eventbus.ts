@@ -28,6 +28,8 @@ type EventBusEventMap = {
   edit_primitive: [label: string, path: string];
   reveal_asset: [path: string];
   assets_deleting: [paths: string[]];
+  scripts_rewritten: [paths: string[]];
+  assets_moved: [moves: { from: string; to: string }[]];
 };
 
 export class EventBus extends Observable<EventBusEventMap> {}

@@ -6,6 +6,7 @@ import { getTextureNodeCategories } from './texture';
 import { ASSERT } from '@zephyr3d/base';
 import { ImGui } from '@zephyr3d/imgui';
 import { getInputNodeCategories } from './inputs';
+import type { AssetFile } from '../../../core/services/assetfiles';
 import { ProjectService } from '../../../core/services/project';
 import { Dialog } from '../../../views/dlg/dlg';
 import type { NodeEditorState } from '../nodeeditor';
@@ -33,27 +34,20 @@ export class MaterialFunctionEditor extends GraphEditor {
   get saved() {
     return this._version === 0;
   }
-  async save(path: string) {
-    if (path) {
-      const VFS = ProjectService.VFS;
-      // Save blueprint
-      const state = await this.getNodeEditor('function').saveState();
-      try {
-        await VFS.writeFile(
-          path,
-          JSON.stringify({ type: 'MaterialFunction', state: { func: state } }, null, 2),
-          {
-            encoding: 'utf8',
-            create: true
-          }
-        );
-      } catch (err) {
-        const msg = `Save material failed: ${err}`;
-        console.error(msg);
-        Dialog.messageBox('Error', msg);
-      }
-      this._version = 0;
+  /** @returns False if saving failed */
+  async save(file: AssetFile): Promise<boolean> {
+    // Save blueprint
+    const state = await this.getNodeEditor('function').saveState();
+    try {
+      await file.write(JSON.stringify({ type: 'MaterialFunction', state: { func: state } }, null, 2));
+    } catch (err) {
+      const msg = `Save material failed: ${err}`;
+      console.error(msg);
+      Dialog.messageBox('Error', msg);
+      return false;
     }
+    this._version = 0;
+    return true;
   }
   async load(path: string) {
     try {

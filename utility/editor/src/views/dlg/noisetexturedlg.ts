@@ -4,6 +4,7 @@ import { NoiseTextureCreator, type NoiseTextureFormat } from '../../components/n
 import { DialogRenderer } from '../../components/modal';
 import { customTextInput } from '../../components/textinput';
 import { DlgMessageBoxEx } from './messageexdlg';
+import { occupiedPathError } from '../../core/services/assetfiles';
 import { DlgSaveFile } from './savefiledlg';
 
 export type NoiseTextureDialogResult = {
@@ -216,6 +217,10 @@ export class DlgNoiseTextureCreator extends DialogRenderer<NoiseTextureDialogRes
     const stat = await this._vfs.stat(parent);
     if (!stat.isDirectory) {
       return 'Target directory is invalid';
+    }
+    const occupied = occupiedPathError(path, this._vfs);
+    if (occupied) {
+      return occupied;
     }
     return '';
   }
