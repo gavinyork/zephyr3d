@@ -447,10 +447,10 @@
     "physics-joints": {
       "accepted": {
         "linux-x64": [
-          "940d7221816d7fb1698c6d17f8a36fb0"
+          "04c7901e7efb887d21d0ad47ba92a624"
         ],
         "win32-x64": [
-          "940d7221816d7fb1698c6d17f8a36fb0"
+          "04c7901e7efb887d21d0ad47ba92a624"
         ]
       },
       "size": 512
