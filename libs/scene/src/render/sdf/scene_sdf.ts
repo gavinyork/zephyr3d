@@ -501,7 +501,7 @@ export class SceneSDF extends makeObservable(Disposable)<SceneSDFEvents>() {
       return;
     }
     const engine = getEngine();
-    const path = getMeshSDFPath(asset.meshPath);
+    const path = getMeshSDFPath(engine.VFS.resolvePath(asset.meshPath));
     // A build lists the fields it ships, so the unbaked meshes cost no request
     const shipped = engine.assetManifest?.meshSDFs;
     if (shipped && !shipped.includes(path)) {

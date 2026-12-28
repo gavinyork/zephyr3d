@@ -81,6 +81,8 @@ import { buildPrimitiveGlbFromZmshContent } from './primitiveglb';
 import { createGeneratedAssetPrimitive } from './generatedprimitive';
 import { abortToolScript, resumeToolScript, startToolScript } from './mcpscript';
 import { getAssetInfo, searchAssets } from './mcpassetquery';
+import { callAssetReferenceTool } from './mcpassetreferences';
+import { AssetReferenceService } from '../core/services/assetreferences';
 import { generateTexture } from './mcptexture';
 import { buildProjectTool, getProjectSettingsTool, setProjectSettingsTool } from './mcpproject';
 import { captureOnNextFrame } from './capture';
@@ -138,6 +140,13 @@ import { applyRoadTerrain } from './roadterrain';
 import { findMcpNode, mcpNodeId, mcpNodeIdOrNull } from './mcpnodeid';
 import { findNodes, sceneChildren, sceneOutline } from './mcpoutline';
 import { captureSceneViews } from './mcpcapture';
+import {
+  AssetFile,
+  copyAssetFile,
+  currentAssetPath,
+  occupiedPathError,
+  writeAsset
+} from '../core/services/assetfiles';
 import { deleteProjectSkill, readProjectSkills, writeProjectSkill } from './mcpskills';
 
 export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
@@ -1623,6 +1632,7 @@ async function deleteSceneCheckpoint(id: string) {
   for (const stale of [`${ASSISTANT_CHECKPOINT_DIR}/${id}.zscn`, checkpointMetaPath(id)]) {
     try {
       if (await ProjectService.VFS.exists(stale)) {
+        // eslint-disable-next-line no-restricted-syntax -- checkpoint data
         await ProjectService.VFS.deleteFile(stale);
       }
     } catch {
@@ -1630,6 +1640,7 @@ async function deleteSceneCheckpoint(id: string) {
     }
   }
   try {
+    // eslint-disable-next-line no-restricted-syntax -- checkpoint data
     await ProjectService.VFS.deleteDirectory(sceneCheckpointEmbeddedDir(id), true);
   } catch {
     // as above
@@ -1664,6 +1675,7 @@ async function checkpointCurrentScene(editor: Editor, params: any): Promise<any>
   };
   // The sidecar lists the checkpoint and orders it; without it the snapshot is restorable by id only
   try {
+    // eslint-disable-next-line no-restricted-syntax -- checkpoint data
     await ProjectService.VFS.writeFile(checkpointMetaPath(id), JSON.stringify(entry, null, 2), {
       encoding: 'utf8',
       create: true
@@ -1716,7 +1728,8 @@ async function restoreSceneCheckpoint(editor: Editor, params: any): Promise<any>
   // The restored scene is saved to the open scene's path, so a snapshot of another scene would
   // overwrite this one.
   const openScenePath = controller.scenePath ?? '';
-  if (entry.scenePath && openScenePath && entry.scenePath !== openScenePath) {
+  // The scene may have been moved since, and goes back to where it was
+  if (entry.scenePath && openScenePath && currentAssetPath(entry.scenePath) !== openScenePath) {
     return {
       restored: null,
       err: `Checkpoint ${entry.id} was taken of ${entry.scenePath}, but ${openScenePath} is open; open that scene first`
@@ -1727,6 +1740,10 @@ async function restoreSceneCheckpoint(editor: Editor, params: any): Promise<any>
   // Project files go back to the moment of the checkpoint first, so the scene loads what it
   // referenced then (a material edited since, a prefab deleted since)
   const files = await CheckpointJournal.restore([entry.id, ...later.map((checkpoint) => checkpoint.id)]);
+  await AssetReferenceService.reload();
+  if (entry.scenePath) {
+    controller.scenePath = entry.scenePath;
+  }
   // A snapshot taken before checkpoints kept their own embedded files has none, and reads the
   // scene's as it always did.
   const embeddedDir = sceneCheckpointEmbeddedDir(entry.id);
@@ -2165,6 +2182,11 @@ async function startGeneratedModelJob(
       err: `dest_path must be under /assets: ${destPath}`
     };
   }
+  // Before generating anything
+  const occupied = occupiedPathError(destPath);
+  if (occupied) {
+    return { jobId: null, status: null, err: occupied };
+  }
   if (destPath.startsWith('/assets/@builtins/')) {
     return {
       jobId: null,
@@ -2391,10 +2413,7 @@ async function exportPrimitiveGlb(
     if (!(await ProjectService.VFS.exists(dir))) {
       await ProjectService.VFS.makeDirectory(dir, true);
     }
-    await ProjectService.VFS.writeFile(destPath, glb, {
-      encoding: 'binary',
-      create: true
-    });
+    await writeAsset(destPath, glb);
     return {
       path: destPath,
       bytes: glb.byteLength,
@@ -3324,6 +3343,10 @@ ${err.stack}`
         if (!(await ProjectService.VFS.exists(path))) {
           await ProjectService.VFS.makeDirectory(path, true);
         }
+        const occupied = occupiedPathError(dstPath);
+        if (occupied) {
+          return { path: null, err: occupied };
+        }
         const stat = (await ProjectService.VFS.exists(dstPath))
           ? await ProjectService.VFS.stat(dstPath)
           : null;
@@ -3339,7 +3362,7 @@ ${err.stack}`
             err: `${dstPath} already exists`
           };
         }
-        await ProjectService.VFS.copyFile(srcPath, dstPath, { overwrite: true });
+        await copyAssetFile(srcPath, dstPath, { overwrite: true });
         return {
           path: dstPath,
           err: null
@@ -3372,7 +3395,7 @@ ${err.stack}`
             err: 'material_clone requires `dst_path`, for example /assets/new_material.zmtl'
           };
         }
-        await ProjectService.VFS.copyFile(srcPath, dstPath, { overwrite: true });
+        await copyAssetFile(srcPath, dstPath, { overwrite: true });
         return {
           err: null
         };
@@ -3458,10 +3481,7 @@ ${err.stack}`
           };
         }
         const content = encoding === 'utf8' ? params.content : base64ToUint8Array(params.content).buffer;
-        await ProjectService.VFS.writeFile(params.path, content, {
-          encoding,
-          create: true
-        });
+        await writeAsset(params.path, content);
         return {
           err: null
         };
@@ -3472,6 +3492,13 @@ ${err.stack}`
         };
       }
     }
+    case 'asset_move':
+    case 'asset_copy':
+    case 'asset_delete':
+    case 'asset_get_redirects':
+    case 'asset_sync_references':
+    case 'asset_check_links':
+      return await callAssetReferenceTool(editor, method, params);
     case 'asset_search':
       return await searchAssets(params);
     case 'asset_info':
@@ -3645,6 +3672,7 @@ ${err.stack}`
       }
     }
     case 'material_set_properties': {
+      let file: AssetFile | null = null;
       const materialRef = new DRef<Material>();
       try {
         const info = await ProjectService.getCurrentProjectInfo();
@@ -3678,8 +3706,8 @@ ${err.stack}`
           };
         }
         materialRef.set(material);
-        const fileContent = (await ProjectService.VFS.readFile(path, { encoding: 'utf8' })) as string;
-        const json = JSON.parse(fileContent);
+        file = AssetFile.open(path);
+        const json = JSON.parse(await file.readText());
         const materialClass = getEngine().resourceManager.getClassByObject(material);
         if (!materialClass) {
           return {
@@ -3688,10 +3716,7 @@ ${err.stack}`
         }
         const err = await applyPropertyUpdates(material, 'material', properties, async () => {
           json.data = await getEngine().resourceManager.serializeObject(material);
-          await ProjectService.VFS.writeFile(path, JSON.stringify(json, null, 2), {
-            encoding: 'utf8',
-            create: true
-          });
+          await file!.write(JSON.stringify(json, null, 2));
         });
         if (!err) {
           // The scene may draw other copies of this asset (loaded through another VFS scope, or
@@ -3704,6 +3729,7 @@ ${err.stack}`
           err: `${err}`
         };
       } finally {
+        file?.dispose();
         materialRef.dispose();
       }
     }
@@ -4153,10 +4179,7 @@ ${err.stack}`
       if (dir && dir !== '.' && dir !== '/') {
         await ProjectService.VFS.makeDirectory(dir, true);
       }
-      await ProjectService.VFS.writeFile(normalizedPath.path!, params.content, {
-        encoding: 'utf8',
-        create: true
-      });
+      await writeAsset(normalizedPath.path!, params.content);
       await editor.syncCodeModelToFile(
         normalizedPath.path!,
         params.content,

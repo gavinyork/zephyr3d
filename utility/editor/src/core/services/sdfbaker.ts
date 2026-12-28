@@ -64,6 +64,7 @@ export class MeshSDFBaker {
   /** Bakes one mesh asset unless its field is up to date. */
   static async bake(path: string, force = false): Promise<MeshSDFBakeResult> {
     const vfs = ProjectService.VFS;
+    path = vfs.resolvePath(path);
     const sdfPath = getMeshSDFPath(path);
     try {
       const settings = await readMeshImportSettings(vfs, path);

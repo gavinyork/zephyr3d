@@ -2,6 +2,7 @@ import { ImGui } from '@zephyr3d/imgui';
 import { DialogRenderer } from '../../components/modal';
 import { PBRMaterialEditor } from '../../components/blueprint/material/pbr';
 import { DlgMessageBoxEx } from './messageexdlg';
+import { AssetFile, assetEditorTitle } from '../../core/services/assetfiles';
 import { ProjectService } from '../../core/services/project';
 import type { GenericConstructor } from '@zephyr3d/base';
 import type { MeshMaterial } from '@zephyr3d/scene';
@@ -9,7 +10,7 @@ import type { MeshMaterial } from '@zephyr3d/scene';
 export class DlgPBRMaterialEditor extends DialogRenderer<void> {
   private static _focusedInstance: DlgPBRMaterialEditor | null = null;
   private readonly editor: PBRMaterialEditor;
-  private path: string;
+  private readonly file: AssetFile;
   private type: GenericConstructor<MeshMaterial>;
   private _showPreview: boolean;
   constructor(
@@ -21,7 +22,10 @@ export class DlgPBRMaterialEditor extends DialogRenderer<void> {
     path: string
   ) {
     super(id, width, height, false, false, false, false);
-    this.path = path;
+    this.file = type ? AssetFile.create(path) : AssetFile.open(path);
+    this.file.onMoved = (path) => {
+      this.id = assetEditorTitle(path);
+    };
     this.type = type;
     this.editor = new PBRMaterialEditor(id, outputName);
     this._showPreview = true;
@@ -43,19 +47,19 @@ export class DlgPBRMaterialEditor extends DialogRenderer<void> {
     }
   }
   public async show(): Promise<void> {
-    const exists = await ProjectService.VFS.exists(this.path);
-    if (exists) {
-      const stat = await ProjectService.VFS.stat(this.path);
+    if (this.type) {
+      await this.editor.init(this.file.path, this.type);
+    } else if (await ProjectService.VFS.exists(this.file.path)) {
+      const stat = await ProjectService.VFS.stat(this.file.path);
       if (stat.isFile) {
-        await this.editor.init(this.path);
+        await this.editor.init(this.file.path);
       }
-    } else {
-      await this.editor.init(this.path, this.type);
     }
     super.show();
     this.editor.open();
   }
   close(): void {
+    this.file.dispose();
     if (DlgPBRMaterialEditor._focusedInstance === this) {
       DlgPBRMaterialEditor._focusedInstance = null;
     }
@@ -100,7 +104,7 @@ export class DlgPBRMaterialEditor extends DialogRenderer<void> {
     }
     ImGui.EndChild();
     if (ImGui.Button('Save')) {
-      this.editor.save(this.path);
+      this.editor.save(this.file);
     }
     ImGui.SameLine();
     if (ImGui.Button('Close')) {
@@ -111,8 +115,10 @@ export class DlgPBRMaterialEditor extends DialogRenderer<void> {
           'Cancel'
         ]).then((value) => {
           if (value === 'Yes') {
-            this.editor.save(this.path).then(() => {
-              this.close();
+            this.editor.save(this.file).then((saved) => {
+              if (saved) {
+                this.close();
+              }
             });
           } else if (value === 'No') {
             // Restore material state

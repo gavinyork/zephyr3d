@@ -174,5 +174,5 @@ export async function readMeshImportSettings(vfs: VFS, path: string): Promise<Me
  */
 export async function writeMeshImportSettings(vfs: VFS, path: string, settings: MeshImportSettings) {
   const content = JSON.stringify({ version: ASSET_META_VERSION, mesh: settings }, null, 2);
-  await vfs.writeFile(getAssetMetaPath(path), content, { encoding: 'utf8', create: true });
+  await vfs.writeFile(getAssetMetaPath(vfs.resolvePath(path)), content, { encoding: 'utf8', create: true });
 }

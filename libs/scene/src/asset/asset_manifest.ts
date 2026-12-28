@@ -21,10 +21,15 @@ export interface AssetManifest {
    * field is looked up on the server.
    */
   meshSDFs?: string[];
+  /** Old paths of files moved in the editor to where they are now, for references still naming the old ones */
+  redirects?: Record<string, string>;
 }
 
 /** File name of the manifest at the root of a build. @public */
 export const ASSET_MANIFEST_FILE = 'asset-manifest.json';
+
+/** Endings of the files that belong to the asset they are named after: its import settings, a scene's preload list. @public */
+export const ASSET_SIDECAR_SUFFIXES: readonly string[] = ['.zmeta', '.zpreload'];
 
 const MIME_BY_EXTENSION: Record<string, string> = { '.ktx2': 'image/ktx2' };
 

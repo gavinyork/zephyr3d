@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/base",
+      "comment": "VFS.redirects (PathRedirects) keeps the old paths of moved files working: reads follow them, writes to an old path throw VFSError with code EREDIRECT, and VFS.resolvePath returns the path a file is at now.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@zephyr3d/base"
+}

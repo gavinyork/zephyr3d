@@ -1,6 +1,7 @@
 import { Observable } from '../event';
 import type { Nullable } from '../utils';
 import { guessMimeType, PathUtils } from './common';
+import type { PathRedirects } from './redirects';
 
 /**
  * Represents metadata information for a file or directory.
@@ -322,6 +323,12 @@ export abstract class VFS extends Observable<{
   /** Whether this file system is read-only */
   protected _readOnly: boolean;
 
+  /**
+   * Old paths of moved files. When set, reading an old path reads the file where it is now, moving
+   * files adds to it, and nothing can be created at an old path (`EREDIRECT`) but the file moved back.
+   */
+  redirects: PathRedirects | null = null;
+
   // CWD support
   private _cwd: string = '/';
   private readonly _dirStack: string[];
@@ -536,6 +543,23 @@ export abstract class VFS extends Observable<{
   }
 
   /**
+   * Normalizes a path and follows {@link VFS.redirects}: where the file named by a path is now.
+   *
+   * @param path - Path, URL or data URI; the latter two are returned as they are
+   */
+  resolvePath(path: string) {
+    if (
+      path &&
+      !path.startsWith('/') &&
+      (this.isAbsoluteURL(path) || this.isObjectURL(path) || this.parseDataURI(path))
+    ) {
+      return path;
+    }
+    const normalizedPath = this.normalizePath(path);
+    return this.redirects ? this.redirects.resolve(normalizedPath) : normalizedPath;
+  }
+
+  /**
    * Join paths together, making the result relative to CWD if not absolute.
    *
    * @param paths - Paths to join
@@ -661,6 +685,7 @@ export abstract class VFS extends Observable<{
 
     // Test for root directory restrictions
     this._validateRootRestrictions(normalizedSource, normalizedTarget);
+    this._checkNotRedirected(normalizedSource);
 
     // 2. Test for crossing VFS boundary
     const sourceMount = this.getMountedVFS(normalizedSource);
@@ -680,6 +705,7 @@ export abstract class VFS extends Observable<{
     }
 
     // Check for type compatibility
+    const movedFiles = await this._checkRedirectedTargets(normalizedSource, normalizedTarget);
     await this._validateTypeCompatibility(normalizedSource, normalizedTarget, options);
 
     if (this._readOnly) {
@@ -691,6 +717,15 @@ export abstract class VFS extends Observable<{
 
     // Do moving operation
     await this._move(normalizedSource, normalizedTarget, options);
+    if (this.redirects) {
+      try {
+        await this.redirects.addMoves(movedFiles);
+      } catch (err) {
+        // Without the redirects the move would break what names the old paths
+        await this._move(normalizedTarget, normalizedSource);
+        throw err;
+      }
+    }
 
     this.onChange('moved', normalizedTarget, itemType, normalizedSource);
   }
@@ -702,6 +737,7 @@ export abstract class VFS extends Observable<{
    */
   async makeDirectory(path: string, recursive?: boolean) {
     const normalizedPath = this.normalizePath(path);
+    this._checkNotRedirected(normalizedPath);
     if (this.simpleMounts.has(normalizedPath)) {
       throw new VFSError('Is a directory', 'EISDIR', normalizedPath);
     }
@@ -744,6 +780,7 @@ export abstract class VFS extends Observable<{
 
   async deleteDirectory(path: string, recursive?: boolean) {
     const normalizedPath = this.normalizePath(path);
+    this._checkNotRedirected(normalizedPath);
     const exists = await this.exists(normalizedPath);
     if (!exists) {
       return;
@@ -774,6 +811,7 @@ export abstract class VFS extends Observable<{
         throw new VFSError('File system is read-only', 'EROFS', normalizedPath);
       }
       await this._deleteDirectory(normalizedPath, recursive ?? false);
+      await this.redirects?.removeTargets(normalizedPath);
     }
     this.onChange('deleted', normalizedPath, 'directory');
   }
@@ -808,7 +846,7 @@ export abstract class VFS extends Observable<{
       }
     }
 
-    const normalizedPath = this.normalizePath(path);
+    const normalizedPath = this.resolvePath(path);
     if (this.simpleMounts.has(normalizedPath)) {
       throw new VFSError('Is a directory', 'EISDIR', normalizedPath);
     }
@@ -829,6 +867,7 @@ export abstract class VFS extends Observable<{
    */
   async writeFile(path: string, data: ArrayBuffer | string, options?: WriteOptions) {
     const normalizedPath = this.normalizePath(path);
+    this._checkNotRedirected(normalizedPath);
     if (this.simpleMounts.has(normalizedPath)) {
       throw new VFSError('Is a directory', 'EISDIR', normalizedPath);
     }
@@ -857,6 +896,7 @@ export abstract class VFS extends Observable<{
    */
   async deleteFile(path: string) {
     const normalizedPath = this.normalizePath(path);
+    this._checkNotRedirected(normalizedPath);
     if (this.simpleMounts.has(normalizedPath)) {
       throw new VFSError('Is a directory', 'EISDIR', normalizedPath);
     }
@@ -868,6 +908,7 @@ export abstract class VFS extends Observable<{
         throw new VFSError('File system is read-only', 'EROFS', normalizedPath);
       }
       await this._deleteFile(normalizedPath);
+      await this.redirects?.removeTargets(normalizedPath);
     }
     this.onChange('deleted', normalizedPath, 'file');
   }
@@ -878,7 +919,7 @@ export abstract class VFS extends Observable<{
    * @returns true if exists
    */
   async exists(path: string): Promise<boolean> {
-    const normalizedPath = this.normalizePath(path);
+    const normalizedPath = this.resolvePath(path);
     if (this.simpleMounts.has(normalizedPath)) {
       return true;
     }
@@ -896,7 +937,7 @@ export abstract class VFS extends Observable<{
    * @returns Statistics about the path
    */
   async stat(path: string): Promise<FileStat> {
-    const normalizedPath = this.normalizePath(path);
+    const normalizedPath = this.resolvePath(path);
     if (this.simpleMounts.has(normalizedPath)) {
       return {
         size: 0,
@@ -933,6 +974,7 @@ export abstract class VFS extends Observable<{
 
     const normalizedSrc = this.normalizePath(src);
     const normalizedDest = targetVFS.normalizePath(destMount ? destMount.relativePath : dest);
+    targetVFS._checkNotRedirected(normalizedDest);
 
     // Check source file
     if (!(await this.exists(normalizedSrc))) {
@@ -1500,6 +1542,40 @@ export abstract class VFS extends Observable<{
       return dirParts.length > 0 ? dirParts.join('/') : '.';
     }
   }
+  /** Old paths of moved files stay taken, or they would come to mean another file */
+  private _checkNotRedirected(path: string) {
+    if (this.redirects?.has(path)) {
+      throw new VFSError(
+        `${path} is the old path of ${this.redirects.resolve(path)} and still redirects to it`,
+        'EREDIRECT',
+        path
+      );
+    }
+  }
+  /** The files a move takes along as [from, to]; throws when one would land on another file's old path */
+  private async _checkRedirectedTargets(source: string, target: string): Promise<[string, string][]> {
+    if (!this.redirects) {
+      return [];
+    }
+    const files: [string, string][] = [];
+    if ((await this.exists(source)) && (await this.stat(source)).isDirectory) {
+      for (const entry of await this.readDirectory(source, { recursive: true, includeHidden: true })) {
+        if (entry.type === 'file') {
+          const from = this.normalizePath(entry.path);
+          files.push([from, target + from.slice(source.length)]);
+        }
+      }
+      this._checkNotRedirected(target);
+    } else {
+      files.push([source, target]);
+    }
+    for (const [from, to] of files) {
+      if (this.redirects.resolve(to) !== from) {
+        this._checkNotRedirected(to);
+      }
+    }
+    return files;
+  }
   private _validateRootRestrictions(sourcePath: string, targetPath: string) {
     // Can not move root directory
     if (sourcePath === '/') {
@@ -1581,7 +1657,8 @@ export abstract class VFS extends Observable<{
     const sourceStat = await this.stat(sourcePath);
 
     // Test existence of target path
-    const targetExists = await this.exists(targetPath);
+    // The old path of the source is free for it to move back
+    const targetExists = this.resolvePath(targetPath) !== sourcePath && (await this.exists(targetPath));
     if (targetExists) {
       if (!options?.overwrite) {
         throw new VFSError('Target already exists', 'EEXIST', targetPath);

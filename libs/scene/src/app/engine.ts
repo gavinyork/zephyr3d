@@ -1,5 +1,5 @@
 import type { GenericConstructor, IDisposable, Nullable, ReadOptions } from '@zephyr3d/base';
-import { MemoryFS, objectEntries } from '@zephyr3d/base';
+import { MemoryFS, objectEntries, PathRedirects } from '@zephyr3d/base';
 import { DRef } from '@zephyr3d/base';
 import { HttpFS, type VFS } from '@zephyr3d/base';
 import { createDeclarativeScriptSignature, ScriptingSystem } from './scriptingsystem';
@@ -35,6 +35,7 @@ import type { AssetSourceResolver } from '../asset/assetmanager';
 import type { AssetManifest } from '../asset/asset_manifest';
 import {
   ASSET_MANIFEST_FILE,
+  ASSET_SIDECAR_SUFFIXES,
   createManifestSourceResolver,
   readAssetManifest
 } from '../asset/asset_manifest';
@@ -179,6 +180,10 @@ export class Engine {
     }
     this._manifestResolver = manifest ? createManifestSourceResolver(vfs, manifest) : null;
     this._assetManifest = manifest;
+    if (manifest?.redirects) {
+      vfs.redirects = new PathRedirects({ sidecarSuffixes: [...ASSET_SIDECAR_SUFFIXES] });
+      vfs.redirects.load(Object.entries(manifest.redirects));
+    }
     assetManager.assetSourceResolver = this._manifestResolver;
     return !!manifest;
   }

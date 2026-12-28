@@ -159,7 +159,9 @@ export async function shipScenePreloads(
 ) {
   const sizes = new Map<string, number>();
   const sizeOf = async (url: string) => {
-    const path = vfs.join(distDir, shippedPaths[url] ?? url);
+    // A list recorded before an asset was moved names its old path
+    const current = vfs.resolvePath(url);
+    const path = vfs.join(distDir, shippedPaths[current] ?? current);
     let size = sizes.get(path);
     if (size === undefined) {
       size = (await vfs.exists(path)) ? (await vfs.stat(path)).size : 0;

@@ -200,6 +200,10 @@ export class CheckpointJournal {
       }
     }
     const restored: string[] = [];
+    // The files go back to where they were, old paths of moved assets included; the caller reads the
+    // restored list of redirects
+    const redirects = vfs.redirects;
+    vfs.redirects = null;
     for (const { id, entry } of states.values()) {
       try {
         if (entry.existed) {
@@ -217,6 +221,7 @@ export class CheckpointJournal {
         console.warn(`Checkpoint restore could not put back ${entry.path}: ${err}`);
       }
     }
+    vfs.redirects = redirects;
     return restored;
   }
 
@@ -282,7 +287,9 @@ export class CheckpointJournal {
   private static async save(vfs: VFS, target: JournalTarget, path: string) {
     const originals = this._originals!;
     try {
-      const existed = (await vfs.exists(path)) && !(await vfs.stat(path)).isDirectory;
+      // Reading the old path of a moved asset would read the asset, which is not there
+      const existed =
+        !vfs.redirects?.has(path) && (await vfs.exists(path)) && !(await vfs.stat(path)).isDirectory;
       const entry: JournalEntry = { path, existed, backup: '' };
       if (existed) {
         entry.backup = `f${++target.counter}`;

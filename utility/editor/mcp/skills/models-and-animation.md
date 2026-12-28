@@ -12,6 +12,7 @@ description: Importing 3D models from a URL or a project file into prefabs, plac
 
 ## Find what the project has
 - `asset_search { query?, type?, referencing? }` before importing: `type: "prefab"` lists placeable objects, `"model"` source files still to import. `asset_info { path }` gives a prefab's `bounds.size` in meters (scale it from that), its triangle count and animation names, and the assets it uses.
+- Reorganize with `asset_move { moves: [{ from, to }] }` (also renames) and `asset_copy`, not by writing files again. Old paths keep working in every reference but cannot be written to (`code: "EREDIRECT"`) until `asset_sync_references`, which wants the open scene saved. `asset_delete` refuses assets in use and lists the `referencers`; `asset_check_links` finds broken references.
 
 ## Import a model
 - `asset_import_model { dest_dir, url | src_path, ... }`. `dest_dir` is required, under /assets and outside /assets/@builtins. `url` must be http(s); `src_path` is a model file already in the project.

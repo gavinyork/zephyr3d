@@ -58,6 +58,7 @@ import type { DesktopPluginSecretStatus } from './services/desktop';
 import type { SceneView } from '../views/sceneview';
 import { clearScriptPropertyAccessorCache } from '../helpers/scriptprops';
 import { applyProjectTemplate, findProjectTemplate, projectTemplates } from '../helpers/projecttemplates';
+import { AssetFile, writeAsset } from './services/assetfiles';
 import type {
   EditorProjectAssetChange,
   EditorPluginSettingsSchema,
@@ -141,6 +142,8 @@ export class Editor {
   private _currentProject: ProjectInfo;
   private _isRemoteProject: boolean;
   private _codeEditor: CodeEditor;
+  /** The file in the code editor, unless it is one of a system plugin */
+  private _codeFile: AssetFile | null;
   private _extraLibs: Record<string, Monaco.IDisposable>;
   private readonly _plugins: EditorPluginManager;
   private readonly _systemPluginRegistrations: Map<string, SystemPluginRecord>;
@@ -157,6 +160,7 @@ export class Editor {
     this._currentProject = null;
     this._isRemoteProject = false;
     this._codeEditor = null;
+    this._codeFile = null;
     this._extraLibs = {};
     this._plugins = new EditorPluginManager(this);
     this._systemPluginRegistrations = new Map();
@@ -470,11 +474,7 @@ export class Editor {
     if (ProjectService.VFS.readOnly) {
       throw new Error('Current project is read-only');
     }
-    const dir = ProjectService.VFS.dirname(path);
-    if (dir && dir !== '/' && !(await ProjectService.VFS.exists(dir))) {
-      await ProjectService.VFS.makeDirectory(dir, true);
-    }
-    await ProjectService.VFS.writeFile(path, content, { encoding: 'utf8', create: true });
+    await writeAsset(path, content);
   }
   async deleteProjectFile(path: string) {
     if (!this._currentProject) {
@@ -484,6 +484,7 @@ export class Editor {
       throw new Error('Current project is read-only');
     }
     if (await ProjectService.VFS.exists(path)) {
+      // eslint-disable-next-line no-restricted-syntax -- a plugin asked for it
       await ProjectService.VFS.deleteFile(path);
     }
   }
@@ -510,6 +511,7 @@ export class Editor {
     await this.loadAssets();
     initLogView({ maxLines: 8000 });
     eventBus.on('action', this.onAction, this);
+    eventBus.on('scripts_rewritten', this.handleScriptsRewritten, this);
   }
   async loadAssets() {
     const vfs = new HttpFS(window.location.href.slice(0, window.location.href.lastIndexOf('/')));
@@ -643,6 +645,8 @@ export class Editor {
     }
     const content = (await this.getVFSForPath(fileName).readFile(fileName, { encoding: 'utf8' })) as string;
     this._codeEditor = new CodeEditor(fileName);
+    this._codeFile?.dispose();
+    this._codeFile = this.isSystemPluginPath(fileName) ? null : AssetFile.open(fileName);
     this._codeEditor.show(content, language);
   }
 
@@ -1241,6 +1245,7 @@ export class Editor {
     const srcIndexTS = generateIndexTS(settings, physics, options.debugOverlayHotkey);
     const srcVFS = new MemoryFS();
     const distVFS = new MemoryFS();
+    // eslint-disable-next-line no-restricted-syntax -- not project assets
     srcVFS.writeFile('/index.ts', srcIndexTS, { encoding: 'utf8', create: true });
     ProjectService.VFS.mount('/src', srcVFS);
     const readOnly = ProjectService.VFS.readOnly;
@@ -1256,6 +1261,7 @@ export class Editor {
       if (readOnly) {
         await ProjectService.VFS.mount('/dist', distVFS);
       } else {
+        // eslint-disable-next-line no-restricted-syntax -- build output
         await ProjectService.VFS.deleteDirectory('/dist', true);
         await ProjectService.VFS.makeDirectory('/dist', true);
       }
@@ -2035,6 +2041,16 @@ export class Editor {
     }
   }
 
+  /** Shows the scripts whose imports followed moved assets as they are now where they are being edited */
+  private async handleScriptsRewritten(paths: string[]) {
+    const vfs = ProjectService.VFS;
+    const open = this._codeEditor?.path;
+    for (const path of paths) {
+      const content = (await vfs.readFile(path, { encoding: 'utf8' })) as string;
+      await this.syncCodeModelToFile(open && this._codeFile?.path === path ? open : path, content);
+    }
+  }
+
   private async handleSaveCode(fileName: string, content: string) {
     try {
       if (this.isSystemPluginPath(fileName)) {
@@ -2043,7 +2059,8 @@ export class Editor {
           await this.tryLoadSystemPlugin(plugin.id, true);
         }
       } else {
-        await this.getVFSForPath(fileName).writeFile(fileName, content, { encoding: 'utf8', create: true });
+        const file = fileName === this._codeEditor?.path ? this._codeFile : null;
+        await (file ? file.write(content) : writeAsset(fileName, content));
       }
     } catch (err) {
       await DlgMessage.messageBox('Error', `Save failed: ${err}`);

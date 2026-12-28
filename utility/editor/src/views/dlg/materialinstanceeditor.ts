@@ -22,6 +22,7 @@ import { DockPannel, ResizeDirection } from '../../components/dockpanel';
 import { DlgMessageBoxEx } from './messageexdlg';
 import { DlgMessage } from './messagedlg';
 import { DlgOpenFile } from './openfiledlg';
+import { AssetFile, assetEditorTitle } from '../../core/services/assetfiles';
 import { ProjectService } from '../../core/services/project';
 import type { FrameBuffer, Texture2D, Texture2DArray, TextureCube } from '@zephyr3d/device';
 import type { TextureAddressMode, TextureFilterMode } from '@zephyr3d/device';
@@ -66,7 +67,7 @@ export class DlgMaterialInstanceEditor extends DialogRenderer<void> {
   private readonly _inspectorPanel: DockPannel;
   private readonly _material: DRef<PBRBluePrintMaterialInstanceLike>;
   private readonly _parent: DRef<PBRBluePrintMaterial>;
-  private readonly _path: string;
+  private readonly _file: AssetFile;
   private readonly _previewScene: DRef<Scene>;
   private readonly _previewMesh: DRef<Mesh>;
   private readonly _previewFallbackMaterial: DRef<MeshMaterial>;
@@ -89,7 +90,10 @@ export class DlgMaterialInstanceEditor extends DialogRenderer<void> {
     this._inspectorPanel = new DockPannel(0, 0, 300, 0, 8, 200, 600, ResizeDirection.Left);
     this._material = new DRef();
     this._parent = new DRef();
-    this._path = path;
+    this._file = AssetFile.open(path);
+    this._file.onMoved = (path) => {
+      this.id = assetEditorTitle(path);
+    };
     this._previewScene = new DRef();
     this._previewMesh = new DRef();
     this._previewFallbackMaterial = new DRef();
@@ -125,13 +129,13 @@ export class DlgMaterialInstanceEditor extends DialogRenderer<void> {
 
   private async init() {
     const content = JSON.parse(
-      (await ProjectService.VFS.readFile(this._path, { encoding: 'utf8' })) as string
+      (await ProjectService.VFS.readFile(this._file.path, { encoding: 'utf8' })) as string
     ) as InstanceFileContent;
-    const material = (await getEngine().resourceManager.fetchMaterial(this._path, {
+    const material = (await getEngine().resourceManager.fetchMaterial(this._file.path, {
       overrideVFS: ProjectService.VFS
     })) as PBRBluePrintMaterialInstanceLike | null;
     if (!material || content.type !== 'PBRBluePrintMaterialInstance') {
-      throw new Error(`Load material instance failed: ${this._path}`);
+      throw new Error(`Load material instance failed: ${this._file.path}`);
     }
     const parent = await getEngine().resourceManager.fetchMaterial<PBRBluePrintMaterial>(
       content.data.parent,
@@ -147,6 +151,7 @@ export class DlgMaterialInstanceEditor extends DialogRenderer<void> {
   }
 
   override close(): void {
+    this._file.dispose();
     this.cancelPendingTextureEdits();
     this._propEditor.off('object_property_changed', this._propChangeHandler, this);
     this.disposePreview();
@@ -484,10 +489,7 @@ export class DlgMaterialInstanceEditor extends DialogRenderer<void> {
         uniformTextures: material.getOverrideUniformTextures()
       }
     };
-    await ProjectService.VFS.writeFile(this._path, JSON.stringify(content, null, 2), {
-      encoding: 'utf8',
-      create: true
-    });
+    await this._file.write(JSON.stringify(content, null, 2));
     material.setMaterialPropertyOverrides(Object.keys(overrideProps));
     material.setParentMaterial(parent, material.parentMaterialId);
     // Rebuild override maps from the live runtime state so hydrated blueprint textures
@@ -507,12 +509,12 @@ export class DlgMaterialInstanceEditor extends DialogRenderer<void> {
     }
     this.cancelPendingTextureEdits();
     const resourceManager = getEngine().resourceManager;
-    resourceManager.invalidateMaterial(this._path);
-    const reloaded = (await resourceManager.fetchMaterial(this._path, {
+    resourceManager.invalidateMaterial(this._file.path);
+    const reloaded = (await resourceManager.fetchMaterial(this._file.path, {
       overrideVFS: ProjectService.VFS
     })) as PBRBluePrintMaterialInstanceLike | null;
     if (!reloaded) {
-      throw new Error(`Reload material instance failed: ${this._path}`);
+      throw new Error(`Reload material instance failed: ${this._file.path}`);
     }
     resourceManager.syncMaterialReferences(reloaded);
     this._parent.set(reloaded.parentMaterial);

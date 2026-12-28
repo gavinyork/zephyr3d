@@ -90,5 +90,38 @@ export default [
         typescript: true
       }
     }
+  },
+  {
+    // The old paths of moved assets still lead to them, so that writing files takes some care
+    files: ['src/**/*.ts'],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        ...[
+          'CallExpression[callee.property.name=/^(writeFile|copyFile|copyFileEx|deleteFile|deleteDirectory|resolvePath)$/]',
+          'CallExpression[callee.property.name="move"][callee.object.name=/fs$/i]',
+          'CallExpression[callee.property.name="move"][callee.object.property.name=/fs$/i]'
+        ].map((selector) => ({
+          selector,
+          message:
+            'Use AssetFile, writeAsset, copyAssetFile or currentAssetPath (core/services/assetfiles), or AssetReferenceService to move and delete assets.'
+        }))
+      ]
+    }
+  },
+  {
+    // These are what the above is made of, or write files that are not assets
+    files: [
+      'src/core/build/**/*.ts',
+      'src/core/services/{assetfiles,assetmeta,assetpreload,assetreferences,checkpoints}.ts',
+      'src/core/services/{derivedassets,electronfs,impostorbaker,sdfbaker}.ts',
+      'src/core/services/{jsminify,pipelinecache,project,systemplugin}.ts',
+      'src/helpers/downloader.ts',
+      'src/helpers/projecttemplates/**/*.ts',
+      'src/views/dlg/{projectsettingsdlg,systempluginsdlg}.ts'
+    ],
+    rules: {
+      'no-restricted-syntax': 'off'
+    }
   }
 ];

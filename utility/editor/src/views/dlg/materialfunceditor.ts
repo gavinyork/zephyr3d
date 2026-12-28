@@ -1,16 +1,20 @@
 import { ImGui } from '@zephyr3d/imgui';
 import { DialogRenderer } from '../../components/modal';
 import { DlgMessageBoxEx } from './messageexdlg';
+import { AssetFile, assetEditorTitle } from '../../core/services/assetfiles';
 import { ProjectService } from '../../core/services/project';
 import { MaterialFunctionEditor } from '../../components/blueprint/material/func';
 
 export class DlgMaterialFunctionEditor extends DialogRenderer<void> {
   private static _focusedInstance: DlgMaterialFunctionEditor | null = null;
   private readonly editor: MaterialFunctionEditor;
-  private readonly path: string;
+  private readonly file: AssetFile;
   constructor(id: string, width: number, height: number, path: string) {
     super(id, width, height, false, false, false, false);
-    this.path = path;
+    this.file = AssetFile.open(path);
+    this.file.onMoved = (path) => {
+      this.id = assetEditorTitle(path);
+    };
     this.editor = new MaterialFunctionEditor(id);
   }
   public static async editMaterialFunction(
@@ -28,17 +32,18 @@ export class DlgMaterialFunctionEditor extends DialogRenderer<void> {
     }
   }
   public async show(): Promise<void> {
-    const exists = await ProjectService.VFS.exists(this.path);
+    const exists = await ProjectService.VFS.exists(this.file.path);
     if (exists) {
-      const stat = await ProjectService.VFS.stat(this.path);
+      const stat = await ProjectService.VFS.stat(this.file.path);
       if (stat.isFile) {
-        this.editor.load(this.path);
+        this.editor.load(this.file.path);
       }
     }
     super.show();
     this.editor.open();
   }
   close(): void {
+    this.file.dispose();
     if (DlgMaterialFunctionEditor._focusedInstance === this) {
       DlgMaterialFunctionEditor._focusedInstance = null;
     }
@@ -67,7 +72,7 @@ export class DlgMaterialFunctionEditor extends DialogRenderer<void> {
     }
     ImGui.EndChild();
     if (ImGui.Button('Save')) {
-      this.editor.save(this.path);
+      this.editor.save(this.file);
     }
     ImGui.SameLine();
     if (ImGui.Button('Close')) {
@@ -78,8 +83,10 @@ export class DlgMaterialFunctionEditor extends DialogRenderer<void> {
           ['Yes', 'No', 'Cancel']
         ).then((value) => {
           if (value === 'Yes') {
-            this.editor.save(this.path).then(() => {
-              this.close();
+            this.editor.save(this.file).then((saved) => {
+              if (saved) {
+                this.close();
+              }
             });
           } else if (value === 'No') {
             this.close();

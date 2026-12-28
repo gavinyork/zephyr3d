@@ -2,6 +2,7 @@
  * asset_search and asset_info: find project assets by name, type and what they reference, and
  * describe one asset (size, dimensions, triangle counts, bounds, what it uses and what uses it)
  */
+import { AssetReferenceService, REFERENCING_EXTENSIONS } from '../core/services/assetreferences';
 import type { FileMetadata, VFS, AABB } from '@zephyr3d/base';
 import { DRef, PathUtils } from '@zephyr3d/base';
 import type { Material, Primitive, SceneNode } from '@zephyr3d/scene';
@@ -9,6 +10,7 @@ import { getAssetMetaPath, getEngine, isAssetMetaPath, Scene } from '@zephyr3d/s
 import type { Texture2D, Texture2DArray, TextureCube } from '@zephyr3d/device';
 import { ProjectService } from '../core/services/project';
 import { DERIVED_CACHE_ROOT } from '../core/services/derivedassets';
+import { currentAssetPath } from '../core/services/assetfiles';
 import { calcHierarchyBoundingBoxWorld } from './misc';
 
 const ASSET_TYPES: Record<string, string[]> = {
@@ -42,8 +44,6 @@ const ASSET_TYPES: Record<string, string[]> = {
 };
 export const ASSET_TYPE_NAMES = [...Object.keys(ASSET_TYPES), 'other'];
 
-/** Assets whose content may name other assets by path */
-const REFERENCING_EXTENSIONS = new Set(['.zscn', '.zprefab', '.prefab', '.zmtl', '.zbpt', '.zmf']);
 const BUILTIN_ROOT = '/assets/@builtins';
 const CHECKPOINT_ROOT = '/assets/.assistant-checkpoints';
 const MAX_SEARCH_RESULTS = 500;
@@ -128,29 +128,10 @@ async function readReferences(vfs: VFS, path: string): Promise<Set<string> | nul
   return refs;
 }
 
-/** The assets under a directory whose content names a path */
-async function findReferencers(vfs: VFS, target: string, files: FileMetadata[]) {
-  const result: string[] = [];
-  for (const file of files) {
-    if (file.path === target || !REFERENCING_EXTENSIONS.has(PathUtils.extname(file.path).toLowerCase())) {
-      continue;
-    }
-    const text = (await vfs.readFile(file.path, { encoding: 'utf8' })) as string;
-    // Cheap test first; then exactly, so a path is not taken for one it starts with
-    if (!text.includes(target)) {
-      continue;
-    }
-    const refs = new Set<string>();
-    try {
-      collectReferences(JSON.parse(text), refs);
-    } catch {
-      continue;
-    }
-    if (refs.has(target)) {
-      result.push(file.path);
-    }
-  }
-  return result;
+/** The assets whose content names an asset, by its current or an old path */
+async function findReferencers(target: string) {
+  const referencers = await AssetReferenceService.findReferencers([target]);
+  return [...new Set(referencers.map((referencer) => referencer.path))];
 }
 
 async function requireProject() {
@@ -208,8 +189,8 @@ export async function searchAssets(params: any) {
   scored.sort((a, b) => b.score - a.score || a.file.path.localeCompare(b.file.path));
   matches = scored.map((item) => item.file);
   if (typeof params?.referencing === 'string' && params.referencing.trim()) {
-    const target = vfs.normalizePath(params.referencing.trim());
-    const referencers = new Set(await findReferencers(vfs, target, matches));
+    const target = currentAssetPath(params.referencing.trim());
+    const referencers = new Set(await findReferencers(target));
     matches = matches.filter((file) => referencers.has(file.path));
   }
   return {
@@ -356,7 +337,7 @@ export async function getAssetInfo(params: any) {
     return { info: null, err: noProject };
   }
   const vfs = ProjectService.VFS;
-  const path = typeof params?.path === 'string' ? vfs.normalizePath(params.path.trim()) : '';
+  const path = typeof params?.path === 'string' ? currentAssetPath(params.path.trim()) : '';
   if (!path) {
     return { info: null, err: '`path` must be the VFS path of an asset, e.g. /assets/textures/rock.png' };
   }
@@ -412,8 +393,7 @@ export async function getAssetInfo(params: any) {
     }
   }
   if (params?.referencers === true) {
-    const files = await listAssets(vfs, '/assets');
-    info.referencers = await findReferencers(vfs, path, files);
+    info.referencers = await findReferencers(path);
   }
   return { info, err: loadErr ? `Read the file but could not load it: ${loadErr}` : null };
 }

@@ -12,8 +12,10 @@ import { DlgMessage } from '../views/dlg/messagedlg';
 import { DlgSystemPlugins } from '../views/dlg/systempluginsdlg';
 import type { Nullable } from '@zephyr3d/base';
 import { DlgEditorSettings } from '../views/dlg/editorsettingsdlg';
+import { AssetReferenceService } from '../core/services/assetreferences';
 import { EditorSettingsService } from '../core/services/editorsettings';
 import { DlgAbout } from '../views/dlg/aboutdlg';
+import { currentAssetPath, occupiedPathError } from '../core/services/assetfiles';
 import { DlgCreateExampleScene, type ExampleSceneRequest } from '../views/dlg/examplescenedlg';
 
 export class SceneController extends BaseController<SceneModel, SceneView> {
@@ -39,6 +41,35 @@ export class SceneController extends BaseController<SceneModel, SceneView> {
   }
   get scenePath() {
     return this._scenePath;
+  }
+  set scenePath(path: string) {
+    this._scenePath = path;
+  }
+  /** Stays on the open scene when its file, or the directory it is in, is moved */
+  private handleAssetsMoved() {
+    if (this._scenePath) {
+      this._scenePath = currentAssetPath(this._scenePath);
+    }
+    const project = this._editor.currentProject;
+    const lastScene = project?.lastEditScene;
+    if (lastScene && currentAssetPath(lastScene) !== lastScene) {
+      project.lastEditScene = currentAssetPath(lastScene);
+      void this._editor.saveProject();
+    }
+  }
+  /**
+   * Writes the current paths of moved assets into the files of the project, see
+   * AssetReferenceService.sync(), and loads the open scene again when that changed something
+   */
+  async syncAssetReferences(options?: { dryRun?: boolean; force?: boolean }) {
+    if (this._sceneChanged && this._scenePath && !options?.dryRun) {
+      throw new Error('The open scene has unsaved changes; save it first');
+    }
+    const result = await AssetReferenceService.sync(options);
+    if (!options?.dryRun && this._scenePath && result.released.length > 0) {
+      await this.openScene(this._scenePath);
+    }
+    return result;
   }
   get openedSceneName() {
     if (!this._scenePath) {
@@ -83,6 +114,7 @@ export class SceneController extends BaseController<SceneModel, SceneView> {
     eventBus.on('update', this.update, this);
     eventBus.on('action', this.sceneAction, this);
     eventBus.on('scene_changed', this.invalidateScene, this);
+    eventBus.on('assets_moved', this.handleAssetsMoved, this);
   }
   protected onDeactivate(): void {
     this._scenePath = '';
@@ -90,6 +122,7 @@ export class SceneController extends BaseController<SceneModel, SceneView> {
     eventBus.off('update', this.update, this);
     eventBus.off('action', this.sceneAction, this);
     eventBus.off('scene_changed', this.invalidateScene, this);
+    eventBus.off('assets_moved', this.handleAssetsMoved, this);
   }
   private invalidateScene() {
     this._sceneChanged = true;
@@ -153,6 +186,14 @@ export class SceneController extends BaseController<SceneModel, SceneView> {
         if (arg?.cb) {
           arg.cb(err);
         }
+        break;
+      }
+      case 'SYNC_ASSET_REFERENCES': {
+        await this.syncAssetReferencesWithDialog();
+        break;
+      }
+      case 'CHECK_ASSET_LINKS': {
+        await this.checkAssetLinksWithDialog();
         break;
       }
       case 'PROJECT_SETTINGS': {
@@ -303,7 +344,13 @@ export class SceneController extends BaseController<SceneModel, SceneView> {
             400
           ));
         if (name) {
-          this._scenePath = name.endsWith('.zscn') ? name : `${name}.zscn`;
+          const path = name.endsWith('.zscn') ? name : `${name}.zscn`;
+          const occupied = occupiedPathError(path);
+          if (occupied) {
+            await DlgMessage.messageBox('Error', occupied);
+            break;
+          }
+          this._scenePath = path;
           await this.sceneAction('SAVE_DOC');
         }
         break;
@@ -343,6 +390,56 @@ export class SceneController extends BaseController<SceneModel, SceneView> {
     this.model.scene.mainCamera.updateController();
     this._view.update(dt);
   }
+  private async syncAssetReferencesWithDialog() {
+    try {
+      if (!(await this.ensureSceneSaved())) {
+        return;
+      }
+      const result = await this.syncAssetReferences();
+      const list = (title: string, lines: string[]) =>
+        lines.length > 0
+          ? `\n\n${title}\n${lines.slice(0, 10).join('\n')}${lines.length > 10 ? `\n...and ${lines.length - 10} more` : ''}`
+          : '';
+      await DlgMessage.messageBox(
+        'Sync asset references',
+        `${result.rewritten.length} file(s) updated, ${result.released.length} old path(s) released.` +
+          list(
+            'Old paths still used, by scripts naming them or by files that cannot be read:',
+            result.kept.map(({ from, used_by }) => `${from} (${used_by.join(', ')})`)
+          ) +
+          list(
+            'Files that cannot be read:',
+            result.failed.map(({ path, err }) => `${path}: ${err}`)
+          ),
+        520
+      );
+    } catch (err) {
+      await DlgMessage.messageBox('Error', `Sync asset references failed: ${err}`);
+    }
+  }
+  private async checkAssetLinksWithDialog() {
+    const report = await AssetReferenceService.checkLinks();
+    const lines = [
+      ...report.broken.map(
+        ({ path, referencers, candidates }) =>
+          `Missing: ${path}\n  used by ${referencers.join(', ')}` +
+          (candidates.length > 0 ? `\n  same name: ${candidates.join(', ')}` : '')
+      ),
+      ...report.dead_redirects.map(({ from, to }) => `Moved asset is gone: ${from} -> ${to}`),
+      ...report.hidden_files.map(
+        ({ path, redirects_to }) => `File hidden by the redirect of its path to ${redirects_to}: ${path}`
+      ),
+      ...report.unreadable.map(({ path, err }) => `Cannot be read: ${path}: ${err}`)
+    ];
+    lines.forEach((line) => console.warn(line));
+    await DlgMessage.messageBox(
+      'Check asset links',
+      lines.length === 0
+        ? 'No broken links.'
+        : `${lines.slice(0, 15).join('\n')}${lines.length > 15 ? `\n...and ${lines.length - 15} more, listed in the log` : ''}`,
+      640
+    );
+  }
   async saveScene() {
     if (ProjectService.VFS.readOnly) {
       const msg = 'Cannot save scene in read-only mode';
@@ -366,6 +463,8 @@ export class SceneController extends BaseController<SceneModel, SceneView> {
     return getEngine().resourceManager.loadScene(path);
   }
   async openScene(path: string) {
+    // Saved where the scene is now, not at the old path of a moved one
+    path = currentAssetPath(path);
     this._editor.plugins.dispatchEvent('sceneOpening', path);
     // What loading the saved scene fetches, so builds and previews can load it first
     const { result: scene, requests } = await recordAssetRequests(() => this.loadScene(path));
@@ -378,6 +477,11 @@ export class SceneController extends BaseController<SceneModel, SceneView> {
     this._editor.plugins.dispatchEvent('sceneOpened', this.model.scene, path);
   }
   createScene(path?: string) {
+    // Before the open scene is given up
+    const occupied = path ? occupiedPathError(path) : null;
+    if (occupied) {
+      throw new Error(occupied);
+    }
     this._scenePath = path ?? '';
     this._sceneChanged = true;
     this.reset(null);

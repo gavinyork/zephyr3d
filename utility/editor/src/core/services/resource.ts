@@ -1,6 +1,7 @@
 import { ASSERT, PathUtils, type VFS } from '@zephyr3d/base';
 import type { AbstractModelImporter } from '@zephyr3d/loaders';
 import { FBXImporter, GLTFImporter, OBJImporter } from '@zephyr3d/loaders';
+import { writeAsset } from './assetfiles';
 import {
   type AssetHierarchyNode,
   type AssetSkeleton,
@@ -275,6 +276,7 @@ export class ResourceService {
       return null;
     }
     const targetSourcePath = manager.VFS.join(path, PathUtils.basename(sourceModelPath));
+    // eslint-disable-next-line no-restricted-syntax -- from where the model was imported, which writeAsset cannot do
     await srcVFS.copyFile(sourceModelPath, targetSourcePath, {
       overwrite: true,
       targetVFS: manager.VFS
@@ -324,10 +326,7 @@ export class ResourceService {
     node.scale.set(scale);
     const content = JSON.stringify({ type: 'SceneNode', data }, null, 2);
     const fn = name.endsWith('.zprefab') ? name : `${name}.zprefab`;
-    await manager.VFS.writeFile(manager.VFS.join(path, fn), content, {
-      encoding: 'utf8',
-      create: true
-    });
+    await writeAsset(manager.VFS.join(path, fn), content, manager.VFS);
   }
   static async savePrefab(
     model: SharedModel,
@@ -416,9 +415,6 @@ export class ResourceService {
     node.scale.set(scale);
     const content = JSON.stringify({ type: 'SceneNode', data }, null, 2);
     const fn = name.endsWith('.zprefab') ? name : `${name}.zprefab`;
-    await manager.VFS.writeFile(manager.VFS.join(path, fn), content, {
-      encoding: 'utf8',
-      create: true
-    });
+    await writeAsset(manager.VFS.join(path, fn), content, manager.VFS);
   }
 }

@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/editor",
+      "comment": "Moved and renamed assets keep working by their old paths. Project > Sync Asset References writes the current paths into the files, and Project > Check Asset Links lists broken references. Deleting an asset lists what uses it, and goes to the system trash on the desktop. MCP tools asset_move, asset_copy, asset_delete, asset_get_redirects, asset_sync_references and asset_check_links.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@zephyr3d/editor"
+}

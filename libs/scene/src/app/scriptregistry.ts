@@ -269,7 +269,7 @@ export class ScriptRegistry {
     }
     if (type) {
       const code = (await this._vfs.readFile(pathWithExt, { encoding: 'utf8' })) as string;
-      return { code, type, path: pathWithExt };
+      return { code, type, path: this._vfs.resolvePath(pathWithExt) };
     }
   }
 
@@ -288,7 +288,7 @@ export class ScriptRegistry {
    * @returns A URL string that can be used in `import(...)`.
    */
   async resolveRuntimeUrl(entryId: string) {
-    const id = await this.resolveLogicalId(entryId);
+    const id = this.followMoved(await this.resolveLogicalId(entryId));
     const { path, suffix } = splitSpecifierQuery(String(id));
     if (path.startsWith('/assets/@builtins/')) {
       return await this.build(String(id));
@@ -304,6 +304,20 @@ export class ScriptRegistry {
           : `${id}.js${suffix}`;
     // Built scripts sit beside the assets, wherever the VFS fetches them from
     return this._vfs instanceof HttpFS ? this._vfs.getURL(file) : file;
+  }
+
+  /** Where a module is now, when its file was moved; its id may leave out the extension */
+  private followMoved(id: string) {
+    const { path, suffix } = splitSpecifierQuery(id);
+    if (path.startsWith('/')) {
+      for (const extension of ['', '.ts', '.js', '.mjs']) {
+        const source = path + extension;
+        if (this._vfs.redirects?.has(source)) {
+          return this._vfs.resolvePath(source) + suffix;
+        }
+      }
+    }
+    return id;
   }
 
   /**
@@ -338,7 +352,7 @@ export class ScriptRegistry {
         const spec = m[2];
 
         if (spec.startsWith('./') || spec.startsWith('../')) {
-          await this.getDependencies(spec, normalizedId, dependencies);
+          await this.getDependencies(spec, srcPath.path, dependencies);
         }
       }
     };
@@ -489,7 +503,7 @@ export class ScriptRegistry {
       return null;
     }
     const { suffix } = splitSpecifierQuery(String(id));
-    const path = this._vfs.normalizePath(srcPath.path);
+    const path = srcPath.path;
     return {
       id: `${path}${suffix}`,
       path,
@@ -805,6 +819,7 @@ async function __z3dLoad(spec, parentId = '') {
         }
       }
     }
-    return type ? { type, path: pathWithExt } : null;
+    // A moved module is one module, whatever path it is imported by
+    return type ? { type, path: this._vfs.resolvePath(pathWithExt) } : null;
   }
 }

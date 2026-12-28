@@ -126,6 +126,7 @@ function buildAssistantSystemPrompt(settings, toolNames = []) {
     'Default to PBRMetallicRoughnessMaterial for all realistic surfaces and set deliberate baseColor/metallic/roughness values per material (metal: metallic ~1.0, roughness 0.2-0.5; wood/fabric: metallic 0, roughness 0.6-0.9; plastic: metallic 0, roughness 0.3-0.6). Do not leave every material at the same default values.',
     'Use UnlitMaterial only for effects, markers, or UI-like elements. Use Lambert/Blinn only when the user explicitly asks for a stylized or performance-first look.',
     'For richer surfaces, find texture maps with asset_search, import them with asset_import_from_url, or make them with texture_generate, into /assets/textures, and assign them via material_set_properties.',
+    'Move, rename, copy and delete assets with asset_move, asset_copy and asset_delete, never by writing the content to a new file: references keep working through the old paths, which stay taken until asset_sync_references. Run that only when the user asks for it or an old path is needed again.',
     'Lighting matters as much as materials: the default scene has a sun and environment light, but add PointLight/SpotLight/RectLight nodes via node_create (then set color/intensity/range with node_set_properties) to give scenes depth, warmth, and focus. Verify the lighting in a screenshot.',
     '',
     'Scene editing rules:',
@@ -4142,6 +4143,28 @@ function normalizeWatchEventPath(root, filename) {
   }
 }
 
+/**
+ * Windows refuses to rename a directory while anything inside it is open, if only for the moment
+ * the editor or a virus scanner takes to read a file that was just written.
+ */
+async function renameWhenReleased(from, to) {
+  const deadline = Date.now() + 3000;
+  for (let wait = 10; ; wait = Math.min(wait * 2, 200)) {
+    try {
+      return await fs.rename(from, to);
+    } catch (err) {
+      const held = process.platform === 'win32' && ['EPERM', 'EACCES', 'EBUSY'].includes(err?.code);
+      if (!held) {
+        throw err;
+      }
+      if (Date.now() + wait > deadline) {
+        throw new Error(`${from} is held open by another program and cannot be moved (${err.code})`);
+      }
+      await new Promise((resolve) => setTimeout(resolve, wait));
+    }
+  }
+}
+
 function trackWatcherOwnership(senderId, watchId) {
   let watchIds = fsWatchersBySender.get(senderId);
   if (!watchIds) {
@@ -4371,6 +4394,8 @@ async function dispatchFS(operation, args) {
           }
         }
         await clearDirectory(root);
+      } else if (args.trash && !headlessConfig) {
+        await shell.trashItem(target);
       } else {
         await fs.rm(target, { recursive: !!args.recursive, force: false });
       }
@@ -4410,7 +4435,11 @@ async function dispatchFS(operation, args) {
       if (normalized === '/') {
         throw new Error('Cannot delete root as a file');
       }
-      await fs.unlink(target);
+      if (args.trash && !headlessConfig) {
+        await shell.trashItem(target);
+      } else {
+        await fs.unlink(target);
+      }
       return null;
     }
     case 'exists': {
@@ -4434,7 +4463,7 @@ async function dispatchFS(operation, args) {
       if (args.options?.overwrite) {
         await fs.rm(target.target, { recursive: true, force: true });
       }
-      await fs.rename(source.target, target.target);
+      await renameWhenReleased(source.target, target.target);
       return null;
     }
     case 'deleteScope': {

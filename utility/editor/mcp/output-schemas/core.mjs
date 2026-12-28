@@ -352,6 +352,56 @@ export default {
     result: str('File content: UTF-8 text, or base64 for binary reads; null on failure')
   }),
   asset_write_file: result({}),
+  asset_move: result({
+    moved: arr(obj({ from: str('Old path'), to: str('New path') }), 'Files and directories moved'),
+    rewritten_scripts: arr(str('VFS path'), 'Scripts whose import statements were updated'),
+    warnings: arr(str(), 'What did not follow the assets, such as baked data to bake again'),
+    code: str('EREDIRECT when a path is the old path of a moved asset, EEXIST when a target exists')
+  }),
+  asset_copy: result({
+    copied: arr(str('VFS path'), 'Files written'),
+    code: str('EREDIRECT when a path is the old path of a moved asset, EEXIST when a target exists')
+  }),
+  asset_delete: result({
+    deleted: arr(str('VFS path'), 'Files and directories deleted'),
+    referencers: arr(
+      obj({ path: str('File naming the asset'), asset: str('The asset it names') }),
+      'Files using the assets'
+    ),
+    code: str('EREDIRECT when a path is the old path of a moved asset')
+  }),
+  asset_get_redirects: result({
+    redirects: arr(obj({ from: str('Old path'), to: str('Where the asset is now') }), 'Ordered by old path')
+  }),
+  asset_sync_references: result({
+    rewritten: arr(str('VFS path'), 'Files updated, or to be updated in a dry run'),
+    released: arr(str('VFS path'), 'Old paths whose redirects were removed'),
+    kept: arr(
+      obj({
+        from: str('Old path'),
+        to: str('Where the asset is now'),
+        used_by: arr(str('VFS path'), 'Files that still need the redirect')
+      }),
+      'Redirects left in place'
+    ),
+    failed: arr(obj({ path: str('File'), err: str('Why it could not be updated') }), 'Files not updated')
+  }),
+  asset_check_links: result({
+    broken: arr(
+      obj({
+        path: str('Missing asset'),
+        referencers: arr(str('VFS path'), 'Files naming it'),
+        candidates: arr(str('VFS path'), 'Assets of the same name')
+      }),
+      'References to missing assets'
+    ),
+    dead_redirects: arr(obj({ from: str('Old path'), to: str('Missing asset') }), 'Redirects to missing assets'),
+    hidden_files: arr(
+      obj({ path: str('File'), redirects_to: str('Asset read instead') }),
+      'Files hidden by a redirect'
+    ),
+    unreadable: arr(obj({ path: str('File'), err: str('Why') }), 'Files that could not be checked')
+  }),
   asset_import_from_url: result({
     path: str('VFS path the file was written to, or null'),
     bytes: int('Size of the downloaded file in bytes'),

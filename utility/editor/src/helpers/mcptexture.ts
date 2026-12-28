@@ -2,8 +2,8 @@
  * texture_generate: writes a PNG texture computed by a script once per pixel, in a worker
  */
 import { getEngine } from '@zephyr3d/scene';
-import { PathUtils } from '@zephyr3d/base';
 import { ProjectService } from '../core/services/project';
+import { occupiedPathError, writeAsset } from '../core/services/assetfiles';
 import type { TextureFieldMessage, TextureFieldResult } from '../workers/texture_field';
 
 const MAX_TEXTURE_SIZE = 4096;
@@ -85,6 +85,10 @@ export async function generateTexture(params: any) {
   if (!Number.isFinite(normalDepth) || normalDepth <= 0) {
     return { err: '`normal_depth` must be a positive number' };
   }
+  const occupied = occupiedPathError(path, vfs);
+  if (occupied) {
+    return { err: occupied };
+  }
   const existed = await vfs.exists(path);
   if (existed && params?.overwrite !== true) {
     return { err: `${path} exists; pass overwrite: true to replace it` };
@@ -111,11 +115,7 @@ export async function generateTexture(params: any) {
   } catch (err) {
     return { err: `Texture generation failed: ${err instanceof Error ? err.message : err}` };
   }
-  const dir = PathUtils.dirname(path);
-  if (!(await vfs.exists(dir))) {
-    await vfs.makeDirectory(dir, true);
-  }
-  await vfs.writeFile(path, result.png, { encoding: 'binary', create: true });
+  await writeAsset(path, result.png, vfs);
   // Loads of the path from now on read the new pixels
   getEngine().resourceManager.assetManager.invalidateAsset(path);
   return {

@@ -268,5 +268,5 @@ export async function readTextureImportSettings(vfs: VFS, path: string): Promise
  */
 export async function writeTextureImportSettings(vfs: VFS, path: string, settings: TextureImportSettings) {
   const content = JSON.stringify({ version: ASSET_META_VERSION, texture: settings }, null, 2);
-  await vfs.writeFile(getAssetMetaPath(path), content, { encoding: 'utf8', create: true });
+  await vfs.writeFile(getAssetMetaPath(vfs.resolvePath(path)), content, { encoding: 'utf8', create: true });
 }

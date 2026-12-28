@@ -27,6 +27,7 @@ import {
 } from './createprojectdlg';
 import { DlgShapeEditor } from './shapeeditordlg';
 import { ProjectService } from '../../core/services/project';
+import { assetEditorTitle, currentAssetPath } from '../../core/services/assetfiles';
 
 export class Dialog {
   public static messageBox(title: string, message: string, width?: number, height?: number) {
@@ -67,6 +68,8 @@ export class Dialog {
     return DlgImport.promptImport(`${title}##Dialog`, vfs, width, height);
   }
   public static async editShape(title: string, path: string, width?: number, height?: number) {
+    path = currentAssetPath(path);
+    title = assetEditorTitle(path, title);
     return DlgShapeEditor.editPrimitive(title, path, width, height);
   }
   public static async editMaterial(
@@ -78,8 +81,11 @@ export class Dialog {
     height?: number
   ) {
     if (path) {
+      // A new one is not at the path of an asset that was moved away
+      path = type ? path : currentAssetPath(path);
+      title = assetEditorTitle(path, title);
       try {
-        if (await ProjectService.VFS.exists(path)) {
+        if (!type && (await ProjectService.VFS.exists(path))) {
           const stat = await ProjectService.VFS.stat(path);
           if (stat.isFile) {
             const content = JSON.parse(
@@ -97,6 +103,8 @@ export class Dialog {
     return DlgPBRMaterialEditor.editPBRMaterial(title, outputName, type, path, width, height);
   }
   public static async editMaterialFunction(title: string, path: string, width?: number, height?: number) {
+    path = currentAssetPath(path);
+    title = assetEditorTitle(path, title);
     return DlgMaterialFunctionEditor.editMaterialFunction(title, path, width, height);
   }
   public static duplicateFocusedBlueprintSelection() {

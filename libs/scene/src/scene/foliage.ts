@@ -1495,7 +1495,7 @@ export class FoliageSystem extends GraphNode {
       return Promise.resolve();
     }
     if (!layer._impostorLoading) {
-      const asset = layer._asset;
+      const asset = getEngine().resourceManager.VFS.resolvePath(layer._asset);
       const lod = layer._impostorLod;
       let loading: Nullable<Promise<void>> = null;
       loading = (async () => {

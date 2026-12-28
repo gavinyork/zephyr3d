@@ -31,6 +31,19 @@ The model import dialog also offers **Compress Textures**, **Compress Vertices**
 
 ---
 
+## Moving, Renaming and Deleting Assets
+
+References in scenes, materials, prefabs and project settings keep working after an asset is moved or renamed in the asset view. The editor remembers where each old path leads, and reading an old path finds the file where it is now. `import` statements in scripts are rewritten right away. Import settings (`.zmeta`), distance fields and impostors move along with their asset.
+
+- **Old paths stay taken**: an old path still leads to the moved asset, so creating, saving or copying a file there is an error. Move the asset back, or sync the references first.
+- **Syncing references**: **Sync Asset References** in the **Project** menu writes the current paths into every file that names an old one, then frees the old paths. Save the open scene first. Strings in scripts, such as `'/assets/icon.png'`, are not rewritten: their old paths are kept, and the scripts using them are listed.
+- **Checking links**: **Check Asset Links** in the **Project** menu lists the assets that reference missing files. Files moved, renamed or deleted outside the editor are not taken care of, so run it afterwards.
+- **Deleting**: when an asset is still in use, the confirmation lists the files that reference it. The desktop editor puts deleted files into the system trash.
+
+The old paths are stored in `/assets/.redirects.json`; commit it to version control with the project. Projects can be built and published without syncing, as builds know the old paths too.
+
+---
+
 ## Managing Third‑Party Libraries
 
 ### Installing an `npm` Package

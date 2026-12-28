@@ -2196,6 +2196,86 @@ const BASE_TOOLS = [
     }
   },
   {
+    name: 'asset_move',
+    description:
+      'Move or rename project assets, files or whole directories, all of them or none. References keep working: the old path redirects to where the asset is now, so scenes, prefabs, materials, scripts and later tool calls naming it still find it, and no file is rewritten but the import statements of scripts. The old path stays taken until asset_sync_references: writing to it fails with code EREDIRECT, except for moving the asset back. Import settings, distance fields and impostors go along. Fails when a target exists. Returns { moved, rewritten_scripts, warnings, err }. Not undoable: move it back instead, or restore a scene_checkpoint.',
+    inputSchema: {
+      type: 'object',
+      required: ['moves'],
+      properties: {
+        moves: {
+          type: 'array',
+          minItems: 1,
+          items: {
+            type: 'object',
+            required: ['from', 'to'],
+            properties: {
+              from: { type: 'string', description: 'Path of the file or directory under /assets.' },
+              to: {
+                type: 'string',
+                description: 'Its new path, name included. Missing directories are created.'
+              }
+            }
+          }
+        },
+        timeout_ms: { type: 'number', default: 120000 }
+      }
+    }
+  },
+  {
+    name: 'asset_copy',
+    description:
+      'Copy a project asset file, or a directory with all its files, with the import settings. What copied assets refer to stays the same: the copy of a prefab uses the same meshes and materials. Fails when a target exists or is the old path of a moved asset. Returns { copied, err }.',
+    inputSchema: {
+      type: 'object',
+      required: ['from', 'to'],
+      properties: {
+        from: { type: 'string', description: 'Path of the file or directory under /assets.' },
+        to: { type: 'string', description: 'Path of the copy, name included.' },
+        timeout_ms: { type: 'number', default: 120000 }
+      }
+    }
+  },
+  {
+    name: 'asset_delete',
+    description:
+      'Delete project assets, files or whole directories, with their import settings and baked data. When other files still use them, by their current or an old path, nothing is deleted and referencers lists those files, unless force is true. Goes to the system trash where there is one. Returns { deleted, referencers, err }. Not undoable: take a scene_checkpoint first to be able to get them back.',
+    inputSchema: {
+      type: 'object',
+      required: ['paths'],
+      properties: {
+        paths: { type: 'array', minItems: 1, items: { type: 'string' }, description: 'Paths under /assets.' },
+        force: { type: 'boolean', default: false, description: 'Delete even when still used.' },
+        timeout_ms: { type: 'number', default: 120000 }
+      }
+    }
+  },
+  {
+    name: 'asset_get_redirects',
+    description:
+      'List the old paths of moved assets that still redirect to where the assets are now. Returns { redirects: [{ from, to }], err }.',
+    inputSchema: { type: 'object', properties: { timeout_ms: { type: 'number', default: 10000 } } }
+  },
+  {
+    name: 'asset_sync_references',
+    description:
+      'Write the current paths of moved assets into the scenes, prefabs, materials, JSON files and project settings that name their old ones, then remove the redirects nothing needs any more, which frees the old paths. String literals in scripts are not changed: their redirects stay, listed in kept with the scripts to edit. The open scene must be saved; it is loaded again, which clears the undo history. dry_run: true only reports. force: true removes every redirect, breaking what still needs one. Returns { rewritten, released, kept, failed, err }.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        dry_run: { type: 'boolean', default: false },
+        force: { type: 'boolean', default: false },
+        timeout_ms: { type: 'number', default: 180000 }
+      }
+    }
+  },
+  {
+    name: 'asset_check_links',
+    description:
+      'Find broken references in the project: broken lists missing asset paths with the files naming them and assets of the same name that may be meant; dead_redirects old paths whose asset is gone; hidden_files files put at the old path of another asset outside the editor, which the redirect hides; unreadable files that could not be checked. Returns { broken, dead_redirects, hidden_files, unreadable, err }.',
+    inputSchema: { type: 'object', properties: { timeout_ms: { type: 'number', default: 120000 } } }
+  },
+  {
     name: 'texture_generate',
     description:
       'Write a PNG texture computed by a sandboxed JavaScript function once per pixel, for textures no asset provides (detail and noise masks, gradients, patterns, normal maps). The source defines `function pixel(p, api, input)`; p has x, y (pixel, row 0 at the top), u, v (pixel centre, 0..1), width, height; p is reused, do not keep it. Return a number (grey), [r, g, b] or [r, g, b, a], each 0..1, stored as is in 8 bits: color textures are read as sRGB, so return the color as displayed. api is the model_generate script API: math (clamp, lerp, smoothstep, remap...), rng(seed), noise.value2/fbm2/value3/fbm3, vec3, curve. Seamless textures: tileable: true, and give the 2D noise a period, a whole number of noise cells across the texture: api.noise.fbm2(p.u * 8, p.v * 8, seed, octaves, 2, 0.5, 8) repeats across the texture (keep lacunarity 2). output "normal": pixel returns a height 0..1 instead, and the texture is its tangent space normal map (+Y up, glTF convention), normal_depth being how deep the full height range is as a fraction of the texture width. Returns { path, width, height, bytes, replaced, value_range (per channel [min, max] of what pixel returned), err } and a preview image (at most 256 pixels; preview: false leaves it out). Not undoable: a file write.',
@@ -5038,6 +5118,8 @@ const READONLY_TOOL_NAMES = new Set([
   'asset_read_file',
   'asset_search',
   'asset_info',
+  'asset_get_redirects',
+  'asset_check_links',
   'material_get_classes',
   'material_get_property_list',
   'material_get_properties',
@@ -5212,10 +5294,16 @@ const TOOLSETS = [
   {
     name: 'asset',
     description:
-      'Project asset files under /assets: search assets by name, type and what references them, asset details (texture size, triangle counts, prefab bounds, dependencies), browse directories, read and write files, generate textures with a script, built-in primitives and materials, import models or files from URLs, export primitives to .glb.',
+      'Project asset files under /assets: search assets by name, type and what references them, asset details (texture size, triangle counts, prefab bounds, dependencies), move, rename, copy and delete assets without breaking references, find broken references, browse directories, read and write files, generate textures with a script, built-in primitives and materials, import models or files from URLs, export primitives to .glb.',
     tools: [
       'asset_search',
       'asset_info',
+      'asset_move',
+      'asset_copy',
+      'asset_delete',
+      'asset_get_redirects',
+      'asset_sync_references',
+      'asset_check_links',
       'texture_generate',
       'asset_get_root',
       'asset_get_builtin_primitives',
@@ -6202,6 +6290,7 @@ const BATCH_FORBIDDEN_TOOLS = new Set([
   'project_close',
   'project_delete',
   'project_build',
+  'asset_sync_references',
   'editor_wait_ready',
   'editor_call',
   'editor_eval'
@@ -6210,6 +6299,9 @@ const BATCH_FORBIDDEN_TOOLS = new Set([
 // Tools whose effects are not steps of the undo history: undoing a batch leaves them in place
 const NOT_UNDOABLE_TOOLS = new Set([
   'asset_write_file',
+  'asset_move',
+  'asset_copy',
+  'asset_delete',
   'project_set_settings',
   'texture_generate',
   'asset_import_from_url',
@@ -6885,6 +6977,32 @@ const handlers = {
       return { info: null, err: 'asset_info requires path' };
     }
     return bridge.send('asset_info', { path, referencers: args.referencers === true }, Number(args.timeout_ms ?? 60000));
+  },
+  async asset_move(args) {
+    return bridge.send('asset_move', { moves: args.moves }, Number(args.timeout_ms ?? 120000));
+  },
+  async asset_copy(args) {
+    return bridge.send('asset_copy', { from: args.from, to: args.to }, Number(args.timeout_ms ?? 120000));
+  },
+  async asset_delete(args) {
+    return bridge.send(
+      'asset_delete',
+      { paths: args.paths, force: args.force === true },
+      Number(args.timeout_ms ?? 120000)
+    );
+  },
+  async asset_get_redirects(args) {
+    return bridge.send('asset_get_redirects', {}, Number(args.timeout_ms ?? 10000));
+  },
+  async asset_sync_references(args) {
+    return bridge.send(
+      'asset_sync_references',
+      { dry_run: args.dry_run === true, force: args.force === true },
+      Number(args.timeout_ms ?? 180000)
+    );
+  },
+  async asset_check_links(args) {
+    return bridge.send('asset_check_links', {}, Number(args.timeout_ms ?? 120000));
   },
   async texture_generate(args) {
     const params = {};

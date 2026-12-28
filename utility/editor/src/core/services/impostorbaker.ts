@@ -55,6 +55,7 @@ export class ImpostorBakeService {
     force = false
   ): Promise<ImpostorBakeServiceResult> {
     const vfs = ProjectService.VFS;
+    asset = vfs.resolvePath(asset);
     const s: ImpostorBakeSettings = { ...defaultImpostorBakeSettings(), ...(settings ?? {}) };
     const files = getImpostorFiles(asset, s.lod);
     const start = performance.now();

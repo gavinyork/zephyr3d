@@ -1,11 +1,6 @@
 import type { FileMetadata, GenericConstructor, Immutable, Nullable, VFS } from '@zephyr3d/base';
 import { DERIVED_CACHE_ROOT, DerivedAssetService } from '../core/services/derivedassets';
-import {
-  copyAssetMeta,
-  deleteAssetMeta,
-  isTextureSourcePath,
-  moveAssetMeta
-} from '../core/services/assetmeta';
+import { deleteAssetMeta, isTextureSourcePath, moveAssetMeta } from '../core/services/assetmeta';
 import { isScenePreloadPath } from '../core/services/assetpreload';
 import { DlgTextureSettings } from '../views/dlg/texturesettingsdlg';
 import { DlgMeshSettings } from '../views/dlg/meshsettingsdlg';
@@ -73,12 +68,15 @@ import type { PropertyAccessor } from '@zephyr3d/scene';
 import { AssetThumbnailService, ImageAssetThumbnailProvider } from './assetthumbnail';
 import { getDesktopAPI, isDesktopApp } from '../core/services/desktop';
 import { ElectronFS } from '../core/services/electronfs';
+import { rewritePathString, type PathRewriteRule } from '../helpers/assetreference';
 import {
-  mayContainPathRewriteTarget,
-  rewriteJsonPathValues,
-  rewritePathString,
-  type PathRewriteRule
-} from '../helpers/assetreference';
+  copyAssetFile,
+  currentAssetPath,
+  getBlueprintPath,
+  occupiedPathError,
+  writeAsset
+} from '../core/services/assetfiles';
+import { AssetReferenceService, type AssetMove } from '../core/services/assetreferences';
 
 type BlueprintNodeState = {
   id: number;
@@ -150,10 +148,7 @@ type AssetMovePlanItem = {
   sourcePath: string;
   targetPath: string;
   isDirectory: boolean;
-  affectsReferences: boolean;
 };
-
-const referenceRewriteExtensions = new Set(['.zscn', '.prefab', '.zprefab', '.zmtl', '.zbpt', '.zmf']);
 
 class VFSDirData extends TreeViewData<DirectoryInfo> {
   private _renderer: VFSRenderer;
@@ -339,21 +334,20 @@ export class ContentListView extends ListView<{}, FileInfo | DirectoryInfo> {
         }
         if (this.renderer.showGenericFileCreate && ImGui.MenuItem('File...')) {
           this.renderer.createNewFile('Create File', 'untitled.ts', async (path) => {
-            await this.renderer.VFS.writeFile(path, '', {
-              encoding: 'utf8',
-              create: true
-            });
+            await writeAsset(path, '', this.renderer.VFS);
           });
         }
         if (this.renderer.VFS.isParentOf('/assets', this.renderer.selectedDir.path)) {
           ImGui.Separator();
           if (ImGui.MenuItem('Scene...')) {
-            this.renderer.createNewFile('Create Scene', 'Scene Name', (path) => {
-              if (!path.toLowerCase().endsWith('.zscn')) {
-                path = `${path}.zscn`;
-              }
-              eventBus.dispatchEvent('action', 'NEW_DOC', { path });
-            });
+            this.renderer.createNewFile(
+              'Create Scene',
+              'Scene Name',
+              (path) => {
+                eventBus.dispatchEvent('action', 'NEW_DOC', { path });
+              },
+              { extensions: ['.zscn'] }
+            );
           }
           ImGui.Separator();
           if (ImGui.BeginMenu('Material')) {
@@ -367,37 +361,41 @@ export class ContentListView extends ListView<{}, FileInfo | DirectoryInfo> {
             for (const entry of materialTypes) {
               const title = entry[1];
               if (ImGui.MenuItem(`${title}...`)) {
-                this.renderer.createNewFile(`Create ${title}`, 'Material Name', (path) => {
-                  if (!path.toLowerCase().endsWith('.zmtl')) {
-                    path = `${path}.zmtl`;
-                  }
-                  const name = path.slice(0, -5);
-                  eventBus.dispatchEvent('edit_material', name, name, entry[0], path);
-                });
+                this.renderer.createNewFile(
+                  `Create ${title}`,
+                  'Material Name',
+                  (path) => {
+                    const name = path.slice(0, -5);
+                    eventBus.dispatchEvent('edit_material', name, name, entry[0], path);
+                  },
+                  // The editor would open the existing one
+                  { extensions: ['.zmtl'], overwrite: false }
+                );
               }
             }
             ImGui.EndMenu();
           }
           ImGui.Separator();
           if (ImGui.MenuItem('Material function...')) {
-            this.renderer.createNewFile('Create Material Function', 'Function Name', (path) => {
-              if (!path.toLowerCase().endsWith('.zmf')) {
-                path = `${path}.zmf`;
-              }
-              eventBus.dispatchEvent('edit_material_function', path);
-            });
+            this.renderer.createNewFile(
+              'Create Material Function',
+              'Function Name',
+              (path) => {
+                eventBus.dispatchEvent('edit_material_function', path);
+              },
+              { extensions: ['.zmf'], overwrite: false }
+            );
           }
           ImGui.Separator();
           if (ImGui.MenuItem('Typescript...')) {
-            this.renderer.createNewFile('Create Typescript', 'Script Name', async (path) => {
-              if (!path.toLowerCase().endsWith('.ts') && !path.toLowerCase().endsWith('.js')) {
-                path = `${path}.ts`;
-              }
-              await this.renderer.VFS.writeFile(path, templateScript ?? '', {
-                encoding: 'utf8',
-                create: true
-              });
-            });
+            this.renderer.createNewFile(
+              'Create Typescript',
+              'Script Name',
+              async (path) => {
+                await writeAsset(path, templateScript ?? '', this.renderer.VFS);
+              },
+              { extensions: ['.ts', '.js'] }
+            );
           }
           ImGui.Separator();
           if (ImGui.BeginMenu('Texture')) {
@@ -438,7 +436,7 @@ export class ContentListView extends ListView<{}, FileInfo | DirectoryInfo> {
                   if (!name.endsWith('.zmtl')) {
                     name = `${name}.zmtl`;
                   }
-                  this.renderer.copyFile(item.meta.path, name, 'prompt');
+                  this.renderer.copyAssetTo(item.meta.path, name, 'prompt');
                 }
               });
             }
@@ -480,7 +478,7 @@ export class ContentListView extends ListView<{}, FileInfo | DirectoryInfo> {
                   if (!name.endsWith('.zmsh')) {
                     name = `${name}.zmsh`;
                   }
-                  this.renderer.copyFile(item.meta.path, name, 'prompt');
+                  this.renderer.copyAssetTo(item.meta.path, name, 'prompt');
                 }
               });
             }
@@ -638,29 +636,14 @@ export class DirTreeView extends TreeView<{}, DirectoryInfo> {
       }
       if (this._renderer.showGenericFileCreate && ImGui.MenuItem('File...##VFSCreateFile')) {
         this._renderer.createNewFile('Create File', 'untitled.ts', async (path) => {
-          await this._renderer.VFS.writeFile(path, '', {
-            encoding: 'utf8',
-            create: true
-          });
+          await writeAsset(path, '', this._renderer.VFS);
         });
       }
       ImGui.EndMenu();
     }
     if (dir !== this._renderer.root && dir.path !== '/assets' && dir.path !== '/src') {
       if (ImGui.MenuItem('Delete##VFSDeleteFolder')) {
-        this._renderer.VFS.deleteDirectory(dir.path, true)
-          .then(() => {
-            this._renderer.removePathsFromFileSystem([dir.path]);
-            if (dir === this.selectedNode) {
-              this.selectNode(null);
-            }
-            this._renderer.refreshFileView();
-            this._renderer.emitSelectedChanged();
-            this._renderer.queueFileSystemReload(true);
-          })
-          .catch((err) => {
-            DlgMessage.messageBox('Error', `Delete directory failed: ${err}`);
-          });
+        void this._renderer.deleteItems([dir]);
       }
       if (ImGui.MenuItem('Rename##VFSRenameFolder')) {
         this._renderer.renameItem(dir);
@@ -671,6 +654,13 @@ export class DirTreeView extends TreeView<{}, DirectoryInfo> {
     this._renderer.handleAssetDrop(node.path, payload);
   }
 }
+
+export type NewFileOptions = {
+  /** Accepted extensions; the first one is appended to a name without any of them */
+  extensions?: string[];
+  /** False to refuse a name that is taken instead of offering to replace the file */
+  overwrite?: boolean;
+};
 
 export class VFSRenderer extends makeObservable(Disposable)<{
   loaded: [];
@@ -712,8 +702,6 @@ export class VFSRenderer extends makeObservable(Disposable)<{
   private _vfsBatchReloadPending = false;
   private _selectedDirPath: string | null = null;
   private _selectionRestorePaths: string[] | null = null;
-  private _referenceCandidatePaths: Set<string> | null = null;
-  private _referenceCandidateCacheDirty = true;
   private readonly _options: VFSRendererOptions = null;
 
   constructor(vfs: VFS, fileFilter: string[] = [], treePanelWidth = 200, options?: VFSRendererOptions) {
@@ -1887,7 +1875,11 @@ export class VFSRenderer extends makeObservable(Disposable)<{
       const sanitized = PathUtils.sanitizeFilename(data.name);
       const filePath = this._vfs.join(path, `${sanitized}.png`);
       const pngData = UPNG.encode([data.data.buffer], data.data.length >> 2, 1, 0);
-      await this._vfs.writeFile(filePath, pngData, { create: true, encoding: 'binary' });
+      try {
+        await writeAsset(filePath, pngData, this._vfs);
+      } catch (err) {
+        DlgMessage.messageBox('Error', `Create ramp texture failed: ${err}`);
+      }
     }
   }
   async createNoiseTexture(path: string) {
@@ -1900,13 +1892,18 @@ export class VFSRenderer extends makeObservable(Disposable)<{
     );
     if (result) {
       try {
-        await this._vfs.writeFile(result.path, result.data, { create: true, encoding: 'binary' });
+        await writeAsset(result.path, result.data, this._vfs);
       } catch (err) {
         DlgMessage.messageBox('Error', `Create noise texture failed: ${err}`);
       }
     }
   }
-  async createNewFile(title: string, defaultName: string, content: (path: string) => void | Promise<void>) {
+  async createNewFile(
+    title: string,
+    defaultName: string,
+    content: (path: string) => void | Promise<void>,
+    options?: NewFileOptions
+  ) {
     if (!this.selectedDir) {
       return;
     }
@@ -1915,31 +1912,50 @@ export class VFSRenderer extends makeObservable(Disposable)<{
       if (PathUtils.sanitizeFilename(name) !== name) {
         DlgMessage.messageBox('Error', 'Invalid file name');
       } else {
-        const newPath = this._vfs.join(this.selectedDir.path, name);
-        const exists = await this._vfs.exists(newPath);
-        if (exists) {
-          const stat = await this._vfs.stat(newPath);
-          if (stat.isDirectory) {
-            DlgMessage.messageBox('Error', `${newPath} is a directory`);
-          } else {
-            if (
-              'Yes' !==
-              (await DlgMessageBoxEx.messageBoxEx(
-                title,
-                `'${this._vfs.basename(newPath)}' already exists, do you want to overwrite it?`,
-                ['Yes', 'No']
-              ))
-            ) {
-              return;
-            }
-          }
-        }
-        try {
-          await content(newPath);
-        } catch (err) {
-          DlgMessage.messageBox('Error', `Create file failed: ${err}`);
-        }
+        await this.createFileAt(title, this._vfs.join(this.selectedDir.path, name), content, options);
       }
+    }
+  }
+  /** Runs content() with the full path of a new file, once nothing is at that path or may be replaced */
+  async createFileAt(
+    title: string,
+    path: string,
+    content: (path: string) => void | Promise<void>,
+    options?: NewFileOptions
+  ) {
+    const extensions = options?.extensions ?? [];
+    if (extensions.length > 0 && !extensions.some((ext) => path.toLowerCase().endsWith(ext))) {
+      path = `${path}${extensions[0]}`;
+    }
+    const occupied = occupiedPathError(path, this._vfs);
+    if (occupied) {
+      void DlgMessage.messageBox('Error', occupied);
+      return;
+    }
+    if (await this._vfs.exists(path)) {
+      if ((await this._vfs.stat(path)).isDirectory) {
+        void DlgMessage.messageBox('Error', `${path} is a directory`);
+        return;
+      }
+      if (options?.overwrite === false) {
+        void DlgMessage.messageBox('Error', `${path} already exists, please choose another name`);
+        return;
+      }
+      if (
+        'Yes' !==
+        (await DlgMessageBoxEx.messageBoxEx(
+          title,
+          `'${this._vfs.basename(path)}' already exists, do you want to overwrite it?`,
+          ['Yes', 'No']
+        ))
+      ) {
+        return;
+      }
+    }
+    try {
+      await content(path);
+    } catch (err) {
+      void DlgMessage.messageBox('Error', `Create file failed: ${err}`);
     }
   }
 
@@ -1967,10 +1983,7 @@ export class VFSRenderer extends makeObservable(Disposable)<{
       return;
     }
     const finalMaterialPath = outputPath.toLowerCase().endsWith('.zmtl') ? outputPath : `${outputPath}.zmtl`;
-    const blueprintPath = this._vfs.join(
-      this._vfs.dirname(finalMaterialPath),
-      `${this._vfs.basename(finalMaterialPath, '.zmtl')}.zbpt`
-    );
+    const blueprintPath = await getBlueprintPath(finalMaterialPath, this._vfs);
     const blueprintMaterial = new PBRBluePrintMaterial();
     blueprintMaterial.copyFrom(material as PBRMetallicRoughnessMaterial & PBRBluePrintMaterial);
     // Vertex color on PBRM is an implicit backend multiply. Once we convert to an
@@ -2008,10 +2021,7 @@ export class VFSRenderer extends makeObservable(Disposable)<{
       }
     };
     await this.runWithVFSBatchUpdate(async () => {
-      await this._vfs.writeFile(blueprintPath, JSON.stringify(blueprintContent, null, 2), {
-        encoding: 'utf8',
-        create: true
-      });
+      await writeAsset(blueprintPath, JSON.stringify(blueprintContent, null, 2), this._vfs);
       getEngine().resourceManager.invalidateBluePrint(blueprintPath);
       const blueprints = await getEngine().resourceManager.loadBluePrint(blueprintPath);
       const fragmentIR = blueprints?.fragment ?? blueprintMaterial.fragmentIR;
@@ -2029,10 +2039,7 @@ export class VFSRenderer extends makeObservable(Disposable)<{
           uniformTextures: uniforms.uniformTextures
         }
       };
-      await this._vfs.writeFile(finalMaterialPath, JSON.stringify(materialContent, null, 2), {
-        encoding: 'utf8',
-        create: true
-      });
+      await writeAsset(finalMaterialPath, JSON.stringify(materialContent, null, 2), this._vfs);
     });
     getEngine().resourceManager.invalidateBluePrint(blueprintPath);
     const label = this._vfs.basename(finalMaterialPath, '.zmtl');
@@ -2067,10 +2074,7 @@ export class VFSRenderer extends makeObservable(Disposable)<{
         parent: sourcePath
       }
     };
-    await this._vfs.writeFile(targetPath, JSON.stringify(content, null, 2), {
-      encoding: 'utf8',
-      create: true
-    });
+    await writeAsset(targetPath, JSON.stringify(content, null, 2), this._vfs);
     const label = this._vfs.basename(targetPath, '.zmtl');
     eventBus.dispatchEvent('edit_material', label, label, null, targetPath);
   }
@@ -2187,9 +2191,7 @@ export class VFSRenderer extends makeObservable(Disposable)<{
       if (isDir) {
         await this.copyDirectoryRecursive(sourcePath, targetPath);
       } else {
-        await this._vfs.copyFile(sourcePath, targetPath, {
-          overwrite: false
-        });
+        await copyAssetFile(sourcePath, targetPath, { vfs: this._vfs });
       }
     }
     return true;
@@ -2200,30 +2202,87 @@ export class VFSRenderer extends makeObservable(Disposable)<{
       return;
     }
 
-    const items = Array.from(this.selectedItems);
-    const deletedPaths = items.map((item) => ('subDir' in item ? item.path : item.meta.path));
-    eventBus.dispatchEvent('assets_deleting', deletedPaths);
-    const deletePromises = items.map((item) => {
-      const isDir = 'subDir' in item;
-      if (isDir) {
-        return this._vfs.deleteDirectory(item.path, true);
-      } else {
-        const path = (item as FileInfo).meta.path;
-        return this._vfs.deleteFile(path).then(() => deleteAssetMeta(this._vfs, path));
-      }
-    });
+    void this.deleteItems(Array.from(this.selectedItems));
+  }
 
-    Promise.all(deletePromises)
-      .then(() => {
-        this.removePathsFromFileSystem(deletedPaths);
-        this._contentView.deselectAll();
-        this.refreshFileView();
-        this.emitSelectedChanged();
-        this.queueFileSystemReload(true);
-      })
-      .catch((err) => {
-        DlgMessage.messageBox('Error', `Delete failed: ${err}`);
-      });
+  /** Whether an item is an asset of the open project, whose references are looked after */
+  private isProjectAsset(path: string) {
+    return this._vfs === ProjectService.VFS && path.startsWith('/assets/');
+  }
+
+  /** Deletes files and directories, after asking and naming what still uses them */
+  async deleteItems(items: (FileInfo | DirectoryInfo)[]) {
+    const paths = items.map((item) => ('subDir' in item ? item.path : item.meta.path));
+    const assets = paths.every((path) => this.isProjectAsset(path));
+    try {
+      if (assets) {
+        const referencers = [
+          ...new Set((await AssetReferenceService.findReferencers(paths)).map((ref) => ref.path))
+        ];
+        const listed = (list: string[]) =>
+          list.slice(0, 8).join('\n') + (list.length > 8 ? `\n...and ${list.length - 8} more` : '');
+        const answer = await DlgMessageBoxEx.messageBoxEx(
+          'Delete assets',
+          `Delete ${paths.length === 1 ? paths[0] : `these ${paths.length} items?\n\n${listed(paths)}`}${paths.length === 1 ? '?' : ''}\n\n` +
+            (referencers.length > 0
+              ? `Still used by, and missing there afterwards:\n\n${listed(referencers)}\n\n`
+              : '') +
+            (this._vfs instanceof ElectronFS
+              ? 'They are moved to the system trash.'
+              : 'This cannot be undone.'),
+          ['Delete', 'Cancel'],
+          460,
+          0,
+          true
+        );
+        if (answer !== 'Delete') {
+          return;
+        }
+        await AssetReferenceService.remove(paths);
+      } else {
+        for (const item of items) {
+          if ('subDir' in item) {
+            // eslint-disable-next-line no-restricted-syntax -- not project assets
+            await this._vfs.deleteDirectory(item.path, true);
+          } else {
+            // eslint-disable-next-line no-restricted-syntax -- not project assets
+            await this._vfs.deleteFile(item.meta.path);
+            await deleteAssetMeta(this._vfs, item.meta.path);
+          }
+        }
+      }
+      this.removePathsFromFileSystem(paths);
+      if (this.selectedDir && paths.some((path) => `${this.selectedDir!.path}/`.startsWith(`${path}/`))) {
+        this._nav.selectNode(null);
+      }
+      this._contentView.deselectAll();
+      this.refreshFileView();
+      this.emitSelectedChanged();
+    } catch (err) {
+      DlgMessage.messageBox('Error', `Delete failed: ${err}`);
+    }
+    this.queueFileSystemReload(true);
+  }
+
+  /** Moves files and directories; project assets leave redirects from their old paths */
+  private async moveItems(moves: (AssetMove & { isDirectory: boolean })[]) {
+    if (moves.every(({ from, to }) => this.isProjectAsset(from) && this.isProjectAsset(to))) {
+      const { warnings } = await AssetReferenceService.move(moves);
+      if (warnings.length > 0) {
+        void DlgMessage.messageBox('Move assets', warnings.join('\n'), 460);
+      }
+    } else {
+      for (const { from, to, isDirectory } of moves) {
+        // eslint-disable-next-line no-restricted-syntax -- not project assets
+        await this._vfs.move(from, to);
+        if (!isDirectory) {
+          await moveAssetMeta(this._vfs, from, to);
+        }
+      }
+    }
+    this.applyPathRewriteRules(
+      moves.map(({ from, to, isDirectory }) => ({ oldPath: from, newPath: to, isDirectory }))
+    );
   }
 
   private async makeDuplicatedPath(sourcePath: string, isDir: boolean): Promise<string> {
@@ -2262,6 +2321,7 @@ export class VFSRenderer extends makeObservable(Disposable)<{
         if (!(await this._vfs.exists(parentDir))) {
           await this._vfs.makeDirectory(parentDir, true);
         }
+        // eslint-disable-next-line no-restricted-syntax -- into a directory made for it
         await this._vfs.copyFile(entry.path, targetPath, {
           overwrite: false
         });
@@ -2311,42 +2371,9 @@ export class VFSRenderer extends makeObservable(Disposable)<{
               ? item.path.slice(0, item.path.lastIndexOf('/'))
               : (item as FileInfo).meta.path.slice(0, (item as FileInfo).meta.path.lastIndexOf('/'));
             const newPath = this._vfs.join(parentPath, newName);
-            const movedRules: PathRewriteRule[] = [
-              {
-                oldPath,
-                newPath,
-                isDirectory: isDir
-              }
-            ];
-            const affectsReferences = !isDir || (await this.directoryMayAffectReferences(oldPath));
-            const dlg = new DlgProgress('RenameAsset##RenameProgress', 320, true);
-            dlg.showModal();
-            dlg.setMessage(
-              affectsReferences ? 'Renaming asset and updating references...' : 'Renaming asset...'
+            await this.runWithVFSBatchUpdate(() =>
+              this.moveItems([{ from: oldPath, to: newPath, isDirectory: isDir }])
             );
-            dlg.setProgress(0, affectsReferences ? 2 : 1);
-            dlg.setSubProgress(0, 1);
-            try {
-              await this.runWithVFSBatchUpdate(async () => {
-                await this._vfs.move(oldPath, newPath);
-                if (!isDir) {
-                  await moveAssetMeta(this._vfs, oldPath, newPath);
-                }
-                dlg.setProgress(1, affectsReferences ? 2 : 1);
-                this.applyPathRewriteRules(movedRules);
-                this.applyReferenceCandidatePathRewriteRules(movedRules);
-                if (affectsReferences) {
-                  try {
-                    await this.rewriteAssetReferencesAfterMove(movedRules, dlg);
-                  } catch (err) {
-                    console.warn(`Rewrite references after rename failed: ${err}`);
-                  }
-                  dlg.setProgress(2, 2);
-                }
-              });
-            } finally {
-              dlg.close();
-            }
           } catch (err) {
             DlgMessage.messageBox('Error', `Rename failed: ${err}`);
           }
@@ -2489,20 +2516,7 @@ export class VFSRenderer extends makeObservable(Disposable)<{
         }
         if (dir !== this._filesystem && dir.path !== '/assets' && dir.path !== '/src') {
           if (ImGui.MenuItem('Delete##VFSDeleteFolder')) {
-            this._vfs
-              .deleteDirectory(dir.path, true)
-              .then(() => {
-                this.removePathsFromFileSystem([dir.path]);
-                if (dir === this.selectedDir) {
-                  this._nav.selectNode(null);
-                }
-                this.refreshFileView();
-                this.emitSelectedChanged();
-                this.queueFileSystemReload(true);
-              })
-              .catch((err) => {
-                DlgMessage.messageBox('Error', `Delete directory failed: ${err}`);
-              });
+            void this.deleteItems([dir]);
           }
           if (ImGui.MenuItem('Rename##VFSRenameFolder')) {
             this.renameItem(dir);
@@ -2867,6 +2881,7 @@ export class VFSRenderer extends makeObservable(Disposable)<{
           if (Array.isArray(dropSource) && dropSource.length === 0) {
             return;
           }
+          // eslint-disable-next-line no-restricted-syntax -- from outside the project; the VFS refuses old paths
           await dtVFS.copyFileEx(dropSource, info.targetDirectory.path, {
             overwrite: true,
             targetVFS: this._vfs,
@@ -3186,7 +3201,7 @@ export class VFSRenderer extends makeObservable(Disposable)<{
     }).finally(() => {
       worker.terminate();
     });
-    await this._vfs.writeFile(path, output, { encoding: 'binary', create: true });
+    await writeAsset(path, output, this._vfs);
   }
 
   private async previewZabcCompression(
@@ -3278,7 +3293,6 @@ export class VFSRenderer extends makeObservable(Disposable)<{
     if (!changedPathRelevant && !previousPathRelevant) {
       return;
     }
-    this.updateReferenceCandidateCacheOnVFSChange(type, changedPath, itemType);
     if (this._vfsBatchDepth > 0) {
       this._reloadQueuedPreserveSelection = true;
       this._vfsBatchReloadPending = true;
@@ -3386,7 +3400,7 @@ export class VFSRenderer extends makeObservable(Disposable)<{
     }
     return null;
   }
-  async copyFile(src: string, dst: string, overwriteMode: 'overwrite' | 'prompt' | 'cancel') {
+  async copyAssetTo(src: string, dst: string, overwriteMode: 'overwrite' | 'prompt' | 'cancel') {
     src = this.VFS.normalizePath(src);
     dst = this.VFS.normalizePath(dst);
     if (src === dst) {
@@ -3420,13 +3434,11 @@ export class VFSRenderer extends makeObservable(Disposable)<{
         }
       }
     }
-    await this.VFS.copyFile(src, dst, { overwrite: true });
-    await copyAssetMeta(this.VFS, src, dst);
+    await copyAssetFile(src, dst, { overwrite: true, vfs: this.VFS });
   }
   async handleFileMoveOrCopy(targetDir: string, payload: { isDir: boolean; path: string }[]) {
     const copy = ImGui.GetIO().KeyCtrl;
     const dlg = new DlgProgress(copy ? 'CopyFile##CopyProgress' : 'MoveFile##MoveProgress', 320, true);
-    const movedRules: PathRewriteRule[] = [];
     let plan: AssetMovePlanItem[];
     try {
       plan = await this.createAssetMovePlan(targetDir, payload);
@@ -3441,60 +3453,37 @@ export class VFSRenderer extends makeObservable(Disposable)<{
       DlgMessage.messageBox('Error', `${copy ? 'Copy asset failed' : 'Move asset failed'}: ${err}`);
       return;
     }
-    const affectsReferences = !copy && plan.some((item) => item.affectsReferences);
     dlg.showModal();
-    dlg.setMessage(
-      copy
-        ? 'Copying assets...'
-        : affectsReferences
-          ? 'Moving assets and updating references...'
-          : 'Moving assets...'
-    );
+    dlg.setMessage(copy ? 'Copying assets...' : 'Moving assets...');
     dlg.setProgress(0, Math.max(plan.length, 1));
     dlg.setSubProgress(0, 1);
     try {
       const execute = async () => {
+        if (!copy) {
+          await this.moveItems(
+            plan.map(({ sourcePath, targetPath, isDirectory }) => ({
+              from: sourcePath,
+              to: targetPath,
+              isDirectory
+            }))
+          );
+          return;
+        }
         for (let i = 0; i < plan.length; i++) {
           const asset = plan[i];
           const vfs = this.VFS;
-          if (copy) {
-            if (asset.isDirectory) {
-              await vfs.copyFileEx(vfs.join(asset.sourcePath, '/**/*'), asset.targetPath, {
-                overwrite: false,
-                onProgress: (current, total) => {
-                  dlg.setSubProgress(current, total);
-                }
-              });
-            } else {
-              await vfs.copyFile(asset.sourcePath, asset.targetPath, {
-                overwrite: false
-              });
-              await copyAssetMeta(vfs, asset.sourcePath, asset.targetPath);
-            }
-          } else if (asset.isDirectory) {
-            await vfs.move(asset.sourcePath, asset.targetPath);
-            movedRules.push({
-              oldPath: asset.sourcePath,
-              newPath: asset.targetPath,
-              isDirectory: true
+          if (asset.isDirectory) {
+            // eslint-disable-next-line no-restricted-syntax -- the plan made sure that the target is free
+            await vfs.copyFileEx(vfs.join(asset.sourcePath, '/**/*'), asset.targetPath, {
+              overwrite: false,
+              onProgress: (current, total) => {
+                dlg.setSubProgress(current, total);
+              }
             });
           } else {
-            await vfs.move(asset.sourcePath, asset.targetPath, {
-              overwrite: false
-            });
-            await moveAssetMeta(vfs, asset.sourcePath, asset.targetPath);
-            movedRules.push({
-              oldPath: asset.sourcePath,
-              newPath: asset.targetPath,
-              isDirectory: false
-            });
+            await copyAssetFile(asset.sourcePath, asset.targetPath, { vfs });
           }
           dlg.setProgress(i + 1, Math.max(plan.length, 1));
-        }
-        if (!copy && movedRules.length > 0 && affectsReferences) {
-          this.applyPathRewriteRules(movedRules);
-          this.applyReferenceCandidatePathRewriteRules(movedRules);
-          await this.rewriteAssetReferencesAfterMove(movedRules, dlg);
         }
       };
       await this.runWithVFSBatchUpdate(execute);
@@ -3527,12 +3516,10 @@ export class VFSRenderer extends makeObservable(Disposable)<{
         throw new Error(`Multiple selected assets would move to the same destination: ${targetPath}`);
       }
       seenTargets.add(targetKey);
-      const affectsReferences = !asset.isDir || (await this.directoryMayAffectReferences(sourcePath));
       plan.push({
         sourcePath,
         targetPath,
-        isDirectory: asset.isDir,
-        affectsReferences
+        isDirectory: asset.isDir
       });
     }
     return plan;
@@ -3541,7 +3528,11 @@ export class VFSRenderer extends makeObservable(Disposable)<{
   private async confirmAssetMovePlan(plan: AssetMovePlanItem[], copy: boolean) {
     const conflicts: string[] = [];
     for (const item of plan) {
-      if (await this.VFS.exists(item.targetPath)) {
+      // The old path of an asset is free for it to move back
+      if (
+        (copy || currentAssetPath(item.targetPath, this.VFS) !== item.sourcePath) &&
+        (await this.VFS.exists(item.targetPath))
+      ) {
         conflicts.push(item.targetPath);
       }
     }
@@ -3561,51 +3552,6 @@ export class VFSRenderer extends makeObservable(Disposable)<{
     return false;
   }
 
-  private async rewriteAssetReferencesAfterMove(rules: PathRewriteRule[], progress?: DlgProgress) {
-    const deduplicated = this.prepareRewriteRules(rules);
-    if (deduplicated.length === 0) {
-      return;
-    }
-    const targetFiles = await this.getReferenceCandidatePaths();
-    if (progress) {
-      progress.setMessage('Updating asset references...');
-      progress.setSubProgress(0, Math.max(targetFiles.length, 1));
-    }
-    for (let index = 0; index < targetFiles.length; index++) {
-      const file = targetFiles[index];
-      try {
-        const text = (await this._vfs.readFile(file, { encoding: 'utf8' })) as string;
-        if (!mayContainPathRewriteTarget(text, deduplicated)) {
-          if (progress) {
-            progress.setSubProgress(index + 1, Math.max(targetFiles.length, 1));
-          }
-          continue;
-        }
-        const json = JSON.parse(text);
-        if (rewriteJsonPathValues(json, deduplicated)) {
-          await this._vfs.writeFile(file, JSON.stringify(json, null, 2), {
-            encoding: 'utf8',
-            create: true
-          });
-        }
-      } catch (err) {
-        console.warn(`Skip reference rewrite for ${file}: ${err}`);
-      } finally {
-        if (progress) {
-          progress.setSubProgress(index + 1, Math.max(targetFiles.length, 1));
-        }
-      }
-    }
-  }
-
-  private async directoryMayAffectReferences(path: string) {
-    const entries = await this._vfs.readDirectory(path, {
-      includeHidden: true,
-      recursive: true
-    });
-    return entries.some((entry) => entry.type === 'file');
-  }
-
   private prepareRewriteRules(rules: PathRewriteRule[]): PathRewriteRule[] {
     const map = new Map<string, PathRewriteRule>();
     for (const rule of rules) {
@@ -3621,112 +3567,6 @@ export class VFSRenderer extends makeObservable(Disposable)<{
       });
     }
     return [...map.values()].sort((a, b) => b.oldPath.length - a.oldPath.length);
-  }
-
-  private getReferenceRootPath() {
-    return this._vfs.normalizePath(this._options.rootDir || '/assets');
-  }
-
-  private isReferenceCandidatePath(path: string) {
-    const normalizedPath = this._vfs.normalizePath(path);
-    const lowerPath = normalizedPath.toLowerCase();
-    for (const ext of referenceRewriteExtensions) {
-      if (lowerPath.endsWith(ext)) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  private async getReferenceCandidatePaths() {
-    if (!this._referenceCandidatePaths || this._referenceCandidateCacheDirty) {
-      await this.rebuildReferenceCandidatePathsCache();
-    }
-    return [...(this._referenceCandidatePaths ?? [])];
-  }
-
-  private async rebuildReferenceCandidatePathsCache() {
-    const entries = await this._vfs.readDirectory(this.getReferenceRootPath(), {
-      includeHidden: true,
-      recursive: true
-    });
-    const paths = new Set<string>();
-    for (const entry of entries) {
-      if (entry.type === 'file' && this.isReferenceCandidatePath(entry.path)) {
-        paths.add(this._vfs.normalizePath(entry.path));
-      }
-    }
-    this._referenceCandidatePaths = paths;
-    this._referenceCandidateCacheDirty = false;
-  }
-
-  private updateReferenceCandidateCacheOnVFSChange(
-    type: 'created' | 'deleted' | 'moved' | 'modified',
-    path: string,
-    itemType: 'file' | 'directory'
-  ) {
-    if (!this._referenceCandidatePaths || this._referenceCandidateCacheDirty) {
-      return;
-    }
-    if (type === 'moved') {
-      if (this._vfsBatchDepth <= 0) {
-        this._referenceCandidateCacheDirty = true;
-      }
-      return;
-    }
-    if (itemType === 'directory') {
-      if (type === 'deleted') {
-        this.removeReferenceCandidatePathsUnder(path);
-      } else if (this._vfsBatchDepth <= 0) {
-        this._referenceCandidateCacheDirty = true;
-      }
-      return;
-    }
-    const normalizedPath = this._vfs.normalizePath(path);
-    if (type === 'deleted') {
-      this._referenceCandidatePaths.delete(normalizedPath);
-      return;
-    }
-    if (this.isReferenceCandidatePath(normalizedPath)) {
-      this._referenceCandidatePaths.add(normalizedPath);
-    } else {
-      this._referenceCandidatePaths.delete(normalizedPath);
-    }
-  }
-
-  private removeReferenceCandidatePathsUnder(path: string) {
-    if (!this._referenceCandidatePaths || this._referenceCandidatePaths.size === 0) {
-      return;
-    }
-    const normalizedPath = this._vfs.normalizePath(path);
-    for (const candidatePath of [...this._referenceCandidatePaths]) {
-      if (candidatePath === normalizedPath || candidatePath.startsWith(`${normalizedPath}/`)) {
-        this._referenceCandidatePaths.delete(candidatePath);
-      }
-    }
-  }
-
-  private applyReferenceCandidatePathRewriteRules(rules: PathRewriteRule[]) {
-    if (!this._referenceCandidatePaths || this._referenceCandidateCacheDirty) {
-      return;
-    }
-    const preparedRules = this.prepareRewriteRules(rules);
-    if (preparedRules.length === 0) {
-      return;
-    }
-    const nextPaths = new Set<string>();
-    for (const path of this._referenceCandidatePaths) {
-      const rewrittenPath = rewritePathString(path, preparedRules);
-      if (this.isReferenceCandidatePath(rewrittenPath)) {
-        nextPaths.add(this._vfs.normalizePath(rewrittenPath));
-      }
-    }
-    for (const rule of preparedRules) {
-      if (!rule.isDirectory && this.isReferenceCandidatePath(rule.newPath)) {
-        nextPaths.add(this._vfs.normalizePath(rule.newPath));
-      }
-    }
-    this._referenceCandidatePaths = nextPaths;
   }
 
   private consumeSelectionRestorePaths(): string[] {

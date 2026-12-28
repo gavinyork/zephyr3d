@@ -69,6 +69,7 @@ export async function writeProjectSkill(params: any) {
   if (!(await vfs.exists(SKILLS_DIR))) {
     await vfs.makeDirectory(SKILLS_DIR, true);
   }
+  // eslint-disable-next-line no-restricted-syntax -- not an asset
   await vfs.writeFile(resolved.path!, params.content, { encoding: 'utf8', create: true });
   return { path: resolved.path, created, err: null };
 }
@@ -90,6 +91,7 @@ export async function deleteProjectSkill(params: any) {
   if (vfs.readOnly) {
     return { deleted: false, err: 'The project is read-only' };
   }
+  // eslint-disable-next-line no-restricted-syntax -- not an asset
   await vfs.deleteFile(resolved.path!);
   return { deleted: true, err: null };
 }
