@@ -1,4 +1,5 @@
 import type { Nullable } from '@zephyr3d/base';
+import type { UIDragEvent } from './drag';
 import type { UIElement } from './element';
 
 /** @public */
@@ -152,6 +153,29 @@ export type UIElementEventMap = {
   commit: [];
   /** Enter was pressed in a text field, or the key for it on a keyboard on the screen. After `commit`. */
   submit: [];
+  /**
+   * The element is about to be dragged, see {@link UIElement.draggable}. The place to set
+   * {@link UIDragEvent.data} and {@link UIDragEvent.visual}, or to refuse with {@link UIDragEvent.cancel}.
+   */
+  dragstart: [ev: UIDragEvent];
+  /** The element is dragged and the pointer moved, wherever it is */
+  dragmove: [ev: UIDragEvent];
+  /**
+   * The element is not dragged any more. {@link UIDragEvent.accepted} tells whether it was dropped on
+   * something that took it.
+   */
+  dragend: [ev: UIDragEvent];
+  /** Something is dragged onto the element, see {@link UIElement.dropTarget} */
+  dragenter: [ev: UIDragEvent];
+  /** It is not over the element any more: it went on, was dropped, or the drag was cancelled */
+  dragleave: [ev: UIDragEvent];
+  /** It moved over the element. Goes on to the drop targets the element is in. */
+  dragover: [ev: UIDragEvent];
+  /**
+   * It was dropped on the element. Goes on to the drop targets the element is in, until one of them calls
+   * {@link UIDragEvent.accept}. `dragleave` comes after it.
+   */
+  drop: [ev: UIDragEvent];
   /** What is in a {@link UIScrollView} moved */
   scroll: [];
   /** Got the focus, does not go on to parents */

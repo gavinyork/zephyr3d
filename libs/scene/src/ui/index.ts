@@ -1,5 +1,6 @@
 export * from './types';
 export * from './events';
+export * from './drag';
 export * from './slot';
 export * from './shader';
 export * from './quad_batch';

@@ -6,6 +6,7 @@ import type { InputEventMap, InputManager } from '../app/inputmgr';
 import type { Scene } from '../scene';
 import type { SceneNode } from '../scene/scene_node';
 import type { UIDocument } from './document';
+import type { UIDrag } from './drag';
 import type { UIInstance } from './instance';
 import { getUIInstances } from './instance';
 import type { UIPointerInput } from './events';
@@ -103,6 +104,10 @@ export class UIManager {
   private _mouse: Nullable<UIPointerInput> = null;
   /** Whether something else may be under the mouse than when it moved last */
   private _hoverDirty = false;
+  /** @internal */
+  _drag: Nullable<UIDrag> = null;
+  /** The modal ones among the open documents */
+  private _modals: readonly UIDocument[] = [];
   private _relockPointer = false;
   private _cursor = '';
   private _direction = '';
@@ -124,6 +129,10 @@ export class UIManager {
   /** The open documents, from the bottom to the top */
   get documents(): readonly UIDocument[] {
     return this._documents;
+  }
+  /** What is being dragged, null when nothing is. See {@link UIElement.draggable}. */
+  get drag(): Nullable<UIDrag> {
+    return this._drag?._ended ? null : this._drag;
   }
   /** Whether the interface was used last with a gamepad, and not with a mouse, a finger or keys */
   get usesGamepad() {
@@ -338,6 +347,7 @@ export class UIManager {
       }
       this.refreshHover();
     }
+    this._drag?._update(deltaTime);
   }
   private wantsTouchControls() {
     if (this.touchControls !== 'auto') {
@@ -355,6 +365,25 @@ export class UIManager {
       this.updateSafeInsets(document);
       document.render(null);
     }
+    if (this.drag) {
+      const device = getDevice();
+      device.pushDeviceStates();
+      try {
+        device.setFramebuffer(null);
+        this.drag._render(device.getBackBufferWidth(), device.getBackBufferHeight());
+      } finally {
+        device.popDeviceStates();
+      }
+    }
+  }
+  /** @internal */
+  _getDropDocuments(): readonly UIDocument[] {
+    return this.getInputDocuments().reverse();
+  }
+  /** @internal */
+  _dragReleased() {
+    // The mouse is over something again
+    this._hoverDirty = true;
   }
   /**
    * Finds a node by its name or id in the scenes that are shown
@@ -382,7 +411,12 @@ export class UIManager {
         document._releasePointers();
       }
     }
-    const modal = this.hasModal;
+    const modals = this._documents.filter((document) => document.modal);
+    if (modals.some((document) => !this._modals.includes(document))) {
+      this._drag?.cancel();
+    }
+    this._modals = modals;
+    const modal = modals.length > 0;
     const input = this._input;
     if (!input) {
       return;
@@ -479,7 +513,7 @@ export class UIManager {
     return null;
   }
   private handleInput(ev: InputEventMap[keyof InputEventMap], type?: string): boolean {
-    if (this._documents.length === 0) {
+    if (this._documents.length === 0 && !this._drag) {
       return false;
     }
     if (ev.type === 'pointerdown' || ev.type === 'keydown') {
@@ -530,6 +564,7 @@ export class UIManager {
     if (this._input!.pointerLocked) {
       // There is no pointer on the screen
       this._mouse = null;
+      this._drag?.cancel();
       this._documents.forEach((document) => document.leavePointer(pointerId));
       return false;
     }
@@ -547,6 +582,10 @@ export class UIManager {
     if (!isWheel && input.pointerType === 'mouse') {
       this._mouse = { ...input, type: 'pointermove' };
     }
+    if (type === 'pointermove' && input.pointerType === 'mouse' && (ev as PointerEvent).buttons === 0) {
+      // Its button was released where the page did not see it
+      this.dropPointer(pointerId);
+    }
     const used = this.routePointer(input);
     if (type === 'pointerdown' && !used && !this.hasModal) {
       this._foreignPointers.add(pointerId);
@@ -560,6 +599,13 @@ export class UIManager {
   /** Gives a pointer to the topmost document that uses it, and takes it from the others */
   private routePointer(input: UIPointerInput) {
     const pointerId = input.pointerId ?? 0;
+    if (this._drag?.pointerId === pointerId && input.type !== 'wheel') {
+      if (input.type !== 'pointerdown') {
+        this._drag._handlePointer(input);
+        return true;
+      }
+      this.dropPointer(pointerId);
+    }
     const documents = this.getInputDocuments();
     let used = false;
     const owner = documents.find((document) => document.isPointerCaptured(pointerId));
@@ -576,10 +622,20 @@ export class UIManager {
     }
     return used;
   }
+  /** Ends the drag of a pointer that is not pressed any more */
+  private dropPointer(pointerId: number) {
+    if (this._drag?.pointerId === pointerId) {
+      this._drag.cancel();
+      this._drag = null;
+    }
+  }
   /** Finds out what is under a mouse that does not move after the interface did */
   private refreshHover() {
     this._documents.forEach((document) => document.updateLayout());
     const mouse = this._mouse;
+    if (this._hoverDirty) {
+      this._drag?._refresh();
+    }
     if (
       this._hoverDirty &&
       mouse &&
@@ -593,6 +649,11 @@ export class UIManager {
     this._hoverDirty = false;
   }
   private handleKey(ev: KeyboardEvent): boolean {
+    if (this.drag && ev.code === 'Escape' && ev.type === 'keydown') {
+      this.drag.cancel();
+      ev.preventDefault();
+      return true;
+    }
     const document = this.getNavigationDocument();
     if (!document) {
       return false;
@@ -671,7 +732,9 @@ export class UIManager {
       return;
     }
     let cursor = '';
-    if (pointerId !== undefined) {
+    if (this.drag) {
+      cursor = 'grabbing';
+    } else if (pointerId !== undefined) {
       for (const document of this._documents) {
         cursor = document.getCursor(pointerId) || cursor;
       }

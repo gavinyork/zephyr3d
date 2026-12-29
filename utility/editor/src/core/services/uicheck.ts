@@ -174,6 +174,10 @@ function getOverflow(element: UIElement) {
   return sides;
 }
 
+function takesPointers(element: UIElement) {
+  return element.interactive || element.draggable || element.dropTarget;
+}
+
 function checkSize(document: UIDocument, report: (kind: UIIssueKind, e: UIElement, message: string) => void) {
   const { width, height } = document.size;
   const { scale } = document;
@@ -182,7 +186,7 @@ function checkSize(document: UIDocument, report: (kind: UIIssueKind, e: UIElemen
     const bounds = element.documentBounds;
     if (bounds.width < TOLERANCE || bounds.height < TOLERANCE) {
       const isBlank =
-        element instanceof UIText ? !element.text : element instanceof UIPanel && !element.interactive;
+        element instanceof UIText ? !element.text : element instanceof UIPanel && !takesPointers(element);
       if (!isBlank) {
         report(
           'empty',
@@ -193,7 +197,7 @@ function checkSize(document: UIDocument, report: (kind: UIIssueKind, e: UIElemen
       continue;
     }
     // A container that only places others is not seen itself
-    if (!(element instanceof UIPanel) || element.interactive) {
+    if (!(element instanceof UIPanel) || takesPointers(element)) {
       const visible = getVisibleBounds(element);
       const isSeen = visible.width > 0 && visible.height > 0;
       const measure = ({ left, top, right, bottom }: UIScreenInsets) =>
@@ -237,7 +241,7 @@ function checkSize(document: UIDocument, report: (kind: UIIssueKind, e: UIElemen
       }
     }
   }
-  const targets = shown.filter((element) => element.interactive && element.focusable);
+  const targets = shown.filter((element) => element.draggable || (element.interactive && element.focusable));
   targets.forEach((element, i) => {
     const bounds = getVisibleBounds(element);
     const whole = getVisibleBounds(element, true);

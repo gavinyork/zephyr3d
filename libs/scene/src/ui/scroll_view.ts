@@ -173,6 +173,10 @@ export class UIScrollView extends UIStack {
     this.scrollTo(target);
     return true;
   }
+  scrollsByFinger(deltaX: number, deltaY: number): boolean {
+    const [along, across] = this._horizontal ? [deltaX, deltaY] : [deltaY, deltaX];
+    return this._touchScrolling && this._maxOffset > 0 && Math.abs(along) >= Math.abs(across);
+  }
   reveal(element: UIElement): void {
     const { x, y, width, height } = element.documentBounds;
     const from = this.along(this.documentToLocal(x, y));

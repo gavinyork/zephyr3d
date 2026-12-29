@@ -2374,6 +2374,7 @@ async function sceneWindowChecks() {
 }
 
 const PAD_HUD = '/assets/ui/pad.zui';
+const SLOTS = '/assets/ui/slots.zui';
 const STICK_SCRIPT = `import type { UIDocument } from '@zephyr3d/scene';
 import { getInput, RuntimeScript, UIText } from '@zephyr3d/scene';
 
@@ -2393,6 +2394,44 @@ export default class Pad extends RuntimeScript<UIDocument> {
     this.state.text = [
       input.lastDevice, x.toFixed(1), y.toFixed(1), this.jumps, Math.round(this.looked), Math.round(input.pinchDelta)
     ].join(' ');
+  }
+}
+`;
+const SLOTS_SCRIPT = `import type { UIDocument } from '@zephyr3d/scene';
+import { getEngine, RuntimeScript, UIText } from '@zephyr3d/scene';
+
+export default class Bag extends RuntimeScript<UIDocument> {
+  private readonly items = ['sword', '', 'bow', '', '', '', '', 'key'];
+  onAttached(bag: UIDocument) {
+    const { items } = this;
+    const show = () => items.forEach((item, i) => (bag.get('item' + i, UIText).text = item));
+    items.forEach((_item, i) => {
+      const slot = bag.get('slot' + i);
+      slot.on('dragstart', (ev) => {
+        if (items[i]) {
+          ev.data = i;
+        } else {
+          ev.cancel();
+        }
+      });
+      slot.on('drop', (ev) => {
+        [items[ev.data], items[i]] = [items[i], items[ev.data]];
+        ev.accept();
+      });
+      slot.on('dragend', (ev) => {
+        if (!ev.accepted && !ev.overUI) {
+          bag.get('last', UIText).text = items[i] + ' at ' + Math.round(ev.canvasX) + ' ' + Math.round(ev.canvasY);
+          items[i] = '';
+        }
+        show();
+      });
+    });
+    const trash = getEngine().ui.find('${PAD_HUD}')!.get('trash');
+    trash.on('drop', (ev) => {
+      items[ev.data] = '';
+      ev.accept();
+    });
+    show();
   }
 }
 `;
@@ -2420,6 +2459,12 @@ async function touchChecks() {
         name: 'state',
         properties: { fontSize: 40, text: '-' },
         slot: { anchor: 'top_right', position: [-20, 20], size: [700, 60] }
+      },
+      {
+        class: 'Box',
+        name: 'trash',
+        properties: { color: '#803030ff', dropTarget: true },
+        slot: { anchor: 'top_right', position: [-20, 120], size: [160, 160] }
       },
       { class: 'TouchControls', name: 'touch', slot: { anchor: 'fill' }, children: [stick('move', 0), jump('jump', -40)] }
     ]
@@ -2501,13 +2546,138 @@ async function touchChecks() {
   check('U7 nothing went wrong', logs.entries.length === 0, logs);
 }
 
+async function dragChecks() {
+  await must('script_write_source', { path: '/assets/scripts/slots.ts', content: SLOTS_SCRIPT });
+  const made = await call('ui_create', {
+    path: SLOTS,
+    document: { scripts: ['/assets/scripts/slots.ts'] },
+    children: [
+      {
+        class: 'ScrollView',
+        name: 'list',
+        slot: { position: [40, 40], size: [420, 400] },
+        children: Array.from({ length: 8 }, (_, i) => ({
+          class: 'Box',
+          name: `slot${i}`,
+          properties: { color: '#30507aff', height: 120, draggable: true, dropTarget: true },
+          slot: { padding: [0, 0, 0, 10], hAlign: 'fill' },
+          children: [{ ...label('item'), name: `item${i}` }]
+        }))
+      },
+      {
+        class: 'Text',
+        name: 'last',
+        properties: { fontSize: 30, text: '-' },
+        slot: { anchor: 'top_left', position: [40, 480], size: [420, 50] }
+      }
+    ]
+  });
+  const tree = await elements(SLOTS);
+  check(
+    'V1 elements to drag are made without problems',
+    !made.err && made.issues.length === 0 && tree.slot0.properties?.draggable === true,
+    [made, tree.slot0]
+  );
+  await must('scene_set_properties', {
+    properties: [
+      {
+        property_name: 'UIFiles',
+        value: [
+          { properties: { File: PAD_HUD } },
+          { class: 'SceneUIFile', properties: { File: SLOTS } }
+        ]
+      }
+    ]
+  });
+  await must('scene_save', {});
+  await must('play_start', { mode: 'step', timeout_ms: 90000 });
+  const step = (args = { frames: 2 }) => must('play_step', args);
+  const input = (...events) => must('play_input', { events });
+  const bag = async () => (await shown())[SLOTS];
+  const items = async () => {
+    const all = await bag();
+    return Array.from({ length: 8 }, (_, i) => all[`item${i}`].text ?? '').join();
+  };
+  const drag = async () => (await must('play_query', { ui: true })).ui_drag;
+  await step({ frames: 5 });
+  await input({ type: 'pointer_down', element: 'slot0' }, { type: 'pointer_move', element: 'slot1' });
+  await step();
+  const over = await drag();
+  const [x, y, width, height] = (await bag()).slot1.rect;
+  keep('drag', await must('play_screenshot'));
+  await input({ type: 'pointer_up', element: 'slot1' });
+  await step();
+  const swapped = await items();
+  check(
+    'V2 the mouse drags an item to another slot',
+    same(over, { source: 'slot0', target: 'slot1', over_ui: true }) &&
+      swapped === ',sword,bow,,,,,key' &&
+      (await drag()) === undefined,
+    [over, swapped]
+  );
+  await input({ type: 'pointer_down', element: 'slot1' }, { type: 'pointer_move', element: 'slot2' });
+  await input({ type: 'key_tap', code: 'Escape' });
+  await input({ type: 'pointer_up', element: 'slot2' });
+  await step();
+  const cancelled = await items();
+  await input({ type: 'pointer_down', element: 'slot0' }, { type: 'pointer_move', element: 'slot2' });
+  const empty = await drag();
+  await input({ type: 'pointer_up', element: 'slot2' });
+  check('V3 Escape and an empty slot leave all as it is', cancelled === swapped && empty === undefined, [
+    cancelled,
+    empty
+  ]);
+  const point = { x: x + width / 2, y: y + height / 2 };
+  await input({ type: 'pointer_down', finger: 1, ...point });
+  for (const distance of [20, 60]) {
+    await input({ type: 'pointer_move', finger: 1, x: point.x, y: point.y - distance });
+  }
+  const scrolled = await drag();
+  await step();
+  const [, movedY] = (await bag()).slot1.rect;
+  await input({ type: 'pointer_up', finger: 1 });
+  await step({ seconds: 2 });
+  await input({ type: 'pointer_down', finger: 1, element: 'slot1' });
+  await step({ seconds: 0.6 });
+  const rested = await drag();
+  await input({ type: 'pointer_move', finger: 1, element: 'slot2' }, { type: 'pointer_up', finger: 1 });
+  await step();
+  const afterFinger = await items();
+  check(
+    'V4 a finger scrolls the list, and drags after it rested',
+    scrolled === undefined && movedY < y - 20 && rested?.source === 'slot1' && afterFinger === ',bow,sword,,,,,key',
+    [scrolled, y, movedY, rested, afterFinger]
+  );
+  await input({ type: 'pointer_down', element: 'slot2' }, { type: 'pointer_move', element: 'trash' });
+  const trash = await drag();
+  await input({ type: 'pointer_up', element: 'trash' });
+  await step();
+  const thrown = await items();
+  await input({ type: 'pointer_down', element: 'slot1' }, { type: 'pointer_move', x: 700, y: 400 });
+  const scene = await drag();
+  await input({ type: 'pointer_up', x: 700, y: 400 });
+  await step();
+  const { last } = await bag();
+  const logs = await must('play_logs', { level: 'warning' });
+  await must('play_stop', {});
+  check(
+    'V5 to another interface, and into the scene',
+    trash?.target === 'trash' &&
+      thrown === ',bow,,,,,,key' &&
+      same(scene, { source: 'slot1', target: null, over_ui: false }) &&
+      last.text === 'bow at 700 400',
+    [trash, thrown, scene, last]
+  );
+  check('V6 nothing went wrong', logs.entries.length === 0, logs);
+}
+
 const RUN = {
   tools: [toolChecks, playChecks],
   controls: [controlChecks],
   atlas: [atlasChecks, atlasPlayChecks, atlasWindowChecks],
   reuse: [reuseChecks, instanceChecks, reuseWindowChecks],
   scene: [sceneChecks, sceneWindowChecks],
-  touch: [touchChecks],
+  touch: [touchChecks, dragChecks],
   window: [windowChecks],
   mouse: [mouseChecks]
 };

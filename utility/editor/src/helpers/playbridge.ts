@@ -507,7 +507,8 @@ class PlaySession {
         let x = Number.isFinite(Number(ev.x)) ? Number(ev.x) : last.x;
         let y = Number.isFinite(Number(ev.y)) ? Number(ev.y) : last.y;
         if (ev.element !== undefined) {
-          const target = findUIPoint(ev.element);
+          // Something may be dragged there
+          const target = findUIPoint(ev.element, type === 'pointer_move' || type === 'pointer_up');
           if (typeof target === 'string') {
             return { err: `events[${i}]: ${target}` };
           }

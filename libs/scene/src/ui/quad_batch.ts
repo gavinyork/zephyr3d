@@ -121,6 +121,8 @@ type Command = {
 type TextureBinding = { bindGroup: BindGroup; version: number };
 
 const QUAD_FLOATS = 26;
+/** Where the position is in the values of a quad */
+const QUAD_POSITION = 4;
 const MESH_FLOATS = 7;
 const INITIAL_QUADS = 128;
 const INITIAL_VERTICES = 192;
@@ -199,6 +201,29 @@ export class QuadBatch extends Disposable {
   /** Whether a texture that was recorded is gone. The shapes that need it are not drawn. */
   hasDisposedTextures() {
     return this._commands.some(({ texture }) => texture?.disposed);
+  }
+  /** The textures of what was recorded */
+  get textures(): Set<Texture2D> {
+    return new Set(this._commands.map(({ texture }) => texture).filter((texture) => !!texture));
+  }
+  /** Moves everything recorded so far, in pixels */
+  translate(x: number, y: number) {
+    for (let i = 0; i < this._quadCount; i++) {
+      this._quads[i * QUAD_FLOATS + QUAD_POSITION] += x;
+      this._quads[i * QUAD_FLOATS + QUAD_POSITION + 1] += y;
+    }
+    for (let i = 0; i < this._vertexCount; i++) {
+      this._vertices[i * MESH_FLOATS] += x;
+      this._vertices[i * MESH_FLOATS + 1] += y;
+    }
+    // Several commands can share one
+    for (const clip of new Set(this._commands.map((command) => command.clip))) {
+      if (clip) {
+        clip.x += x;
+        clip.y += y;
+      }
+    }
+    this._dirty = true;
   }
   /** Forgets everything recorded */
   clear() {

@@ -87,7 +87,9 @@ function describeElement(document: UIDocument, element: UIElement) {
     ...(text ? { text } : {}),
     ...(hasValue ? { value: element.value } : {}),
     ...(element instanceof UIVirtualStick ? { value: [element.value.x, element.value.y] } : {}),
-    ...(element.interactive ? { enabled: element.enabledInTree } : {}),
+    ...(element.interactive || element.draggable || element.dropTarget
+      ? { enabled: element.enabledInTree }
+      : {}),
     ...(document.focusedElement === element ? { focused: true } : {})
   };
 }
@@ -97,7 +99,7 @@ function describeElement(document: UIDocument, element: UIElement) {
  *
  * @param filter - true for the elements that have a name or show something, or names and paths
  */
-export function queryUI(filter: unknown): { ui?: unknown[]; ui_missing?: string[] } {
+export function queryUI(filter: unknown): { ui?: unknown[]; ui_missing?: string[]; ui_drag?: unknown } {
   if (filter !== true && !Array.isArray(filter)) {
     return {};
   }
@@ -129,7 +131,21 @@ export function queryUI(filter: unknown): { ui?: unknown[]; ui_missing?: string[
       ...(truncated ? { truncated } : {})
     };
   });
-  return { ui: documents, ...(missing.size > 0 ? { ui_missing: [...missing] } : {}) };
+  const { drag } = ui;
+  const getName = (element: UIElement) => element.name || getPath(element);
+  return {
+    ui: documents,
+    ...(missing.size > 0 ? { ui_missing: [...missing] } : {}),
+    ...(drag
+      ? {
+          ui_drag: {
+            source: getName(drag.source),
+            target: drag.target && getName(drag.target),
+            over_ui: drag.overUI
+          }
+        }
+      : {})
+  };
 }
 
 /** Finds an element of the open documents by its name or path. Returns why there is none as a text. */
@@ -240,9 +256,10 @@ export function findStickPoints(ref: unknown, value: unknown) {
 /**
  * Finds the point of the canvas to click an element at. One in a scroll view is scrolled to.
  *
+ * @param forDrop - Whether something may be dropped there, so that elements that only take that will do
  * @returns Why that is not possible as a text
  */
-export function findUIPoint(ref: unknown): { x: number; y: number } | string {
+export function findUIPoint(ref: unknown, forDrop = false): { x: number; y: number } | string {
   const target = findTarget(ref);
   if (typeof target === 'string') {
     return target;
@@ -258,7 +275,7 @@ export function findUIPoint(ref: unknown): { x: number; y: number } | string {
   }
   const { x, y, width, height } = element.documentBounds;
   const center = { x: x + width / 2, y: y + height / 2 };
-  const hit = document.hitTest(center.x, center.y);
+  const hit = document.hitTest(center.x, center.y, forDrop);
   for (let e: UIElement | null = hit; e !== element; e = e.parent) {
     if (!e) {
       // Text and images let clicks through to the button they are in
@@ -274,7 +291,7 @@ export function findUIPoint(ref: unknown): { x: number; y: number } | string {
   const pixels = { x: center.x * document.scale, y: center.y * document.scale };
   const { documents } = getEngine().ui;
   for (const above of documents.slice(documents.indexOf(document) + 1)) {
-    if (above.modal || above.hitTest(pixels.x / above.scale, pixels.y / above.scale)) {
+    if (above.modal || above.hitTest(pixels.x / above.scale, pixels.y / above.scale, forDrop)) {
       const path = getEngine().resourceManager.getAssetId(above) || 'another user interface';
       return `'${ref}' is behind ${path}`;
     }

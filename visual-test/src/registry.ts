@@ -1,6 +1,7 @@
 import type { VisualScene } from './types';
 import { uiAtlas, uiControls, uiShapes, uiText, uiTheme } from './scenes/ui';
 import { uiNodes } from './scenes/ui-nodes';
+import { uiTouch } from './scenes/ui-touch';
 import { text3d } from './scenes/text';
 import { sanityOrientation } from './scenes/sanity-orientation';
 import {
@@ -265,7 +266,8 @@ export const SCENES: VisualScene[] = [
   uiControls,
   uiAtlas,
   uiTheme,
-  uiNodes
+  uiNodes,
+  uiTouch
 ];
 
 export function findScene(name: string): VisualScene | undefined {

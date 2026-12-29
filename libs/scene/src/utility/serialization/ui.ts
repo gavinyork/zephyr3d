@@ -257,6 +257,18 @@ function getElementProps(): PropertyAccessor[] {
       'Pointers stop at the element and it can be clicked. When off, clicks go through it to what is behind, such as the game.',
       { group: 'Input' }
     ),
+    prop(
+      'Draggable',
+      'bool',
+      'The element can be picked up with the mouse or a finger and dropped on elements with Drop Target. The script says what happens then.',
+      { group: 'Input' }
+    ),
+    prop(
+      'DropTarget',
+      'bool',
+      'Elements that are dragged can be dropped here. Clicks still go through the element unless it is Interactive.',
+      { group: 'Input' }
+    ),
     prop('Focusable', 'bool', 'The element can be chosen with the arrow keys and gamepads.', {
       group: 'Input'
     }),

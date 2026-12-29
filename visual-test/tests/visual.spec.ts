@@ -241,7 +241,8 @@ const REGRESSION_SCENE_NAMES = [
   'ui-controls',
   'ui-atlas',
   'ui-theme',
-  'ui-nodes'
+  'ui-nodes',
+  'ui-touch'
 ];
 
 // Kept out of the default suite while these candidate presets await GPU review

@@ -806,6 +806,14 @@
       },
       "size": 512
     },
+    "ui-touch": {
+      "accepted": {
+        "win32-x64": [
+          "80e005fbc3a678d82eaa6d7250d17774"
+        ]
+      },
+      "size": 512
+    },
     "unlit-textured": {
       "accepted": {
         "linux-x64": [

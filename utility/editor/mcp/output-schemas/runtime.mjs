@@ -191,7 +191,7 @@ export default {
             shown: bool('Whether it and all it is in are visible'),
             text: str('The text it shows'),
             value: any('How full a bar or slider is, the text in a text field, or whether a toggle is on'),
-            enabled: bool('Whether it can be clicked'),
+            enabled: bool('Whether it can be clicked or dragged, or something can be dropped on it'),
             focused: bool('Whether it is chosen with keys or a gamepad')
           }),
           'Elements that have a name or show text, or those asked for'
@@ -201,6 +201,14 @@ export default {
       'The open user interfaces, the topmost last; only with ui'
     ),
     ui_missing: arr(str('Name or path'), 'Elements asked for in ui that no open user interface has'),
+    ui_drag: obj(
+      {
+        source: str('Name or path of the element that is dragged'),
+        target: str('Name or path of the drop target under the pointer, null when there is none'),
+        over_ui: bool('Whether the pointer is over an element, and not over the scene')
+      },
+      'What is being dragged; only with ui, while something is'
+    ),
     truncated: bool('Whether more nodes matched than were returned')
   }),
   play_screenshot: image({

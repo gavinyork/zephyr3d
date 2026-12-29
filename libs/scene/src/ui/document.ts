@@ -9,6 +9,8 @@ import { normalizeScriptAttachments, type ScriptAttachment } from '../scene/scri
 import type { FontAsset } from '../text/font';
 import type { GlyphFont } from '../text/runtime/glyph_font';
 import { SystemFont } from '../text/runtime/system_font';
+import { DRAG_DISTANCE } from './controls';
+import { UIDrag } from './drag';
 import type { UIElement } from './element';
 import { UIPanel, getIsolatedContainer } from './element';
 import type { UINavigationDirection, UINavigationEvent, UIPointerEventType, UIPointerInput } from './events';
@@ -43,6 +45,15 @@ type PointerState = {
   captured: Nullable<UIElement>;
   /** Whether releasing it on that element is a click */
   clicks: boolean;
+  /** The element that is dragged once the pointer moves far enough, null when there is none */
+  drag: Nullable<{
+    source: UIElement;
+    /** Where the pointer was pressed, in pixels */
+    x: number;
+    y: number;
+    /** Seconds since then */
+    time: number;
+  }>;
 };
 
 type Resource<T> = {
@@ -53,6 +64,11 @@ type Resource<T> = {
   /** The load that was started last */
   loading: Nullable<Promise<void>>;
 };
+
+/** How far a mouse goes before it drags an element, in CSS pixels */
+const MOUSE_DRAG_DISTANCE = 5;
+/** Seconds a finger rests on an element in something that scrolls until it drags it */
+const LONG_PRESS_TIME = 0.5;
 
 /**
  * A tree of elements that is shown together, such as a menu or a HUD.
@@ -90,6 +106,11 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
   private readonly _painter = new UIPainter(this._batch);
   private readonly _pixelTransform = new UITransform();
   private readonly _pointers: Map<number, PointerState> = new Map();
+  /**
+   * What is dragged while the document is not open. {@link UIManager} has it otherwise.
+   * @internal
+   */
+  _drag: Nullable<UIDrag> = null;
   private _focused: Nullable<UIElement> = null;
   private _focusVisible = false;
   private _activated: Nullable<UIElement> = null;
@@ -332,6 +353,8 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
   dispose() {
     if (!this._disposed) {
       this._manager?._removeDocument(this);
+      this._drag?.cancel();
+      this._drag = null;
       this.dispatchEvent('dispose');
       this._disposed = true;
       this._transitions.clear();
@@ -452,6 +475,16 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
         }
       }
     }
+    for (const [pointerId, state] of this._pointers) {
+      if (state.drag && state.isTouch && canScroll(state.captured)) {
+        state.drag.time += deltaTime;
+        if (state.drag.time >= LONG_PRESS_TIME) {
+          this.startDrag(pointerId, state, 'touch')?._refresh();
+        }
+      }
+    }
+    this._drag?._refresh();
+    this._drag?._update(deltaTime);
   }
   /**
    * Draws the document. Documents opened with {@link UIManager.open} are drawn by it.
@@ -480,6 +513,7 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
       }
       this.record();
       this._batch.render(width, height);
+      this._drag?._render(width, height, pixelRatio);
     } finally {
       device.popDeviceStates();
     }
@@ -575,13 +609,48 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
       this.paintElement(this._root, 1, true);
     }
   }
-  private paintElement(element: UIElement, opacity: number, pixelSnapping: boolean) {
+  /**
+   * Draws an element with everything in it into a batch, where it is on the screen
+   *
+   * @returns Textures it needs, to be released when the batch is not drawn any more
+   * @internal
+   */
+  _drawPicture(element: UIElement, batch: QuadBatch, opacity: number): DRef<Texture2D>[] {
+    this.updateLayout();
+    const pixelSnapping = !findInPath(element.parent, (e) => e._isTransformed);
+    this.paintElement(element, opacity, pixelSnapping, new UIPainter(batch));
+    // Only those that are counted: others, such as the glyphs, stay anyway
+    const counted = new Set([...this._textures.values()].map(({ value }) => value?.get()));
+    forEach(element, (e) => e._getStyleTextures().forEach((texture) => counted.add(texture)));
+    return [...batch.textures].filter((texture) => counted.has(texture)).map((texture) => new DRef(texture));
+  }
+  /**
+   * Makes a document that shows something over this one, at the same scale and in the same look
+   * @internal
+   */
+  _makeOverlay(root: UIElement): UIDocument {
+    const overlay = new UIDocument(root);
+    overlay.designWidth = this._designWidth;
+    overlay.designHeight = this._designHeight;
+    overlay.scaleMode = this._scaleMode;
+    overlay.scaleFactor = this._scaleFactor;
+    overlay.theme = this._theme;
+    overlay.font = this._font;
+    overlay.fontFamily = this._fontFamily;
+    overlay.setTargetSize(this._targetWidth, this._targetHeight, this._pixelRatio);
+    return overlay;
+  }
+  private paintElement(
+    element: UIElement,
+    opacity: number,
+    pixelSnapping: boolean,
+    painter: UIPainter = this._painter
+  ) {
     opacity *= element.paintOpacity * element._showOpacity;
     if (!element._isDrawn || !(opacity > 0)) {
       return;
     }
     pixelSnapping = pixelSnapping && !element._isTransformed;
-    const painter = this._painter;
     const { a, b, c, d, tx, ty } = element.documentTransform;
     const s = this._scale;
     const transform = this._pixelTransform.set(a * s, b * s, c * s, d * s, tx * s, ty * s);
@@ -594,7 +663,7 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
     painter.shader = element.shader;
     if (element instanceof UIPanel) {
       painter.save();
-      this.paintSelf(element);
+      this.paintSelf(element, painter);
       while (painter._depth > depth + 1) {
         painter.restore();
       }
@@ -603,18 +672,18 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
         painter.clip(x, y, width, height);
       }
       for (const child of element.paintOrder) {
-        this.paintElement(child, opacity, pixelSnapping);
+        this.paintElement(child, opacity, pixelSnapping, painter);
       }
     } else {
-      this.paintSelf(element);
+      this.paintSelf(element, painter);
     }
     while (painter._depth > depth) {
       painter.restore();
     }
   }
-  private paintSelf(element: UIElement) {
+  private paintSelf(element: UIElement, painter: UIPainter) {
     try {
-      element.paint(this._painter);
+      element.paint(painter);
     } catch (err) {
       // The rest of the interface can still be drawn
       console.error(`UI element '${element.name || element.constructor.name}' failed to paint:`, err);
@@ -623,10 +692,22 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
 
   // Pointers
 
-  /** Finds the topmost element at a position that receives pointers, in the units of the document */
-  hitTest(x: number, y: number): Nullable<UIElement> {
+  /** What is being dragged, also when it comes from another open document. Null when nothing is. */
+  get drag(): Nullable<UIDrag> {
+    const { _drag: drag } = this._manager ?? this;
+    return drag?._ended ? null : drag;
+  }
+  /**
+   * Finds the topmost element at a position that receives pointers
+   *
+   * @param x - In the units of the document
+   * @param y - In the units of the document
+   * @param forDrop - Whether pointers stop at a {@link UIElement.dropTarget} as well, as they do while
+   * something is dragged
+   */
+  hitTest(x: number, y: number, forDrop = !!this.drag): Nullable<UIElement> {
     this.updateLayout();
-    return hitTest(this._root, x, y);
+    return hitTest(this._root, x, y, forDrop);
   }
   /**
    * Handles what a pointer did. Documents opened with {@link UIManager.open} get their input from it.
@@ -635,15 +716,24 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
    * @returns Whether the document used it. If not, it can go to what is behind the document.
    */
   dispatchPointer(input: UIPointerInput): boolean {
+    const pointerId = input.pointerId ?? 0;
+    if (input.type !== 'wheel' && this._drag?.pointerId === pointerId) {
+      if (input.type !== 'pointerdown') {
+        this._drag._handlePointer(input);
+        return true;
+      }
+      // It was released where nobody saw it
+      this._drag.cancel();
+      this._drag = null;
+    }
     this.updateLayout();
     const x = input.x / this._scale;
     const y = input.y / this._scale;
-    const pointerId = input.pointerId ?? 0;
     const pointerType = input.pointerType ?? 'mouse';
     const deltaX = (input.deltaX ?? 0) / this._scale;
     const deltaY = (input.deltaY ?? 0) / this._scale;
     const init = { ...input, x, y, pointerId, pointerType, deltaX, deltaY };
-    const hit = hitTest(this._root, x, y);
+    const hit = hitTest(this._root, x, y, false);
     if (input.type === 'wheel') {
       if (hit) {
         this.dispatch(new UIPointerEvent('wheel', hit, init));
@@ -652,7 +742,7 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
     }
     let state = this._pointers.get(pointerId);
     if (!state) {
-      state = { isTouch: pointerType !== 'mouse', hovered: [], captured: null, clicks: false };
+      state = { isTouch: pointerType !== 'mouse', hovered: [], captured: null, clicks: false, drag: null };
       this._pointers.set(pointerId, state);
     }
     const captured = state.captured;
@@ -666,7 +756,9 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
         }
         const target = captured ?? hit;
         if (target) {
-          this.dispatch(new UIPointerEvent('pointermove', target, init));
+          const event = new UIPointerEvent('pointermove', target, init);
+          this.dispatch(event);
+          this.followDrag(event, state, input);
         }
         return !!target;
       }
@@ -682,11 +774,15 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
         if (this._modal) {
           this.focusedElement = findInPath(hit, isFocusable);
         }
-        this.dispatch(new UIPointerEvent('pointerdown', hit, init));
+        const event = new UIPointerEvent('pointerdown', hit, init);
+        this.dispatch(event);
+        const source = event.button === 0 && state.captured === hit ? findDragSource(event) : null;
+        state.drag = source && { source, x: input.x, y: input.y, time: 0 };
         return true;
       }
       default: {
         const cancelled = input.type === 'pointercancel';
+        state.drag = null;
         if (pointerType === 'mouse' && !cancelled) {
           state.captured = null;
           this.setHovered(state, hit, init);
@@ -732,6 +828,7 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
       return false;
     }
     state.clicks = false;
+    state.drag = null;
     if (old !== element) {
       state.captured = element;
       this.updatePressed(old);
@@ -745,6 +842,62 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
   /** Mouse cursor for the element a pointer is over, empty for the default one */
   getCursor(pointerId = 0) {
     return this._pointers.get(pointerId)?.hovered.find((element) => element.cursor)?.cursor ?? '';
+  }
+  /** Lets a pressed pointer drag an element once it went far enough */
+  private followDrag(event: UIPointerEvent, state: PointerState, input: UIPointerInput) {
+    const { drag, isTouch } = state;
+    if (!drag) {
+      return;
+    }
+    const { currentTarget, pointerId, pointerType } = event;
+    if (event.propagationStopped && currentTarget !== drag.source && contains(drag.source, currentTarget)) {
+      // Something in it is moved by the pointer, such as a slider
+      state.drag = null;
+      return;
+    }
+    const x = (input.x - drag.x) / this._pixelRatio;
+    const y = (input.y - drag.y) / this._pixelRatio;
+    if (Math.hypot(x, y) <= (isTouch ? DRAG_DISTANCE : MOUSE_DRAG_DISTANCE)) {
+      return;
+    }
+    if (!isTouch || !findInPath(event.target, (e) => e instanceof UIPanel && e.scrollsByFinger(x, y))) {
+      const started = this.startDrag(pointerId, state, pointerType as 'mouse');
+      started?._handlePointer(input);
+    }
+  }
+  /** @returns Null if the source refused */
+  private startDrag(
+    pointerId: number,
+    state: PointerState,
+    pointerType: 'mouse' | 'touch' | 'pen'
+  ): Nullable<UIDrag> {
+    const { source, x, y } = state.drag!;
+    state.drag = null;
+    const host = this._manager ?? this;
+    if (this.drag) {
+      return null;
+    }
+    const drag = new UIDrag(host, this, source, { x, y, pointerId, pointerType });
+    // The picture shows the element as it is without the pointer
+    const { hovered, captured } = state;
+    const update = () => {
+      this.updatePressed(captured);
+      hovered.forEach((element) => this.updateHovered(element));
+    };
+    Object.assign(state, { hovered: [], captured: null });
+    update();
+    drag.visual = source;
+    Object.assign(state, { hovered, captured });
+    update();
+    if (!drag._start()) {
+      return null;
+    }
+    this.releasePointer(pointerId, state, pointerType);
+    this.setHovered(state, null, { x: NaN, y: NaN, pointerId, pointerType });
+    if (state.isTouch) {
+      this._pointers.delete(pointerId);
+    }
+    return drag;
   }
   /** @param end - Does not get the event, nor do its parents */
   private dispatch(event: UIPointerEvent, end: Nullable<UIElement> = null) {
@@ -796,15 +949,18 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
     type: 'pointerenter' | 'pointerleave',
     init: ConstructorParameters<typeof UIPointerEvent>[2]
   ) {
-    element._setState(
-      'hovered',
-      [...this._pointers.values()].some(({ hovered }) => hovered.includes(element))
-    );
+    this.updateHovered(element);
     if (element.enabledInTree) {
       const event = new UIPointerEvent(type, element, init);
       element.onPointer(event);
       element.dispatchEvent(type, event);
     }
+  }
+  private updateHovered(element: UIElement) {
+    element._setState(
+      'hovered',
+      [...this._pointers.values()].some(({ hovered }) => hovered.includes(element))
+    );
   }
   private updatePressed(target: Nullable<UIElement>) {
     for (const element of getPath(target)) {
@@ -973,6 +1129,11 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
   }
   /** Tells that Escape or the B button was pressed */
   cancel() {
+    const { drag } = this;
+    if (drag) {
+      drag.cancel();
+      return;
+    }
     for (let element: Nullable<UIElement> = this._focused ?? this._root; element; element = element.parent) {
       if (element.onCancel()) {
         return;
@@ -1069,7 +1230,15 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
     return this._manager;
   }
   /** @internal */
+  _getDropDocuments(): readonly UIDocument[] {
+    return [this];
+  }
+  /** @internal */
+  _dragReleased() {}
+  /** @internal */
   _setManager(manager: Nullable<UIManager>) {
+    this._drag?.cancel();
+    this._drag = null;
     this._manager = manager;
     if (manager) {
       this.start();
@@ -1306,20 +1475,8 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
   }
   private releasePointers(root: UIElement, keepHover: boolean) {
     for (const [pointerId, state] of this._pointers) {
-      const { captured } = state;
-      if (captured && contains(root, captured)) {
-        state.captured = null;
-        this.updatePressed(captured);
-        const init = { x: NaN, y: NaN, pointerId, pointerType: 'mouse' } as const;
-        const event = new UIPointerEvent('pointercancel', captured, init);
-        // Also when it is not enabled any more, as well as what it is in, which may be dragged with it
-        for (const element of getPath(captured)) {
-          if (!event.propagationStopped) {
-            event.currentTarget = element;
-            element.onPointer(event);
-            element.dispatchEvent('pointercancel', event);
-          }
-        }
+      if (state.captured && contains(root, state.captured)) {
+        this.releasePointer(pointerId, state);
       }
       if (!keepHover) {
         state.hovered = state.hovered.filter((element) => !contains(root, element));
@@ -1327,6 +1484,28 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
     }
     if (this._activated && contains(root, this._activated)) {
       this.releaseActivated();
+    }
+  }
+  /** Takes a pressed pointer from the element that has it */
+  private releasePointer(
+    pointerId: number,
+    state: PointerState,
+    pointerType: UIPointerEvent['pointerType'] = 'mouse'
+  ) {
+    const { captured } = state;
+    state.captured = null;
+    state.drag = null;
+    if (captured) {
+      this.updatePressed(captured);
+      const event = new UIPointerEvent('pointercancel', captured, { x: NaN, y: NaN, pointerId, pointerType });
+      // Also when it is not enabled any more, as well as what it is in, which may be dragged with it
+      for (const element of getPath(captured)) {
+        if (!event.propagationStopped) {
+          event.currentTarget = element;
+          element.onPointer(event);
+          element.dispatchEvent('pointercancel', event);
+        }
+      }
     }
   }
   private invalidateText() {
@@ -1377,7 +1556,7 @@ function updateTransforms(element: UIElement, parent: Nullable<Immutable<UITrans
   }
 }
 
-function hitTest(element: UIElement, x: number, y: number): Nullable<UIElement> {
+function hitTest(element: UIElement, x: number, y: number, forDrop: boolean): Nullable<UIElement> {
   if (!element.visible || element.visibility === 'hitTestInvisible') {
     return null;
   }
@@ -1395,15 +1574,36 @@ function hitTest(element: UIElement, x: number, y: number): Nullable<UIElement> 
         local.y < clip.y + clip.height);
     const children = isInside ? element.paintOrder : [];
     for (let i = children.length - 1; i >= 0; i--) {
-      const hit = hitTest(children[i], x, y);
+      const hit = hitTest(children[i], x, y, forDrop);
       if (hit) {
         return hit;
       }
     }
   }
-  return element.interactive && element.visibility === 'visible' && element.hitTest(local.x, local.y)
-    ? element
-    : null;
+  const stops = element.interactive || element.draggable || (forDrop && element.dropTarget);
+  return stops && element.visibility === 'visible' && element.hitTest(local.x, local.y) ? element : null;
+}
+
+/** The element a press drags: the first one among those that got it */
+function findDragSource(press: UIPointerEvent): Nullable<UIElement> {
+  const last = press.propagationStopped ? press.currentTarget : null;
+  for (let element: Nullable<UIElement> = press.target; element; element = element.parent) {
+    if (element.draggable && element.enabledInTree) {
+      return element;
+    }
+    if (element === last) {
+      break;
+    }
+  }
+  return null;
+}
+
+/** Whether a finger on an element can move the content of something it is in */
+function canScroll(element: Nullable<UIElement>) {
+  return !!findInPath(
+    element,
+    (e) => e instanceof UIPanel && (e.scrollsByFinger(1, 0) || e.scrollsByFinger(0, 1))
+  );
 }
 
 function contains(parent: UIElement, element: UIElement) {

@@ -1072,6 +1072,14 @@
       },
       "size": 512
     },
+    "ui-touch": {
+      "accepted": {
+        "win32-x64": [
+          "9fe3605fa6b8f435b1d6f850ea8a555d"
+        ]
+      },
+      "size": 512
+    },
     "unlit-textured": {
       "accepted": {
         "linux-x64": [

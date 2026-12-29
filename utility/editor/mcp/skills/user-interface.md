@@ -1,6 +1,6 @@
 ---
 name: user-interface
-description: Make in-game user interfaces (HUDs, menus, dialogs) as .zui files with a common theme, reuse parts such as item slots, keep them clear of the notch of phones, let them fade and slide in, put health bars over nodes of the scene, add sticks and buttons for touch screens, check them on several screens, connect them to scripts, write element classes of your own, and test clicks and keys in a play session; read before adding any UI to a game.
+description: Make in-game user interfaces (HUDs, menus, dialogs) as .zui files with a common theme, reuse parts such as item slots, keep them clear of the notch of phones, let them fade and slide in, put health bars over nodes of the scene, drag things between slots and into the scene, add sticks and buttons for touch screens, check them on several screens, connect them to scripts, write element classes of your own, and test clicks and keys in a play session; read before adding any UI to a game.
 ---
 
 # User interfaces of the game
@@ -122,6 +122,36 @@ bar.set({ width: 120, height: 12, showEffect: 'fade' });
 - Without the game, in the editor window and in `ui_screenshot`, they stand side by side in the middle. `play_query` tells where they are, and `shown: false` for those behind the camera.
 - For a position in the scene without a node: `hud.project(point, scene.mainCamera)` returns `{ x, y, distance }` in units of the document, null behind the camera.
 
+## Drag and drop
+For inventories, equipment, shops. `draggable: true` lets an element be picked up with the mouse or a finger, `dropTarget: true` lets others be dropped on it; a slot has both. What happens then is up to the script, here with slots that are Instances:
+
+```ts
+slots.forEach((slot, i) => {
+  slot.on('dragstart', (ev) => {
+    if (!items[i]) {
+      ev.cancel();
+      return;
+    }
+    ev.data = i;
+    // A picture of the icon follows the pointer instead of one of the slot; hide the icon after this
+    ev.visual = slot.get('icon');
+  });
+  slot.on('drop', (ev) => {
+    [items[ev.data], items[i]] = [items[i], items[ev.data]];
+    ev.accept();
+    show();
+  });
+});
+```
+
+- `dragenter` and `dragleave` of a target highlight it; `dragleave` comes after a drop too. `drop` goes on to the targets around it until one calls `ev.accept()`, at once and not after an `await`.
+- `dragmove` and `dragend` go to the dragged element. For dropping into the scene: in `dragend`, `!ev.accepted && !ev.overUI`, then `camera.constructRay(ev.canvasX, ev.canvasY)`. A cancelled drag ends with `accepted` false too: clean up in `dragend`.
+- `ev.visual` can also be a new element, shown itself and disposed at the end, or null for none.
+- In a ScrollView a finger scrolls, and drags after it rested for 0.5 seconds. The mouse drags at once.
+- Between two files it works the same: agree on what is in `ev.data`.
+- A window in front has to be `interactive`, or things fall through it. A Box is not by itself.
+- Gamepads can not drag: offer choosing one and then the other with `click` as well.
+
 ## Sticks and buttons for touch screens
 A game that is played on phones needs them; the project templates for a third and first person player have them. To the game they are a gamepad, so a script with `{ pad: 'LS' }` and `{ pad: 'A' }` in its action map needs no change.
 
@@ -197,4 +227,5 @@ Start animations in `onAttached` with `requestUpdate()`; `update(dt)` then runs 
 - Input takes effect in the next `play_step`; opening a file takes a few frames more. Step 5 or so before looking.
 - The arrow keys, `Enter` or `Space`, and `Escape` move, press and cancel as they do for players: `{ type: "key_tap", code: "ArrowDown" }`.
 - Fingers: `{ type: "click", finger: 1, x, y }` and a step show the touch controls. `{ type: "set_value", element: "stick", value: [0, 1] }` pushes the stick up until `[0, 0]`; `{ type: "pointer_down", finger: 2, element: "jump" }` holds a button.
+- A drag: `{ type: "pointer_down", element: "slot_1" }, { type: "pointer_move", element: "slot_2" }`, a step, `{ type: "pointer_up", element: "slot_2" }`. In between, `play_query { ui: true }` has `ui_drag` with the source and the target under the pointer.
 - `play_screenshot` shows the interface over the game.

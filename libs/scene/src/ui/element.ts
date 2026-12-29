@@ -53,6 +53,8 @@ export class UIElement extends Observable<UIElementEventMap> implements IDisposa
   private _visibility: UIVisibility = 'visible';
   private _enabled = true;
   private _interactive = false;
+  private _draggable = false;
+  private _dropTarget = false;
   private _focusable = false;
   private readonly _focusTargets: Record<UINavigationDirection, string> = {
     up: '',
@@ -265,6 +267,30 @@ export class UIElement extends Observable<UIElementEventMap> implements IDisposa
   }
   set interactive(value: boolean) {
     this._interactive = !!value;
+  }
+  /**
+   * Whether the element can be dragged with the mouse or a finger and dropped on a
+   * {@link UIElement.dropTarget}. Pointers stop at it. It gets `dragstart` when the pointer moves while it is
+   * pressed, then `dragmove` and `dragend`, see {@link UIDragEvent}.
+   *
+   * In a container that is scrolled with a finger, the finger has to rest on the element for a moment, or
+   * go another way than the content.
+   */
+  get draggable() {
+    return this._draggable;
+  }
+  set draggable(value: boolean) {
+    this._draggable = !!value;
+  }
+  /**
+   * Whether elements can be dropped on this one. It gets `dragenter`, `dragover`, `dragleave` and `drop`, see
+   * {@link UIDragEvent}. Pointers stop at it only while something is dragged.
+   */
+  get dropTarget() {
+    return this._dropTarget;
+  }
+  set dropTarget(value: boolean) {
+    this._dropTarget = !!value;
   }
   /** Whether the element can be reached with the keyboard or a gamepad */
   get focusable() {
@@ -714,6 +740,13 @@ export class UIElement extends Observable<UIElementEventMap> implements IDisposa
       this.onStateChanged();
     }
   }
+  /**
+   * Textures that were given to the element and not loaded by its document
+   * @internal
+   */
+  _getStyleTextures(): Texture2D[] {
+    return [...(this._styleTextures?.values() ?? [])].map((texture) => texture.get()).filter((t) => !!t);
+  }
   /** @internal */
   _measure(availableWidth: number, availableHeight: number): UISize {
     if (
@@ -1010,6 +1043,13 @@ export class UIPanel<S extends UISlot = UISlot> extends UIElement {
    * @returns Whether anything moved. If not, the containers around this one are asked.
    */
   scrollBy(_deltaX: number, _deltaY: number): boolean {
+    return false;
+  }
+  /**
+   * Whether a finger that moves this way moves what is in the container. Elements in it can then be dragged
+   * only after the finger rested on them.
+   */
+  scrollsByFinger(_deltaX: number, _deltaY: number): boolean {
     return false;
   }
   /** Children overlap in the whole container by default */
