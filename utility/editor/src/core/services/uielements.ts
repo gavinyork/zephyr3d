@@ -1,5 +1,5 @@
 import type { GenericConstructor, Nullable } from '@zephyr3d/base';
-import type { PropertyAccessor, PropertyValue, SerializableClass, UISlot } from '@zephyr3d/scene';
+import type { PropertyAccessor, PropertyValue, SerializableClass, UIInsets, UISlot } from '@zephyr3d/scene';
 import {
   ScriptAttachment,
   UICanvasSlot,
@@ -56,6 +56,8 @@ export type UIClassInfo = {
 /** Built-in classes there can be instances of, in the order the editor lists them */
 export const UI_CLASS_NAMES = [
   'UICanvas',
+  'UISafeArea',
+  'UINodeLayer',
   'UIOverlay',
   'UIHBox',
   'UIVBox',
@@ -91,6 +93,23 @@ export const UI_ANCHORS: Record<string, readonly [number, number, number, number
   stretch_right: [1, 0, 1, 1],
   fill: [0, 0, 1, 1]
 };
+
+/** The edges of a screen that a notch or rounded corners take, in pixels */
+export type UIScreenInsets = Readonly<UIInsets>;
+
+export const NO_INSETS: UIScreenInsets = { left: 0, top: 0, right: 0, bottom: 0 };
+
+/** Lays a document out as on a screen of some size, by default the one it is designed for */
+export function showOnScreen(
+  document: UIDocument,
+  width = document.designWidth,
+  height = document.designHeight,
+  insets = NO_INSETS
+) {
+  document.setTargetSize(width, height);
+  document.setSafeInsets(insets);
+  document.updateLayout();
+}
 
 const normalize = (name: string) => name.replace(/[_\s-]/g, '').toLowerCase();
 /** Tells tools and files the same name of a property: camel case */

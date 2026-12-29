@@ -6,9 +6,11 @@ import type { UIDocument, UIElement, UIPanel } from '@zephyr3d/scene';
 import { UICanvasSlot, UIControl, UIInstance, UIStack, getDevice } from '@zephyr3d/scene';
 import type { UIEditSession } from '../core/services/uieditsession';
 import { createDocument } from '../core/services/uieditsession';
-import { listElements, listInstances } from '../core/services/uielements';
+import type { UIScreenInsets } from '../core/services/uielements';
+import { NO_INSETS, listElements, listInstances } from '../core/services/uielements';
 import type { UIEdges, UISnapLines } from '../core/services/uicanvas';
 import {
+  getContentRect,
   getSnapLines,
   getStackIndex,
   moveOffsets,
@@ -74,7 +76,7 @@ export type UICanvasViewOptions = {
 /** Shows the document of a session on a screen of some size, and lets the mouse change it */
 export class UICanvasView {
   /** Size of the screen that is simulated */
-  screen: { width: number; height: number };
+  screen: { width: number; height: number; insets?: UIScreenInsets };
   snapping = true;
   outlines = false;
   private readonly _session: UIEditSession;
@@ -183,6 +185,7 @@ export class UICanvasView {
       new ImGui.ImVec2(corner.x + 1, corner.y + 1),
       color(0.45, 0.45, 0.5)
     );
+    this.drawInsets(drawList);
     const mouse = ImGui.GetMousePos();
     if (hovered || this._drag || this._viewport.panning) {
       this.handleMouse(document, mouse, hovered);
@@ -193,6 +196,27 @@ export class UICanvasView {
     drawList.PopClipRect();
   }
 
+  /** Shades the edges of the screen that a notch or rounded corners take */
+  private drawInsets(drawList: ImGui.DrawList) {
+    const { insets } = this.screen;
+    if (!insets) {
+      return;
+    }
+    const { zoom, origin } = this._viewport;
+    const { width, height } = this.screen;
+    const { left, top, right, bottom } = insets;
+    const at = (x: number, y: number) => new ImGui.ImVec2(origin.x + x * zoom, origin.y + y * zoom);
+    const strip = (x0: number, y0: number, x1: number, y1: number) => {
+      if (x1 > x0 && y1 > y0) {
+        drawList.AddRectFilled(at(x0, y0), at(x1, y1), color(1, 0.35, 0.3, 0.16));
+      }
+    };
+    strip(0, 0, width, top);
+    strip(0, height - bottom, width, height);
+    strip(0, top, left, height - bottom);
+    strip(width - right, top, width, height - bottom);
+    drawList.AddRect(at(left, top), at(width - right, height - bottom), color(1, 0.45, 0.4, 0.5));
+  }
   private toWindow(x: number, y: number): Point {
     return { x: this._viewport.origin.x + x * this._unit, y: this._viewport.origin.y + y * this._unit };
   }
@@ -214,7 +238,15 @@ export class UICanvasView {
       framebuffer = device.createFrameBuffer([texture], null);
       this._framebuffer.set(framebuffer);
     }
-    drawUIDocument(document, framebuffer, textureWidth / this.screen.width);
+    const pixel = textureWidth / this.screen.width;
+    const { left, top, right, bottom } = this.screen.insets ?? NO_INSETS;
+    document.setSafeInsets({
+      left: left * pixel,
+      top: top * pixel,
+      right: right * pixel,
+      bottom: bottom * pixel
+    });
+    drawUIDocument(document, framebuffer, pixel);
     return framebuffer.getColorAttachment(0) as Texture2D;
   }
   private releaseFramebuffer() {
@@ -478,7 +510,7 @@ export class UICanvasView {
   }
   private dragAnchor(drag: Drag & { kind: 'anchor' }, now: Point, distance: number) {
     const { container, moved } = drag;
-    const size = { width: container.actualWidth, height: container.actualHeight };
+    const canvas = getContentRect(container);
     const { slot } = moved;
     const min: [number, number] = [slot.anchorMin.x, slot.anchorMin.y];
     const max: [number, number] = [slot.anchorMax.x, slot.anchorMax.y];
@@ -494,9 +526,9 @@ export class UICanvasView {
         min[axis] = max[axis] = fraction;
       }
     };
-    place(0, now.x, size.width);
-    place(1, now.y, size.height);
-    setAnchors(slot, size, moved.rect, min, max);
+    place(0, now.x - canvas.x, canvas.width);
+    place(1, now.y - canvas.y, canvas.height);
+    setAnchors(slot, canvas, moved.rect, min, max);
   }
   private release(drag: Drag) {
     this._drag = null;
@@ -550,10 +582,11 @@ export class UICanvasView {
       { x: 'max', y: 'max' },
       { x: 'min', y: 'max' }
     ];
+    const canvas = getContentRect(container);
     return corners.map((corner) => {
       const point = container.documentTransform.transformPoint(
-        (corner.x === 'min' ? x0 : x1) * container.actualWidth,
-        (corner.y === 'min' ? y0 : y1) * container.actualHeight
+        canvas.x + (corner.x === 'min' ? x0 : x1) * canvas.width,
+        canvas.y + (corner.y === 'min' ? y0 : y1) * canvas.height
       );
       return { ...corner, at: this.toWindow(point.x, point.y) };
     });

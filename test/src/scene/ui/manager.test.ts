@@ -136,6 +136,65 @@ describe('UIManager', () => {
     expect(pointer('pointerdown', 10, 10)).toBe(false);
   });
 
+  test('a closed document gets no input, but is drawn until its effects are over', async () => {
+    const { ui, input, pointer, key, make } = setup();
+    const { document, button, clicks } = make();
+    const below = make('below');
+    button.showEffect = 'fade';
+    document.modal = true;
+    await ui.open(below.document);
+    await ui.open(document);
+    button.focus();
+    ui._update(0.05);
+    const closed = jest.fn();
+    document.on('close', closed);
+    const gone = jest.fn();
+    const closing = document.close().then(gone);
+    expect(document.close()).toBe(document.close());
+    expect(closed).toHaveBeenCalledTimes(1);
+    expect(input.captured).toBe(false);
+    expect(ui.documents).toEqual([below.document]);
+    expect(document.focusedElement).toBeNull();
+    expect(key('Enter')).toBe(false);
+    expect(pointer('pointerdown', 10, 10)).toBe(true);
+    expect(pointer('pointerup', 10, 10)).toBe(true);
+    expect([clicks.mock.calls.length, below.clicks.mock.calls.length]).toEqual([0, 1]);
+    await Promise.resolve();
+    expect([document.disposed, gone.mock.calls.length]).toEqual([false, 0]);
+    // It was only a quarter there
+    ui._update(0.05);
+    expect(document.disposed).toBe(true);
+    await closing;
+    expect(closed).toHaveBeenCalledTimes(1);
+    expect(below.document.disposed).toBe(false);
+  });
+  test('a document that is disposed while it goes away is gone', async () => {
+    const { ui, make } = setup();
+    const { document, button } = make();
+    button.showEffect = 'zoom';
+    await ui.open(document);
+    ui._update(0.05);
+    const disposed = jest.fn();
+    document.on('dispose', disposed);
+    const closing = document.close();
+    document.dispose();
+    await closing;
+    expect(disposed).toHaveBeenCalledTimes(1);
+    ui._update(0.05);
+    await ui.closeAll();
+    expect(ui.documents).toEqual([]);
+  });
+  test('tells documents what is not safe at the edges of the screen', async () => {
+    const { ui, make } = setup();
+    ui.safeInsets = { left: 10, top: 0, right: 5, bottom: 20 };
+    const { document } = make();
+    await ui.open(document);
+    document.updateLayout();
+    // Two pixels for each CSS pixel, and one unit is one CSS pixel
+    expect(document.safeInsets).toEqual({ left: 10, top: 0, right: 5, bottom: 20 });
+    ui.safeInsets = null;
+    expect(ui.safeInsets).toEqual({ left: 0, top: 0, right: 0, bottom: 0 });
+  });
   test('a modal document takes all input and gives the locked mouse back', async () => {
     const { ui, input, pointer, key, make } = setup();
     const hud = make('hud');

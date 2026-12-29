@@ -3,7 +3,7 @@ import type { UIElement } from '@zephyr3d/scene';
 import { UICanvasSlot, getEngine, getUISlotProperties } from '@zephyr3d/scene';
 import type { UIEditSession } from '../core/services/uieditsession';
 import { getElementClass, getElementClassLabel, UI_ANCHORS } from '../core/services/uielements';
-import { isPointAnchor, setAlignment, setAnchors } from '../core/services/uicanvas';
+import { getContentRect, isPointAnchor, setAlignment, setAnchors } from '../core/services/uicanvas';
 import { PropertyEditor } from './grid';
 
 /** Anchors in the order of the popup: rows from top to bottom, then stretched, columns likewise */
@@ -216,13 +216,7 @@ export class UISlotView {
   ) {
     const canvas = element.parent!;
     const size = { width: element.actualWidth, height: element.actualHeight };
-    setAnchors(
-      slot,
-      { width: canvas.actualWidth, height: canvas.actualHeight },
-      element.rect,
-      [minX, minY],
-      [maxX, maxY]
-    );
+    setAnchors(slot, getContentRect(canvas), element.rect, [minX, minY], [maxX, maxY]);
     // Attached with the same point of the element, for X and Y to be distances from that side
     setAlignment(slot, size, [
       minX === maxX ? minX : slot.alignment.x,

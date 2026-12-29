@@ -1,6 +1,6 @@
 ---
 name: user-interface
-description: Make in-game user interfaces (HUDs, menus, dialogs) as .zui files with a common theme, reuse parts such as item slots, check them on several screens, connect them to scripts, write element classes of your own, and test clicks and keys in a play session; read before adding any UI to a game.
+description: Make in-game user interfaces (HUDs, menus, dialogs) as .zui files with a common theme, reuse parts such as item slots, keep them clear of the notch of phones, let them fade and slide in, put health bars over nodes of the scene, check them on several screens, connect them to scripts, write element classes of your own, and test clicks and keys in a play session; read before adding any UI to a game.
 ---
 
 # User interfaces of the game
@@ -12,7 +12,7 @@ A user interface is a `.zui` asset: a document with a tree of elements, drawn ov
 2. More than one interface, or more than a few buttons: make a theme first (below), so that they look alike.
 3. `ui_create { path: "/assets/ui/hud.zui", children: [...] }`. One file for each thing that opens and closes on its own: a HUD, a pause menu, a dialog.
 4. `ui_screenshot`, with `outlines: true` when something is not where you expect it. Repeat with a narrow and a wide screen (`width`, `height`).
-5. `ui_check`, with the phone sizes if the game runs there. Fix what it lists.
+5. `ui_check`. If the game runs on phones, also with `{ sizes: [[844, 390]], safe_insets: [47, 0, 47, 21] }`. Fix what it lists.
 6. `ui_edit` to change it: many edits in one call are one undo step. `ui_undo` takes them back; `editor_undo` is for the scene only.
 7. Show it (below), then test it with `play_start`.
 
@@ -26,6 +26,7 @@ The user sees your changes at once if they have the file open. While they have u
 - `Grid` puts children in cells, row by row: `columns: 4`, `columnFill: [1]` for equally wide columns or `[0, 1]` for a narrow and a wide one (a form with labels), `columnSpacing`, `rowSpacing`. Slot: `columnSpan`, `rowSpan`, and `column`, `row` for a certain cell.
 - `ScrollView` is a column, or a row with `horizontal: true`, that is scrolled when it is longer than its slot. The wheel, a finger, the scroll bar, the right stick of a gamepad and the focus move it. For a long text without buttons in it, set `focusable: true`, so that keys reach it.
 - To let the content decide the size, give the slot in the canvas `autoSize: true`.
+- `SafeArea` is a Canvas that keeps clear of the notch, the rounded corners and the bar of a phone; elsewhere it is like any Canvas. For a game that runs on phones, put it into the root with `anchor: "fill"` and what is at the edges of the screen into it. Backgrounds that cover the screen stay outside of it.
 - Later children cover earlier ones. Of several files, `zOrder` of the document decides, then the order of opening.
 
 A label in the middle of a button: `{ class: "Button", name: "start", children: [{ class: "Text", properties: { text: "Start", fontSize: 32 }, slot: { hAlign: "center", vAlign: "center" } }] }`.
@@ -95,6 +96,31 @@ The states of a button: `{ class: "Button", properties: { image: "/assets/ui/kit
 - With a scene, without code: `scene_set_properties { properties: [{ property_name: "UIFiles", value: [{ class: "SceneUIFile", properties: { File: "/assets/ui/hud.zui" } }] }] }`. It is there while the scene is shown. The list replaces the former one.
 - From a script: `const menu = await getEngine().ui.open('/assets/ui/menu.zui')`, and `menu.close()`.
 - `modal: true` in the document makes it a menu: the game behind it gets no input. A HUD is not modal, and only what is interactive in it, such as buttons, takes the pointer.
+
+## Appear and go away
+`showEffect` of an element lets it come and go with everything in it: `fade`, `fromLeft`, `fromRight`, `fromTop`, `fromBottom` or `zoom`. It plays when the document opens and closes, when `visible` changes, and when the element is added to an open document. `showDuration` is 0.2 seconds, `showDistance` how far it slides; rising values of `showDelay` bring the entries of a menu in one by one.
+
+- For a menu, give the darkened background `fade` and the window `zoom`. In a theme, set them on the sample that all windows use.
+- `menu.close()` takes the input away at once; the document is seen until its effects are over. It returns a promise for that, as do `element.show()` and `element.hide()`: `await toast.hide(); toast.dispose();`. `dispose()` and `remove()` take an element away at once.
+- An element that goes away has `visible` false already, but keeps its space until it is gone.
+- The editor window, `ui_screenshot` and `ui_check` show elements as they are when they are there. In a play session step the game to see an effect: 0.2 seconds are 12 frames.
+
+## Over things in the scene
+A `NodeLayer` puts each of its children where a node of the scene is on the screen, for health bars, names and markers. Put one into the root of a HUD with `anchor: "fill"`, first, so that the rest of the HUD covers it.
+
+- For a node that is always there: `{ class: "Text", properties: { text: "Smith" }, slot: { node: "Blacksmith", offset: [0, 2.2, 0] } }`. `node` is its name, `offset` is in the world, `alignment` the point of the element that is put there (`[0.5, 1]`, the middle of its lower side), `maxDistance` hides it from afar.
+- For enemies that come and go, a script gives each node an element, which goes away with the node:
+
+```ts
+const layer = hud.get('markers', UINodeLayer);
+const bar = layer.addChild(new UIProgressBar(), { node: enemy, offset: [0, 2, 0], maxDistance: 40 });
+bar.set({ width: 120, height: 12, showEffect: 'fade' });
+```
+
+- More than a bar: make it a `.zui` of its own and add an instance, `layer.addChild(await UIInstance.create('/assets/ui/enemy_bar.zui'), { node: enemy })`.
+- Children have the same size at any distance. They are seen through walls; hide them with `visible` where that matters.
+- Without the game, in the editor window and in `ui_screenshot`, they stand side by side in the middle. `play_query` tells where they are, and `shown: false` for those behind the camera.
+- For a position in the scene without a node: `hud.project(point, scene.mainCamera)` returns `{ x, y, distance }` in units of the document, null behind the camera.
 
 ## Scripts
 A script attached to the document keeps its logic with it. It gets the document as its host:

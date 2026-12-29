@@ -1,7 +1,7 @@
 // End-to-end checks of in-game user interfaces: made, checked, played and built through MCP tools alone,
 // and edited in the window of a headless editor.
 //
-// Usage: node e2e/ui.mjs [tools|controls|atlas|reuse|window|mouse ...]   (from utility/editor, after npm run build)
+// Usage: node e2e/ui.mjs [tools|controls|atlas|reuse|scene|window|mouse ...]   (from utility/editor, after npm run build)
 // Without arguments all groups run, two at a time, each in an editor of its own. Pictures for a look at
 // the result are written to the directory in ZEPHYR_E2E_SHOTS when it is set.
 import { spawn } from 'node:child_process';
@@ -18,7 +18,15 @@ const requireHere = createRequire(path.join(editorRoot, 'package.json'));
 const electronBin = requireHere('electron');
 const UPNG = requireHere('upng-js');
 const TOKEN = 'e2e_token_0123456789abcdef';
-const GROUPS = { tools: 47881, window: 47882, mouse: 47883, controls: 47884, atlas: 47885, reuse: 47886 };
+const GROUPS = {
+  tools: 47881,
+  window: 47882,
+  mouse: 47883,
+  controls: 47884,
+  atlas: 47885,
+  reuse: 47886,
+  scene: 47887
+};
 const SHOTS = process.env.ZEPHYR_E2E_SHOTS;
 const MENU = '/assets/ui/menu.zui';
 const HUD = '/assets/ui/hud.zui';
@@ -2071,11 +2079,302 @@ async function reuseWindowChecks() {
   check('V6 nothing went wrong', (await editorErrors()).length === 0, await editorErrors());
 }
 
+const FIELD_HUD = '/assets/ui/field.zui';
+const PAUSE = '/assets/ui/pause.zui';
+/** On a box: gives itself a bar, and does what the buttons of the HUD say */
+const ENEMY_SCRIPT = `
+import type { SceneNode } from '@zephyr3d/scene';
+import { getEngine, RuntimeScript, UIButton, UINodeLayer, UIProgressBar } from '@zephyr3d/scene';
+
+export default class Enemy extends RuntimeScript<SceneNode> {
+  onAttached(node: SceneNode) {
+    const { ui } = getEngine();
+    const hud = ui.find('${FIELD_HUD}')!;
+    const bar = new UIProgressBar();
+    bar.set({ name: 'enemy_bar', width: 120, height: 14, value: 0.5 });
+    hud.get('markers', UINodeLayer).addChild(bar, { node, offset: [0, 0.75, 0] });
+    hud.get('move', UIButton).on('click', () => node.position.setXYZ(2, 0.5, 0));
+    hud.get('hide', UIButton).on('click', () => (node.showState = 'hidden'));
+    hud.get('kill', UIButton).on('click', () => node.scene!.findNodeByName('Friend')!.remove().dispose());
+    hud.get('pause', UIButton).on('click', () => ui.open('${PAUSE}'));
+  }
+}
+`;
+const PAUSE_SCRIPT = `
+import type { UIDocument } from '@zephyr3d/scene';
+import { getEngine, RuntimeScript, UIButton, UIText } from '@zephyr3d/scene';
+
+export default class Pause extends RuntimeScript<UIDocument> {
+  onAttached(menu: UIDocument) {
+    const score = getEngine().ui.find('${FIELD_HUD}')!.get('state', UIText);
+    menu.on('close', () => (score.text = 'closing'));
+    menu.get('resume', UIButton).on('click', () => menu.close().then(() => (score.text = 'closed')));
+  }
+}
+`;
+
+/** Elements over nodes of the scene, effects, and the edges of phones */
+async function sceneChecks() {
+  const { classes } = await must('ui_get_classes', { classes: ['NodeLayer', 'SafeArea', 'Box'] });
+  const names = (list) => (list ?? []).map(({ name }) => name);
+  check(
+    'S1 the classes tell about nodes, edges and effects',
+    ['node', 'offset', 'maxDistance'].every((name) => names(classes[0].slot).includes(name)) &&
+      names(classes[1].properties).includes('padLeft') &&
+      names(classes[2].properties).includes('showEffect'),
+    classes.map(({ slot, properties }) => [names(slot), names(properties)])
+  );
+  await must('script_write_source', { path: '/assets/scripts/enemy.ts', content: ENEMY_SCRIPT });
+  await must('script_write_source', { path: '/assets/scripts/pause.ts', content: PAUSE_SCRIPT });
+  const tool = (name, i) => ({
+    class: 'Button',
+    name,
+    slot: { anchor: 'bottom_left', position: [20 + i * 220, -20], size: [200, 80] },
+    children: [label(name)]
+  });
+  const made = await call('ui_create', {
+    path: FIELD_HUD,
+    children: [
+      {
+        class: 'NodeLayer',
+        name: 'markers',
+        slot: { anchor: 'fill' },
+        children: [
+          {
+            class: 'Text',
+            name: 'friend_name',
+            properties: { text: 'Friend', fontSize: 30 },
+            slot: { node: 'Friend', offset: [0, 0.75, 0] }
+          }
+        ]
+      },
+      {
+        class: 'SafeArea',
+        name: 'edges',
+        slot: { anchor: 'fill' },
+        children: [
+          ...['move', 'hide', 'kill', 'pause'].map(tool),
+          {
+            class: 'Text',
+            name: 'state',
+            properties: { text: 'playing', fontSize: 40 },
+            slot: { anchor: 'top_left', position: [20, 20], size: [400, 60] }
+          }
+        ]
+      }
+    ]
+  });
+  check('S2 a HUD with them is made without problems', !made.err && made.issues.length === 0, made);
+  const phone = { path: FIELD_HUD, width: 844, height: 390, safe_insets: [47, 0, 47, 21] };
+  keep('phone', await must('ui_screenshot', phone));
+  const bare = await must('ui_check', { path: FIELD_HUD, sizes: [[844, 390]], safe_insets: [47, 0, 47, 21] });
+  await must('ui_edit', {
+    path: FIELD_HUD,
+    edits: [
+      { op: 'add', spec: { class: 'Button', name: 'corner', slot: { position: [0, 300], size: [200, 80] } } }
+    ]
+  });
+  const notch = await must('ui_check', {
+    path: FIELD_HUD,
+    sizes: [[844, 390]],
+    safe_insets: [47, 0, 47, 21]
+  });
+  const wrong = await call('ui_check', { path: FIELD_HUD, safe_insets: [47] });
+  await must('ui_undo', { path: FIELD_HUD });
+  const { root } = await must('ui_get_tree', { path: FIELD_HUD });
+  check(
+    'S3 what is under the notch is reported, and the design screen has none',
+    !bare.issues.some(({ kind }) => kind === 'unsafe') &&
+      same(
+        notch.issues.filter(({ kind }) => kind === 'unsafe').map(({ name }) => name),
+        ['corner']
+      ) &&
+      /safe_insets/.test(wrong.err) &&
+      same(byName(root).move.rect, [20, 980, 200, 80]),
+    [bare, notch, wrong, byName(root).move]
+  );
+  const crowded = await must('ui_create', {
+    path: '/assets/ui/crowded.zui',
+    children: [
+      {
+        class: 'Box',
+        name: 'panel',
+        slot: { anchor: 'center', size: [300, 200] },
+        children: [
+          {
+            class: 'VBox',
+            name: 'list',
+            children: ['a', 'b', 'c'].map((name) => ({ class: 'Button', name, properties: { height: 90 } }))
+          }
+        ]
+      }
+    ]
+  });
+  check(
+    'S4 a column that is longer than its panel is reported once',
+    same(
+      crowded.issues.map(({ kind, name }) => `${kind} ${name}`),
+      ['overflow list']
+    ),
+    crowded.issues
+  );
+  await must('ui_create', {
+    path: PAUSE,
+    document: { modal: true, scripts: ['/assets/scripts/pause.ts'] },
+    children: [
+      {
+        class: 'Box',
+        name: 'shade',
+        properties: { color: '#000000a0', showEffect: 'fade' },
+        slot: { anchor: 'fill' }
+      },
+      {
+        class: 'Box',
+        name: 'window',
+        properties: { color: '#c83228', showEffect: 'fromLeft', showDuration: 0.4, showDistance: 600 },
+        slot: { anchor: 'center', size: [800, 600] },
+        children: [
+          {
+            class: 'Button',
+            name: 'resume',
+            slot: { hAlign: 'center', vAlign: 'end', padding: [0, 0, 0, 40] },
+            properties: { width: 300, height: 90 },
+            children: [label('resume')]
+          }
+        ]
+      }
+    ]
+  });
+  await must('scene_create', { path: '/assets/field.zscn' });
+  const enemy = await must('mesh_create_shape', { shape: 'box', name: 'Enemy', position: [-2, 0.5, 0] });
+  await must('node_attach_script', { node_id: enemy.node.id, script_path: '/assets/scripts/enemy.ts' });
+  await must('mesh_create_shape', { shape: 'box', name: 'Friend', position: [0, 0.5, -2] });
+  await must('camera_look_at', { position: [0, 3, 8], target: [0, 0.5, 0] });
+  await must('scene_set_properties', {
+    properties: [{ property_name: 'UIFiles', value: [{ properties: { File: FIELD_HUD } }] }]
+  });
+  await must('scene_save', {});
+  await must('project_set_settings', {
+    startup_scene: '/assets/field.zscn',
+    preferred_rhi: ['webgpu', 'WebGL2']
+  });
+  const started = await must('play_start', { mode: 'step', timeout_ms: 90000 });
+  await must('play_step', { frames: 10 });
+  const press = async (element, frames = 3) => {
+    await must('play_input', { events: [{ type: 'click', element }] });
+    await must('play_step', { frames });
+    return (await shown())[FIELD_HUD];
+  };
+  let hud = (await shown())[FIELD_HUD];
+  const shot = keep('field', await must('play_screenshot'));
+  const { width } = readPng(Buffer.from(shot, 'base64'));
+  const center = ({ rect: [x, y, w, h] }) => [x + w / 2, y + h / 2];
+  const [enemyX, enemyY] = center(hud.enemy_bar);
+  const [friendX] = center(hud.friend_name);
+  check(
+    'S5 elements are where their nodes are on the screen',
+    (started.errors ?? []).length === 0 &&
+      hud.enemy_bar.shown &&
+      hud.friend_name.shown &&
+      Math.abs(friendX - width / 2) < 3 &&
+      enemyX < width / 2 - 50,
+    [started, hud, width]
+  );
+  hud = await press('move');
+  const [movedX, movedY] = center(hud.enemy_bar);
+  check(
+    'S6 they follow, to the other side here',
+    Math.abs(movedX + enemyX - width) < 3 && Math.abs(movedY - enemyY) < 3,
+    [enemyX, movedX, enemyY, movedY]
+  );
+  hud = await press('hide');
+  const hidden = hud.enemy_bar.shown;
+  hud = await press('kill');
+  check(
+    'S7 and are not seen while the node is hidden or gone',
+    hidden === false && hud.friend_name.shown === false,
+    [hidden, hud]
+  );
+  await must('play_input', { events: [{ type: 'click', element: 'pause' }] });
+  await must('play_step', { frames: 6 });
+  const windowX = async () => (await shown())[PAUSE]?.window.rect[0];
+  const positions = [await windowX()];
+  keep('pause-opening', await must('play_screenshot'));
+  for (let i = 0; i < 3; i++) {
+    await must('play_step', { frames: 8 });
+    positions.push(await windowX());
+  }
+  await must('play_step', { frames: 30 });
+  positions.push(await windowX());
+  check(
+    'S8 a menu slides in when it opens',
+    positions.every((x, i) => i === 0 || x >= positions[i - 1]) && positions[0] < positions.at(-1) - 20,
+    positions
+  );
+  await must('play_input', { events: [{ type: 'click', element: 'resume' }] });
+  await must('play_step', { frames: 4 });
+  const closing = await shown();
+  keep('pause-closing', await must('play_screenshot'));
+  await must('play_step', { frames: 40 });
+  const closed = await shown();
+  check(
+    'S9 closed, it gets no input at once, and is gone when its effects are over',
+    !closing[PAUSE] &&
+      closing[FIELD_HUD].state.text === 'closing' &&
+      closed[FIELD_HUD].state.text === 'closed' &&
+      closed[FIELD_HUD].pause.enabled,
+    [closing[FIELD_HUD].state, closed[FIELD_HUD].state, Object.keys(closing)]
+  );
+  const logs = await must('play_logs', { level: 'error' });
+  check('S10 nothing went wrong while playing', logs.entries.length === 0, logs);
+  await must('play_stop', {});
+}
+
+/** Uses the window with safe areas and node layers as a person would */
+async function sceneWindowChecks() {
+  await watchWindows();
+  await addMouse();
+  await openWindow(FIELD_HUD);
+  const result = await evaluate(`
+    const m = window.__mouse, dialog = window.__ui, session = dialog._session, view = dialog._view;
+    const at = (x, y) => [view._viewport.origin.x + x * view._unit, view._viewport.origin.y + y * view._unit];
+    const get = (name) => session.document.find(name);
+    view.screen = { width: 844, height: 390, insets: { left: 47, top: 0, right: 47, bottom: 21 } };
+    view.fit();
+    await window.__frames(20);
+    const left = get('move').documentBounds.x;
+    const { x, y } = get('state').documentBounds;
+    await m.click(...at(x + 100, y + 30));
+    await m.drag(at(x + 100, y + 30), at(x + 400, y + 130));
+    await window.__frames(5);
+    const moved = get('state').documentBounds;
+    return {
+      left: left - session.document.safeInsets.left,
+      inset: session.document.safeInsets.left,
+      selected: session.selection.map((e) => e.name),
+      dx: moved.x - x,
+      offsets: [...get('state').slot.offsets],
+      place: moved.x - session.document.safeInsets.left
+    };`);
+  keep('phone-window', await must('editor_screenshot'));
+  check(
+    'W1 a phone is shown with its notch, and elements are dragged relative to what is left of it',
+    Math.abs(result.left - 20) < 1 &&
+      result.inset > 90 &&
+      same(result.selected, ['state']) &&
+      result.dx > 200 &&
+      Math.abs(result.place - result.offsets[0]) < 1,
+    result
+  );
+  check('W2 nothing went wrong', (await editorErrors()).length === 0, await editorErrors());
+}
+
 const RUN = {
   tools: [toolChecks, playChecks],
   controls: [controlChecks],
   atlas: [atlasChecks, atlasPlayChecks, atlasWindowChecks],
   reuse: [reuseChecks, instanceChecks, reuseWindowChecks],
+  scene: [sceneChecks, sceneWindowChecks],
   window: [windowChecks],
   mouse: [mouseChecks]
 };

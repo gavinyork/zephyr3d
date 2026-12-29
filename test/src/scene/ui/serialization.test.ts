@@ -7,6 +7,9 @@ import { UISlider, UIToggle } from '../../../../libs/scene/src/ui/controls';
 import { UICanvas, UIGrid, UIHBox } from '../../../../libs/scene/src/ui/panels';
 import { registerScriptElements } from '../../../../libs/scene/src/ui/script_element';
 import { UIScrollView } from '../../../../libs/scene/src/ui/scroll_view';
+import { UINodeLayer } from '../../../../libs/scene/src/ui/node_layer';
+import { UISafeArea } from '../../../../libs/scene/src/ui/safe_area';
+import type { UINodeSlot } from '../../../../libs/scene/src/ui/slot';
 import { UISlot } from '../../../../libs/scene/src/ui/slot';
 import { UITextInput } from '../../../../libs/scene/src/ui/text_input';
 import { UIButton, UIImage, UIProgressBar, UIText } from '../../../../libs/scene/src/ui/widgets';
@@ -106,6 +109,29 @@ describe('.zui data', () => {
     expect(Array.from(slider.thumbSize)).toEqual([9, 9]);
     const input = copy.get('input', UITextInput);
     expect(read(input, 'kind', 'maxLength', 'value', 'caretWidth')).toEqual(['password', 8, 'a', 3]);
+    expect((await roundTrip(copy)).json).toEqual(json);
+  });
+
+  test('keeps effects, safe areas and what elements follow', async () => {
+    const root = new UISafeArea().set({ padBottom: false, showEffect: 'fade', showDuration: 0.5 });
+    const layer = root.addChild(new UINodeLayer());
+    layer.addChild(new UIProgressBar().set({ name: 'bar' }), {
+      node: 'enemy',
+      offset: [0, 2.5, 0],
+      alignment: 0.5,
+      maxDistance: 40
+    });
+    const { json, copy } = await roundTrip(new UIDocument(root));
+    const area = copy.root as UISafeArea;
+    expect([area.padTop, area.padBottom]).toEqual([true, false]);
+    expect([area.showEffect, area.showDuration, area.showDelay]).toEqual(['fade', 0.5, 0]);
+    const { node, offset, alignment, maxDistance } = copy.get('bar').slot as UINodeSlot;
+    expect([node, Array.from(offset), Array.from(alignment), maxDistance]).toEqual([
+      'enemy',
+      [0, 2.5, 0],
+      [0.5, 0.5],
+      40
+    ]);
     expect((await roundTrip(copy)).json).toEqual(json);
   });
 

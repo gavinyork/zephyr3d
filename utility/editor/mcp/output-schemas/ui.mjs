@@ -10,6 +10,7 @@ const ISSUES = {
           'outside',
           'truncated',
           'overflow',
+          'unsafe',
           'overlap',
           'empty',
           'small',

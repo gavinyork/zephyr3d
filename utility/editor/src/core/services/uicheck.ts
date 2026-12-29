@@ -1,15 +1,38 @@
 import type { VFS } from '@zephyr3d/base';
 import type { PropertyValue, UIDocument, UIElement } from '@zephyr3d/scene';
-import { UIInstance, UIPanel, UIText, UITheme, getEngine, isImageAtlasPath } from '@zephyr3d/scene';
-import { getElementClassLabel, getElementPath, listElements, listInstances } from './uielements';
+import {
+  UIGrid,
+  UIInstance,
+  UIOverlay,
+  UIOverlaySlot,
+  UIPanel,
+  UIScrollView,
+  UIStack,
+  UIText,
+  UITheme,
+  getEngine,
+  isImageAtlasPath
+} from '@zephyr3d/scene';
+import type { UIScreenInsets } from './uielements';
+import {
+  NO_INSETS,
+  getElementClass,
+  getElementClassLabel,
+  getElementPath,
+  listElements,
+  listInstances,
+  showOnScreen
+} from './uielements';
 
 export type UIIssueKind =
   /** Sticks out of the screen */
   | 'outside'
   /** Text is cut off */
   | 'truncated'
-  /** Text sticks out of its element */
+  /** Text sticks out of its element, or elements out of the container they are in */
   | 'overflow'
+  /** Text, or something to click, is where the notch or the rounded corners of the screen are */
+  | 'unsafe'
   /** Two elements that can be clicked are on top of one another */
   | 'overlap'
   /** Has no size, so that it can not be seen */
@@ -116,8 +139,38 @@ function listAllElements(document: UIDocument) {
   return result;
 }
 
+/** Tells by how much something sticks out at which sides, empty if it does not */
+function describeSides(sides: Record<'left' | 'top' | 'right' | 'bottom', number>) {
+  return Object.entries(sides)
+    .filter(([, by]) => by > TOLERANCE)
+    .map(([side, by]) => `${format(by)} units at the ${side}`)
+    .join(' and ');
+}
+
+/** How far what is in a container sticks out of it. Those of the project may mean it to. */
+function getOverflow(element: UIElement) {
+  const isKnown =
+    element instanceof UIOverlay ||
+    element instanceof UIGrid ||
+    (element instanceof UIStack && !(element instanceof UIScrollView));
+  const sides = { left: 0, top: 0, right: 0, bottom: 0 };
+  if (!isKnown || getElementClass(element).name.startsWith('/')) {
+    return sides;
+  }
+  for (const { rect, slot } of element.layoutChildren) {
+    const padding = slot instanceof UIOverlaySlot ? Array.from(slot.padding) : [];
+    const isSeen = rect.width > TOLERANCE && rect.height > TOLERANCE;
+    if (isSeen && !padding.some((side) => side < 0)) {
+      sides.left = Math.max(sides.left, -rect.x);
+      sides.top = Math.max(sides.top, -rect.y);
+      sides.right = Math.max(sides.right, rect.x + rect.width - element.actualWidth);
+      sides.bottom = Math.max(sides.bottom, rect.y + rect.height - element.actualHeight);
+    }
+  }
+  return sides;
+}
+
 function checkSize(document: UIDocument, report: (kind: UIIssueKind, e: UIElement, message: string) => void) {
-  document.updateLayout();
   const { width, height } = document.size;
   const { scale } = document;
   const shown = listAllElements(document).filter((element) => element.parent && isShown(element));
@@ -138,16 +191,27 @@ function checkSize(document: UIDocument, report: (kind: UIIssueKind, e: UIElemen
     // A container that only places others is not seen itself
     if (!(element instanceof UIPanel) || element.interactive) {
       const visible = getVisibleBounds(element);
-      const sides = [
-        ['left', -visible.x],
-        ['top', -visible.y],
-        ['right', visible.x + visible.width - width],
-        ['bottom', visible.y + visible.height - height]
-      ].filter((side): side is [string, number] => (side[1] as number) > TOLERANCE);
-      if (visible.width > 0 && visible.height > 0 && sides.length > 0) {
-        const parts = sides.map(([side, by]) => `${format(by)} units at the ${side}`);
-        report('outside', element, `sticks out of the screen by ${parts.join(' and ')}`);
+      const isSeen = visible.width > 0 && visible.height > 0;
+      const measure = ({ left, top, right, bottom }: UIScreenInsets) =>
+        describeSides({
+          left: left - visible.x,
+          top: top - visible.y,
+          right: visible.x + visible.width - width + right,
+          bottom: visible.y + visible.height - height + bottom
+        });
+      const outside = measure(NO_INSETS);
+      if (isSeen && outside) {
+        report('outside', element, `sticks out of the screen by ${outside}`);
+      } else if (isSeen && (element.focusable || (element instanceof UIText && element.text))) {
+        const unsafe = measure(document.safeInsets);
+        if (unsafe) {
+          report('unsafe', element, `is under the notch or the rounded corners by ${unsafe}`);
+        }
       }
+    }
+    const overflow = describeSides(getOverflow(element));
+    if (overflow) {
+      report('overflow', element, `is too small, what is in it sticks out by ${overflow}`);
     }
     if (element instanceof UIText && element.text) {
       const { paragraph } = element;
@@ -291,11 +355,13 @@ async function getRegionNames(path: string) {
  * document has the size it is designed for.
  *
  * @param sizes - Screens as [width, height] in pixels
+ * @param insets - What a notch or rounded corners take of all of these screens
  */
 export async function checkUIDocument(
   document: UIDocument,
   sizes: readonly (readonly [number, number])[],
-  vfs: VFS
+  vfs: VFS,
+  insets?: UIScreenInsets
 ): Promise<UIIssue[]> {
   const issues: Map<string, UIIssue> = new Map();
   const addTo =
@@ -320,10 +386,10 @@ export async function checkUIDocument(
       issues.set(key, issue);
     };
   for (const size of sizes) {
-    document.setTargetSize(size[0], size[1]);
+    showOnScreen(document, size[0], size[1], insets);
     checkSize(document, addTo(size));
   }
-  document.setTargetSize(document.designWidth, document.designHeight);
+  showOnScreen(document);
   const report = addTo(null);
   if (document.defaultFocus && !document.find(document.defaultFocus)) {
     const name = document.defaultFocus;

@@ -13,9 +13,12 @@ import {
   requireElement,
   setDocumentProperties,
   setElementProperties,
-  setSlotProperties
+  setSlotProperties,
+  showOnScreen
 } from '../../../utility/editor/src/core/services/uielements';
+import type { UIScreenInsets } from '../../../utility/editor/src/core/services/uielements';
 import {
+  getContentRect,
   getSnapLines,
   getStackIndex,
   moveOffsets,
@@ -226,7 +229,7 @@ describe('the canvas', () => {
   test('anchors and alignment change without moving the element', async () => {
     const { session, get } = await openSession();
     const slot = get('left').slot as UICanvasSlot;
-    const canvas = { width: 1000, height: 500 };
+    const canvas = getContentRect(session.document.root as UIPanel);
     setAnchors(slot, canvas, get('left').rect, [0, 1], [1, 1]);
     expect(rectOf(session, 'left')).toEqual([100, 100, 200, 100]);
     expect(Array.from(slot.offsets)).toEqual([100, -400, 700, 100]);
@@ -409,6 +412,39 @@ describe('what is done with the selected elements', () => {
     expect(rectOf(session, 'image').slice(2)).toEqual([200, 60]);
   });
 
+  test('elements of a safe area are placed relative to what is left of the screen', async () => {
+    const { session, get } = await openSession();
+    await addNewElement(session, 'UISafeArea', session.document.root as UIPanel);
+    showOnScreen(session.document, 1000, 500, { left: 100, top: 0, right: 50, bottom: 40 });
+    const area = get('safeArea') as UIPanel;
+    expect(rectOf(session, 'safeArea')).toEqual([0, 0, 1000, 500]);
+    expect(getContentRect(area)).toEqual({ x: 100, y: 0, width: 850, height: 460 });
+    // Dropped there: what is empty of it takes elements
+    expect(pickContainer(session.document, 600, 400)).toBe(area);
+    await addNewElement(session, 'UIBox', area, undefined, { x: 500, y: 250 });
+    // The edit has made another document
+    const show = () =>
+      showOnScreen(session.document, 1000, 500, { left: 100, top: 0, right: 50, bottom: 40 });
+    show();
+    expect(rectOf(session, 'box')).toEqual([300, 100, 400, 300]);
+    const slot = get('box').slot as UICanvasSlot;
+    expect(slot.offsets.x).toBe(200);
+    setAnchors(slot, getContentRect(get('safeArea') as UIPanel), get('box').rect, [1, 1], [1, 1]);
+    expect(rectOf(session, 'box')).toEqual([300, 100, 400, 300]);
+    showOnScreen(session.document);
+    expect(rectOf(session, 'box')).toEqual([350, 140, 400, 300]);
+  });
+
+  test('what is dropped does not go into a layer over the whole screen', async () => {
+    const { session, get } = await openSession();
+    await addNewElement(session, 'UINodeLayer', session.document.root as UIPanel);
+    expect(rectOf(session, 'nodeLayer')).toEqual([0, 0, 1000, 500]);
+    expect(pickContainer(session.document, 600, 200)).toBe(session.document.root);
+    await addNewElement(session, 'UIProgressBar', get('nodeLayer') as UIPanel);
+    // There is no scene here, so it is shown in the middle
+    expect(rectOf(session, 'progress')).toEqual([420, 242, 160, 16]);
+  });
+
   test('the place in a row a dragged element goes to', async () => {
     const { session, get } = await openSession();
     session.document.updateLayout();
@@ -454,6 +490,60 @@ test('layout problems are found on the screens they happen on', async () => {
   ]);
   document.updateLayout();
   expect(document.size).toEqual({ width: 1920, height: 1080 });
+  document.dispose();
+});
+
+test('tells what sticks out of its container, and what is under a notch', async () => {
+  const box = (name: string, height: number, slot = {}) => ({
+    class: 'Box',
+    name,
+    slot,
+    properties: { width: 100, height }
+  });
+  const document = new UIDocument(
+    (await createElement({
+      class: 'Canvas',
+      children: [
+        {
+          class: 'Box',
+          name: 'panel',
+          slot: { position: [100, 100], size: [300, 200] },
+          children: [{ class: 'VBox', name: 'list', children: [box('a', 150), box('b', 90)] }]
+        },
+        {
+          class: 'HBox',
+          name: 'fits',
+          slot: { position: [500, 100], size: [300, 200] },
+          // Meant to be moved over the edge
+          children: [box('c', 50), box('d', 50, { padding: [0, -20, 0, 0] })]
+        },
+        {
+          class: 'ScrollView',
+          name: 'scroll',
+          slot: { position: [900, 100], size: [300, 200] },
+          children: [box('e', 150), box('f', 150)]
+        },
+        { class: 'Image', name: 'background', slot: { anchor: 'fill', offsets: [0, 0, 0, 0] } },
+        { class: 'Button', name: 'menu', slot: { position: [20, 500], size: [100, 60] } },
+        {
+          class: 'SafeArea',
+          slot: { anchor: 'fill', offsets: [0, 0, 0, 0] },
+          children: [{ class: 'Button', name: 'safe', slot: { position: [0, 700], size: [100, 60] } }]
+        }
+      ]
+    })) as UIPanel
+  );
+  const check = async (insets?: UIScreenInsets) =>
+    (await checkUIDocument(document, [[1920, 1080]], VFS, insets)).map(
+      ({ kind, name, message }) => `${kind} ${name}: ${message}`
+    );
+  const overflow = 'overflow list: list is too small, what is in it sticks out by 40 units at the bottom';
+  expect(await check()).toEqual([overflow]);
+  expect(await check({ left: 50, top: 0, right: 50, bottom: 30 })).toEqual([
+    overflow,
+    'unsafe menu: menu is under the notch or the rounded corners by 30 units at the left'
+  ]);
+  expect(document.safeInsets.left).toBe(0);
   document.dispose();
 });
 

@@ -31,7 +31,7 @@ import {
   wrapSelected
 } from '../../core/services/uieditactions';
 import type { UIEditSession } from '../../core/services/uieditsession';
-import type { UIElementSpec } from '../../core/services/uielements';
+import type { UIElementSpec, UIScreenInsets } from '../../core/services/uielements';
 import {
   UI_CLASS_NAMES,
   findElementByPath,
@@ -55,6 +55,9 @@ import { SessionDialog } from './sessiondialog';
 
 const CLASS_HINTS: Record<string, string> = {
   UICanvas: 'Places each element at any point, attached to its sides, corners or center',
+  UISafeArea: 'A canvas that keeps clear of the notch and the rounded corners of phones',
+  UINodeLayer:
+    'Puts each element where a node of the scene is on the screen, such as health bars over enemies. Select it to add some.',
   UIOverlay: 'Puts elements on top of one another',
   UIHBox: 'Puts elements in a row',
   UIVBox: 'Puts elements in a column',
@@ -72,6 +75,8 @@ const CLASS_HINTS: Record<string, string> = {
 };
 
 const LABELS: Record<string, string> = {
+  UISafeArea: 'Safe Area',
+  UINodeLayer: 'Node Layer',
   UIHBox: 'Row (HBox)',
   UIVBox: 'Column (VBox)',
   UIScrollView: 'Scroll View',
@@ -82,14 +87,24 @@ const LABELS: Record<string, string> = {
 const WRAPPERS = ['UICanvas', 'UIOverlay', 'UIHBox', 'UIVBox', 'UIGrid', 'UIScrollView', 'UIBox', 'UIButton'];
 
 const IMAGE_PATTERN = /\.(?:png|jpe?g|tga|dds|webp|ktx2)$/i;
-const SCREENS: { label: string; width: number; height: number }[] = [
+const SCREENS: { label: string; width: number; height: number; insets?: UIScreenInsets }[] = [
   { label: 'Full HD 16:9', width: 1920, height: 1080 },
   { label: 'HD 16:9', width: 1280, height: 720 },
   { label: 'Ultrawide 21:9', width: 2560, height: 1080 },
   { label: 'Laptop 16:10', width: 1440, height: 900 },
   { label: 'Tablet 4:3', width: 1024, height: 768 },
-  { label: 'Phone landscape', width: 844, height: 390 },
-  { label: 'Phone portrait', width: 390, height: 844 }
+  {
+    label: 'Phone landscape',
+    width: 844,
+    height: 390,
+    insets: { left: 47, top: 0, right: 47, bottom: 21 }
+  },
+  {
+    label: 'Phone portrait',
+    width: 390,
+    height: 844,
+    insets: { left: 0, top: 47, right: 0, bottom: 34 }
+  }
 ];
 
 const ALIGNMENTS: { alignment: UIAlignment; label: string }[] = [
@@ -546,8 +561,8 @@ export class DlgUIEditor extends SessionDialog<UIEditSession> {
   private renderScreenMenu() {
     const { screen } = this._view;
     const { designWidth, designHeight } = this._session.document;
-    const setScreen = (width: number, height: number) => {
-      this._view.screen = { width, height };
+    const setScreen = (width: number, height: number, insets?: UIScreenInsets) => {
+      this._view.screen = { width, height, insets };
       this._view.fit();
     };
     if (ImGui.Button(`${screen.width} x ${screen.height}##screen`)) {
@@ -558,11 +573,17 @@ export class DlgUIEditor extends SessionDialog<UIEditSession> {
       ImGui.SetTooltip('Size of the screen to show the interface on');
     }
     if (ImGui.BeginPopup('##UIScreens')) {
-      const screens = [{ label: 'Design size', width: designWidth, height: designHeight }, ...SCREENS];
-      for (const { label, width, height } of screens) {
+      const screens: typeof SCREENS = [
+        { label: 'Design size', width: designWidth, height: designHeight },
+        ...SCREENS
+      ];
+      for (const { label, width, height, insets } of screens) {
         const isShown = screen.width === width && screen.height === height;
         if (ImGui.MenuItem(`${label}##${label}`, `${width} x ${height}`, isShown)) {
-          setScreen(width, height);
+          setScreen(width, height, insets);
+        }
+        if (insets && ImGui.IsItemHovered()) {
+          ImGui.SetTooltip('With a notch. Elements in a Safe Area keep clear of the shaded edges.');
         }
       }
       ImGui.Separator();

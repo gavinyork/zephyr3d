@@ -8,16 +8,26 @@ import { UIDocument } from '../../ui/document';
 import { UIElement, UIPanel } from '../../ui/element';
 import { UIInstance } from '../../ui/instance';
 import { UISlider, UIToggle } from '../../ui/controls';
+import { UINodeLayer } from '../../ui/node_layer';
 import { UICanvas, UIGrid, UIHBox, UIOverlay, UIStack, UIVBox } from '../../ui/panels';
+import { UISafeArea } from '../../ui/safe_area';
 import { UIScrollView } from '../../ui/scroll_view';
-import { UICanvasSlot, UIGridSlot, UIOverlaySlot, UIScriptSlot, UISlot, UIStackSlot } from '../../ui/slot';
+import {
+  UICanvasSlot,
+  UIGridSlot,
+  UINodeSlot,
+  UIOverlaySlot,
+  UIScriptSlot,
+  UISlot,
+  UIStackSlot
+} from '../../ui/slot';
 import { UITextInput } from '../../ui/text_input';
 import { UITheme, UI_THEME_EXTENSION } from '../../ui/theme';
 import { UIBox, UIButton, UIControl, UIImage, UIProgressBar, UIText } from '../../ui/widgets';
 import { JSONData } from './json';
 import type { PropertyAccessor, PropertyAccessorOptions, SerializableClass } from './types';
 
-type ScalarType = 'bool' | 'int' | 'float' | 'string' | 'vec2' | 'vec4' | 'rgba' | 'asset';
+type ScalarType = 'bool' | 'int' | 'float' | 'string' | 'vec2' | 'vec3' | 'vec4' | 'rgba' | 'asset';
 
 type AnyAccessor = PropertyAccessor<any, 'DUMMY'>;
 
@@ -27,7 +37,7 @@ type PropOptions = PropertyAccessorOptions & {
   values?: readonly string[];
 };
 
-const SIZES: Partial<Record<ScalarType, number>> = { vec2: 2, vec4: 4, rgba: 4 };
+const SIZES: Partial<Record<ScalarType, number>> = { vec2: 2, vec3: 3, vec4: 4, rgba: 4 };
 const IMAGE_TYPES = [
   'image/jpeg',
   'image/png',
@@ -186,6 +196,7 @@ function scriptSlotConfig(slot: UISlot) {
 function getElementProps(): PropertyAccessor[] {
   const layout = { group: 'Layout' };
   const transform = { group: 'Transform' };
+  const transition = { group: 'Transition' };
   return [
     prop('Name', 'string', 'Name that scripts find the element by.'),
     prop(
@@ -200,7 +211,7 @@ function getElementProps(): PropertyAccessor[] {
         'How the container places the element: anchors in a canvas, alignment and padding in other containers.',
       type: 'object',
       default: null,
-      options: { objectTypes: [UICanvasSlot, UIOverlaySlot, UIStackSlot, UIGridSlot] },
+      options: { objectTypes: [UICanvasSlot, UIOverlaySlot, UIStackSlot, UIGridSlot, UINodeSlot] },
       // Edited through the properties of the slot, for the container determines the class
       isHidden: () => true,
       get(this: UIElement, value) {
@@ -297,7 +308,27 @@ function getElementProps(): PropertyAccessor[] {
       {
         ...transform
       }
-    )
+    ),
+    style(
+      'ShowEffect',
+      'string',
+      'How the element appears and goes away with all that is in it, when the interface opens and closes or a script shows and hides it. Fade stays in its place, the From values slide it in from that side, Zoom lets it grow. All of them fade it as well.',
+      { ...transition, values: ['none', 'fade', 'fromLeft', 'fromRight', 'fromTop', 'fromBottom', 'zoom'] }
+    ),
+    style('ShowDuration', 'float', 'Seconds the element takes to appear, and to go away.', {
+      ...transition,
+      minValue: 0
+    }),
+    style(
+      'ShowDelay',
+      'float',
+      'Seconds before the element begins to appear. Give the entries of a menu rising ones to bring them in one by one.',
+      { ...transition, minValue: 0 }
+    ),
+    style('ShowDistance', 'float', 'How far the element slides with the From effects.', {
+      ...transition,
+      minValue: 0
+    })
   ];
 }
 
@@ -798,6 +829,47 @@ function getGridProps(): PropertyAccessor[] {
   ];
 }
 
+function getSafeAreaProps(): PropertyAccessor[] {
+  const layout = { group: 'Layout' };
+  return [
+    prop('PadLeft', 'bool', 'Keeps clear of a notch or rounded corners at the left edge.', layout),
+    prop('PadTop', 'bool', 'Keeps clear of a notch or rounded corners at the upper edge.', layout),
+    prop('PadRight', 'bool', 'Keeps clear of a notch or rounded corners at the right edge.', layout),
+    prop('PadBottom', 'bool', 'Keeps clear of the bar or rounded corners at the lower edge.', layout)
+  ];
+}
+
+function getNodeSlotProps(): PropertyAccessor[] {
+  return [
+    {
+      name: 'Node',
+      type: 'string',
+      description:
+        'Name of the node of the scene that the element follows on the screen. It is only seen in the game, while there is such a node. Scripts can set the node itself.',
+      default: '',
+      get(this: UINodeSlot, value) {
+        value.str[0] = typeof this.node === 'string' ? this.node : this.node.name;
+      },
+      set(this: UINodeSlot, value) {
+        this.node = value.str[0];
+      }
+    } satisfies AnyAccessor as PropertyAccessor<any>,
+    prop(
+      'Offset',
+      'vec3',
+      'Distance from the node to the place of the element, in units of the world: 0, 2, 0 is above the head of a character.'
+    ),
+    prop(
+      'Alignment',
+      'vec2',
+      'Point of the element that is put there: 0.5, 1 is the middle of its lower side, 0.5, 0.5 its center.'
+    ),
+    prop('MaxDistance', 'float', 'Farther from the camera than this it is not seen, 0 for no limit.', {
+      minValue: 0
+    })
+  ];
+}
+
 function getCanvasSlotProps(): PropertyAccessor[] {
   return [
     prop(
@@ -934,7 +1006,7 @@ function setPath<T extends UIDocument>(document: T, ctx?: UIDocumentContext) {
   return document;
 }
 
-const SLOT_CLASSES = new Set<unknown>([UICanvasSlot, UIOverlaySlot, UIStackSlot, UIGridSlot]);
+const SLOT_CLASSES = new Set<unknown>([UICanvasSlot, UIOverlaySlot, UIStackSlot, UIGridSlot, UINodeSlot]);
 
 /** @internal */
 export function getUIClasses(): SerializableClass[] {
@@ -969,6 +1041,8 @@ export function getUIClasses(): SerializableClass[] {
     // What is in it belongs to the other file
     define(UIInstance, 'UIInstance', UIElement, getInstanceProps),
     define(UICanvas, 'UICanvas', UIPanel),
+    define(UISafeArea, 'UISafeArea', UICanvas, getSafeAreaProps),
+    define(UINodeLayer, 'UINodeLayer', UIPanel),
     define(UIOverlay, 'UIOverlay', UIPanel),
     define(UIStack, 'UIStack', UIPanel, () => [
       prop('Spacing', 'float', 'Free space between the elements.', { group: 'Layout' })
@@ -987,6 +1061,7 @@ export function getUIClasses(): SerializableClass[] {
     define(UIImage, 'UIImage', UIElement, getImageProps),
     define(UIText, 'UIText', UIElement, getTextProps),
     define(UICanvasSlot, 'UICanvasSlot', null, getCanvasSlotProps),
+    define(UINodeSlot, 'UINodeSlot', null, getNodeSlotProps),
     define(UIOverlaySlot, 'UIOverlaySlot', null, getOverlaySlotProps),
     define(UIStackSlot, 'UIStackSlot', UIOverlaySlot, () => [
       prop(

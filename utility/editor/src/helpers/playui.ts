@@ -50,10 +50,6 @@ function isMeant(ref: string, element: UIElement): boolean {
   return !!instance && isMeant(ref.slice(0, at), instance);
 }
 
-function isShown(element: UIElement): boolean {
-  return element.visible && (!element.parent || isShown(element.parent));
-}
-
 /** Where an element is on the canvas, in the CSS pixels pointer events take */
 function getCanvasBounds(document: UIDocument, element: UIElement) {
   const ratio = document.scale / getDevice().getScaleX();
@@ -65,7 +61,7 @@ function getCanvasBounds(document: UIDocument, element: UIElement) {
 function getText(element: UIElement) {
   const parts: string[] = [];
   forEachElement(element, (e) => {
-    if (e instanceof UIText && e.text && isShown(e)) {
+    if (e instanceof UIText && e.text && e.visibleInTree) {
       parts.push(e.text);
     }
   });
@@ -85,7 +81,7 @@ function describeElement(document: UIDocument, element: UIElement) {
     ...(instance ? { instance: instance.name || getPath(instance) } : {}),
     class: cls?.name ?? element.constructor.name,
     rect: [x, y, width, height].map((value) => Math.round(value * 10) / 10),
-    shown: isShown(element),
+    shown: element.visibleInTree,
     ...(text ? { text } : {}),
     ...(hasValue ? { value: element.value } : {}),
     ...(element.interactive ? { enabled: element.enabledInTree } : {}),
@@ -148,11 +144,11 @@ function findTarget(ref: unknown): { document: UIDocument; element: UIElement } 
     });
   }
   // Of several with the name, the one that can be seen on top
-  const target = found.reverse().find(({ element }) => isShown(element)) ?? found[0];
+  const target = found.reverse().find(({ element }) => element.visibleInTree) ?? found[0];
   if (!target) {
     return `no open user interface has an element '${ref}'; play_query with ui: true lists them`;
   }
-  return isShown(target.element) ? target : `'${ref}' is not visible`;
+  return target.element.visibleInTree ? target : `'${ref}' is not visible`;
 }
 
 /**

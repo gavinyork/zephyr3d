@@ -18,8 +18,9 @@ import { checkUIDocument } from '../core/services/uicheck';
 import { giveSize } from '../core/services/uieditactions';
 import type { UIEditSession } from '../core/services/uieditsession';
 import { whenDocumentReady } from '../core/services/uieditsession';
-import type { UIElementSpec } from '../core/services/uielements';
+import type { UIElementSpec, UIScreenInsets } from '../core/services/uielements';
 import {
+  NO_INSETS,
   UI_ANCHORS,
   UI_CLASS_NAMES,
   addElement,
@@ -39,7 +40,8 @@ import {
   requireElement,
   setDocumentProperties,
   setElementProperties,
-  setSlotProperties
+  setSlotProperties,
+  showOnScreen
 } from '../core/services/uielements';
 import { moveToContainer } from '../core/services/uicanvas';
 import { renderUIDocument } from '../core/services/uirender';
@@ -64,6 +66,10 @@ const DEFAULT_IMAGE_SIZE = 1280;
 
 const CLASS_DESCRIPTIONS: Record<string, string> = {
   UICanvas: 'Container: each child is attached to a point or the sides of it, with an offset. For HUDs.',
+  UISafeArea:
+    'A Canvas that keeps clear of the notch and the rounded corners of phones. It has to cover the screen (anchor fill); put what is at the edges into it, but not backgrounds.',
+  UINodeLayer:
+    'Container: puts each child where a node of the scene is on the screen, for health bars, names and markers: slot { node: name of the node, offset: [0, 2, 0] in the world }. Scripts add a child for each enemy. It has to cover the screen (anchor fill). Here, without the game, its children stand side by side.',
   UIOverlay: 'Container: puts children on top of one another, aligned in it. To center something.',
   UIHBox: 'Container: puts children in a row.',
   UIVBox: 'Container: puts children in a column.',
@@ -137,8 +143,7 @@ function getOwnSpec(element: UIElement): UIElementSpec {
 }
 
 function toDesignSize({ document }: UIEditSession) {
-  document.setTargetSize(document.designWidth, document.designHeight);
-  document.updateLayout();
+  showOnScreen(document);
 }
 
 function limitIssues(issues: readonly UIIssue[]) {
@@ -431,6 +436,22 @@ function getSize(params: any, document: UIDocument): [number, number] {
   ];
 }
 
+function getInsets(params: any): UIScreenInsets | undefined {
+  const { safe_insets: insets } = params;
+  if (insets === undefined || insets === null) {
+    return undefined;
+  }
+  if (
+    !Array.isArray(insets) ||
+    insets.length !== 4 ||
+    !insets.every((inset) => typeof inset === 'number' && inset >= 0 && isFinite(inset))
+  ) {
+    throw new Error('`safe_insets` takes [left, top, right, bottom] in pixels');
+  }
+  const [left, top, right, bottom] = insets;
+  return { left, top, right, bottom };
+}
+
 async function screenshot(params: any) {
   const session = await openSession(params);
   await session.commit('Edit');
@@ -441,6 +462,13 @@ async function screenshot(params: any) {
   const ratio = Math.min(1, limit / Math.max(width, height));
   const imageWidth = Math.max(1, Math.round(width * ratio));
   const imageHeight = Math.max(1, Math.round(height * ratio));
+  const { left, top, right, bottom } = getInsets(params) ?? NO_INSETS;
+  document.setSafeInsets({
+    left: left * ratio,
+    top: top * ratio,
+    right: right * ratio,
+    bottom: bottom * ratio
+  });
   const texture: Texture2D = renderUIDocument(document, imageWidth, imageHeight, ratio);
   const { scale } = document;
   const outlines =
@@ -463,6 +491,17 @@ async function screenshot(params: any) {
   const context = canvas.getContext('2d')!;
   context.font = '11px sans-serif';
   context.textBaseline = 'top';
+  if (left + top + right + bottom > 0) {
+    context.strokeStyle = '#ff6050';
+    context.setLineDash([6, 4]);
+    context.strokeRect(
+      left * ratio + 0.5,
+      top * ratio + 0.5,
+      (width - left - right) * ratio - 1,
+      (height - top - bottom) * ratio - 1
+    );
+    context.setLineDash([]);
+  }
   for (const { bounds, label, isContainer } of outlines) {
     const [x, y, w, h] = [bounds.x, bounds.y, bounds.width, bounds.height].map((value) => value * scale);
     context.strokeStyle = context.fillStyle = isContainer ? '#ffb020' : '#40c0ff';
@@ -499,7 +538,7 @@ async function check(params: any) {
       return getSize({ width: width ?? NaN, height: height ?? NaN }, document);
     });
   }
-  const issues = await checkUIDocument(document, sizes, ProjectService.VFS);
+  const issues = await checkUIDocument(document, sizes, ProjectService.VFS, getInsets(params));
   toDesignSize(session);
   return { path: session.path, sizes, ok: issues.length === 0, ...limitIssues(issues) };
 }

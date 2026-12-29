@@ -2428,6 +2428,13 @@ const BASE_TOOLS = [
         width: { type: 'integer', minimum: 16, maximum: 8192, description: 'Width of the screen in pixels.' },
         height: { type: 'integer', minimum: 16, maximum: 8192, description: 'Height of the screen in pixels.' },
         outlines: { type: 'boolean', default: false },
+        safe_insets: {
+          type: 'array',
+          minItems: 4,
+          maxItems: 4,
+          items: { type: 'number', minimum: 0 },
+          description: 'What the notch, the rounded corners and the bar of a phone take of the screen: [left, top, right, bottom] in pixels, such as [47, 0, 47, 21] for 844x390. A SafeArea keeps clear of it; a dashed line shows it.'
+        },
         max_size: { type: 'integer', default: 1280, description: 'Longest side of the picture in pixels, up to 2560.' },
         timeout_ms: { type: 'number', default: 30000 }
       }
@@ -2436,7 +2443,7 @@ const BASE_TOOLS = [
   {
     name: 'ui_check',
     description:
-      'Look for layout problems of a user interface on several screens: elements that stick out of the screen (outside), text that is cut off (truncated) or sticks out of its element (overflow), buttons on top of one another (overlap), elements without a size (empty), text below 10 or buttons below 24 pixels (small), files that do not exist (missing_asset), regions an image atlas does not have (missing_region), names of elements to focus that do not exist (missing_element), style names the theme does not have (missing_style), samples of a theme that are not used for there is another one (duplicate_style), and instances that can not show their source (not_loaded). What is wrong in an instance is told of the instance. sizes defaults to the design screen, 1280x720, 2560x1080 and 1024x768; add phones such as [844, 390] or [390, 844] if the game runs there.',
+      'Look for layout problems of a user interface on several screens: elements that stick out of the screen (outside), text that is cut off (truncated), text that sticks out of its element or elements that stick out of the box, row, column or grid they are in (overflow), text and buttons under the notch of a phone (unsafe, only with safe_insets), buttons on top of one another (overlap), elements without a size (empty), text below 10 or buttons below 24 pixels (small), files that do not exist (missing_asset), regions an image atlas does not have (missing_region), names of elements to focus that do not exist (missing_element), style names the theme does not have (missing_style), samples of a theme that are not used for there is another one (duplicate_style), and instances that can not show their source (not_loaded). What is wrong in an instance is told of the instance. sizes defaults to the design screen, 1280x720, 2560x1080 and 1024x768; add phones such as [844, 390] or [390, 844] if the game runs there.',
     inputSchema: {
       type: 'object',
       required: ['path'],
@@ -2448,6 +2455,13 @@ const BASE_TOOLS = [
           maxItems: 20,
           items: { type: 'array', items: { type: 'integer' }, minItems: 2, maxItems: 2 },
           description: 'Screens as [width, height] in pixels.'
+        },
+        safe_insets: {
+          type: 'array',
+          minItems: 4,
+          maxItems: 4,
+          items: { type: 'number', minimum: 0 },
+          description: 'What a notch takes of all these screens, see ui_screenshot: [47, 0, 47, 21] for 844x390, [0, 47, 0, 34] for 390x844.'
         },
         timeout_ms: { type: 'number', default: 30000 }
       }
@@ -7308,10 +7322,10 @@ const handlers = {
     return sendUITool('ui_get_classes', args, ['classes']);
   },
   async ui_screenshot(args) {
-    return sendUITool('ui_screenshot', args, ['path', 'width', 'height', 'outlines', 'max_size']);
+    return sendUITool('ui_screenshot', args, ['path', 'width', 'height', 'outlines', 'safe_insets', 'max_size']);
   },
   async ui_check(args) {
-    return sendUITool('ui_check', args, ['path', 'sizes']);
+    return sendUITool('ui_check', args, ['path', 'sizes', 'safe_insets']);
   },
   async atlas_create(args) {
     return sendUITool('atlas_create', args, [

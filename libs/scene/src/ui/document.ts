@@ -1,9 +1,10 @@
-import type { GenericConstructor, IDisposable, Immutable, Nullable } from '@zephyr3d/base';
-import { DRef, Observable } from '@zephyr3d/base';
+import type { GenericConstructor, IDisposable, Immutable, Nullable, Vector3 } from '@zephyr3d/base';
+import { DRef, Observable, Vector4 } from '@zephyr3d/base';
 import type { FrameBuffer, Texture2D } from '@zephyr3d/device';
 import { getApp, getDevice, getEngine } from '../app/api';
 import type { ImageAtlas } from '../asset/image_atlas';
 import { isImageAtlasPath } from '../asset/image_atlas';
+import type { Camera } from '../camera/camera';
 import { normalizeScriptAttachments, type ScriptAttachment } from '../scene/script_attachment';
 import type { FontAsset } from '../text/font';
 import type { GlyphFont } from '../text/runtime/glyph_font';
@@ -13,11 +14,14 @@ import { UIPanel, getIsolatedContainer } from './element';
 import type { UINavigationDirection, UINavigationEvent, UIPointerEventType, UIPointerInput } from './events';
 import { UIPointerEvent } from './events';
 import type { UIManager } from './manager';
+import type { UINodeLayer } from './node_layer';
 import { UIPainter } from './painter';
 import { UICanvas } from './panels';
 import { QuadBatch } from './quad_batch';
+import { UISafeArea } from './safe_area';
 import type { UITheme, UIThemeStyles } from './theme';
-import type { UIImagePart, UIRect, UIScaleMode, UISize } from './types';
+import { UITransitions } from './transitions';
+import type { UIImagePart, UIInsets, UIRect, UIScaleMode, UISize } from './types';
 import { UITransform } from './types';
 
 /** @public */
@@ -94,6 +98,15 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
   private readonly _fonts: Map<string, Resource<FontAsset>> = new Map();
   private readonly _themes: Map<string, Resource<UITheme>> = new Map();
   private readonly _loading: Set<Promise<void>> = new Set();
+  /** @internal */
+  readonly _transitions = new UITransitions();
+  /** Whether it is open or updated, so that elements come and go with their effects */
+  private _running = false;
+  private _closing: Nullable<Promise<void>> = null;
+  /** In pixels */
+  private readonly _safePixels: UIInsets = { left: 0, top: 0, right: 0, bottom: 0 };
+  private _safeInsets: Readonly<UIInsets> = { left: 0, top: 0, right: 0, bottom: 0 };
+  private readonly _nodeLayers: Set<UINodeLayer> = new Set();
   /**
    * Whether the document is being edited: elements are shown as they are set up. {@link UIElement.update}
    * and what is called when an element becomes part of a document are left out, for these start animations.
@@ -124,6 +137,7 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
       root.remove();
       this._root = root;
       attach(root, this);
+      this._elementAdded(root);
       root.invalidateLayout();
     }
   }
@@ -242,6 +256,24 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
   get size(): UISize {
     return { width: this._targetWidth / this._scale, height: this._targetHeight / this._scale };
   }
+  /**
+   * Space at the edges of the screen in units of the document that notches, rounded corners or the bar of a
+   * phone take, see {@link UISafeArea}
+   */
+  get safeInsets(): Readonly<UIInsets> {
+    return this._safeInsets;
+  }
+  /**
+   * Sets the space at the edges that is not safe, in pixels. For documents opened with
+   * {@link UIManager.open} it is {@link UIManager.safeInsets}.
+   */
+  setSafeInsets({ left, top, right, bottom }: Readonly<UIInsets>) {
+    const old = this._safePixels;
+    if (left !== old.left || top !== old.top || right !== old.right || bottom !== old.bottom) {
+      Object.assign(old, { left, top, right, bottom });
+      this._layoutDirty = true;
+    }
+  }
   /** Draw calls and quads of the last frame */
   get statistics() {
     return { drawCalls: this._batch.drawCallCount, quads: this._batch.quadCount };
@@ -264,19 +296,42 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
   get<T extends UIElement = UIElement>(name: string, type?: GenericConstructor<T>): T {
     return checkElement(this.find(name), name, type);
   }
-  /** Closes the document if it is open, and disposes it */
-  close() {
+  /**
+   * Closes the document if it is open, and disposes it. From now on it gets no input any more. Elements in
+   * it with a {@link UIElement.showEffect} go away with that first.
+   *
+   * @returns Resolves when nothing of it is seen any more
+   */
+  close(): Promise<void> {
+    if (this._closing) {
+      return this._closing;
+    }
     if (!this._disposed) {
-      this._manager?._removeDocument(this);
+      const manager = this._manager;
+      if (manager && this._transitions.hide(this._root)) {
+        let gone!: () => void;
+        this._closing = new Promise((resolve) => (gone = resolve));
+        manager._documentChanged();
+        this.releaseInput(this._root, true);
+        this.dispatchEvent('close');
+        this._transitions.whenDone(this._root, () => {
+          this.dispose();
+          gone();
+        });
+        return this._closing;
+      }
+      manager?._removeDocument(this);
       this.dispatchEvent('close');
       this.dispose();
     }
+    return Promise.resolve();
   }
   dispose() {
     if (!this._disposed) {
       this._manager?._removeDocument(this);
       this.dispatchEvent('dispose');
       this._disposed = true;
+      this._transitions.clear();
       this._root.dispose();
       attach(this._root, null);
       this._batch.dispose();
@@ -360,8 +415,9 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
       this._themeChanged();
     }
     if (this._layoutDirty) {
-      this._layoutDirty = false;
       this._scale = this.calcScale();
+      this.updateSafeInsets();
+      this._layoutDirty = false;
       const width = this._targetWidth / this._scale;
       const height = this._targetHeight / this._scale;
       this._root._measure(width, height);
@@ -380,7 +436,12 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
    * @param deltaTime - Seconds since the last frame
    */
   update(deltaTime: number) {
-    if (this._updating.size > 0 && !this.designMode) {
+    if (this.designMode || this._disposed) {
+      return;
+    }
+    this.start();
+    this._transitions.update(deltaTime);
+    if (this._updating.size > 0) {
       // Those that ask for it meanwhile start in the next frame
       for (const element of [...this._updating]) {
         if (element.document === this && !element.update(deltaTime)) {
@@ -409,10 +470,70 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
       const height = framebuffer ? framebuffer.getHeight() : device.getBackBufferHeight();
       this.setTargetSize(width, height, pixelRatio ?? (framebuffer ? 1 : device.getScaleX()));
       this.updateLayout();
+      if (this._nodeLayers.size > 0) {
+        // Here, for the camera does not move any more in this frame
+        this._nodeLayers.forEach((layer) => layer._follow());
+        this.updateLayout();
+      }
       this.record();
       this._batch.render(width, height);
     } finally {
       device.popDeviceStates();
+    }
+  }
+  /**
+   * Finds where a point of a scene is on the screen.
+   *
+   * @param point - The point in the world
+   * @param camera - The camera that shows it, usually {@link Scene.mainCamera}
+   * @returns The position in units of the document, which can be off the screen, and the distance from the
+   * camera in units of the world. Null for a point behind the camera.
+   */
+  project(point: Immutable<Vector3>, camera: Camera): Nullable<{ x: number; y: number; distance: number }> {
+    const { x, y, z } = point;
+    const world = new Vector4(x, y, z, 1);
+    if (camera.viewMatrix.transform(world).z >= 0) {
+      return null;
+    }
+    const clip = camera.viewProjectionMatrix.transform(world);
+    let left = 0;
+    let top = 0;
+    let { width, height } = this.size;
+    const viewport = this._manager ? camera.viewport : null;
+    if (viewport) {
+      // In CSS pixels, counted from the bottom
+      const ratio = this.cssPixel;
+      left = viewport[0] * ratio;
+      top = height - (viewport[1] + viewport[3]) * ratio;
+      width = viewport[2] * ratio;
+      height = viewport[3] * ratio;
+    }
+    const eye = camera.getWorldPosition();
+    return {
+      x: left + (clip.x / clip.w + 1) * 0.5 * width,
+      y: top + (1 - clip.y / clip.w) * 0.5 * height,
+      distance: Math.hypot(x - eye.x, y - eye.y, z - eye.z)
+    };
+  }
+  /** Lets elements come and go with their effects from now on, beginning with those that are there */
+  private start() {
+    if (!this._running && !this.designMode) {
+      this._running = true;
+      this._transitions.show(this._root);
+    }
+  }
+  private updateSafeInsets() {
+    const { left, top, right, bottom } = this._safePixels;
+    const scale = this._scale;
+    const insets = { left: left / scale, top: top / scale, right: right / scale, bottom: bottom / scale };
+    const old = this._safeInsets;
+    if ((Object.keys(insets) as (keyof UIInsets)[]).some((side) => insets[side] !== old[side])) {
+      this._safeInsets = insets;
+      forEach(this._root, (element) => {
+        if (element instanceof UISafeArea) {
+          element.invalidateLayout();
+        }
+      });
     }
   }
   private calcScale() {
@@ -452,8 +573,8 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
     }
   }
   private paintElement(element: UIElement, opacity: number, pixelSnapping: boolean) {
-    opacity *= element.paintOpacity;
-    if (!element.visible || !(opacity > 0)) {
+    opacity *= element.paintOpacity * element._showOpacity;
+    if (!element._isDrawn || !(opacity > 0)) {
       return;
     }
     pixelSnapping = pixelSnapping && !element._isTransformed;
@@ -947,6 +1068,43 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
   /** @internal */
   _setManager(manager: Nullable<UIManager>) {
     this._manager = manager;
+    if (manager) {
+      this.start();
+    } else if (!this._closing) {
+      this._running = false;
+      this._transitions.clear();
+    }
+  }
+  /**
+   * Whether it is closed, but still seen until its elements are gone
+   * @internal
+   */
+  get _isClosing() {
+    return !!this._closing;
+  }
+  /**
+   * An element became part of the document, or visible
+   * @internal
+   */
+  _elementAdded(element: UIElement) {
+    if (this._running && !findInPath(element, (e) => !e.visible)) {
+      this._transitions.show(element);
+    }
+  }
+  /** @internal */
+  _visibilityChanged(element: UIElement) {
+    if (element.visible) {
+      this._elementAdded(element);
+      return;
+    }
+    if (this._running && !findInPath(element.parent, (e) => !e._isDrawn)) {
+      this._transitions.hide(element);
+    }
+    this.releaseInput(element, true);
+  }
+  /** @internal */
+  _addNodeLayer(layer: UINodeLayer) {
+    this._nodeLayers.add(layer);
   }
   /** @internal */
   _layoutChanged() {
@@ -979,6 +1137,8 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
   /** @internal */
   _elementRemoved(element: UIElement) {
     this._updating.delete(element);
+    this._nodeLayers.delete(element as UINodeLayer);
+    this._transitions.remove(element);
     this.releaseInput(element);
   }
   /** @internal */
@@ -1239,7 +1399,7 @@ function getPath(element: Nullable<UIElement>) {
 }
 
 function isFocusable(element: UIElement) {
-  return element.focusable && element.enabledInTree && !findInPath(element, (e) => !e.visible);
+  return element.focusable && element.enabledInTree && element.visibleInTree;
 }
 
 /**
@@ -1263,7 +1423,9 @@ function collectFocusable(element: UIElement, clip: Nullable<UIRect>, out: UIEle
       }
     }
     for (const child of element.children) {
-      collectFocusable(child, clip, out, scrolled);
+      if (element.isChildShown(child)) {
+        collectFocusable(child, clip, out, scrolled);
+      }
     }
   }
 }

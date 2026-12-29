@@ -6,6 +6,8 @@ export * from './quad_batch';
 export * from './painter';
 export * from './element';
 export * from './panels';
+export * from './safe_area';
+export * from './node_layer';
 export * from './widgets';
 export * from './controls';
 export * from './scroll_view';

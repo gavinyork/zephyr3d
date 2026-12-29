@@ -11,8 +11,26 @@ import type { UIPainter } from './painter';
 import type { UIShader } from './shader';
 import type { UIThemeStyles } from './theme';
 import { UIOverlaySlot, UIScriptSlot, UISlot } from './slot';
-import type { UIImagePart, UIImageSource, UIProps, UIRect, UISize, UIVisibility } from './types';
+import type {
+  UIImagePart,
+  UIImageSource,
+  UIProps,
+  UIRect,
+  UIShowEffect,
+  UISize,
+  UIVisibility
+} from './types';
 import { parseUIVector2, UITransform } from './types';
+
+/** Size an element grows from and shrinks to with the zoom effect */
+const ZOOM_SCALE = 0.75;
+/** Where elements come from by effect */
+const SIDES: Partial<Record<UIShowEffect, readonly [number, number]>> = {
+  fromLeft: [-1, 0],
+  fromRight: [1, 0],
+  fromTop: [0, -1],
+  fromBottom: [0, 1]
+};
 
 /**
  * Something shown in a user interface.
@@ -70,6 +88,12 @@ export class UIElement extends Observable<UIElementEventMap> implements IDisposa
   private readonly _world = new UITransform();
   private _hovered = false;
   private _pressed = false;
+  private _leaving = false;
+  /**
+   * How far the element is there, from 0 to 1, while it appears or goes away
+   * @internal
+   */
+  _presence = 1;
   constructor() {
     super();
     this._slot = new UISlot();
@@ -126,17 +150,26 @@ export class UIElement extends Observable<UIElementEventMap> implements IDisposa
   set(props: UIProps<this>): this {
     return Object.assign(this, props);
   }
+  /**
+   * Whether the element takes space, is drawn and gets input. While a document is open, elements appear and
+   * go away with their {@link UIElement.showEffect}. Until that is over an element is still drawn and keeps
+   * its space, but gets no input any more.
+   */
   get visibility() {
     return this._visibility;
   }
   set visibility(value: UIVisibility) {
     if (value !== this._visibility) {
       const collapsed = value === 'collapsed' || this._visibility === 'collapsed';
+      const wasVisible = this.visible;
       this._visibility = value;
+      if (this.visible !== wasVisible) {
+        this._document?._visibilityChanged(this);
+      }
       if (collapsed) {
         this.invalidateLayout();
       } else {
-        this.invalidatePaint();
+        this._document?._transformChanged();
       }
     }
   }
@@ -148,6 +181,65 @@ export class UIElement extends Observable<UIElementEventMap> implements IDisposa
     if (value !== this.visible) {
       this.visibility = value ? 'visible' : 'collapsed';
     }
+  }
+  /** Whether this element and everything it is in are {@link UIElement.visible} */
+  get visibleInTree(): boolean {
+    const { _parent: parent } = this;
+    return this.visible && (!parent || (parent.isChildShown(this) && parent.visibleInTree));
+  }
+  /** Makes the element visible. Resolves when it is there, see {@link UIElement.showEffect}. */
+  show(): Promise<void> {
+    this.visible = true;
+    return this.whenShown();
+  }
+  /**
+   * Hides the element, so that it takes no space. Resolves when it is gone, see
+   * {@link UIElement.showEffect}. To get rid of it afterwards: `await toast.hide(); toast.dispose();`
+   */
+  hide(): Promise<void> {
+    this.visible = false;
+    return this.whenShown();
+  }
+  private whenShown() {
+    return new Promise<void>((resolve) => {
+      if (this._document) {
+        this._document._transitions.whenDone(this, resolve);
+      } else {
+        resolve();
+      }
+    });
+  }
+  /**
+   * How the element appears and goes away with everything in it: when its document is opened and closed, when
+   * {@link UIElement.visibility} changes, and when it is put into an open document. Taking it out of its
+   * container removes it at once.
+   */
+  get showEffect() {
+    return this.getStyle<UIShowEffect>('showEffect', 'none');
+  }
+  set showEffect(value: UIShowEffect) {
+    this.setStyle('showEffect', value);
+  }
+  /** Seconds the element takes to appear, and to go away */
+  get showDuration() {
+    return this.getStyle('showDuration', 0.2);
+  }
+  set showDuration(value: number) {
+    this.setStyle('showDuration', Math.max(0, value || 0));
+  }
+  /** Seconds before the element begins to appear, so that one comes after the other. It goes away at once. */
+  get showDelay() {
+    return this.getStyle('showDelay', 0);
+  }
+  set showDelay(value: number) {
+    this.setStyle('showDelay', Math.max(0, value || 0));
+  }
+  /** How far from its place the element comes from when {@link UIElement.showEffect} is one of the sides */
+  get showDistance() {
+    return this.getStyle('showDistance', 200);
+  }
+  set showDistance(value: number) {
+    this.setStyle('showDistance', Math.max(0, value || 0));
   }
   /** Elements that are not enabled, or in one that is not, get no pointer events and no focus */
   get enabled() {
@@ -591,7 +683,8 @@ export class UIElement extends Observable<UIElementEventMap> implements IDisposa
           this.onDetached();
         }
         this._document._elementRemoved(this);
-        this._hovered = this._pressed = false;
+        this._hovered = this._pressed = this._leaving = false;
+        this._presence = 1;
       }
       this._document = document;
       this._themeStyles = null;
@@ -636,7 +729,7 @@ export class UIElement extends Observable<UIElementEventMap> implements IDisposa
     // What is measured for another space has to be placed again even if the size stays the same
     this._arranged = false;
     const desired = this._desiredSize;
-    if (this._visibility === 'collapsed') {
+    if (this._isCollapsed) {
       desired.width = desired.height = 0;
       return desired;
     }
@@ -663,7 +756,7 @@ export class UIElement extends Observable<UIElementEventMap> implements IDisposa
     this._angle = angle;
     if (resized || !this._arranged) {
       this._arranged = true;
-      if (this._visibility !== 'collapsed') {
+      if (!this._isCollapsed) {
         this.arrange(width, height);
       }
     }
@@ -676,6 +769,17 @@ export class UIElement extends Observable<UIElementEventMap> implements IDisposa
       world.copyFrom(parent).translate(x, y);
     } else {
       world.set(1, 0, 0, 1, x, y);
+    }
+    const { showEffect } = this._presence < 1 ? this : { showEffect: 'none' as const };
+    if (showEffect !== 'none' && showEffect !== 'fade') {
+      const distance = 1 - easeInOut(this._presence);
+      const [x, y] = SIDES[showEffect] ?? [0, 0];
+      const scale = showEffect === 'zoom' ? 1 - (1 - ZOOM_SCALE) * distance : 1;
+      world
+        .translate(width * 0.5, height * 0.5)
+        .translate(x * distance * this.showDistance, y * distance * this.showDistance)
+        .scale(scale)
+        .translate(-width * 0.5, -height * 0.5);
     }
     if (this._angle !== 0) {
       world
@@ -695,7 +799,44 @@ export class UIElement extends Observable<UIElementEventMap> implements IDisposa
   }
   /** @internal */
   get _isTransformed() {
-    return this._hasRenderTransform || this._angle !== 0;
+    return (
+      this._hasRenderTransform ||
+      this._angle !== 0 ||
+      (this._presence < 1 && !['none', 'fade'].includes(this.showEffect))
+    );
+  }
+  /**
+   * Whether the element is drawn, also while it goes away
+   * @internal
+   */
+  get _isDrawn() {
+    return this._leaving || this.visible;
+  }
+  /**
+   * Whether the element takes no space, which it still does while it goes away
+   * @internal
+   */
+  get _isCollapsed() {
+    return this._visibility === 'collapsed' && !this._leaving;
+  }
+  /**
+   * Opacity from the effect the element appears with
+   * @internal
+   */
+  get _showOpacity() {
+    return this._presence < 1 && this.showEffect !== 'none' ? easeInOut(this._presence) : 1;
+  }
+  /** @internal */
+  _setPresence(presence: number) {
+    if (presence !== this._presence) {
+      this._presence = presence;
+      this._document?._transformChanged();
+    }
+  }
+  /** @internal */
+  _setLeaving(leaving: boolean) {
+    this._leaving = leaving;
+    this.invalidateLayout();
   }
   private renderTransformChanged() {
     this._hasRenderTransform =
@@ -749,7 +890,7 @@ export class UIPanel<S extends UISlot = UISlot> extends UIElement {
   }
   /** Children that take part in the layout: all that are not collapsed */
   get layoutChildren(): UIElement[] {
-    return this._children.filter((child) => child.visibility !== 'collapsed');
+    return this._children.filter((child) => !child._isCollapsed);
   }
   /** Whether what children draw outside of this element is cut off */
   get clipping() {
@@ -783,6 +924,7 @@ export class UIPanel<S extends UISlot = UISlot> extends UIElement {
         throw new Error('UIPanel: an element can not be put into itself');
       }
     }
+    const isNew = child.document !== this.document;
     const old = child.parent === this ? this._children.indexOf(child) : -1;
     if (old >= 0 && old < index) {
       index--;
@@ -797,6 +939,9 @@ export class UIPanel<S extends UISlot = UISlot> extends UIElement {
       Object.assign(child.slot, slot);
     }
     setDocument(child, this.document);
+    if (isNew) {
+      this.document?._elementAdded(child);
+    }
     this.invalidateLayout();
     return child;
   }
@@ -837,6 +982,10 @@ export class UIPanel<S extends UISlot = UISlot> extends UIElement {
    */
   get isolated() {
     return false;
+  }
+  /** Whether a child is seen, as far as that depends on this container */
+  isChildShown(_child: UIElement) {
+    return true;
   }
   /** The children in the order they are drawn, the last on top */
   get paintOrder(): readonly UIElement[] {
@@ -943,6 +1092,11 @@ function applyScriptProps(target: object, config: RuntimeScriptConfig) {
       (target as Record<string, unknown>)[name] = config[name];
     }
   }
+}
+
+/** Slow at both ends, from 0 to 1 */
+function easeInOut(t: number) {
+  return t < 0.5 ? 4 * t * t * t : 1 - (2 - 2 * t) ** 3 / 2;
 }
 
 function sameStyle(a: unknown, b: unknown) {

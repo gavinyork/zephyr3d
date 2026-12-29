@@ -17,6 +17,18 @@ import type { ImageAtlasRegion } from '../asset/image_atlas';
 export type UIVisibility = 'visible' | 'collapsed' | 'hidden' | 'hitTestInvisible' | 'selfHitTestInvisible';
 
 /**
+ * How an element appears and goes away, all but `none` while it fades in or out.
+ *
+ * - `none`: at once.
+ * - `fade`: in its place.
+ * - `fromLeft`, `fromRight`, `fromTop`, `fromBottom`: it comes from that side, and leaves to it.
+ * - `zoom`: it grows to its size, and shrinks.
+ *
+ * @public
+ */
+export type UIShowEffect = 'none' | 'fade' | 'fromLeft' | 'fromRight' | 'fromTop' | 'fromBottom' | 'zoom';
+
+/**
  * Place of an element along one axis of the space its container gives it.
  *
  * @public
@@ -41,6 +53,13 @@ export type UISize = { width: number; height: number };
 
 /** @public */
 export type UIRect = { x: number; y: number; width: number; height: number };
+
+/**
+ * Widths of the strips at the four edges of something.
+ *
+ * @public
+ */
+export type UIInsets = { left: number; top: number; right: number; bottom: number };
 
 /**
  * A color: red, green, blue, alpha from 0 to 1 as in design tools (sRGB, alpha not multiplied in), or

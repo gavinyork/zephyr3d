@@ -1040,6 +1040,14 @@
       },
       "size": 512
     },
+    "ui-nodes": {
+      "accepted": {
+        "win32-x64": [
+          "1c90b49563e0f7ee24a55ad6aeed7f11"
+        ]
+      },
+      "size": 512
+    },
     "ui-shapes": {
       "accepted": {
         "win32-x64": [

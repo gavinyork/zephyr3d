@@ -4,13 +4,16 @@ import { getApp, getDevice } from '../app/api';
 import type { Engine } from '../app/engine';
 import type { InputEventMap, InputManager } from '../app/inputmgr';
 import type { Scene } from '../scene';
+import type { SceneNode } from '../scene/scene_node';
 import type { UIDocument } from './document';
 import type { UIInstance } from './instance';
 import { getUIInstances } from './instance';
 import type { UIPointerInput } from './events';
 import { createUIKeyboard } from './keyboard';
 import { registerScriptElements } from './script_element';
+import { readSafeInsets, watchSafeInsets } from './safe_insets';
 import type { UITextInput } from './text_input';
+import type { UIInsets } from './types';
 
 /** @public */
 export type UIOpenOptions = {
@@ -71,6 +74,11 @@ export class UIManager {
   private _scenes: ReadonlySet<Scene> = new Set();
   /** In the order they are drawn, the last is on top */
   private _documents: readonly UIDocument[] = [];
+  /** The same with those that are closed, but still seen until their elements are gone */
+  private _drawn: readonly UIDocument[] = [];
+  private _safeInsets: Nullable<Readonly<UIInsets>> = null;
+  /** What the browser tells, null when it has to be asked again */
+  private _deviceInsets: Nullable<UIInsets> = null;
   private _font = '';
   private _fontFamily = '';
   private _theme = '';
@@ -115,7 +123,7 @@ export class UIManager {
   }
   set font(value: string) {
     this._font = value ?? '';
-    this._documents.forEach((document) => (document.font = document.font));
+    this._drawn.forEach((document) => (document.font = document.font));
   }
   /** CSS family of the system font, where neither the element nor the document has one */
   get fontFamily() {
@@ -123,7 +131,7 @@ export class UIManager {
   }
   set fontFamily(value: string) {
     this._fontFamily = value ?? '';
-    this._documents.forEach((document) => (document.fontFamily = document.fontFamily));
+    this._drawn.forEach((document) => (document.fontFamily = document.fontFamily));
   }
   /**
    * How the elements of documents without a theme of their own look: a `.ztheme` file, see {@link UITheme}.
@@ -134,6 +142,18 @@ export class UIManager {
   }
   set theme(value: string) {
     this._theme = value ?? '';
+  }
+  /**
+   * Space at the edges of the canvas in CSS pixels that the notch, the rounded corners and the bar of a phone
+   * take. Elements in a {@link UISafeArea} keep clear of it. The browser tells how much it is, if the page
+   * has `viewport-fit=cover` in its viewport tag as those made by the editor do. Set it where an app that
+   * shows the page knows better, or to try it out; null goes back to what the browser says.
+   */
+  get safeInsets(): Readonly<UIInsets> {
+    return this._safeInsets ?? (this._deviceInsets ??= readSafeInsets(getApp()?.options.canvas));
+  }
+  set safeInsets(value: Nullable<Readonly<UIInsets>>) {
+    this._safeInsets = value && { ...value };
   }
   /**
    * Loads a document without showing it. Its images and fonts are loaded when the promise resolves.
@@ -160,7 +180,8 @@ export class UIManager {
    * Shows a document over the game, on top of the ones with the same {@link UIDocument.zOrder}.
    *
    * @param source - A `.zui` file, or a document made by code
-   * @returns The document, to be closed with {@link UIDocument.close}
+   * @returns The document, to be closed with {@link UIDocument.close}. Elements in it with a
+   * {@link UIElement.showEffect} are still on their way.
    * @throws If the file can not be read or is not a user interface
    */
   async open(source: string | UIDocument, options?: UIOpenOptions): Promise<UIDocument> {
@@ -173,7 +194,7 @@ export class UIManager {
     }
     if (!this._opened.includes(document)) {
       this.listen();
-      if (this._opened.length === 0) {
+      if (this._documents.length === 0) {
         this._usesGamepad = this._input!.lastDevice === 'gamepad';
       }
       const showFocus = this._usesGamepad || this._documents.some(({ focusVisible }) => focusVisible);
@@ -204,16 +225,14 @@ export class UIManager {
     const { resourceManager, VFS } = this._engine;
     path = VFS.normalizePath(path);
     return (
-      [...this._opened, ...this._waiting]
+      [...this._opened.filter((document) => !document._isClosing), ...this._waiting]
         .reverse()
         .find((document) => resourceManager.getAssetId(document) === path) ?? null
     );
   }
-  /** Closes all documents */
-  closeAll() {
-    for (const document of [...this._documents].reverse()) {
-      document.close();
-    }
+  /** Closes all documents. Resolves when nothing of them is seen any more, see {@link UIDocument.close}. */
+  async closeAll(): Promise<void> {
+    await Promise.all([...this._drawn].reverse().map((document) => document.close()));
   }
   /**
    * Writes a document to a `.zui` file.
@@ -288,9 +307,9 @@ export class UIManager {
   }
   /** @internal */
   _update(deltaTime: number) {
-    if (this._documents.length > 0) {
+    if (this._drawn.length > 0) {
       this.pollGamepad(deltaTime);
-      for (const document of [...this._documents]) {
+      for (const document of this._drawn) {
         document.update(deltaTime);
       }
       this.refreshHover();
@@ -298,14 +317,29 @@ export class UIManager {
   }
   /** @internal */
   _render() {
-    for (const document of this._documents) {
+    for (const document of this._drawn) {
+      this.updateSafeInsets(document);
       document.render(null);
     }
+  }
+  /**
+   * Finds a node by its name or id in the scenes that are shown
+   * @internal
+   */
+  _findNode(name: string): Nullable<SceneNode> {
+    for (const scene of this._scenes) {
+      const node = scene.findNodeByName(name) ?? scene.findNodeById(name);
+      if (node) {
+        return node;
+      }
+    }
+    return null;
   }
   /** @internal */
   _documentChanged() {
     // Stable, so that among equals the one opened last is on top
-    this._documents = [...this._opened].sort((a, b) => a.zOrder - b.zOrder);
+    this._drawn = [...this._opened].sort((a, b) => a.zOrder - b.zOrder);
+    this._documents = this._drawn.filter((document) => !document._isClosing);
     this._hoverDirty = true;
     const modal = this._documents.some((document) => document.modal);
     const input = this._input;
@@ -351,8 +385,19 @@ export class UIManager {
       }
     }
   }
+  private updateSafeInsets(document: UIDocument) {
+    const { left, top, right, bottom } = this.safeInsets;
+    const ratio = getDevice().getScaleX();
+    document.setSafeInsets({
+      left: left * ratio,
+      top: top * ratio,
+      right: right * ratio,
+      bottom: bottom * ratio
+    });
+  }
   private async prepare(document: UIDocument) {
     const device = getDevice();
+    this.updateSafeInsets(document);
     document.setTargetSize(device.getBackBufferWidth(), device.getBackBufferHeight(), device.getScaleX());
     await document.whenReady();
   }
@@ -363,6 +408,7 @@ export class UIManager {
       this._input = app.inputManager;
       // Before the game, whenever its handlers were added
       this._input.useFirst(this.handleInput, this);
+      watchSafeInsets(() => (this._deviceInsets = null));
       app.options.canvas.addEventListener('pointerleave', (ev) => {
         this._documents.forEach((document) => document.leavePointer(ev.pointerId));
         this._mouse = null;

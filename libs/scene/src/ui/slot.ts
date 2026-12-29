@@ -1,6 +1,7 @@
 import type { Immutable } from '@zephyr3d/base';
-import { Vector2, Vector4 } from '@zephyr3d/base';
+import { Vector2, Vector3, Vector4 } from '@zephyr3d/base';
 import type { RuntimeScriptConfig } from '../app/runtimescript';
+import type { SceneNode } from '../scene/scene_node';
 import type { UIElement } from './element';
 import type { UIAlign, UIMarginSource } from './types';
 import { parseUIMargin, parseUIVector2 } from './types';
@@ -229,6 +230,57 @@ export class UIStackSlot extends UIOverlaySlot {
   }
   set fill(value: number) {
     this._fill = Math.max(0, value);
+    this.invalidate();
+  }
+}
+
+/**
+ * Place of a child of a {@link UINodeLayer}.
+ *
+ * @public
+ */
+export class UINodeSlot extends UISlot {
+  private _node: SceneNode | string = '';
+  private readonly _offset = new Vector3(0, 0, 0);
+  private readonly _alignment = new Vector2(0.5, 1);
+  private _maxDistance = 0;
+  /**
+   * What the child follows: a scene node, or the name or id of one in the scene that is shown. The child is
+   * only seen while the node is there and not hidden. When a node that was set here is disposed, so is the
+   * child.
+   */
+  get node(): SceneNode | string {
+    return this._node;
+  }
+  set node(value: SceneNode | string | null) {
+    this._node = value ?? '';
+    this.invalidate();
+  }
+  /**
+   * Distance from the position of the node to the point the child is put at, in units of the world and along
+   * its axes: `[0, 2, 0]` is above the head of a character that stands on its position.
+   */
+  get offset(): Immutable<Vector3> {
+    return this._offset;
+  }
+  set offset(value: ArrayLike<number>) {
+    this._offset.setXYZ(value[0] ?? 0, value[1] ?? 0, value[2] ?? 0);
+    this.invalidate();
+  }
+  /** Point of the child, as a fraction of its size, that is put there; the middle of its lower side by default */
+  get alignment(): Immutable<Vector2> {
+    return this._alignment;
+  }
+  set alignment(value: number | ArrayLike<number>) {
+    this._alignment.set(parseUIVector2(value));
+    this.invalidate();
+  }
+  /** The child is not seen when the node is farther from the camera than this, 0 for no limit */
+  get maxDistance() {
+    return this._maxDistance;
+  }
+  set maxDistance(value: number) {
+    this._maxDistance = Math.max(0, value || 0);
     this.invalidate();
   }
 }

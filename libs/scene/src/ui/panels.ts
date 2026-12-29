@@ -2,7 +2,7 @@ import type { Immutable, Vector4 } from '@zephyr3d/base';
 import type { UIElement } from './element';
 import { UIPanel } from './element';
 import { UICanvasSlot, UIGridSlot, UIOverlaySlot, UIStackSlot } from './slot';
-import type { UIAlign, UISize } from './types';
+import type { UIAlign, UIRect, UISize } from './types';
 
 /**
  * Places children freely, relative to its corners, edges, or center, see {@link UICanvasSlot}.
@@ -19,6 +19,10 @@ export class UICanvas extends UIPanel<UICanvasSlot> {
     return children.some((child) => zOrder(child) !== 0)
       ? [...children].sort((a, b) => zOrder(a) - zOrder(b))
       : children;
+  }
+  /** The part of the canvas that anchors are points of: all of it */
+  get contentRect(): UIRect {
+    return { x: 0, y: 0, width: this.actualWidth, height: this.actualHeight };
   }
   measure(availableWidth: number, availableHeight: number): UISize {
     const result = { width: 0, height: 0 };

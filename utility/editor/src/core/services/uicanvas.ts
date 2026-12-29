@@ -1,7 +1,7 @@
 import type { Nullable } from '@zephyr3d/base';
 import type { UIDocument, UIElement, UIPanel, UISize, UIRect } from '@zephyr3d/scene';
 import type { UIStack } from '@zephyr3d/scene';
-import { UIBox, UICanvasSlot, UIProgressBar, UITextInput } from '@zephyr3d/scene';
+import { UIBox, UICanvas, UICanvasSlot, UINodeLayer, UIProgressBar, UITextInput } from '@zephyr3d/scene';
 import type { UIElementSpec } from './uielements';
 import { isContainer } from './uielements';
 
@@ -82,9 +82,22 @@ export function pickContainer(document: UIDocument, x: number, y: number, except
   ) as UIPanel;
 }
 
-/** Whether other elements are put into one. Bars and text fields could have some, but seldom do. */
+/**
+ * Whether other elements are put into one. Bars and text fields could have some, but seldom do. A node layer
+ * covers the screen, and what is dropped there seldom is to follow a node.
+ */
 function holdsElements(element: UIElement) {
-  return isContainer(element) && !(element instanceof UIProgressBar || element instanceof UITextInput);
+  return (
+    isContainer(element) &&
+    !(element instanceof UIProgressBar || element instanceof UITextInput || element instanceof UINodeLayer)
+  );
+}
+
+/** The part of a container that anchors are points of */
+export function getContentRect(container: UIPanel): UIRect {
+  return container instanceof UICanvas
+    ? container.contentRect
+    : { x: 0, y: 0, width: container.actualWidth, height: container.actualHeight };
 }
 
 /** Whether both anchors of a slot are at the same place along an axis, so that the size is given */
@@ -139,10 +152,13 @@ export function resizeOffsets(
   slot.offsets = offsets;
 }
 
-/** Changes the anchors of an element in a canvas, which stays where it is */
+/**
+ * Changes the anchors of an element in a canvas, which stays where it is
+ * @param canvas - See {@link getContentRect}
+ */
 export function setAnchors(
   slot: UICanvasSlot,
-  canvas: UISize,
+  canvas: UIRect,
   rect: UIRect,
   min: readonly [number, number],
   max: readonly [number, number]
@@ -159,8 +175,8 @@ export function setAnchors(
     from === to
       ? [start + alignment * length - from * space, length]
       : [start - from * space, to * space - start - length];
-  const [x, z] = along(rect.x, rect.width, canvas.width, alignX, min[0], max[0]);
-  const [y, w] = along(rect.y, rect.height, canvas.height, alignY, min[1], max[1]);
+  const [x, z] = along(rect.x - canvas.x, rect.width, canvas.width, alignX, min[0], max[0]);
+  const [y, w] = along(rect.y - canvas.y, rect.height, canvas.height, alignY, min[1], max[1]);
   slot.anchorMin = min;
   slot.anchorMax = max;
   slot.offsets = [x, y, z, w].map((value) => Math.round(value * 100) / 100);
@@ -189,7 +205,7 @@ export function getSnapLines(container: UIPanel, except: readonly UIElement[]): 
     lines.x.push(x, x + width / 2, x + width);
     lines.y.push(y, y + height / 2, y + height);
   };
-  add({ x: 0, y: 0, width: container.actualWidth, height: container.actualHeight });
+  add(getContentRect(container));
   for (const child of container.children) {
     if (child.visible && !except.includes(child)) {
       add(child.rect);
@@ -253,7 +269,7 @@ export function moveToContainer(element: UIElement, container: UIPanel, index = 
     // One that comes from another canvas stays attached to the same side
     setAnchors(
       element.slot,
-      { width: container.actualWidth, height: container.actualHeight },
+      getContentRect(container),
       rect,
       [anchorMin.x, anchorMin.y],
       [anchorMax.x, anchorMax.y]
@@ -317,6 +333,10 @@ export function getInitialSpec(className: string): UIElementSpec & { size: [numb
       return { class: className, name: 'progress', properties: { value: 0.6 }, size: [400, 24] };
     case 'UIHBox':
       return { class: className, name: 'row', properties: { spacing: 16 }, size: [500, 100] };
+    case 'UISafeArea':
+      return { class: className, name: 'safeArea', size: [1920, 1080] };
+    case 'UINodeLayer':
+      return { class: className, name: 'nodeLayer', size: [1920, 1080] };
     case 'UIVBox':
       return { class: className, name: 'column', properties: { spacing: 16 }, size: [300, 400] };
     default:

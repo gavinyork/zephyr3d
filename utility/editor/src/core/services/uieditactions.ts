@@ -1,6 +1,14 @@
 import type { UIDocument, UIElement } from '@zephyr3d/scene';
 import type { UIPanel } from '@zephyr3d/scene';
-import { UICanvasSlot, UIControl, UIInstance, UIProgressBar, UIText } from '@zephyr3d/scene';
+import {
+  UICanvasSlot,
+  UIControl,
+  UIInstance,
+  UINodeLayer,
+  UIProgressBar,
+  UISafeArea,
+  UIText
+} from '@zephyr3d/scene';
 import type { UIEditSession } from './uieditsession';
 import type { UIElementSpec } from './uielements';
 import {
@@ -15,7 +23,7 @@ import {
   listElements,
   setSlotProperties
 } from './uielements';
-import { getInitialSpec, moveOffsets, moveToContainer } from './uicanvas';
+import { getContentRect, getInitialSpec, moveOffsets, moveToContainer } from './uicanvas';
 
 // What the user can do with the selected elements in the user interface editor. Each is one undo step.
 
@@ -106,9 +114,16 @@ async function addNew(
     await element.load();
   }
   const [width, height] = size;
-  if (element.slot instanceof UICanvasSlot) {
+  if (element instanceof UISafeArea || element instanceof UINodeLayer) {
+    if (element.slot instanceof UICanvasSlot) {
+      setSlotProperties(element.slot, { anchor: 'fill', offsets: [0, 0, 0, 0] });
+    }
+  } else if (element.slot instanceof UICanvasSlot) {
     if (point) {
-      const { x, y } = container.documentToLocal(point.x, point.y);
+      const local = container.documentToLocal(point.x, point.y);
+      const rect = getContentRect(container);
+      const x = local.x - rect.x;
+      const y = local.y - rect.y;
       element.slot.offsets = [Math.round(x - width / 2), Math.round(y - height / 2), width, height];
     } else {
       setSlotProperties(element.slot, { anchor: 'center', position: [0, 0], size: [width, height] });
@@ -394,10 +409,7 @@ export function alignSelected(session: UIEditSession, alignment: UIAlignment): P
       throw new Error('Select elements of the same canvas');
     }
     document.updateLayout();
-    const area =
-      elements.length > 1
-        ? getBounds(elements)
-        : { x: 0, y: 0, width: container.actualWidth, height: container.actualHeight };
+    const area = elements.length > 1 ? getBounds(elements) : getContentRect(container);
     for (const { slot, rect } of elements) {
       const x = { left: 0, centerX: 0.5, right: 1 }[alignment as string];
       const y = { top: 0, centerY: 0.5, bottom: 1 }[alignment as string];
