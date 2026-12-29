@@ -73,6 +73,12 @@ Skeletal and keyframe animation with blending, masks and an action controller.
 cloth, GPU hair simulation,
 [morph targets](./animation-morph-target.html) and geometry caches.
 
+**[User interface](./gui-intro.html)**
+
+HUDs and menus over the game, for mouse, touch, keyboard and gamepads, that adapt to the screen
+and can [follow objects in the scene](./gui-scene.html). Made in code, or
+[laid out in the editor](./editor/gui.md).
+
 **Asset pipeline**
 
 glTF/GLB, FBX, Alembic and hair curve

@@ -59,7 +59,7 @@ npm install --save @zephyr3d/base @zephyr3d/scene @zephyr3d/backend-webgl @zephy
 
 - **`@zephyr3d/imgui`**
 
-  ImGui 绑定，适合做调试面板和工具界面。
+  ImGui 绑定，适合做调试面板和工具界面。给玩家用的 HUD 和菜单不需要它，`@zephyr3d/scene` 自带[游戏界面](zh-cn/gui-intro.md)。
 
 ## 下一步
 

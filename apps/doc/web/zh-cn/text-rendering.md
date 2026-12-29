@@ -8,6 +8,8 @@ Zephyr3D 提供了三种用于文本渲染的场景节点：
 
 如果只是少量、不频繁变化的标签，或者需要浏览器 Canvas 字体行为，可以使用 `TextSprite`。如果文字需要在缩放、透视或大尺寸显示时保持清晰，优先使用 MSDF 节点。
 
+这些节点放在场景里，会被其他物体挡住，也受光照和后处理影响。画面上固定位置的文字，如分数和菜单，用[游戏界面](zh-cn/gui-intro.md)；跟随角色的名字和血条见[跟随场景物体](zh-cn/gui-scene.md)。
+
 ## TextSprite
 
 `TextSprite` 内部通过 `device.drawText()` 绘制文字。当 `text`、`font`、`resolutionX`、`resolutionY` 或 `textColor` 变化时，节点会重新绘制离屏纹理。

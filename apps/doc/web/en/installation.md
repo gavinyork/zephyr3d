@@ -62,7 +62,8 @@ automatically — you do not need to declare it.
 
 - **`@zephyr3d/imgui`**
 
-  ImGui bindings, useful for debug panels and tooling UI.
+  ImGui bindings, useful for debug panels and tooling UI. HUDs and menus for players do not need it:
+  `@zephyr3d/scene` has its own [game interfaces](en/gui-intro.md).
 
 ## Next
 

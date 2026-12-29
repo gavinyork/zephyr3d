@@ -29,7 +29,7 @@ In the desktop app, the **Create Project** dialog also asks what the project sta
 - **First Person**: the same kind of yard seen through your own eyes, with a pyramid of crates to push over with a click.
 - **Showroom**: a model on a turning pedestal that you look around by dragging the mouse, for presenting your own models: replace **Display Model** under **Turntable** with yours.
 
-A template is made of built-in meshes and materials, so it needs no downloads. It writes its scripts to `/assets/scripts`, saves its scene as `/assets/scenes/main.zscn`, sets that scene as the startup scene and opens it; press the run button on the toolbar to play it. The scripts are the project's own from then on, with their settings, such as walking speed or camera distance, in the Config section of the script on the node.
+A template is made of built-in meshes and materials, so it needs no downloads. It writes its scripts to `/assets/scripts`, makes the help on the screen as an interface file, `/assets/ui/hud.zui` (double click it to change it, see [Making an Interface](en/editor/gui.md)), saves its scene as `/assets/scenes/main.zscn`, sets that scene as the startup scene and opens it; press the run button on the toolbar to play it. The scripts are the project's own from then on, with their settings, such as walking speed or camera distance, in the Config section of the script on the node.
 
 ### The Fastest Start: Example Scenes
 
