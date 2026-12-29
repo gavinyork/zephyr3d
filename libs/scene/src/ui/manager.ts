@@ -34,6 +34,18 @@ export type UIOpenOptions = {
  */
 export type UIKeyboardFactory = (input: UITextInput) => Nullable<UIDocument> | Promise<Nullable<UIDocument>>;
 
+/**
+ * When {@link UITouchControls} are shown.
+ *
+ * - `auto`: while the player touches the screen, and from the beginning on devices that are used that way.
+ *   Not any more once a key, a mouse button or a gamepad is used, until the screen is touched again.
+ * - `always`: on every device, where the mouse works them too.
+ * - `never`: on no device.
+ *
+ * @public
+ */
+export type UITouchControlsMode = 'auto' | 'always' | 'never';
+
 /** How far a stick has to be pushed to move the focus */
 const STICK_THRESHOLD = 0.5;
 const ARROWS: Partial<Record<string, readonly [number, number]>> = {
@@ -97,6 +109,9 @@ export class UIManager {
   private _repeatTime = 0;
   private _repeats = 0;
   private _usesGamepad = false;
+  private _touchControlsShown: Nullable<boolean> = null;
+  /** When sticks and buttons for the touch screen are shown, see {@link UITouchControls} */
+  touchControls: UITouchControlsMode = 'auto';
   /**
    * Makes the keyboard for text fields that are edited with a gamepad, {@link createUIKeyboard} by default.
    * Null to have none.
@@ -113,6 +128,10 @@ export class UIManager {
   /** Whether the interface was used last with a gamepad, and not with a mouse, a finger or keys */
   get usesGamepad() {
     return this._usesGamepad;
+  }
+  /** Whether {@link UITouchControls} are shown now */
+  get touchControlsShown(): boolean {
+    return (this._touchControlsShown ??= this.wantsTouchControls());
   }
   /**
    * Font file for text where neither the element nor the document has one. When empty, or for characters
@@ -308,12 +327,27 @@ export class UIManager {
   /** @internal */
   _update(deltaTime: number) {
     if (this._drawn.length > 0) {
+      const { touchControlsShown } = this;
+      this._touchControlsShown = this.wantsTouchControls();
+      if (this._touchControlsShown !== touchControlsShown) {
+        this._drawn.forEach((document) => document._touchControlsChanged());
+      }
       this.pollGamepad(deltaTime);
       for (const document of this._drawn) {
         document.update(deltaTime);
       }
       this.refreshHover();
     }
+  }
+  private wantsTouchControls() {
+    if (this.touchControls !== 'auto') {
+      return this.touchControls === 'always';
+    }
+    const device = getApp()?.inputManager?.lastDevice;
+    return device
+      ? device === 'touch'
+      : // Whether what the player mainly points with is a finger
+        typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
   }
   /** @internal */
   _render() {

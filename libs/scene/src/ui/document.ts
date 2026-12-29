@@ -20,6 +20,7 @@ import { UICanvas } from './panels';
 import { QuadBatch } from './quad_batch';
 import { UISafeArea } from './safe_area';
 import type { UITheme, UIThemeStyles } from './theme';
+import { UITouchControls } from './touch_controls';
 import { UITransitions } from './transitions';
 import type { UIImagePart, UIInsets, UIRect, UIScaleMode, UISize } from './types';
 import { UITransform } from './types';
@@ -1103,6 +1104,14 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
       this._transitions.hide(element);
     }
     this.releaseInput(element, true);
+  }
+  /** @internal */
+  _touchControlsChanged() {
+    forEach(this._root, (element) => {
+      if (element instanceof UITouchControls) {
+        element._shownChanged();
+      }
+    });
   }
   /** @internal */
   _addNodeLayer(layer: UINodeLayer) {

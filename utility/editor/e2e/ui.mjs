@@ -1,7 +1,7 @@
 // End-to-end checks of in-game user interfaces: made, checked, played and built through MCP tools alone,
 // and edited in the window of a headless editor.
 //
-// Usage: node e2e/ui.mjs [tools|controls|atlas|reuse|scene|window|mouse ...]   (from utility/editor, after npm run build)
+// Usage: node e2e/ui.mjs [tools|controls|atlas|reuse|scene|touch|window|mouse ...]   (from utility/editor, after npm run build)
 // Without arguments all groups run, two at a time, each in an editor of its own. Pictures for a look at
 // the result are written to the directory in ZEPHYR_E2E_SHOTS when it is set.
 import { spawn } from 'node:child_process';
@@ -25,7 +25,8 @@ const GROUPS = {
   controls: 47884,
   atlas: 47885,
   reuse: 47886,
-  scene: 47887
+  scene: 47887,
+  touch: 47888
 };
 const SHOTS = process.env.ZEPHYR_E2E_SHOTS;
 const MENU = '/assets/ui/menu.zui';
@@ -2062,8 +2063,11 @@ async function reuseWindowChecks() {
     result
   );
   result = await act(`
-    await m.doubleClick(...at(1000, 500));
+    // Two clicks are too far apart when a frame takes long
     for (let i = 0; i < 100 && window.__ui === dialog; i++) {
+      if (i % 25 === 0) {
+        await m.doubleClick(...at(1000, 500));
+      }
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
     return window.__ui._session.path;`);
@@ -2369,12 +2373,141 @@ async function sceneWindowChecks() {
   check('W2 nothing went wrong', (await editorErrors()).length === 0, await editorErrors());
 }
 
+const PAD_HUD = '/assets/ui/pad.zui';
+const STICK_SCRIPT = `import type { UIDocument } from '@zephyr3d/scene';
+import { getInput, RuntimeScript, UIText } from '@zephyr3d/scene';
+
+/** Shows what a script gets of the stick, the button and a finger beside them */
+export default class Pad extends RuntimeScript<UIDocument> {
+  private state!: UIText;
+  private jumps = 0;
+  private looked = 0;
+  onAttached(hud: UIDocument) {
+    this.state = hud.get('state', UIText);
+  }
+  onUpdate() {
+    const input = getInput();
+    const { x, y } = input.gamepad?.stick('LS') ?? { x: 0, y: 0 };
+    this.jumps += input.gamepad?.pressed('A') ? 1 : 0;
+    this.looked += input.pointerDelta.x;
+    this.state.text = [
+      input.lastDevice, x.toFixed(1), y.toFixed(1), this.jumps, Math.round(this.looked), Math.round(input.pinchDelta)
+    ].join(' ');
+  }
+}
+`;
+
+async function touchChecks() {
+  await must('script_write_source', { path: '/assets/scripts/pad.ts', content: STICK_SCRIPT });
+  const stick = (name, x) => ({
+    class: 'VirtualStick',
+    name,
+    slot: { anchor: 'bottom_left', position: [x, 0], size: [500, 500] }
+  });
+  const jump = (name, x) => ({
+    class: 'Button',
+    name,
+    properties: { padButton: 'A' },
+    slot: { anchor: 'bottom_right', position: [x, -40], size: [160, 160] },
+    children: [label(name)]
+  });
+  const made = await call('ui_create', {
+    path: PAD_HUD,
+    document: { scripts: ['/assets/scripts/pad.ts'] },
+    children: [
+      {
+        class: 'Text',
+        name: 'state',
+        properties: { fontSize: 40, text: '-' },
+        slot: { anchor: 'top_right', position: [-20, 20], size: [700, 60] }
+      },
+      { class: 'TouchControls', name: 'touch', slot: { anchor: 'fill' }, children: [stick('move', 0), jump('jump', -40)] }
+    ]
+  });
+  check('U1 a HUD with a stick and a button is made without problems', !made.err && made.issues.length === 0, made);
+  const twice = await edit(PAD_HUD, { op: 'add', parent: 'touch', spec: stick('second', 600) });
+  const checked = await must('ui_check', { path: PAD_HUD });
+  await must('ui_undo', { path: PAD_HUD });
+  check(
+    'U2 two sticks that do the same are reported',
+    !twice.err && checked.issues.some(({ kind }) => kind === 'duplicate_pad'),
+    [twice, checked]
+  );
+  await must('scene_create', { path: '/assets/main.zscn' });
+  await must('scene_set_properties', {
+    properties: [{ property_name: 'UIFiles', value: [{ properties: { File: PAD_HUD } }] }]
+  });
+  await must('scene_save', {});
+  const settings = await must('project_set_settings', {
+    startup_scene: '/assets/main.zscn',
+    preferred_rhi: ['webgpu', 'WebGL2'],
+    touch_controls: 'never'
+  });
+  const never = (await must('project_get_settings', {})).settings?.touch_controls;
+  await must('project_set_settings', { touch_controls: 'auto' });
+  check('U3 the project says when they are shown', never === 'never', [settings, never]);
+
+  const started = await must('play_start', { mode: 'step', timeout_ms: 90000 });
+  const step = (frames = 2) => must('play_step', { frames });
+  const input = (...events) => must('play_input', { events });
+  const hud = async () => (await shown())[PAD_HUD];
+  await step(5);
+  const before = await hud();
+  const hidden = await call('play_input', { events: [{ type: 'set_value', element: 'move', value: [0, 1] }] });
+  await input({ type: 'click', finger: 1, x: 640, y: 60 });
+  await step();
+  const touched = await hud();
+  check(
+    'U4 they are there once the screen is touched',
+    (started.errors ?? []).length === 0 &&
+      before.move.shown === false &&
+      /finger/.test(hidden.err) &&
+      touched.move.shown &&
+      touched.jump.shown &&
+      touched.state.text.startsWith('touch '),
+    [started, before, hidden, touched]
+  );
+  await input({ type: 'set_value', element: 'move', value: [0.6, 0.8] }, { type: 'pointer_down', finger: 2, element: 'jump' });
+  await step();
+  await input({ type: 'pointer_down', finger: 3, x: 640, y: 300 });
+  await input({ type: 'pointer_move', finger: 3, x: 700, y: 300 });
+  await step();
+  const held = await hud();
+  keep('touch', await must('play_screenshot'));
+  await input({ type: 'pointer_up', finger: 3 }, { type: 'pointer_up', finger: 2 }, { type: 'set_value', element: 'move', value: [0, 0] });
+  await step();
+  const released = await hud();
+  check(
+    'U5 a script reads the stick and the button as a gamepad, and a finger beside them looks around',
+    held.state.text === 'touch 0.6 0.8 1 60 0' &&
+      Math.abs(held.move.value[0] - 0.6) < 0.02 &&
+      released.state.text === 'touch 0.0 0.0 1 60 0',
+    [held, released]
+  );
+  await input({ type: 'pointer_down', finger: 1, x: 600, y: 300 }, { type: 'pointer_down', finger: 2, x: 700, y: 300 });
+  await input({ type: 'pointer_move', finger: 1, x: 580, y: 300 }, { type: 'pointer_move', finger: 2, x: 720, y: 300 });
+  await step(1);
+  const pinched = await hud();
+  await input({ type: 'pointer_up', finger: 1 }, { type: 'pointer_up', finger: 2 }, { type: 'key_tap', code: 'KeyW' });
+  await step();
+  const typed = await hud();
+  const logs = await must('play_logs', { level: 'warning' });
+  await must('play_stop', {});
+  check(
+    'U6 two fingers pinch, and a key hides them again',
+    pinched.state.text.endsWith(' 40') && typed.move.shown === false && typed.state.text.startsWith('keyboardMouse'),
+    [pinched.state, typed]
+  );
+  check('U7 nothing went wrong', logs.entries.length === 0, logs);
+}
+
 const RUN = {
   tools: [toolChecks, playChecks],
   controls: [controlChecks],
   atlas: [atlasChecks, atlasPlayChecks, atlasWindowChecks],
   reuse: [reuseChecks, instanceChecks, reuseWindowChecks],
   scene: [sceneChecks, sceneWindowChecks],
+  touch: [touchChecks],
   window: [windowChecks],
   mouse: [mouseChecks]
 };

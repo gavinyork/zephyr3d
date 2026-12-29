@@ -71,6 +71,8 @@ export const UI_CLASS_NAMES = [
   'UIText',
   'UIImage',
   'UIProgressBar',
+  'UITouchControls',
+  'UIVirtualStick',
   'UIInstance'
 ];
 

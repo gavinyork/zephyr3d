@@ -71,6 +71,9 @@ const CLASS_HINTS: Record<string, string> = {
   UIText: 'Text of one or more lines',
   UIImage: 'An image',
   UIProgressBar: 'A bar that fills up with its value',
+  UITouchControls:
+    'Holds the sticks and buttons for playing on a phone. The game only shows it to who plays by touch.',
+  UIVirtualStick: 'A thumbstick for the touch screen, which works like that of a gamepad',
   UIInstance: 'Shows another interface file. Drop one onto the canvas to add it.'
 };
 
@@ -82,6 +85,8 @@ const LABELS: Record<string, string> = {
   UIScrollView: 'Scroll View',
   UITextInput: 'Text Input',
   UIProgressBar: 'Progress Bar',
+  UITouchControls: 'Touch Controls',
+  UIVirtualStick: 'Virtual Stick',
   UIInstance: 'Instance (.zui)'
 };
 const WRAPPERS = ['UICanvas', 'UIOverlay', 'UIHBox', 'UIVBox', 'UIGrid', 'UIScrollView', 'UIBox', 'UIButton'];

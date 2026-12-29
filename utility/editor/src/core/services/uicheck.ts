@@ -1,6 +1,7 @@
 import type { VFS } from '@zephyr3d/base';
 import type { PropertyValue, UIDocument, UIElement } from '@zephyr3d/scene';
 import {
+  UIButton,
   UIGrid,
   UIInstance,
   UIOverlay,
@@ -10,6 +11,7 @@ import {
   UIStack,
   UIText,
   UITheme,
+  UIVirtualStick,
   getEngine,
   isImageAtlasPath
 } from '@zephyr3d/scene';
@@ -49,7 +51,9 @@ export type UIIssueKind =
   /** A sample of a theme that is not used, because there is another one before it for the same */
   | 'duplicate_style'
   /** Is to show another interface and can not */
-  | 'not_loaded';
+  | 'not_loaded'
+  /** Is the same stick or button of a gamepad as another element, so that one lets go what the other holds */
+  | 'duplicate_pad';
 
 export type UIIssue = {
   kind: UIIssueKind;
@@ -340,6 +344,24 @@ function checkStyles(
   }
 }
 
+function checkPad(document: UIDocument, report: (kind: UIIssueKind, e: UIElement, message: string) => void) {
+  const found = new Map<string, UIElement>();
+  for (const element of listElements(document)) {
+    const name =
+      element instanceof UIVirtualStick
+        ? `stick ${element.stick}`
+        : element instanceof UIButton && element.padButton
+          ? `button ${element.padButton}`
+          : '';
+    const first = found.get(name);
+    if (name && first) {
+      report('duplicate_pad', element, `is the ${name} of the gamepad, and so is ${label(first)}`);
+    } else if (name) {
+      found.set(name, element);
+    }
+  }
+}
+
 /** Names of the regions of an atlas, null if it can not be loaded */
 async function getRegionNames(path: string) {
   try {
@@ -405,6 +427,7 @@ export async function checkUIDocument(
     }
   }
   checkStyles(document, report);
+  checkPad(document, report);
   for (const instance of listInstances(document)) {
     if (!instance.source) {
       report('not_loaded', instance, 'shows nothing, set its source');

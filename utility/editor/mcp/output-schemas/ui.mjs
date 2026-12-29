@@ -19,7 +19,8 @@ const ISSUES = {
           'missing_element',
           'missing_style',
           'duplicate_style',
-          'not_loaded'
+          'not_loaded',
+          'duplicate_pad'
         ],
         'What kind of problem it is'
       ),

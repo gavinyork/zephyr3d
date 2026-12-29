@@ -85,7 +85,7 @@ Letting go:
 - `isKeyDown(code)` while held; `keyPressed(code)` / `keyReleased(code)` for an edge during the last frame. Codes are `KeyboardEvent.code`: `KeyW`, `Space`, `ArrowUp`, `ShiftLeft`.
 - `isMouseDown(button)`, `mousePressed(button)`, `mouseReleased(button)` (0 left, 1 middle, 2 right); `pointerDelta` and `wheelDelta` are `{ x, y }` for the last frame.
 - Pointer position comes from events: `getInput().use(handler)` with a handler typed `InputEventHandler`, `(ev, type) => boolean`; for `type === 'pointerdown'` read `ev.offsetX` / `ev.offsetY`. Return false so the event goes on; call `getInput().unuse(handler)` in `onDetached`.
-- Rebindable keys and gamepads: `new InputActionMap(name, actions)`, `getInput().addActionMap(map)`, then `map.value(action)` / `map.pressed(action)`; in `onFixedUpdate` use `map.consumePressed(action)`.
+- Rebindable keys and gamepads: `new InputActionMap(name, actions)`, `getInput().addActionMap(map)`, then `map.value(action)` / `map.pressed(action)`; in `onFixedUpdate` use `map.consumePressed(action)`. Bindings are `{ key }`, `{ keys2d }`, `{ mouse }`, `{ pointer: 'delta' }` (also a finger), `{ pointer: 'pinch' }` (two fingers), `{ wheel }` and `{ pad }` (also the sticks and buttons on a touch screen, see the skill `user-interface`).
 
 ## Motion that does not depend on frame rate
 - Scale every per-frame change by `deltaTime` (`speed * deltaTime`). For smoothing use `t = 1 - Math.exp(-rate * deltaTime)`, not a fixed lerp factor. Physics forces go in `onFixedUpdate`.

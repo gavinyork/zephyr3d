@@ -1,6 +1,6 @@
 ---
 name: user-interface
-description: Make in-game user interfaces (HUDs, menus, dialogs) as .zui files with a common theme, reuse parts such as item slots, keep them clear of the notch of phones, let them fade and slide in, put health bars over nodes of the scene, check them on several screens, connect them to scripts, write element classes of your own, and test clicks and keys in a play session; read before adding any UI to a game.
+description: Make in-game user interfaces (HUDs, menus, dialogs) as .zui files with a common theme, reuse parts such as item slots, keep them clear of the notch of phones, let them fade and slide in, put health bars over nodes of the scene, add sticks and buttons for touch screens, check them on several screens, connect them to scripts, write element classes of your own, and test clicks and keys in a play session; read before adding any UI to a game.
 ---
 
 # User interfaces of the game
@@ -122,6 +122,16 @@ bar.set({ width: 120, height: 12, showEffect: 'fade' });
 - Without the game, in the editor window and in `ui_screenshot`, they stand side by side in the middle. `play_query` tells where they are, and `shown: false` for those behind the camera.
 - For a position in the scene without a node: `hud.project(point, scene.mainCamera)` returns `{ x, y, distance }` in units of the document, null behind the camera.
 
+## Sticks and buttons for touch screens
+A game that is played on phones needs them; the project templates for a third and first person player have them. To the game they are a gamepad, so a script with `{ pad: 'LS' }` and `{ pad: 'A' }` in its action map needs no change.
+
+- `{ class: "TouchControls", name: "touch", slot: { anchor: "fill" }, children: [...] }` in the HUD holds them. It keeps clear of the notch, and is only shown to players who touch the screen; `project_set_settings { touch_controls: "always" }` shows it with a mouse too.
+- `{ class: "VirtualStick", name: "stick", properties: { stick: "LS" }, slot: { anchorMin: [0, 0.4], anchorMax: [0.4, 1], offsets: [0, 0, 0, 0] } }`: its slot is the area for the thumb, much larger than the stick, which comes to the finger.
+- `padButton: "A"` of a Button makes it that button of the gamepad; it stays pressed while the finger slides off it.
+- A finger beside them is `{ pointer: 'delta' }`, which turns the camera, and two are `{ pointer: 'pinch' }`. Lock the pointer only for `ev.pointerType === 'mouse'`.
+- `getInput().lastDevice` is `keyboardMouse`, `gamepad` or `touch`, for the hints on the screen.
+- Two of them with the same stick or button: `ui_check` reports `duplicate_pad`.
+
 ## Scripts
 A script attached to the document keeps its logic with it. It gets the document as its host:
 
@@ -186,4 +196,5 @@ Start animations in `onAttached` with `requestUpdate()`; `update(dt)` then runs 
 - `{ type: "set_value", element: "player_name", value: "Alex" }` fills a text field, `submit: true` presses Enter in it too; a number moves a slider, and `true` or `false` switches a toggle. Scripts get the same events as from the player. Keys sent with `play_input` do not type into text fields.
 - Input takes effect in the next `play_step`; opening a file takes a few frames more. Step 5 or so before looking.
 - The arrow keys, `Enter` or `Space`, and `Escape` move, press and cancel as they do for players: `{ type: "key_tap", code: "ArrowDown" }`.
+- Fingers: `{ type: "click", finger: 1, x, y }` and a step show the touch controls. `{ type: "set_value", element: "stick", value: [0, 1] }` pushes the stick up until `[0, 0]`; `{ type: "pointer_down", finger: 2, element: "jump" }` holds a button.
 - `play_screenshot` shows the interface over the game.

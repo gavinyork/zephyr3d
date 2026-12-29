@@ -17,7 +17,7 @@ import { canvasToDataUrl, captureOnNextFrame, flushPendingCaptures } from './cap
 import { encodeBridgeResult, getNodeClassName, serializeEditablePropertyValue } from './mcpbridge';
 import { findMcpNode, mcpNodeId } from './mcpnodeid';
 import { getObjectEditableProperties } from './mcppropertyupdates';
-import { findUIPoint, queryUI, setUIValue } from './playui';
+import { findStickPoints, findUIPoint, queryUI, setUIValue } from './playui';
 
 export type PlayMode = 'step' | 'realtime';
 
@@ -38,6 +38,7 @@ const MAX_STACK_LINES = 12;
 const MAX_STEP_FRAMES = 3600;
 const MAX_QUERY_NODES = 200;
 const MAX_INPUT_EVENTS = 200;
+const MAX_FINGERS = 10;
 /** Longest wait for the GPU to take another frame, or to finish the frame to capture */
 const MAX_STALL_MS = 30000;
 
@@ -170,6 +171,8 @@ class PlaySession {
   private readonly _heldKeys = new Map<string, string>();
   private readonly _heldButtons = new Set<number>();
   private _pointer = { x: 0, y: 0 };
+  /** Where the fingers are that are on the screen */
+  private readonly _fingers = new Map<number, { x: number; y: number }>();
 
   constructor(app: Application, options: PlaySessionOptions, scene: string, startupScript: string) {
     this._app = app;
@@ -496,14 +499,33 @@ class PlaySession {
         continue;
       }
       if (type === 'pointer_down' || type === 'pointer_up' || type === 'pointer_move' || type === 'click') {
-        let x = Number.isFinite(Number(ev.x)) ? Number(ev.x) : this._pointer.x;
-        let y = Number.isFinite(Number(ev.y)) ? Number(ev.y) : this._pointer.y;
+        const finger = ev.finger === undefined ? 0 : Number(ev.finger);
+        if (finger !== 0 && !(Number.isInteger(finger) && finger > 0 && finger <= MAX_FINGERS)) {
+          return { err: `events[${i}]: finger must be a number from 1 to ${MAX_FINGERS}` };
+        }
+        const last = this._fingers.get(finger) ?? this._pointer;
+        let x = Number.isFinite(Number(ev.x)) ? Number(ev.x) : last.x;
+        let y = Number.isFinite(Number(ev.y)) ? Number(ev.y) : last.y;
         if (ev.element !== undefined) {
           const target = findUIPoint(ev.element);
           if (typeof target === 'string') {
             return { err: `events[${i}]: ${target}` };
           }
           ({ x, y } = target);
+        }
+        if (finger) {
+          if ((type === 'pointer_up' || type === 'pointer_move') && !this._fingers.has(finger)) {
+            return { err: `events[${i}]: finger ${finger} is not on the screen, use pointer_down first` };
+          }
+          if (type === 'pointer_down' || type === 'click') {
+            this.dispatchFinger(canvas, 'pointerdown', finger, { x, y });
+          } else {
+            this.dispatchFinger(canvas, 'pointermove', finger, { x, y });
+          }
+          if (type === 'pointer_up' || type === 'click') {
+            this.dispatchFinger(canvas, 'pointerup', finger, { x, y });
+          }
+          continue;
         }
         const button = Number.isInteger(ev.button) ? Number(ev.button) : 0;
         const movement = { x: x - this._pointer.x, y: y - this._pointer.y };
@@ -524,6 +546,26 @@ class PlaySession {
         continue;
       }
       if (type === 'set_value') {
+        const push = findStickPoints(ev.element, ev.value);
+        if (typeof push === 'string') {
+          return { err: `events[${i}]: ${push}` };
+        }
+        if (push) {
+          // Beyond the fingers of the other events
+          const finger = MAX_FINGERS + (push.stick === 'LS' ? 1 : 2);
+          const isHeld = this._fingers.has(finger);
+          if (push.from.x === push.to.x && push.from.y === push.to.y) {
+            if (isHeld) {
+              this.dispatchFinger(canvas, 'pointerup', finger, push.to);
+            }
+            continue;
+          }
+          if (!isHeld) {
+            this.dispatchFinger(canvas, 'pointerdown', finger, push.from);
+          }
+          this.dispatchFinger(canvas, 'pointermove', finger, push.to);
+          continue;
+        }
         const err = setUIValue(ev.element, ev.value, !!ev.submit);
         if (err) {
           return { err: `events[${i}]: ${err}` };
@@ -560,6 +602,7 @@ class PlaySession {
     return {
       heldKeys: [...this._heldKeys.keys()],
       heldPointerButtons: [...this._heldButtons],
+      fingers: [...this._fingers.keys()].filter((finger) => finger > 0 && finger <= MAX_FINGERS),
       pointer: this._pointer,
       frame: this._frame,
       err: null
@@ -575,6 +618,36 @@ class PlaySession {
   private dispatchKey(target: HTMLElement, type: 'keydown' | 'keyup', code: string, key: string) {
     target.dispatchEvent(
       new KeyboardEvent(type, { code, key, bubbles: true, cancelable: true, ...this.modifiers() })
+    );
+  }
+
+  /** Puts a finger on the screen, moves it or lifts it. Fingers are numbered from 1. */
+  private dispatchFinger(
+    target: HTMLElement,
+    type: 'pointerdown' | 'pointerup' | 'pointermove',
+    finger: number,
+    { x, y }: { x: number; y: number }
+  ) {
+    const rect = target.getBoundingClientRect();
+    if (type === 'pointerup') {
+      this._fingers.delete(finger);
+    } else {
+      this._fingers.set(finger, { x, y });
+    }
+    target.dispatchEvent(
+      new PointerEvent(type, {
+        clientX: rect.left + x,
+        clientY: rect.top + y,
+        button: type === 'pointermove' ? -1 : 0,
+        buttons: type === 'pointerup' ? 0 : 1,
+        // Far from the mouse, which is 1
+        pointerId: 100 + finger,
+        pointerType: 'touch',
+        isPrimary: this._fingers.size < 2,
+        bubbles: true,
+        cancelable: true,
+        ...this.modifiers()
+      })
     );
   }
 

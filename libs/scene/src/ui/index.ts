@@ -10,6 +10,7 @@ export * from './safe_area';
 export * from './node_layer';
 export * from './widgets';
 export * from './controls';
+export * from './touch_controls';
 export * from './scroll_view';
 export * from './text_input';
 export * from './document';

@@ -12,6 +12,8 @@ import {
   UIText,
   UITextInput,
   UIToggle,
+  UITouchControls,
+  UIVirtualStick,
   getDevice,
   getEngine
 } from '@zephyr3d/scene';
@@ -84,6 +86,7 @@ function describeElement(document: UIDocument, element: UIElement) {
     shown: element.visibleInTree,
     ...(text ? { text } : {}),
     ...(hasValue ? { value: element.value } : {}),
+    ...(element instanceof UIVirtualStick ? { value: [element.value.x, element.value.y] } : {}),
     ...(element.interactive ? { enabled: element.enabledInTree } : {}),
     ...(document.focusedElement === element ? { focused: true } : {})
   };
@@ -148,7 +151,15 @@ function findTarget(ref: unknown): { document: UIDocument; element: UIElement } 
   if (!target) {
     return `no open user interface has an element '${ref}'; play_query with ui: true lists them`;
   }
-  return target.element.visibleInTree ? target : `'${ref}' is not visible`;
+  if (target.element.visibleInTree) {
+    return target;
+  }
+  for (let e: UIElement | null = target.element; e; e = e.parent) {
+    if (e instanceof UITouchControls && !e.visible && !getEngine().ui.touchControlsShown) {
+      return `'${ref}' is only shown while the game is played by touch: click with finger: 1 somewhere and step a frame first, or set touch_controls to always with project_set_settings`;
+    }
+  }
+  return `'${ref}' is not visible`;
 }
 
 /**
@@ -187,6 +198,43 @@ export function setUIValue(ref: unknown, value: unknown, submit: boolean): strin
     return `'${ref}' does not take ${JSON.stringify(value)}: text fields take a text, sliders a number and toggles true or false`;
   }
   return null;
+}
+
+/**
+ * Finds where a finger has to go to push a virtual stick.
+ *
+ * @param value - How far, as [x, y] with +y up
+ * @returns The points of the canvas it is put down at and moved to, or why that is not possible as a text.
+ * Null if the element is no stick.
+ */
+export function findStickPoints(ref: unknown, value: unknown) {
+  const target = findTarget(ref);
+  if (typeof target === 'string') {
+    return target;
+  }
+  const { document, element } = target;
+  if (!(element instanceof UIVirtualStick)) {
+    return null;
+  }
+  if (!Array.isArray(value) || value.length !== 2 || !value.every(Number.isFinite)) {
+    return `'${ref}' is a stick, which takes [x, y] from -1 to 1 with y up; [0, 0] lets go of it`;
+  }
+  if (!element.enabledInTree) {
+    return `'${ref}' is not enabled`;
+  }
+  const { x, y } = element.center;
+  const radius = element.baseSize / 2;
+  const ratio = document.scale / getDevice().getScaleX();
+  const toCanvas = (x: number, y: number) => {
+    const point = { x, y };
+    element.documentTransform.transformPoint(x, y, point);
+    return { x: point.x * ratio, y: point.y * ratio };
+  };
+  return {
+    stick: element.stick,
+    from: toCanvas(x, y),
+    to: toCanvas(x + value[0] * radius, y - value[1] * radius)
+  };
 }
 
 /**

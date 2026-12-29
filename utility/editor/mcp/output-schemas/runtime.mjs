@@ -143,6 +143,7 @@ export default {
       int('Button: 0 primary, 1 middle, 2 secondary'),
       'Pointer buttons held down after the events'
     ),
+    fingers: arr(int('Number of the finger'), 'Fingers on the screen after the events'),
     pointer: obj(
       { x: num('Canvas pixels from the left'), y: num('Canvas pixels from the top') },
       'Pointer position'

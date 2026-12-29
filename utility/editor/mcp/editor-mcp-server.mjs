@@ -2070,6 +2070,12 @@ const BASE_TOOLS = [
           description:
             "Theme (.ztheme under /assets) of the user interfaces that have none of their own, also in play; '' for none."
         },
+        touch_controls: {
+          type: 'string',
+          enum: ['auto', 'always', 'never'],
+          description:
+            'When the TouchControls elements of user interfaces are shown, also in play: auto to players who touch the screen, always also with a mouse, to try them out.'
+        },
         default_splash: {
           type: 'boolean',
           description: 'Show the engine splash screen with the loading progress while the build starts.'
@@ -2443,7 +2449,7 @@ const BASE_TOOLS = [
   {
     name: 'ui_check',
     description:
-      'Look for layout problems of a user interface on several screens: elements that stick out of the screen (outside), text that is cut off (truncated), text that sticks out of its element or elements that stick out of the box, row, column or grid they are in (overflow), text and buttons under the notch of a phone (unsafe, only with safe_insets), buttons on top of one another (overlap), elements without a size (empty), text below 10 or buttons below 24 pixels (small), files that do not exist (missing_asset), regions an image atlas does not have (missing_region), names of elements to focus that do not exist (missing_element), style names the theme does not have (missing_style), samples of a theme that are not used for there is another one (duplicate_style), and instances that can not show their source (not_loaded). What is wrong in an instance is told of the instance. sizes defaults to the design screen, 1280x720, 2560x1080 and 1024x768; add phones such as [844, 390] or [390, 844] if the game runs there.',
+      'Look for layout problems of a user interface on several screens: elements that stick out of the screen (outside), text that is cut off (truncated), text that sticks out of its element or elements that stick out of the box, row, column or grid they are in (overflow), text and buttons under the notch of a phone (unsafe, only with safe_insets), buttons on top of one another (overlap), elements without a size (empty), text below 10 or buttons below 24 pixels (small), files that do not exist (missing_asset), regions an image atlas does not have (missing_region), names of elements to focus that do not exist (missing_element), style names the theme does not have (missing_style), samples of a theme that are not used for there is another one (duplicate_style), instances that can not show their source (not_loaded), and two virtual sticks or buttons for the same one of the gamepad (duplicate_pad). What is wrong in an instance is told of the instance. sizes defaults to the design screen, 1280x720, 2560x1080 and 1024x768; add phones such as [844, 390] or [390, 844] if the game runs there.',
     inputSchema: {
       type: 'object',
       required: ['path'],
@@ -3769,7 +3775,7 @@ const BASE_TOOLS = [
   {
     name: 'play_input',
     description:
-      'Send keyboard and pointer input to the running game, as events on its canvas that scripts read through getInput(). Events apply in order before the next frame. key_down holds a key across play_step calls until key_up; key_tap presses and releases it so getInput().keyPressed sees it on the next frame (isKeyDown does not). Keys are KeyboardEvent.code values (KeyW, Space, ArrowUp, ShiftLeft); key values (w, Shift) are accepted too. Pointer x and y are canvas pixels from the top left; click is pointer_down plus pointer_up. Pointer events take element instead of x and y: the name of an element of an open user interface, such as a button, or its path from play_query. That fails when the element is hidden or covered; one in a scroll view is scrolled to first. set_value { element, value } fills a text field (text), moves a slider (number) or switches a toggle (true or false) as the player would, with submit: true for Enter in a text field; keys do not type into text fields. Returns the held keys and buttons.',
+      'Send keyboard and pointer input to the running game, as events on its canvas that scripts read through getInput(). Events apply in order before the next frame. key_down holds a key across play_step calls until key_up; key_tap presses and releases it so getInput().keyPressed sees it on the next frame (isKeyDown does not). Keys are KeyboardEvent.code values (KeyW, Space, ArrowUp, ShiftLeft); key values (w, Shift) are accepted too. Pointer x and y are canvas pixels from the top left; click is pointer_down plus pointer_up. Pointer events take element instead of x and y: the name of an element of an open user interface, such as a button, or its path from play_query. That fails when the element is hidden or covered; one in a scroll view is scrolled to first. set_value { element, value } fills a text field (text), moves a slider (number) or switches a toggle (true or false) as the player would, with submit: true for Enter in a text field; keys do not type into text fields. On a virtual stick set_value takes [x, y] from -1 to 1 with y up, and holds it there until [0, 0]. With finger, a number from 1, pointer events are touches of that finger instead of the mouse, several at a time if wanted: two that move apart zoom in where the game supports it. The game then sees getInput().lastDevice touch and shows its touch controls. Returns the held keys and buttons and the fingers on the screen.',
     inputSchema: {
       type: 'object',
       required: ['events'],
@@ -3791,9 +3797,10 @@ const BASE_TOOLS = [
               x: { type: 'number' },
               y: { type: 'number' },
               element: { type: 'string', description: 'Pointer events and set_value: element of the user interface.' },
-              value: { description: 'set_value: a text, a number, or true or false.' },
+              value: { description: 'set_value: a text, a number, true or false, or [x, y] for a stick.' },
               submit: { type: 'boolean', description: 'set_value: press Enter in the text field afterwards.' },
               button: { type: 'integer', description: '0 primary, 1 middle, 2 secondary.' },
+              finger: { type: 'integer', minimum: 1, maximum: 10, description: 'Pointer events: the finger that touches the screen.' },
               delta_x: { type: 'number' },
               delta_y: { type: 'number' }
             }
@@ -7217,6 +7224,7 @@ const handlers = {
       'startup_scene',
       'startup_script',
       'ui_theme',
+      'touch_controls',
       'default_splash',
       'splash_background',
       'preferred_rhi',

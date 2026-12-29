@@ -12,6 +12,7 @@ import { getDesktopAPI, type DesktopBuildCheckMessage } from '../core/services/d
 const RENDER_SCALES = [0, 1, 1.25, 1.5, 2];
 const RHI_NAMES: Record<string, string> = { webgpu: 'WebGPU', webgl2: 'WebGL2', webgl: 'WebGL2' };
 const SCRIPT_EXTENSIONS = ['.ts', '.js'];
+const TOUCH_CONTROLS = ['auto', 'always', 'never'];
 
 /** Project settings as the tools name them */
 function describeSettings(settings: ProjectSettings) {
@@ -21,6 +22,7 @@ function describeSettings(settings: ProjectSettings) {
     startup_scene: settings.startupScene ?? '',
     startup_script: settings.startupScript ?? '',
     ui_theme: settings.uiTheme ?? '',
+    touch_controls: settings.touchControls ?? 'auto',
     default_splash: settings.defaultSplash !== false,
     splash_background: settings.splashBackground ?? '',
     preferred_rhi: [...(settings.preferredRHI ?? [])],
@@ -120,6 +122,13 @@ export async function setProjectSettingsTool(editor: Editor, params: any) {
     if (has('ui_theme')) {
       settings.uiTheme = (await assetPathSetting('ui_theme', params.ui_theme, ['.ztheme'])) || undefined;
       changed.push('ui_theme');
+    }
+    if (has('touch_controls')) {
+      if (!TOUCH_CONTROLS.includes(params.touch_controls)) {
+        throw new Error(`touch_controls must be one of ${TOUCH_CONTROLS.join(', ')}`);
+      }
+      settings.touchControls = params.touch_controls === 'auto' ? undefined : params.touch_controls;
+      changed.push('touch_controls');
     }
     if (has('default_splash')) {
       settings.defaultSplash = booleanSetting('default_splash', params.default_splash);

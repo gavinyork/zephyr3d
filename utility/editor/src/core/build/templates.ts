@@ -279,7 +279,7 @@ application.ready().then(async () => {
   getEngine().resourceManager.setModelLoader('model/gltf-binary', new GLTFImporter());
   getEngine().resourceManager.setModelLoader('model/fbx', new FBXImporter());
   getEngine().resourceManager.setModelLoader('model/obj', new OBJImporter());
-  ${settings.uiTheme ? `getEngine().ui.theme = ${JSON.stringify(settings.uiTheme)};\n  ` : ''}${physics ? `// Before the startup scene, so it is simulated from its first frame\n  await initPhysics(rapierPhysics);\n  ` : ''}${
+  ${settings.uiTheme ? `getEngine().ui.theme = ${JSON.stringify(settings.uiTheme)};\n  ` : ''}${settings.touchControls ? `getEngine().ui.touchControls = ${JSON.stringify(settings.touchControls)};\n  ` : ''}${physics ? `// Before the startup scene, so it is simulated from its first frame\n  await initPhysics(rapierPhysics);\n  ` : ''}${
     splash
       ? `// The splash screen of index.html shows the loading until the startup scene is drawn
   const splashScreen = (window as any).${SPLASH_SCREEN_GLOBAL};
@@ -388,6 +388,7 @@ application.ready().then(async () => {
   getEngine().resourceManager.setModelLoader('model/fbx', new FBXImporter());
   getEngine().resourceManager.setModelLoader('model/obj', new OBJImporter());
   getEngine().ui.theme = settings.uiTheme ?? '';
+  getEngine().ui.touchControls = settings.touchControls ?? 'auto';
   application.run();
   await getEngine().startup(settings.startupScene ?? '', settings.startupScript);
   await application.nextFrame();
@@ -436,6 +437,10 @@ export function generateIndexHTML(options: {
       canvas {
         display: block;
         touch-action: none;
+        /* A finger that rests on it would select text */
+        -webkit-touch-callout: none;
+        -webkit-user-select: none;
+        user-select: none;
         overscroll-behavior: contain;
         overflow: hidden;
         outline: none;

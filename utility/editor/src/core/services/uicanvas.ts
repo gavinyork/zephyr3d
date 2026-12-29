@@ -1,7 +1,15 @@
 import type { Nullable } from '@zephyr3d/base';
 import type { UIDocument, UIElement, UIPanel, UISize, UIRect } from '@zephyr3d/scene';
 import type { UIStack } from '@zephyr3d/scene';
-import { UIBox, UICanvas, UICanvasSlot, UINodeLayer, UIProgressBar, UITextInput } from '@zephyr3d/scene';
+import {
+  UIBox,
+  UICanvas,
+  UICanvasSlot,
+  UINodeLayer,
+  UIProgressBar,
+  UITextInput,
+  UIVirtualStick
+} from '@zephyr3d/scene';
 import type { UIElementSpec } from './uielements';
 import { isContainer } from './uielements';
 
@@ -83,13 +91,18 @@ export function pickContainer(document: UIDocument, x: number, y: number, except
 }
 
 /**
- * Whether other elements are put into one. Bars and text fields could have some, but seldom do. A node layer
- * covers the screen, and what is dropped there seldom is to follow a node.
+ * Whether other elements are put into one. Bars, text fields and sticks could have some, but seldom do. A
+ * node layer covers the screen, and what is dropped there seldom is to follow a node.
  */
 function holdsElements(element: UIElement) {
   return (
     isContainer(element) &&
-    !(element instanceof UIProgressBar || element instanceof UITextInput || element instanceof UINodeLayer)
+    !(
+      element instanceof UIProgressBar ||
+      element instanceof UITextInput ||
+      element instanceof UIVirtualStick ||
+      element instanceof UINodeLayer
+    )
   );
 }
 
@@ -335,6 +348,15 @@ export function getInitialSpec(className: string): UIElementSpec & { size: [numb
       return { class: className, name: 'row', properties: { spacing: 16 }, size: [500, 100] };
     case 'UISafeArea':
       return { class: className, name: 'safeArea', size: [1920, 1080] };
+    case 'UITouchControls':
+      return { class: className, name: 'touch', size: [1920, 1080] };
+    case 'UIVirtualStick':
+      return {
+        class: className,
+        name: 'stick',
+        properties: { restPosition: [0, 1] },
+        size: [600, 500]
+      };
     case 'UINodeLayer':
       return { class: className, name: 'nodeLayer', size: [1920, 1080] };
     case 'UIVBox':

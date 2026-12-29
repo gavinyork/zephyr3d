@@ -322,7 +322,14 @@ export const thirdPersonTemplate: ProjectTemplate = {
         ['Mouse', 'Turn the camera'],
         ['Wheel', 'Zoom'],
         ['Esc', 'Release the mouse']
-      ]
+      ],
+      touch: {
+        help: 'Walk with the stick, drag beside it to look around',
+        buttons: [
+          ['A', 'Jump'],
+          ['LB', 'Run']
+        ]
+      }
     });
   }
 };
@@ -373,7 +380,15 @@ export const firstPersonTemplate: ProjectTemplate = {
         ['Click', 'Push what is in front of you'],
         ['Esc', 'Release the mouse']
       ],
-      crosshair: true
+      crosshair: true,
+      touch: {
+        help: 'Walk with the stick, drag beside it to look around',
+        buttons: [
+          ['A', 'Jump'],
+          ['LB', 'Run'],
+          ['RT', 'Push']
+        ]
+      }
     });
   }
 };
@@ -439,7 +454,7 @@ export const showroomTemplate: ProjectTemplate = {
       help: 'Look around',
       controls: [
         ['Drag', 'Turn'],
-        ['Wheel', 'Zoom']
+        ['Wheel or pinch', 'Zoom']
       ]
     });
   }

@@ -105,6 +105,8 @@ export class DepsListView extends ListView<{}, { name: string; version: string }
 export class DlgProjectSettings extends DialogRenderer<ProjectSettings> {
   private static readonly RENDER_SCALE_ITEMS = [0, 1, 1.25, 1.5, 2];
   private static readonly RENDER_SCALE_LABELS = ['System', '1.0', '1.25', '1.5', '2.0'];
+  private static readonly TOUCH_CONTROLS = ['auto', 'always', 'never'] as const;
+  private static readonly TOUCH_CONTROLS_LABELS = ['Auto', 'Always', 'Never'];
   private _vfs: VFS;
   private _info: ProjectInfo;
   private _settings: ProjectSettings;
@@ -242,6 +244,18 @@ export class DlgProjectSettings extends DialogRenderer<ProjectSettings> {
           }
         });
       }
+    }
+
+    const { TOUCH_CONTROLS, TOUCH_CONTROLS_LABELS } = DlgProjectSettings;
+    const touchControls = [TOUCH_CONTROLS.indexOf(this._settings.touchControls ?? 'auto')] as [number];
+    if (ImGui.Combo('Touch Controls', touchControls, TOUCH_CONTROLS_LABELS)) {
+      const mode = TOUCH_CONTROLS[touchControls[0]];
+      this._settings.touchControls = mode === 'auto' ? undefined : mode;
+    }
+    if (ImGui.IsItemHovered()) {
+      ImGui.SetTooltip(
+        'When the sticks and buttons in a Touch Controls element are shown.\nAuto: to players who touch the screen. Always: also with a mouse, to try them out.'
+      );
     }
 
     const items = [

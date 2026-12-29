@@ -7,6 +7,7 @@ import {
   UINodeLayer,
   UIProgressBar,
   UISafeArea,
+  UIVirtualStick,
   UIText
 } from '@zephyr3d/scene';
 import type { UIEditSession } from './uieditsession';
@@ -67,7 +68,8 @@ function editSelection<T>(
 export function getTargetContainer(session: UIEditSession): UIPanel {
   let element: UIElement | null = session.selection[session.selection.length - 1] ?? null;
   // What is added after a button or a slider is rarely meant to be in it
-  const isControl = () => element instanceof UIControl || element instanceof UIProgressBar;
+  const isControl = () =>
+    element instanceof UIControl || element instanceof UIProgressBar || element instanceof UIVirtualStick;
   while (element && (!isContainer(element) || (isControl() && element.parent))) {
     element = element.parent;
   }

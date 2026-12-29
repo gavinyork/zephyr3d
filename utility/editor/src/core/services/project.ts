@@ -1,5 +1,6 @@
 import type { HttpDirectoryReader, Immutable, VFS } from '@zephyr3d/base';
 import type { DeviceProfile } from '@zephyr3d/device';
+import type { UITouchControlsMode } from '@zephyr3d/scene';
 import { DerivedAssetService } from './derivedassets';
 import { CheckpointJournal } from './checkpoints';
 import { HttpFS, MemoryFS, PathUtils, randomUUID } from '@zephyr3d/base';
@@ -61,6 +62,8 @@ export type ProjectSettings = {
   startupScript?: string;
   /** Theme of the user interfaces that have none of their own, a .ztheme file */
   uiTheme?: string;
+  /** When sticks and buttons for the touch screen are shown; defaults to auto, see UIManager.touchControls */
+  touchControls?: UITouchControlsMode;
   /** Show the engine's splash screen (logo and loading progress) in builds and previews; defaults to true */
   defaultSplash?: boolean;
   /** CSS color of the splash screen */
@@ -227,7 +230,9 @@ export class ProjectService {
     );
     setSkinInfluenceLimit(settings?.skinInfluenceLimit);
     if (tryGetApp()?.engine) {
-      getEngine().ui.theme = settings?.uiTheme ?? '';
+      const { ui } = getEngine();
+      ui.theme = settings?.uiTheme ?? '';
+      ui.touchControls = settings?.touchControls ?? 'auto';
     }
   }
   static async listProjects(): Promise<ProjectInfo[]> {

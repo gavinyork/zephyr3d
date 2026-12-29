@@ -3,11 +3,12 @@ import type { GamepadButtonName, GamepadStickName, GamepadState } from './gamepa
 import { GamepadButtons } from './gamepad';
 
 /**
- * Input device last used to operate an action, e.g. to show matching button prompts.
+ * Input device last used to operate an action, e.g. to show matching button prompts. `touch` stands for
+ * fingers and pens on the screen, also when they are on the sticks and buttons of a {@link VirtualGamepad}.
  *
  * @public
  */
-export type InputDeviceKind = 'keyboardMouse' | 'gamepad';
+export type InputDeviceKind = 'keyboardMouse' | 'gamepad' | 'touch';
 
 /**
  * One source of an action's value.
@@ -17,7 +18,8 @@ export type InputDeviceKind = 'keyboardMouse' | 'gamepad';
  * - `keys2d`: four keys forming a 2D axis; `up` is +y.
  * - `mouse`: a mouse button by `MouseEvent.button` (0 left, 1 middle, 2 right).
  * - `pointer`: pointer movement this frame in CSS pixels, also while pointer-locked.
- *   `'delta'` is 2D with +y up.
+ *   `'delta'` is 2D with +y up. `'pinch'` is how far two fingers moved apart, negative
+ *   when they came together.
  * - `wheel`: wheel movement this frame, in pixels.
  * - `pad`: a button, a stick (`'LS'`, `'RS'`, 2D, +y up) or one axis of a stick
  *   (`'LS.x'`, `'RS.y'` ...) of the active gamepad.
@@ -34,7 +36,7 @@ export type InputBinding = (
   | { keys: [positive: string, negative: string] }
   | { keys2d: { up: string; down: string; left: string; right: string } }
   | { mouse: number }
-  | { pointer: 'delta' | 'deltaX' | 'deltaY' }
+  | { pointer: 'delta' | 'deltaX' | 'deltaY' | 'pinch' }
   | { wheel: 'x' | 'y' }
   | { pad: GamepadButtonName | GamepadStickName | `${GamepadStickName}.${'x' | 'y'}` }
 ) & {
@@ -76,6 +78,7 @@ export interface InputStateSource {
   mousePressed(button: number): boolean;
   mouseReleased(button: number): boolean;
   readonly pointerDelta: Readonly<{ x: number; y: number }>;
+  readonly pinchDelta: number;
   readonly wheelDelta: Readonly<{ x: number; y: number }>;
   readonly gamepad: Nullable<GamepadState>;
 }
@@ -332,6 +335,8 @@ function evaluateBinding(b: InputBinding, src: InputStateSource, dt: number) {
     if (b.pointer === 'delta') {
       result.x = d.x;
       result.y = -d.y;
+    } else if (b.pointer === 'pinch') {
+      result.x = src.pinchDelta;
     } else {
       result.x = b.pointer === 'deltaX' ? d.x : -d.y;
     }

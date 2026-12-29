@@ -87,6 +87,10 @@ const CLASS_DESCRIPTIONS: Record<string, string> = {
   UIText: 'Text of one or more lines.',
   UIImage: 'An image, also nine-slice, tiled or uncovered in part.',
   UIProgressBar: 'A bar that is filled as far as its value, for health and loading.',
+  UITouchControls:
+    'A SafeArea for the sticks and buttons of a game that is played by touch. The game shows it only to who touches the screen, see touch_controls of project_set_settings. It has to cover the screen (anchor fill).',
+  UIVirtualStick:
+    'A thumbstick for the touch screen. It moves stick LS or RS of the gamepad, so input actions with { pad: "LS" } work with it. The element is the area where the thumb can be put, usually the lower left part of the screen, with restPosition [0, 1]. Buttons beside it are UIButton with padButton, such as "A".',
   UIInstance:
     'Shows another .zui file, its source, as a part of this one: for what is used many times, such as the slots of an inventory. As large as the design screen of that file, or as its content with fitContent.'
 };

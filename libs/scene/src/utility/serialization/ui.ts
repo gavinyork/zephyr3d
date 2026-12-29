@@ -1,6 +1,7 @@
 import type { GenericConstructor, Nullable } from '@zephyr3d/base';
 import { mimeTypeOf } from '@zephyr3d/base';
 import { getEngine } from '../../app/api';
+import { GamepadButtons } from '../../app/gamepad';
 import { getRuntimeScriptProperties } from '../../app/runtimescript';
 import { IMAGE_ATLAS_EXTENSION, isImageAtlasPath } from '../../asset/image_atlas';
 import { ScriptAttachment } from '../../scene/script_attachment';
@@ -23,6 +24,7 @@ import {
 } from '../../ui/slot';
 import { UITextInput } from '../../ui/text_input';
 import { UITheme, UI_THEME_EXTENSION } from '../../ui/theme';
+import { UITouchControls, UIVirtualStick } from '../../ui/touch_controls';
 import { UIBox, UIButton, UIControl, UIImage, UIProgressBar, UIText } from '../../ui/widgets';
 import { JSONData } from './json';
 import type { PropertyAccessor, PropertyAccessorOptions, SerializableClass } from './types';
@@ -81,7 +83,10 @@ function prop(name: string, type: ScalarType, description: string, options: Prop
     description,
     options: {
       ...rest,
-      enum: values && { labels: values.map((v) => v[0].toUpperCase() + v.slice(1)), values: [...values] }
+      enum: values && {
+        labels: values.map((v) => (v ? v[0].toUpperCase() + v.slice(1) : 'None')),
+        values: [...values]
+      }
     },
     get(value) {
       const current = this[key];
@@ -650,6 +655,45 @@ function getProgressBarProps(): PropertyAccessor[] {
   ];
 }
 
+function getVirtualStickProps(): PropertyAccessor[] {
+  const thumb = { group: 'Thumb' };
+  return [
+    prop('Stick', 'string', 'The stick of a gamepad it stands for: LS is the left one, RS the right one.', {
+      values: ['LS', 'RS']
+    }),
+    prop(
+      'Floating',
+      'bool',
+      'The stick comes to where the finger is put down in the element. When off, it stays in its place.'
+    ),
+    prop(
+      'RestPosition',
+      'vec2',
+      'Where in the element the stick is while nobody uses it: 0, 0 is the upper left corner, 1, 1 the lower right one.',
+      { minValue: 0, maxValue: 1 }
+    ),
+    style('BaseSize', 'float', 'Diameter of the circle the thumb moves in.', { minValue: 0 }),
+    style(
+      'IdleOpacity',
+      'float',
+      'How much of the stick is seen while nobody uses it. It is fully there under a finger.',
+      { minValue: 0, maxValue: 1 }
+    ),
+    style('ThumbSize', 'float', 'Diameter of the thumb.', { ...thumb, minValue: 0 }),
+    style('ThumbColor', 'rgba', 'Color of the thumb, or tint of its image.', thumb),
+    style('ThumbImage', 'asset', 'Image of the thumb.', { ...thumb, mimeTypes: IMAGE_TYPES }),
+    imageRegion(
+      'ThumbImage',
+      'The image of the atlas for the thumb. The atlas can be that of Image.',
+      'Thumb'
+    ),
+    style('ThumbRadius', 'vec4', 'Rounds the corners of the thumb, which is a circle when not set.', {
+      ...thumb,
+      minValue: 0
+    })
+  ];
+}
+
 function getToggleProps(): PropertyAccessor[] {
   const mark = { group: 'Mark' };
   return [
@@ -1042,6 +1086,7 @@ export function getUIClasses(): SerializableClass[] {
     define(UIInstance, 'UIInstance', UIElement, getInstanceProps),
     define(UICanvas, 'UICanvas', UIPanel),
     define(UISafeArea, 'UISafeArea', UICanvas, getSafeAreaProps),
+    define(UITouchControls, 'UITouchControls', UISafeArea),
     define(UINodeLayer, 'UINodeLayer', UIPanel),
     define(UIOverlay, 'UIOverlay', UIPanel),
     define(UIStack, 'UIStack', UIPanel, () => [
@@ -1053,7 +1098,15 @@ export function getUIClasses(): SerializableClass[] {
     define(UIGrid, 'UIGrid', UIPanel, getGridProps),
     define(UIBox, 'UIBox', UIOverlay, getBoxProps),
     define(UIControl, 'UIControl', UIBox, getControlProps),
-    define(UIButton, 'UIButton', UIControl),
+    define(UIButton, 'UIButton', UIControl, () => [
+      prop(
+        'PadButton',
+        'string',
+        'Button of a gamepad that is held while a finger is on this one, for playing on a touch screen: whatever the game does with that button works with this one.',
+        { group: 'Input', values: ['', ...Object.keys(GamepadButtons)] }
+      )
+    ]),
+    define(UIVirtualStick, 'UIVirtualStick', UIBox, getVirtualStickProps),
     define(UIToggle, 'UIToggle', UIControl, getToggleProps),
     define(UITextInput, 'UITextInput', UIControl, getTextInputProps),
     define(UIProgressBar, 'UIProgressBar', UIBox, getProgressBarProps),

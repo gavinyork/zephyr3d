@@ -6,6 +6,7 @@ import { UIDocument } from '../../../../libs/scene/src/ui/document';
 import { UIManager } from '../../../../libs/scene/src/ui/manager';
 import { UICanvas } from '../../../../libs/scene/src/ui/panels';
 import { UITextInput } from '../../../../libs/scene/src/ui/text_input';
+import { UITouchControls } from '../../../../libs/scene/src/ui/touch_controls';
 import { UIButton } from '../../../../libs/scene/src/ui/widgets';
 import { ResourceManager } from '../../../../libs/scene/src/utility/serialization/manager';
 
@@ -219,6 +220,36 @@ describe('UIManager', () => {
     pointer('pointerup', 5, 5);
     expect(log).toEqual(['pointerup', 'click']);
     expect(hud.document.isPointerCaptured(7)).toBe(false);
+  });
+
+  test('shows touch controls to who plays by touch', async () => {
+    const { ui, input } = setup();
+    const document = new UIDocument(new UICanvas());
+    const controls = (document.root as UICanvas).addChild(new UITouchControls());
+    await ui.open(document);
+    expect(controls.visible).toBe(false);
+    const setDevice = (lastDevice: string) => {
+      Object.assign(input, { lastDevice });
+      ui._update(0.016);
+    };
+    setDevice('touch');
+    expect(controls.visibleInTree).toBe(true);
+    // They appear and go away with their effect, and the one that is hidden stays hidden
+    controls.showEffect = 'fade';
+    setDevice('gamepad');
+    expect(controls.visible).toBe(false);
+    expect(controls._isDrawn).toBe(true);
+    controls.visible = false;
+    setDevice('touch');
+    expect(controls.visible).toBe(false);
+    controls.visible = true;
+    expect(controls.visible).toBe(true);
+    ui.touchControls = 'never';
+    ui._update(0.016);
+    expect(controls.visible).toBe(false);
+    ui.touchControls = 'always';
+    setDevice('keyboardMouse');
+    expect(controls.visible).toBe(true);
   });
 
   test('a modal document takes all input and gives the locked mouse back', async () => {

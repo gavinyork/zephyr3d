@@ -1,8 +1,11 @@
 import type { Immutable, Nullable } from '@zephyr3d/base';
 import { Vector2, Vector4 } from '@zephyr3d/base';
 import type { ParagraphLayout } from '../text/runtime/paragraph';
+import { getApp } from '../app/api';
+import type { GamepadButtonName } from '../app/gamepad';
 import { layoutParagraph } from '../text/runtime/paragraph';
 import { UIElement } from './element';
+import type { UIPointerEvent } from './events';
 import type { UIBoxStyle, UIImageMode, UIPainter } from './painter';
 import { UIOverlay } from './panels';
 import { UIOverlaySlot, UISlot } from './slot';
@@ -455,12 +458,59 @@ export class UIControl extends UIBox {
  * @public
  */
 export class UIButton extends UIControl {
+  private _padButton: GamepadButtonName | '' = '';
+  /** The pointers that hold the button of the gamepad */
+  private readonly _holding: Set<number> = new Set();
   constructor() {
     super();
     this.cursor = 'pointer';
   }
+  /**
+   * Button of the {@link InputManager.virtualGamepad} that is held while a finger or the mouse is on this one,
+   * also when it slides off. Actions with a binding such as `{ pad: 'A' }` work with it as they do with a
+   * gamepad. Empty for none.
+   */
+  get padButton() {
+    return this._padButton;
+  }
+  set padButton(value: GamepadButtonName | '') {
+    value ??= '';
+    if (value !== this._padButton) {
+      this.releasePadButton();
+      this._padButton = value;
+    }
+  }
+  get state(): UIControlState {
+    return this._holding.size > 0 && this.enabledInTree ? 'pressed' : super.state;
+  }
+  onPointer(ev: UIPointerEvent): void {
+    super.onPointer(ev);
+    if (ev.type === 'pointerdown' && this._padButton) {
+      this._holding.add(ev.pointerId);
+      this.holdPadButton(1);
+    } else if (ev.type === 'pointerup' || ev.type === 'pointercancel') {
+      if (this._holding.has(ev.pointerId)) {
+        this._holding.delete(ev.pointerId);
+        if (this._holding.size === 0) {
+          this.holdPadButton(0);
+        }
+      }
+    }
+  }
   protected adoptSlot(old: UISlot) {
     return old.constructor === UISlot ? createLabelSlot() : super.adoptSlot(old);
+  }
+  private releasePadButton() {
+    if (this._holding.size > 0) {
+      this._holding.clear();
+      this.holdPadButton(0);
+    }
+  }
+  private holdPadButton(value: number) {
+    if (this._padButton) {
+      getApp()?.inputManager?.virtualGamepad?.setButton(this._padButton, value);
+    }
+    this.onStateChanged();
   }
 }
 
