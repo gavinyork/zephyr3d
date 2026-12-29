@@ -124,6 +124,8 @@ hud.get('pause', UIButton).on('click', () => ui.open('/assets/ui/pause.zui'));
 | --- | --- |
 | 在各种屏幕上都摆对位置，避开手机刘海 | [布局与屏幕适配](zh-cn/gui-layout.md) |
 | 设置页、输入框、滑块、图片边框、字体 | [控件与外观](zh-cn/gui-controls.md) |
+| 背包换格子，把东西拖到场景里 | [拖放](zh-cn/gui-drag.md) |
+| 手机上的摇杆和按钮 | [触摸屏上的操作](zh-cn/gui-touch.md) |
 | 敌人头上的血条、伤害数字、任务标记 | [跟随场景物体](zh-cn/gui-scene.md) |
 | 圆形仪表、环形菜单等没有现成控件的东西 | [自定义控件](zh-cn/gui-custom.md) |
 | 在编辑器里用鼠标制作 | [制作界面](zh-cn/editor/gui.md) |

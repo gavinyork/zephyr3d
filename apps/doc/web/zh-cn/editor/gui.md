@@ -128,4 +128,5 @@ export default class extends RuntimeScript<Scene> {
 
 - 多个界面共用一套外观，按钮和窗口使用图片：[主题、图集与复用](zh-cn/editor/gui-theme-atlas.md)。
 - 滑块、输入框、标签页的事件：[控件与外观](zh-cn/gui-controls.md)。
+- 背包的拖放：[拖放](zh-cn/gui-drag.md)；手机上的摇杆：[触摸屏上的操作](zh-cn/gui-touch.md)。
 - 血条和名字标签：[跟随场景物体](zh-cn/gui-scene.md)。

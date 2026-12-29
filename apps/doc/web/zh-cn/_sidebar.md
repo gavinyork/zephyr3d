@@ -52,6 +52,8 @@
     - [游戏界面](zh-cn/gui-intro.md)
     - [布局与屏幕适配](zh-cn/gui-layout.md)
     - [控件与外观](zh-cn/gui-controls.md)
+    - [拖放](zh-cn/gui-drag.md)
+    - [触摸屏上的操作](zh-cn/gui-touch.md)
     - [跟随场景物体](zh-cn/gui-scene.md)
     - [自定义控件](zh-cn/gui-custom.md)
   - 后处理

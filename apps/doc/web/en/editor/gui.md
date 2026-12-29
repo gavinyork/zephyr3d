@@ -128,4 +128,5 @@ The toolbar also has:
 
 - One look for several interfaces, and images for buttons and windows: [Themes, Atlases and Reuse](en/editor/gui-theme-atlas.md).
 - Events of sliders, text fields and tabs: [Controls and Appearance](en/gui-controls.md).
+- Moving things between slots: [Drag and Drop](en/gui-drag.md); sticks on a phone: [Playing on a Touch Screen](en/gui-touch.md).
 - Health bars and name tags: [Following Objects in the Scene](en/gui-scene.md).

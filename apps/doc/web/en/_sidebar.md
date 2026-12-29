@@ -52,6 +52,8 @@
     - [Game Interfaces](en/gui-intro.md)
     - [Layout and Screen Sizes](en/gui-layout.md)
     - [Controls and Appearance](en/gui-controls.md)
+    - [Drag and Drop](en/gui-drag.md)
+    - [Playing on a Touch Screen](en/gui-touch.md)
     - [Following Objects in the Scene](en/gui-scene.md)
     - [Custom Elements](en/gui-custom.md)
   - PostProcessing
