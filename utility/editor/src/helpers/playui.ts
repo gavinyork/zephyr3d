@@ -32,6 +32,19 @@ function getPath(element: UIElement): string {
   return parent ? `${parent.parent ? getPath(parent) : ''}/${parent.children.indexOf(element)}` : '/';
 }
 
+/** Whether an element was made for an item of a list */
+function isListEntry(element: UIElement) {
+  return !!element.parent?.entries.includes(element as UIInstance);
+}
+
+/** What to call an element by: its name, that of the list with the position in it, or its path */
+function getRef(element: UIElement): string {
+  return (
+    element.name ||
+    (isListEntry(element) ? `${getRef(element.parent!)}[${element.itemIndex}]` : getPath(element))
+  );
+}
+
 /** The instance of another interface an element is in */
 function getInstance(element: UIElement): UIInstance | null {
   for (let panel = element.parent; panel; panel = panel.parent) {
@@ -42,10 +55,17 @@ function getInstance(element: UIElement): UIInstance | null {
   return null;
 }
 
-/** Whether a name or path means an element. One in an instance also has the name of that before its own. */
+/**
+ * Whether a name or path means an element. One in an instance also has the name of that before its own. What
+ * shows an item of a list has the name of the list with the position of the item, such as `slots[2]`.
+ */
 function isMeant(ref: string, element: UIElement): boolean {
   if (ref === element.name || ref === getPath(element)) {
     return true;
+  }
+  if (isListEntry(element)) {
+    const [, list, index] = /^(.+)\[(\d+)\]$/.exec(ref) ?? [];
+    return !!list && Number(index) === element.itemIndex && isMeant(list, element.parent!);
   }
   const at = ref.length - element.name.length - 1;
   const instance = at > 0 && element.name && ref.endsWith(`/${element.name}`) ? getInstance(element) : null;
@@ -70,6 +90,27 @@ function getText(element: UIElement) {
   return parts.join(' ');
 }
 
+/** What the data have for a binding, short enough to list it */
+function summarize(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return `list of ${value.length}`;
+  }
+  if (value && typeof value === 'object') {
+    return value instanceof Float32Array ? Array.from(value) : 'object';
+  }
+  return value ?? null;
+}
+
+function describeBindings(element: UIElement) {
+  return element.bindings.map(({ property, source, twoWay, values, error }) => ({
+    property,
+    source,
+    ...(twoWay ? { two_way: true } : {}),
+    values: Object.fromEntries(Object.entries(values).map(([name, value]) => [name, summarize(value)])),
+    ...(error ? { error } : {})
+  }));
+}
+
 function describeElement(document: UIDocument, element: UIElement) {
   const { x, y, width, height } = getCanvasBounds(document, element);
   const cls = getEngine().resourceManager.getClassByObject(element);
@@ -80,7 +121,7 @@ function describeElement(document: UIDocument, element: UIElement) {
   return {
     name: element.name,
     path: getPath(element),
-    ...(instance ? { instance: instance.name || getPath(instance) } : {}),
+    ...(instance ? { instance: getRef(instance) } : {}),
     class: cls?.name ?? element.constructor.name,
     rect: [x, y, width, height].map((value) => Math.round(value * 10) / 10),
     shown: element.visibleInTree,
@@ -90,6 +131,7 @@ function describeElement(document: UIDocument, element: UIElement) {
     ...(element.interactive || element.draggable || element.dropTarget
       ? { enabled: element.enabledInTree }
       : {}),
+    ...(element.bindings.length > 0 ? { bindings: describeBindings(element) } : {}),
     ...(document.focusedElement === element ? { focused: true } : {})
   };
 }
@@ -113,7 +155,8 @@ export function queryUI(filter: unknown): { ui?: unknown[]; ui_missing?: string[
     let truncated = false;
     forEachElement(document.root, (element) => {
       const refs = wanted?.filter((ref) => isMeant(ref, element));
-      if (refs ? refs.length === 0 : !element.name && !(element instanceof UIText)) {
+      const isTold = !!element.name || element instanceof UIText || element.bindings.length > 0;
+      if (refs ? refs.length === 0 : !isTold) {
         return;
       }
       if (count >= MAX_ELEMENTS) {
@@ -132,15 +175,14 @@ export function queryUI(filter: unknown): { ui?: unknown[]; ui_missing?: string[
     };
   });
   const { drag } = ui;
-  const getName = (element: UIElement) => element.name || getPath(element);
   return {
     ui: documents,
     ...(missing.size > 0 ? { ui_missing: [...missing] } : {}),
     ...(drag
       ? {
           ui_drag: {
-            source: getName(drag.source),
-            target: drag.target && getName(drag.target),
+            source: getRef(drag.source),
+            target: drag.target && getRef(drag.target),
             over_ui: drag.overUI
           }
         }
@@ -282,7 +324,7 @@ export function findUIPoint(ref: unknown, forDrop = false): { x: number; y: numb
       const isInside = !!hit && isAncestor(hit, element);
       if (!isInside) {
         return hit
-          ? `'${ref}' is covered by '${hit.name || getPath(hit)}'`
+          ? `'${ref}' is covered by '${getRef(hit)}'`
           : `'${ref}' can not be clicked: it is not interactive or out of its container`;
       }
       break;

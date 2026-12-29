@@ -35,8 +35,10 @@ const PICTURE_OPACITY = 0.7;
 /**
  * Tells elements what happens to something that is dragged.
  *
- * `dragstart`, `dragmove` and `dragend` go to the {@link UIElement.draggable} element. `dragenter`,
- * `dragleave`, `dragover` and `drop` go to the {@link UIElement.dropTarget} elements under the pointer.
+ * `dragstart`, `dragmove` and `dragend` go to the {@link UIElement.draggable} element, `dragover` and `drop` to
+ * the {@link UIElement.dropTarget} under the pointer, and from there on to the elements it is in, like those of
+ * pointers. So a list can listen for all its entries, with {@link UIElement.itemIndex} of the target.
+ * `dragenter` and `dragleave` only go to the drop targets themselves.
  *
  * @example
  * ```ts
@@ -63,7 +65,7 @@ export class UIDragEvent {
   readonly drag: UIDrag;
   /** The element the event is about */
   readonly target: UIElement;
-  /** The element that is getting the event, the target or a drop target it is in */
+  /** The element that is getting the event, the target or an element it is in */
   currentTarget: UIElement;
   /** Position in the units of the document of the element */
   readonly x: number;
@@ -123,8 +125,8 @@ export class UIDragEvent {
     return this._accepted;
   }
   /**
-   * Accepts what is dropped, to call in `drop`. Otherwise the event goes on to the next drop target this
-   * one is in, and in the end nobody took it. To call at once, not after something was waited for.
+   * Accepts what is dropped, to call in `drop`. Otherwise the event goes on to the element this one is in, and
+   * in the end nobody took it. To call at once, not after something was waited for.
    */
   accept() {
     this._accepted = true;
@@ -140,7 +142,7 @@ export class UIDragEvent {
   get propagationStopped() {
     return this._stopped;
   }
-  /** Keeps the event from going on to the drop targets the current element is in */
+  /** Keeps the event from going on to the elements the current one is in */
   stopPropagation() {
     this._stopped = true;
   }
@@ -174,6 +176,8 @@ export class UIDrag {
   private _x: number;
   private _y: number;
   private _overUI = true;
+  /** The source and what it was in when the drag began, for it may be removed before the end */
+  private readonly _path: UIElement[];
   /** Drop targets under the pointer, from the inside out */
   private _targets: UIElement[] = [];
   private _visual: Nullable<UIElement> = null;
@@ -189,6 +193,7 @@ export class UIDrag {
     this._host = host;
     this._document = document;
     this.source = source;
+    this._path = getPath(source);
     this.pointerId = pointer.pointerId;
     this.pointerType = pointer.pointerType;
     this._startX = this._x = pointer.x;
@@ -365,23 +370,33 @@ export class UIDrag {
     }
   }
   private sendToSource(type: 'dragstart' | 'dragmove' | 'dragend', accepted = false) {
-    // Also when it was disposed: its script may have to clean up
-    this.source.dispatchEvent(type, new UIDragEvent(type, this, this.source, accepted));
+    const event = new UIDragEvent(type, this, this.source, accepted);
+    for (const element of this._path) {
+      // The source also when it was disposed: its script may have to clean up
+      if (element === this.source || !element.disposed) {
+        event.currentTarget = element;
+        element.dispatchEvent(type, event);
+      }
+      // One of them may have cancelled it
+      if (event.propagationStopped || (type !== 'dragend' && this._ended)) {
+        break;
+      }
+    }
   }
   /** @returns Whether one of them accepted it */
   private sendToTargets(type: 'dragover' | 'drop'): boolean {
-    const targets = this._targets.filter((target) => !target.disposed);
-    if (this._state !== 'active' || targets.length === 0) {
+    const target = this._targets.find((target) => !target.disposed);
+    if (this._state !== 'active' || !target) {
       return false;
     }
     if (type === 'drop') {
       this._state = 'ended';
     }
-    const event = new UIDragEvent(type, this, targets[0]);
-    for (const target of targets) {
-      if (!target.disposed) {
-        event.currentTarget = target;
-        target.dispatchEvent(type, event);
+    const event = new UIDragEvent(type, this, target);
+    for (const element of getPath(target)) {
+      if (!element.disposed) {
+        event.currentTarget = element;
+        element.dispatchEvent(type, event);
       }
       if (event.propagationStopped || (type === 'drop' && event.accepted)) {
         break;
@@ -465,4 +480,13 @@ class UIDragLayer extends UIPanel {
       this.arrangeChild(child, place(this._x, width), place(this._y, height), width, height);
     }
   }
+}
+
+/** An element and all it is in, from the inside out */
+function getPath(element: UIElement) {
+  const path: UIElement[] = [];
+  for (let e: Nullable<UIElement> = element; e; e = e.parent) {
+    path.push(e);
+  }
+  return path;
 }

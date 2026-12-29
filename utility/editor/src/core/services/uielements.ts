@@ -2,14 +2,19 @@ import type { GenericConstructor, Nullable } from '@zephyr3d/base';
 import type { PropertyAccessor, PropertyValue, SerializableClass, UIInsets, UISlot } from '@zephyr3d/scene';
 import {
   ScriptAttachment,
+  UIBinding,
   UICanvasSlot,
   UIDocument,
   UIElement,
   UIInstance,
   UIPanel,
+  UISlider,
   UIStack,
+  UITextInput,
   UITheme,
+  UIToggle,
   getEngine,
+  getUIBindableProperties,
   getUISlotProperties,
   parseUIColor,
   parseUIMargin,
@@ -25,10 +30,15 @@ export type UIElementSpec = {
   class?: string;
   name?: string;
   properties?: Record<string, unknown>;
+  /** What properties follow the data, by their names in scripts: a source such as 'Gold: {gold}' */
+  bindings?: Record<string, UIBindingSpec>;
   /** How the container places it */
   slot?: Record<string, unknown>;
   children?: UIElementSpec[];
 };
+
+/** @see UIBinding */
+export type UIBindingSpec = string | { source: string; twoWay?: boolean };
 
 export type UIPropertyInfo = {
   name: string;
@@ -135,9 +145,17 @@ export function isContainer(element: Nullable<UIElement>): element is UIPanel {
   return element instanceof UIPanel && !element.isolated;
 }
 
-/** The elements in a container, none for another element or an instance */
+/**
+ * The elements in a container, none for another element or an instance. What it shows for a list is not among
+ * them, it is made from the data.
+ */
 export function getChildElements(element: UIElement): readonly UIElement[] {
-  return isContainer(element) ? element.children : [];
+  return isContainer(element) ? element.children.filter((child) => !isListEntry(child)) : [];
+}
+
+/** Whether an element was made for an item of a list, see {@link UIPanel.items} */
+export function isListEntry(element: UIElement) {
+  return element instanceof UIInstance && !!element.parent?.entries.includes(element);
 }
 
 /** Name to show for the class of an element: Button, or that of the script */
@@ -364,7 +382,7 @@ function getProperties(target: object): PropertyAccessor<any>[] {
   const cls = manager().getClassByConstructor(target.constructor as GenericConstructor);
   return manager()
     .getAllPropertiesByClass(cls)
-    .filter((prop) => !['Slot', 'Children', 'Root', 'Scripts'].includes(prop.name) && !!prop.set);
+    .filter((prop) => !['Slot', 'Children', 'Root', 'Scripts', 'Bindings'].includes(prop.name) && !!prop.set);
 }
 
 function assign(
@@ -417,6 +435,62 @@ export function setElementProperties(element: UIElement, values: Record<string, 
     throw new Error('properties must be an object of names and values');
   }
   assign(element, getProperties(element), values, getClassLabel(getElementClass(element).name));
+}
+
+/**
+ * Binds properties of an element to data. Null leaves one as it is from then on, others are not changed.
+ *
+ * @throws If a name or a source is wrong. Nothing is changed then.
+ */
+export function setElementBindings(element: UIElement, values: Record<string, Nullable<UIBindingSpec>>) {
+  if (!isRecord(values)) {
+    throw new Error("bindings must be an object such as { text: 'Gold: {gold}' }");
+  }
+  const known = getUIBindableProperties(element);
+  const cls = getElementClassLabel(element);
+  const changes = Object.entries(values).map(([name, value]) => {
+    const property = known.find((item) => normalize(item) === normalize(name));
+    if (!property) {
+      throw new Error(`${cls} has no property '${name}' to bind; it has ${known.join(', ')}`);
+    }
+    if (value === null) {
+      return { property, binding: null };
+    }
+    const { source, ...rest } = (isRecord(value) ? value : { source: value }) as Record<string, unknown>;
+    const twoWay = Object.entries(rest).find(([key]) => normalize(key) === 'twoway')?.[1] ?? false;
+    const binding = new UIBinding(property, typeof source === 'string' ? source : '', twoWay === true);
+    const example = `a source such as 'Gold: {gold}', or { source: '{volume}', twoWay: true }`;
+    if (typeof source !== 'string') {
+      throw new Error(`The binding of ${property} takes ${example}, not ${JSON.stringify(value)}`);
+    }
+    if (binding.error) {
+      throw new Error(`The binding of ${property} to '${source}' is wrong: ${binding.error}`);
+    }
+    return { property, binding };
+  });
+  for (const { property, binding } of changes) {
+    if (binding) {
+      element.bind(property, binding.source, binding.twoWay);
+    } else {
+      element.unbind(property);
+    }
+  }
+}
+
+/** Whether the player can change a property of an element, so that it makes sense to write it to the data */
+export function canPlayerChange(element: UIElement, property: string) {
+  return (
+    getElementClass(element).name.startsWith('/') ||
+    (property === 'value' &&
+      (element instanceof UIToggle || element instanceof UISlider || element instanceof UITextInput))
+  );
+}
+
+/** What an element is bound to, as {@link setElementBindings} takes it */
+export function getElementBindings(element: UIElement): Record<string, UIBindingSpec> {
+  return Object.fromEntries(
+    element.bindings.map(({ property, source, twoWay }) => [property, twoWay ? { source, twoWay } : source])
+  );
 }
 
 /**
@@ -522,13 +596,13 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  */
 export async function createElement(spec: UIElementSpec, created?: UIElement[]): Promise<UIElement> {
   if (!isRecord(spec)) {
-    throw new Error('An element must be an object with class, name, properties, slot and children');
+    throw new Error('An element must be an object with class, name, properties, bindings, slot and children');
   }
-  const { class: cls, name, properties, slot: _slot, children, ...rest } = spec;
+  const { class: cls, name, properties, bindings, slot: _slot, children, ...rest } = spec;
   const unknown = Object.keys(rest);
   if (unknown.length > 0) {
     throw new Error(
-      `An element takes class, name, properties, slot and children, not ${unknown.join(', ')}. Put what describes it into properties, and what the container needs into slot`
+      `An element takes class, name, properties, bindings, slot and children, not ${unknown.join(', ')}. Put what describes it into properties, and what the container needs into slot`
     );
   }
   const element = new (await findElementClass(cls as string))();
@@ -539,6 +613,9 @@ export async function createElement(spec: UIElementSpec, created?: UIElement[]):
     }
     if (properties !== undefined) {
       setElementProperties(element, properties);
+    }
+    if (bindings !== undefined) {
+      setElementBindings(element, bindings);
     }
     if (children !== undefined) {
       if (!Array.isArray(children)) {
@@ -639,16 +716,25 @@ export function getSlotValues(slot: UISlot) {
   return values;
 }
 
-/** Describes an element with everything in it, so that {@link createElement} makes the same */
-export function getElementSpec(element: UIElement): UIElementSpec {
+/** Describes an element without what is in it */
+export function getOwnSpec(element: UIElement): UIElementSpec {
   const properties = getElementValues(element);
+  const bindings = getElementBindings(element);
   const slot = element.parent ? getSlotValues(element.slot) : {};
-  const children = getChildElements(element);
   return {
     class: getElementClass(element).name,
     ...(element.name ? { name: element.name } : {}),
     ...(Object.keys(properties).length > 0 ? { properties } : {}),
-    ...(Object.keys(slot).length > 0 ? { slot } : {}),
+    ...(Object.keys(bindings).length > 0 ? { bindings } : {}),
+    ...(Object.keys(slot).length > 0 ? { slot } : {})
+  };
+}
+
+/** Describes an element with everything in it, so that {@link createElement} makes the same */
+export function getElementSpec(element: UIElement): UIElementSpec {
+  const children = getChildElements(element);
+  return {
+    ...getOwnSpec(element),
     ...(children.length > 0 ? { children: children.map(getElementSpec) } : {})
   };
 }

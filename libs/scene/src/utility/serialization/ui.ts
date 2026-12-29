@@ -5,6 +5,7 @@ import { GamepadButtons } from '../../app/gamepad';
 import { getRuntimeScriptProperties } from '../../app/runtimescript';
 import { IMAGE_ATLAS_EXTENSION, isImageAtlasPath } from '../../asset/image_atlas';
 import { ScriptAttachment } from '../../scene/script_attachment';
+import { UIBinding } from '../../ui/binding';
 import { UIDocument } from '../../ui/document';
 import { UIElement, UIPanel } from '../../ui/element';
 import { UIInstance } from '../../ui/instance';
@@ -147,6 +148,14 @@ function prop(name: string, type: ScalarType, description: string, options: Prop
   return accessor as PropertyAccessor<any>;
 }
 
+/** @param test - Whether an object has no use for the property */
+function hiddenIf(accessor: PropertyAccessor<any>, test: (obj: any) => boolean) {
+  accessor.isHidden = function () {
+    return test(this);
+  };
+  return accessor;
+}
+
 function style(name: string, type: ScalarType, description: string, options: PropOptions = {}) {
   return prop(name, type, description, { ...options, style: true });
 }
@@ -233,6 +242,21 @@ function getElementProps(): PropertyAccessor[] {
         if (slot instanceof UISlot) {
           this.slot = slot;
         }
+      }
+    } satisfies AnyAccessor as PropertyAccessor<any>,
+    {
+      name: 'Bindings',
+      description:
+        'Properties that follow the data a script gives to the interface, so that no script has to set them.',
+      type: 'object_array',
+      options: { objectTypes: [UIBinding] },
+      // The editor has a panel for them
+      isHidden: () => true,
+      get(this: UIElement, value) {
+        value.object = [...this.bindings];
+      },
+      set(this: UIElement, value) {
+        this.bindings = (value.object as UIBinding[]) ?? [];
       }
     } satisfies AnyAccessor as PropertyAccessor<any>,
     prop(
@@ -361,6 +385,22 @@ function getContainerProps(): PropertyAccessor[] {
   ];
 }
 
+function getBindingProps(): PropertyAccessor[] {
+  return [
+    prop('Property', 'string', 'The property of the element, such as text, value, visible or enabled.'),
+    prop(
+      'Source',
+      'string',
+      'Name in the data between braces, such as {hp}, {player.name}, or {!alive} for the opposite. With text around it the property gets the whole text: Gold: {gold}.'
+    ),
+    prop(
+      'TwoWay',
+      'bool',
+      'What the player changes is written to the data as well, for the value of sliders, toggles and text fields.'
+    )
+  ];
+}
+
 function getInstanceProps(): PropertyAccessor[] {
   return [
     prop(
@@ -382,6 +422,24 @@ function getInstanceProps(): PropertyAccessor[] {
 function getPanelProps(): PropertyAccessor[] {
   return [
     ...getContainerProps(),
+    hiddenIf(
+      prop(
+        'ItemSource',
+        'asset',
+        'Shows a list with this interface, a .zui file, for each item. The list comes from the data: bind items to it.',
+        { group: 'Data', mimeTypes: [mimeTypeOf('.zui')] }
+      ),
+      // In these the entries would cover one another
+      (panel: UIPanel) => (panel instanceof UIOverlay || panel instanceof UICanvas) && !panel.itemSource
+    ),
+    hiddenIf(
+      prop('PreviewItems', 'int', 'How many empty entries of the list are shown in the editor.', {
+        group: 'Data',
+        minValue: 0,
+        maxValue: 100
+      }),
+      (panel: UIPanel) => !panel.itemSource
+    ),
     {
       name: 'Children',
       description: 'Elements in this one, drawn in this order.',
@@ -390,12 +448,12 @@ function getPanelProps(): PropertyAccessor[] {
       options: { objectTypes: [UIElement] },
       isHidden: () => true,
       get(this: UIPanel, value) {
-        value.object = [...this.children];
+        value.object = this.children.filter(({ _itemIndex }) => _itemIndex < 0);
       },
       set(this: UIPanel, value) {
         const children = value.object.filter((child): child is UIElement => child instanceof UIElement);
         for (const child of [...this.children]) {
-          if (!children.includes(child)) {
+          if (!children.includes(child) && child._itemIndex < 0) {
             child.dispose();
           }
         }
@@ -1092,6 +1150,7 @@ export function getUIClasses(): SerializableClass[] {
         obj: setPath(new UITheme(null, ctx?.designMode ?? true), ctx)
       })
     },
+    define(UIBinding, 'UIBinding', null, getBindingProps),
     define(UIElement, 'UIElement', null, getElementProps),
     define(UIPanel, 'UIPanel', UIElement, getPanelProps),
     // What is in it belongs to the other file

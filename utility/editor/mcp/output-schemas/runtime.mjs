@@ -184,7 +184,7 @@ export default {
             name: str('Name of the element'),
             path: str('Path of the element in the document, such as /0/2'),
             instance: str(
-              'Name of the instance of another interface it is in; slot_3/count means the element count in slot_3'
+              'Name of the instance of another interface it is in; slot_3/count means the element count in slot_3, and slots[2]/count that in the entry 2 of the list slots'
             ),
             class: str('Class of the element'),
             rect: vec('[x, y, width, height] in canvas pixels, as play_input takes them'),
@@ -192,6 +192,16 @@ export default {
             text: str('The text it shows'),
             value: any('How full a bar or slider is, the text in a text field, or whether a toggle is on'),
             enabled: bool('Whether it can be clicked or dragged, or something can be dropped on it'),
+            bindings: arr(
+              obj({
+                property: str('Name of the property'),
+                source: str('What it shows, with names in braces'),
+                two_way: bool('Whether changes of the player are written to the data'),
+                values: map(any('Value, null when there is none'), 'What the data have for these names'),
+                error: str('What is wrong, such as a name the data do not have')
+              }),
+              'What its properties follow in the data of the document'
+            ),
             focused: bool('Whether it is chosen with keys or a gamepad')
           }),
           'Elements that have a name or show text, or those asked for'

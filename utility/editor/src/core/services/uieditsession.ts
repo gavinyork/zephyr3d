@@ -128,6 +128,12 @@ export class UIEditSession extends AssetSession {
       await this.record(desc, origin);
     });
   }
+  /** Makes a document like this one, which is not edited. Dispose it. */
+  async copyDocument(): Promise<UIDocument> {
+    const document = await createDocument(JSON.parse(await serialize(this._document)), this.path);
+    document.setTargetSize(document.designWidth, document.designHeight);
+    return document;
+  }
   /** To call when scripts of the project were changed */
   scriptsChanged(): Promise<void> {
     return this.exclusive(async () => {

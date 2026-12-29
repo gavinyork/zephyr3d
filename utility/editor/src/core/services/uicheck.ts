@@ -18,9 +18,11 @@ import {
 import type { UIScreenInsets } from './uielements';
 import {
   NO_INSETS,
+  canPlayerChange,
   getElementClass,
   getElementClassLabel,
   getElementPath,
+  isListEntry,
   listElements,
   listInstances,
   showOnScreen
@@ -53,7 +55,9 @@ export type UIIssueKind =
   /** Is to show another interface and can not */
   | 'not_loaded'
   /** Is the same stick or button of a gamepad as another element, so that one lets go what the other holds */
-  | 'duplicate_pad';
+  | 'duplicate_pad'
+  /** Is bound to data in a way that can not work */
+  | 'bad_binding';
 
 export type UIIssue = {
   kind: UIIssueKind;
@@ -119,11 +123,14 @@ function isIn(element: UIElement, other: UIElement) {
   return false;
 }
 
-/** The instance an element is in, the outermost one: what is in it is not part of the document */
-function getInstance(element: UIElement): UIInstance | null {
-  let result: UIInstance | null = null;
-  for (let e = element.parent; e; e = e.parent) {
-    result = e instanceof UIInstance ? e : result;
+/**
+ * What shows an element that is not part of the document itself: the instance it is in, the outermost one, or
+ * the container with the list it is an entry of
+ */
+function getShownBy(element: UIElement): UIElement | null {
+  let result: UIElement | null = null;
+  for (let e: UIElement | null = element; e; e = e.parent) {
+    result = isListEntry(e) ? e.parent : e !== element && e instanceof UIInstance ? e : result;
   }
   return result;
 }
@@ -255,8 +262,8 @@ function checkSize(document: UIDocument, report: (kind: UIIssueKind, e: UIElemen
         !isIn(element, other) &&
         getOverlap(bounds, getVisibleBounds(other)) > TOLERANCE
       ) {
-        const instance = getInstance(other);
-        const what = instance ? `${describeInner(other)} in ${label(instance)}` : label(other);
+        const by = getShownBy(other);
+        const what = by ? `${describeInner(other)} in ${label(by)}` : label(other);
         report('overlap', element, `overlaps ${what}, both can be clicked`);
       }
     }
@@ -265,7 +272,11 @@ function checkSize(document: UIDocument, report: (kind: UIIssueKind, e: UIElemen
 
 /** Tells an element of another file apart, whose path means nothing in this one */
 const describeInner = (element: UIElement) =>
-  element.name ? `'${element.name}'` : `a ${getElementClassLabel(element)}`;
+  isListEntry(element)
+    ? `an entry`
+    : element.name
+      ? `'${element.name}'`
+      : `a ${getElementClassLabel(element)}`;
 const format = (value: number) => `${Math.round(value)}`;
 const shorten = (text: string) => (text.length > 40 ? `${text.slice(0, 40)}...` : text).replace(/\s+/g, ' ');
 
@@ -366,6 +377,44 @@ function checkPad(document: UIDocument, report: (kind: UIIssueKind, e: UIElement
   }
 }
 
+function checkBindings(
+  document: UIDocument,
+  report: (kind: UIIssueKind, e: UIElement, message: string) => void
+) {
+  for (const element of listAllElements(document)) {
+    const found = new Set<string>();
+    for (const { property, source, twoWay, error } of element.bindings) {
+      const what = `has ${property || 'nothing'} bound to '${source}'`;
+      if (error) {
+        report('bad_binding', element, `${what}: ${error}`);
+      } else if (getShownBy(element)) {
+        // The rest is told where that file is checked
+        continue;
+      } else if (found.has(property)) {
+        report('bad_binding', element, `${what}, and to something else as well`);
+      } else if (property === 'items' && element instanceof UIPanel && !element.itemSource) {
+        report('bad_binding', element, `${what}, and no itemSource to show each of them with`);
+      } else if (twoWay && !canPlayerChange(element, property)) {
+        const cls = getElementClassLabel(element);
+        report(
+          'bad_binding',
+          element,
+          `${what} with twoWay, but the player can not change the ${property} of a ${cls}`
+        );
+      }
+      found.add(property);
+    }
+  }
+}
+
+/** The instances to look at: those of the document, and one for the entries of each list */
+function listShownInstances(document: UIDocument): UIInstance[] {
+  const entries = listElements(document).flatMap((element) =>
+    element instanceof UIPanel ? element.entries.slice(0, 1) : []
+  );
+  return [...listInstances(document), ...entries];
+}
+
 /** Names of the regions of an atlas, null if it can not be loaded */
 async function getRegionNames(path: string) {
   try {
@@ -392,13 +441,13 @@ export async function checkUIDocument(
   const issues: Map<string, UIIssue> = new Map();
   const addTo =
     (size: readonly [number, number] | null) => (kind: UIIssueKind, inner: UIElement, text: string) => {
-      const instance = getInstance(inner);
-      const e = instance ?? inner;
+      const by = getShownBy(inner);
+      const e = by ?? inner;
       const element = getElementPath(e);
-      text = instance ? `shows ${describeInner(inner)}, which ${text}` : text;
+      text = by ? `shows ${describeInner(inner)}, which ${text}` : text;
       // The amount differs between screens, the first one is told
-      const isSame = !instance && kind !== 'overlap' && !kind.startsWith('missing');
-      const key = `${kind} ${element} ${isSame ? '' : instance ? describeInner(inner) : text}`;
+      const isSame = !by && !['overlap', 'bad_binding'].includes(kind) && !kind.startsWith('missing');
+      const key = `${kind} ${element} ${isSame ? '' : by ? describeInner(inner) : text}`;
       const issue: UIIssue = issues.get(key) ?? {
         kind,
         element,
@@ -406,7 +455,8 @@ export async function checkUIDocument(
         message: `${label(e)} ${text}`,
         sizes: []
       };
-      if (size) {
+      // Several entries of a list may have the same problem
+      if (size && !issue.sizes.some(([width, height]) => width === size[0] && height === size[1])) {
         issue.sizes.push([size[0], size[1]]);
       }
       issues.set(key, issue);
@@ -432,7 +482,8 @@ export async function checkUIDocument(
   }
   checkStyles(document, report);
   checkPad(document, report);
-  for (const instance of listInstances(document)) {
+  checkBindings(document, report);
+  for (const instance of listShownInstances(document)) {
     if (!instance.source) {
       report('not_loaded', instance, 'shows nothing, set its source');
     } else if (await vfs.exists(instance.source)) {

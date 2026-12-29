@@ -1,7 +1,7 @@
 // End-to-end checks of in-game user interfaces: made, checked, played and built through MCP tools alone,
 // and edited in the window of a headless editor.
 //
-// Usage: node e2e/ui.mjs [tools|controls|atlas|reuse|scene|touch|window|mouse ...]   (from utility/editor, after npm run build)
+// Usage: node e2e/ui.mjs [tools|controls|atlas|reuse|scene|touch|data|window|mouse ...]   (from utility/editor, after npm run build)
 // Without arguments all groups run, two at a time, each in an editor of its own. Pictures for a look at
 // the result are written to the directory in ZEPHYR_E2E_SHOTS when it is set.
 import { spawn } from 'node:child_process';
@@ -26,7 +26,8 @@ const GROUPS = {
   atlas: 47885,
   reuse: 47886,
   scene: 47887,
-  touch: 47888
+  touch: 47888,
+  data: 47889
 };
 const SHOTS = process.env.ZEPHYR_E2E_SHOTS;
 const MENU = '/assets/ui/menu.zui';
@@ -2466,10 +2467,19 @@ async function touchChecks() {
         properties: { color: '#803030ff', dropTarget: true },
         slot: { anchor: 'top_right', position: [-20, 120], size: [160, 160] }
       },
-      { class: 'TouchControls', name: 'touch', slot: { anchor: 'fill' }, children: [stick('move', 0), jump('jump', -40)] }
+      {
+        class: 'TouchControls',
+        name: 'touch',
+        slot: { anchor: 'fill' },
+        children: [stick('move', 0), jump('jump', -40)]
+      }
     ]
   });
-  check('U1 a HUD with a stick and a button is made without problems', !made.err && made.issues.length === 0, made);
+  check(
+    'U1 a HUD with a stick and a button is made without problems',
+    !made.err && made.issues.length === 0,
+    made
+  );
   const twice = await edit(PAD_HUD, { op: 'add', parent: 'touch', spec: stick('second', 600) });
   const checked = await must('ui_check', { path: PAD_HUD });
   await must('ui_undo', { path: PAD_HUD });
@@ -2498,7 +2508,9 @@ async function touchChecks() {
   const hud = async () => (await shown())[PAD_HUD];
   await step(5);
   const before = await hud();
-  const hidden = await call('play_input', { events: [{ type: 'set_value', element: 'move', value: [0, 1] }] });
+  const hidden = await call('play_input', {
+    events: [{ type: 'set_value', element: 'move', value: [0, 1] }]
+  });
   await input({ type: 'click', finger: 1, x: 640, y: 60 });
   await step();
   const touched = await hud();
@@ -2512,14 +2524,21 @@ async function touchChecks() {
       touched.state.text.startsWith('touch '),
     [started, before, hidden, touched]
   );
-  await input({ type: 'set_value', element: 'move', value: [0.6, 0.8] }, { type: 'pointer_down', finger: 2, element: 'jump' });
+  await input(
+    { type: 'set_value', element: 'move', value: [0.6, 0.8] },
+    { type: 'pointer_down', finger: 2, element: 'jump' }
+  );
   await step();
   await input({ type: 'pointer_down', finger: 3, x: 640, y: 300 });
   await input({ type: 'pointer_move', finger: 3, x: 700, y: 300 });
   await step();
   const held = await hud();
   keep('touch', await must('play_screenshot'));
-  await input({ type: 'pointer_up', finger: 3 }, { type: 'pointer_up', finger: 2 }, { type: 'set_value', element: 'move', value: [0, 0] });
+  await input(
+    { type: 'pointer_up', finger: 3 },
+    { type: 'pointer_up', finger: 2 },
+    { type: 'set_value', element: 'move', value: [0, 0] }
+  );
   await step();
   const released = await hud();
   check(
@@ -2529,18 +2548,30 @@ async function touchChecks() {
       released.state.text === 'touch 0.0 0.0 1 60 0',
     [held, released]
   );
-  await input({ type: 'pointer_down', finger: 1, x: 600, y: 300 }, { type: 'pointer_down', finger: 2, x: 700, y: 300 });
-  await input({ type: 'pointer_move', finger: 1, x: 580, y: 300 }, { type: 'pointer_move', finger: 2, x: 720, y: 300 });
+  await input(
+    { type: 'pointer_down', finger: 1, x: 600, y: 300 },
+    { type: 'pointer_down', finger: 2, x: 700, y: 300 }
+  );
+  await input(
+    { type: 'pointer_move', finger: 1, x: 580, y: 300 },
+    { type: 'pointer_move', finger: 2, x: 720, y: 300 }
+  );
   await step(1);
   const pinched = await hud();
-  await input({ type: 'pointer_up', finger: 1 }, { type: 'pointer_up', finger: 2 }, { type: 'key_tap', code: 'KeyW' });
+  await input(
+    { type: 'pointer_up', finger: 1 },
+    { type: 'pointer_up', finger: 2 },
+    { type: 'key_tap', code: 'KeyW' }
+  );
   await step();
   const typed = await hud();
   const logs = await must('play_logs', { level: 'warning' });
   await must('play_stop', {});
   check(
     'U6 two fingers pinch, and a key hides them again',
-    pinched.state.text.endsWith(' 40') && typed.move.shown === false && typed.state.text.startsWith('keyboardMouse'),
+    pinched.state.text.endsWith(' 40') &&
+      typed.move.shown === false &&
+      typed.state.text.startsWith('keyboardMouse'),
     [pinched.state, typed]
   );
   check('U7 nothing went wrong', logs.entries.length === 0, logs);
@@ -2582,10 +2613,7 @@ async function dragChecks() {
     properties: [
       {
         property_name: 'UIFiles',
-        value: [
-          { properties: { File: PAD_HUD } },
-          { class: 'SceneUIFile', properties: { File: SLOTS } }
-        ]
+        value: [{ properties: { File: PAD_HUD } }, { class: 'SceneUIFile', properties: { File: SLOTS } }]
       }
     ]
   });
@@ -2645,7 +2673,10 @@ async function dragChecks() {
   const afterFinger = await items();
   check(
     'V4 a finger scrolls the list, and drags after it rested',
-    scrolled === undefined && movedY < y - 20 && rested?.source === 'slot1' && afterFinger === ',bow,sword,,,,,key',
+    scrolled === undefined &&
+      movedY < y - 20 &&
+      rested?.source === 'slot1' &&
+      afterFinger === ',bow,sword,,,,,key',
     [scrolled, y, movedY, rested, afterFinger]
   );
   await input({ type: 'pointer_down', element: 'slot2' }, { type: 'pointer_move', element: 'trash' });
@@ -2671,6 +2702,392 @@ async function dragChecks() {
   check('V6 nothing went wrong', logs.entries.length === 0, logs);
 }
 
+const WARE = '/assets/ui/ware.zui';
+const SHOP = '/assets/ui/shop.zui';
+const SHOP_SCRIPT = `import type { UIDocument } from '@zephyr3d/scene';
+import { getEngine, RuntimeScript } from '@zephyr3d/scene';
+
+class Ware {
+  owned = 0;
+  constructor(readonly shop: Shop, public name: string, public price: number) {}
+  get canBuy() {
+    return this.shop.gold >= this.price;
+  }
+}
+
+class Shop {
+  gold = 1250;
+  volume = 0.5;
+  muted = false;
+  wares = [new Ware(this, 'Sword', 1000), new Ware(this, 'Bow', 400), new Ware(this, 'Key', 100)];
+}
+
+export default class ShopWindow extends RuntimeScript<UIDocument> {
+  onAttached(menu: UIDocument) {
+    const shop = new Shop();
+    menu.data = shop;
+    menu.get('wares').on('click', (ev) => {
+      const ware: Ware = ev.target.item;
+      shop.gold -= ware.price;
+      ware.owned++;
+    });
+    menu.get('sort').on('click', () => void shop.wares.reverse());
+    menu.get('more').on('click', () => void shop.wares.push(new Ware(shop, 'Shield', 50)));
+    menu.get('less').on('click', () => void shop.wares.splice(0, 2));
+  }
+}
+`;
+const SHOP_DATA = {
+  gold: 987654,
+  volume: 0.25,
+  muted: true,
+  wares: [
+    { name: 'Lamp', price: 5, owned: 1, canBuy: true },
+    { name: 'Rope', price: 12, owned: 7, canBuy: false }
+  ]
+};
+
+async function dataChecks() {
+  await must('script_write_source', { path: '/assets/scripts/shop.ts', content: SHOP_SCRIPT });
+  const text = (name, x, source) => ({
+    class: 'Text',
+    name,
+    properties: { text: 'Sample', fontSize: 28 },
+    bindings: { text: source },
+    slot: { anchor: 'left', position: [x, 0], size: [200, 40] }
+  });
+  const ware = await call('ui_create', {
+    path: WARE,
+    document: { designWidth: 800, designHeight: 80 },
+    children: [
+      { class: 'Box', properties: { color: '#30507aff', cornerRadius: 8 }, slot: { anchor: 'fill' } },
+      text('name', 20, '{$index}. {name}'),
+      text('price', 240, '{price} of {$root.gold}'),
+      text('owned', 460, '{owned, plural, =0 {none} one {# piece} other {# pieces}}'),
+      {
+        class: 'Button',
+        name: 'buy',
+        bindings: { enabled: '{canBuy}' },
+        slot: { anchor: 'right', position: [-10, 0], size: [120, 60] },
+        children: [label('Buy', 28)]
+      }
+    ]
+  });
+  const small = (name, i) => ({
+    class: 'Button',
+    name,
+    slot: { anchor: 'top_right', position: [-40, 40 + i * 100], size: [200, 80] },
+    children: [label(name)]
+  });
+  const made = await call('ui_create', {
+    path: SHOP,
+    document: { modal: true, scripts: ['/assets/scripts/shop.ts'] },
+    children: [
+      {
+        class: 'Text',
+        name: 'gold',
+        properties: { text: 'Gold: 100', fontSize: 40 },
+        bindings: { text: 'Gold: {gold}' },
+        slot: { position: [40, 40], size: [400, 60] }
+      },
+      {
+        class: 'ScrollView',
+        name: 'wares',
+        properties: { itemSource: WARE, spacing: 10 },
+        bindings: { items: '{wares}' },
+        slot: { position: [40, 120], size: [820, 400] }
+      },
+      {
+        class: 'Slider',
+        name: 'volume',
+        bindings: { value: { source: '{volume}', twoWay: true }, enabled: '{!muted}' },
+        slot: { position: [40, 600], size: [400, 60] }
+      },
+      {
+        class: 'Text',
+        name: 'percent',
+        properties: { text: '100%', fontSize: 32 },
+        bindings: { text: '{volume, number, percent}', visible: '{!muted}' },
+        slot: { position: [480, 600], size: [160, 50] }
+      },
+      {
+        class: 'Toggle',
+        name: 'mute',
+        properties: { kind: 'switch' },
+        bindings: { value: { source: '{muted}', twoWay: true } },
+        slot: { position: [40, 700], size: [100, 50] }
+      },
+      small('sort', 0),
+      small('more', 1),
+      small('less', 2)
+    ]
+  });
+  const tree = await elements(SHOP);
+  check(
+    'D1 interfaces with bindings and a list are made without problems',
+    !ware.err &&
+      !made.err &&
+      ware.issues.length === 0 &&
+      made.issues.length === 0 &&
+      made.element_count === 12 &&
+      same(tree.volume.bindings, { value: { source: '{volume}', twoWay: true }, enabled: '{!muted}' }) &&
+      tree.wares.children === undefined,
+    [ware, made, tree]
+  );
+  const refused = [
+    await edit(SHOP, { op: 'set', element: 'gold', bindings: { text: 'Gold' } }),
+    await edit(SHOP, { op: 'set', element: 'gold', bindings: { txt: '{gold}' } })
+  ];
+  const changed = await edit(SHOP, {
+    op: 'set',
+    element: 'gold',
+    bindings: { text: '{gold}', opacity: '{x}' }
+  });
+  const both = (await elements(SHOP)).gold.bindings;
+  await edit(SHOP, { op: 'set', element: 'gold', bindings: { opacity: null } });
+  const one = (await elements(SHOP)).gold.bindings;
+  await must('ui_undo', { path: SHOP, steps: 2 });
+  check(
+    'D2 they are changed like properties, and mistakes are told',
+    /no name in braces/.test(refused[0].err) &&
+      /no property 'txt'/.test(refused[1].err) &&
+      !changed.err &&
+      same(both, { text: '{gold}', opacity: '{x}' }) &&
+      same(one, { text: '{gold}' }) &&
+      (await elements(SHOP)).gold.bindings.text === 'Gold: {gold}',
+    [refused, changed, both, one]
+  );
+  const before = diskText(SHOP);
+  const plain = keep('shop', await must('ui_screenshot', { path: SHOP }));
+  const filled = keep('shop-data', await must('ui_screenshot', { path: SHOP, data: SHOP_DATA }));
+  const again = await must('ui_screenshot', { path: SHOP });
+  const { unsaved_changes: unsaved } = await must('ui_get_tree', { path: SHOP });
+  // The third of the empty entries
+  const third = [plain, filled].map((picture) =>
+    pixelOf(picture, (40 + 700) / 1.5 - 60, (120 + 180 + 20) / 1.5)
+  );
+  check(
+    'D3 a picture shows sample data, which are not saved',
+    plain !== filled &&
+      plain === again.image &&
+      !near(third[0], third[1]) &&
+      !unsaved &&
+      diskText(SHOP) === before,
+    [third, unsaved]
+  );
+  const fine = await must('ui_check', { path: SHOP, data: SHOP_DATA });
+  const { gold: _gold, ...rest } = SHOP_DATA;
+  const found = await must('ui_check', {
+    path: SHOP,
+    data: { ...rest, wares: [{ ...SHOP_DATA.wares[0], name: 'A lamp that shines day and night' }] }
+  });
+  check(
+    'D4 the check finds names the data do not have, and what does not fit',
+    fine.ok &&
+      found.issues.some(({ kind, name }) => kind === 'bad_binding' && name === 'gold') &&
+      found.issues.some(
+        ({ kind, name, message }) => kind === 'overflow' && name === 'wares' && /'name'/.test(message)
+      ),
+    [fine, found]
+  );
+}
+
+async function dataPlayChecks() {
+  await edit(SHOP, {
+    op: 'add',
+    spec: {
+      class: 'Text',
+      name: 'slip',
+      bindings: { text: '{glod}' },
+      slot: { anchor: 'bottom_right', size: [100, 40] }
+    }
+  });
+  await must('scene_create', { path: '/assets/main.zscn' });
+  await must('scene_set_properties', {
+    properties: [{ property_name: 'UIFiles', value: [{ properties: { File: SHOP } }] }]
+  });
+  await must('scene_save', {});
+  await must('project_set_settings', {
+    startup_scene: '/assets/main.zscn',
+    preferred_rhi: ['webgpu', 'WebGL2']
+  });
+  await must('play_start', { mode: 'step', timeout_ms: 90000 });
+  const step = (frames = 3) => must('play_step', { frames });
+  const input = (...events) => must('play_input', { events });
+  const query = async (...names) => {
+    const { ui, ui_missing: missing } = await must('play_query', { ui: names });
+    const all = ui.flatMap(({ elements }) => elements);
+    return missing ? { missing } : all;
+  };
+  const texts = async (...names) => (await query(...names)).map?.(({ text }) => text) ?? 'missing';
+  const row = (i) => texts(`wares[${i}]/name`, `wares[${i}]/price`, `wares[${i}]/owned`);
+  await step(10);
+  keep('shop-play', await must('play_screenshot'));
+  const start = [await texts('gold', 'percent'), await row(0), await row(2)];
+  const [gold] = await query('gold');
+  const [slip] = await query('slip');
+  const [buy] = await query('wares[1]/buy');
+  check(
+    'D5 the game shows its data, and an entry for each item',
+    same(start, [
+      ['Gold: 1,250', '50%'],
+      ['0. Sword', '1,000 of 1,250', 'none'],
+      ['2. Key', '100 of 1,250', 'none']
+    ]) &&
+      same(gold.bindings, [{ property: 'text', source: 'Gold: {gold}', values: { gold: 1250 } }]) &&
+      /no 'glod', there are gold/.test(slip.bindings[0].error) &&
+      buy.instance === 'wares[1]' &&
+      buy.enabled,
+    [start, gold, slip, buy]
+  );
+  await input({ type: 'click', element: 'wares[0]/buy' });
+  await step();
+  const poor = await query('wares[0]/buy', 'wares[1]/buy', 'wares[2]/buy');
+  await input({ type: 'click', element: 'wares[2]/buy' });
+  await step();
+  await input({ type: 'click', element: 'wares[2]/buy' });
+  await step();
+  const bought = [await texts('gold'), await row(0), await row(2)];
+  check(
+    'D6 buying changes the data, which is all it takes',
+    same(
+      poor.map(({ enabled }) => enabled),
+      [false, false, true]
+    ) &&
+      same(bought, [
+        ['Gold: 50'],
+        ['0. Sword', '1,000 of 50', '1 piece'],
+        ['2. Key', '100 of 50', '2 pieces']
+      ]),
+    [poor, bought]
+  );
+  const click = async (name) => {
+    await input({ type: 'click', element: name });
+    await step(5);
+  };
+  await click('sort');
+  const sorted = await row(0);
+  await click('more');
+  const more = await row(3);
+  await click('less');
+  const less = [await row(0), await row(1), await row(2)];
+  check(
+    'D7 the list follows when its items change their order, come and go',
+    same(sorted, ['0. Key', '100 of 50', '2 pieces']) &&
+      same(more, ['3. Shield', '50 of 50', 'none']) &&
+      same(less, [['0. Sword', '1,000 of 50', '1 piece'], ['1. Shield', '50 of 50', 'none'], 'missing']),
+    [sorted, more, less]
+  );
+  await input({ type: 'set_value', element: 'volume', value: 0.8 });
+  await step();
+  const louder = await texts('percent');
+  await input({ type: 'set_value', element: 'mute', value: true });
+  await step();
+  const [percent, volume] = await query('percent', 'volume').then((all) =>
+    ['percent', 'volume'].map((name) => all.find((e) => e.name === name))
+  );
+  check(
+    'D8 what the player sets goes into the data',
+    same(louder, ['80%']) && percent.shown === false && volume.enabled === false && volume.value === 0.8,
+    [louder, percent, volume]
+  );
+  const { entries } = await must('play_logs', { level: 'warning' });
+  await must('play_stop', {});
+  check(
+    'D9 a slip is told once, and nothing else went wrong',
+    entries.length === 1 &&
+      entries[0].count === 1 &&
+      /shop\.zui: 'slip' has text bound to '\{glod\}'/.test(entries[0].message),
+    entries
+  );
+  await must('ui_undo', { path: SHOP });
+}
+
+async function dataWindowChecks() {
+  await watchWindows();
+  await addMouse();
+  const opened = await openWindow(SHOP);
+  const act = (script) =>
+    evaluate(`
+      const m = window.__mouse, dialog = window.__ui, session = dialog._session, view = dialog._view;
+      const at = (x, y) => [view._viewport.origin.x + x * view._unit, view._viewport.origin.y + y * view._unit];
+      const get = (name) => session.document.find(name);
+      const state = () => ({
+        selected: session.selection.map((e) => e.name),
+        steps: session.history.filter((s) => s.done).map((s) => s.desc)
+      });
+      return (await (async () => { ${script} })()) ?? true;`);
+  const clicked = await act(`
+    session.select([]);
+    await m.click(...at(300, 160));
+    return { ...state(), entries: get('wares').entries.length };`);
+  keep('shop-window', await must('editor_screenshot'));
+  check(
+    'E1 the window shows empty entries, and a click on one selects the list',
+    opened === SHOP && same(clicked.selected, ['wares']) && clicked.entries === 3,
+    [opened, clicked]
+  );
+  await act(`
+    session.select([get('gold')]);
+    const { bindings } = get('gold');
+    get('gold').bindings = [...bindings, { property: 'opacity', source: '{alpha' }];
+    await window.__frames(10);`);
+  keep('shop-bindings', await must('editor_screenshot'));
+  // The button beside the title of the panel, found by where the pointer gets its hint
+  const panel = await act(`
+    get('gold').bindings = [get('gold').bindings[0]];
+    session.select([get('volume')]);
+    await window.__frames(5);
+    const calls = [], view = dialog._bindingView, { button } = view;
+    view.button = (glyph, tooltip) => {
+      const wanted = calls.length === 0 && glyph === 'plus';
+      calls.push(glyph);
+      return button.call(view, glyph, tooltip) || wanted;
+    };
+    while (!calls.length) {
+      await window.__frames(1);
+    }
+    delete view.button;
+    dialog.commitPending();
+    await window.__frames(5);
+    const { bindings } = get('volume');
+    return { calls, bindings: bindings.map(({ property, source }) => [property, source]), ...state() };`);
+  keep('shop-binding-added', await must('editor_screenshot'));
+  check(
+    'E2 the panel of the bindings shows them and adds one for a property that has none',
+    panel.calls.length >= 1 &&
+      same(panel.bindings, [
+        ['value', '{volume}'],
+        ['enabled', '{!muted}'],
+        ['visible', '']
+      ]) &&
+      panel.steps.at(-1) === 'Add Binding',
+    panel
+  );
+  await act(`await session.undo();`);
+  const edited = await act(`
+    const gold = get('gold');
+    session.select([gold]);
+    const [binding] = gold.bindings;
+    binding.source = 'You have {gold}';
+    dialog.changed('Change Source', true);
+    dialog.commitPending();
+    await window.__frames(5);
+    return { text: gold.text, ...state() };`);
+  const undone = await act(`
+    await session.undo();
+    return { source: get('gold').bindings[0].source, ...state() };`);
+  check(
+    'E3 a binding is edited and undone like a property, and the sample text stays',
+    edited.text === 'Gold: 100' &&
+      edited.steps.at(-1) === 'Change Source' &&
+      undone.source === 'Gold: {gold}' &&
+      undone.steps.length === edited.steps.length - 1,
+    [edited, undone]
+  );
+  check('E4 without errors', (await editorErrors()).length === 0, await editorErrors());
+}
+
 const RUN = {
   tools: [toolChecks, playChecks],
   controls: [controlChecks],
@@ -2678,6 +3095,7 @@ const RUN = {
   reuse: [reuseChecks, instanceChecks, reuseWindowChecks],
   scene: [sceneChecks, sceneWindowChecks],
   touch: [touchChecks, dragChecks],
+  data: [dataChecks, dataPlayChecks, dataWindowChecks],
   window: [windowChecks],
   mouse: [mouseChecks]
 };

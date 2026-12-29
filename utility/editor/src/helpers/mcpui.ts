@@ -18,7 +18,7 @@ import { checkUIDocument } from '../core/services/uicheck';
 import { giveSize } from '../core/services/uieditactions';
 import type { UIEditSession } from '../core/services/uieditsession';
 import { whenDocumentReady } from '../core/services/uieditsession';
-import type { UIElementSpec, UIScreenInsets } from '../core/services/uielements';
+import type { UIBindingSpec, UIElementSpec, UIScreenInsets } from '../core/services/uielements';
 import {
   NO_INSETS,
   UI_ANCHORS,
@@ -33,12 +33,13 @@ import {
   getDocumentValues,
   getElementClass,
   getElementPath,
-  getElementValues,
+  getOwnSpec,
   getSlotValues,
   isContainer,
   listElements,
   requireElement,
   setDocumentProperties,
+  setElementBindings,
   setElementProperties,
   setSlotProperties,
   showOnScreen
@@ -92,7 +93,7 @@ const CLASS_DESCRIPTIONS: Record<string, string> = {
   UIVirtualStick:
     'A thumbstick for the touch screen. It moves stick LS or RS of the gamepad, so input actions with { pad: "LS" } work with it. The element is the area where the thumb can be put, usually the lower left part of the screen, with restPosition [0, 1]. Buttons beside it are UIButton with padButton, such as "A".',
   UIInstance:
-    'Shows another .zui file, its source, as a part of this one: for what is used many times, such as the slots of an inventory. As large as the design screen of that file, or as its content with fitContent.'
+    'Shows another .zui file, its source, as a part of this one: for what is used many times. For the entries of a list bind items of a container instead, which makes one of these for each. As large as the design screen of that file, or as its content with fitContent.'
 };
 
 type Edit = {
@@ -103,6 +104,7 @@ type Edit = {
   spec?: UIElementSpec;
   name?: string;
   properties?: Record<string, unknown>;
+  bindings?: Record<string, UIBindingSpec | null>;
   slot?: Record<string, unknown>;
 };
 
@@ -131,18 +133,6 @@ function describe(element: UIElement, depth: number): Record<string, unknown> {
       : depth > 0
         ? { children: children.map((child) => describe(child, depth - 1)) }
         : { child_count: children.length })
-  };
-}
-
-/** The description of an element without what is in it */
-function getOwnSpec(element: UIElement): UIElementSpec {
-  const properties = getElementValues(element);
-  const slot = element.parent ? getSlotValues(element.slot) : {};
-  return {
-    class: getElementClass(element).name,
-    ...(element.name ? { name: element.name } : {}),
-    ...(Object.keys(properties).length > 0 ? { properties } : {}),
-    ...(Object.keys(slot).length > 0 ? { slot } : {})
   };
 }
 
@@ -272,17 +262,20 @@ async function applyEdit(document: UIDocument, edit: Edit): Promise<UIElement | 
   switch (edit.op) {
     case 'add': {
       if (!edit.spec) {
-        throw new Error('add takes spec: { class, name, properties, slot, children }');
+        throw new Error('add takes spec: { class, name, properties, bindings, slot, children }');
       }
       return addElement(requireContainer(edit.parent), edit.spec, index);
     }
     case 'set': {
       const element = requireElement(document, edit.element);
-      if (edit.name === undefined && !edit.properties && !edit.slot) {
-        throw new Error('set takes name, properties or slot');
+      if (edit.name === undefined && !edit.properties && !edit.bindings && !edit.slot) {
+        throw new Error('set takes name, properties, bindings or slot');
       }
       if (edit.properties) {
         setElementProperties(element, edit.properties);
+      }
+      if (edit.bindings) {
+        setElementBindings(element, edit.bindings);
       }
       if (edit.slot) {
         if (!element.parent) {
@@ -330,7 +323,7 @@ async function applyEdit(document: UIDocument, edit: Edit): Promise<UIElement | 
     case 'replace': {
       const element = requireElement(document, edit.element);
       if (!edit.spec) {
-        throw new Error('replace takes spec: { class, name, properties, slot, children }');
+        throw new Error('replace takes spec: { class, name, properties, bindings, slot, children }');
       }
       const { parent } = element;
       if (!parent) {
@@ -456,11 +449,44 @@ function getInsets(params: any): UIScreenInsets | undefined {
   return { left, top, right, bottom };
 }
 
+/**
+ * Shows a document to a function, with the data a tool gave for its bindings if any. Then it is a copy, so that
+ * these do not get into the file.
+ */
+async function withData<T>(
+  session: UIEditSession,
+  { data }: { data?: unknown },
+  show: (document: UIDocument) => Promise<T>
+): Promise<T> {
+  await session.commit('Edit');
+  if (data !== undefined && data !== null && (typeof data !== 'object' || Array.isArray(data))) {
+    throw new Error('`data` takes an object with what the bindings name, such as { gold: 120, items: [] }');
+  }
+  const document = data ? await session.copyDocument() : session.document;
+  try {
+    if (data) {
+      document.data = data;
+    }
+    await whenDocumentReady(document);
+    return await show(document);
+  } finally {
+    if (document !== session.document) {
+      document.dispose();
+    } else {
+      toDesignSize(session);
+    }
+  }
+}
+
 async function screenshot(params: any) {
   const session = await openSession(params);
-  await session.commit('Edit');
-  const { document } = session;
-  await whenDocumentReady(document);
+  return withData(session, params, async (document) => ({
+    path: session.path,
+    ...(await takePicture(document, params))
+  }));
+}
+
+async function takePicture(document: UIDocument, params: any) {
   const [width, height] = getSize(params, document);
   const limit = Math.min(Math.max(Number(params.max_size) || DEFAULT_IMAGE_SIZE, 64), MAX_IMAGE_SIZE);
   const ratio = Math.min(1, limit / Math.max(width, height));
@@ -512,9 +538,7 @@ async function screenshot(params: any) {
     context.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
     context.fillText(label, x + 2, isContainer ? y + 2 : y + h - 12);
   }
-  toDesignSize(session);
   return {
-    path: session.path,
     screen: [width, height],
     width: imageWidth,
     height: imageHeight,
@@ -524,9 +548,13 @@ async function screenshot(params: any) {
 
 async function check(params: any) {
   const session = await openSession(params);
-  await session.commit('Edit');
-  const { document } = session;
-  await whenDocumentReady(document);
+  return withData(session, params, async (document) => ({
+    path: session.path,
+    ...(await checkDocument(document, params))
+  }));
+}
+
+async function checkDocument(document: UIDocument, params: any) {
   let sizes: [number, number][] = [
     [document.designWidth, document.designHeight],
     [1280, 720],
@@ -543,8 +571,7 @@ async function check(params: any) {
     });
   }
   const issues = await checkUIDocument(document, sizes, ProjectService.VFS, getInsets(params));
-  toDesignSize(session);
-  return { path: session.path, sizes, ok: issues.length === 0, ...limitIssues(issues) };
+  return { sizes, ok: issues.length === 0, ...limitIssues(issues) };
 }
 
 const TOOLS: Record<string, (params: any) => Promise<Record<string, unknown>>> = {

@@ -9,12 +9,15 @@ import { normalizeScriptAttachments, type ScriptAttachment } from '../scene/scri
 import type { FontAsset } from '../text/font';
 import type { GlyphFont } from '../text/runtime/glyph_font';
 import { SystemFont } from '../text/runtime/system_font';
+import type { UIBinding } from './binding';
+import { getUIDataScope } from './binding';
 import { DRAG_DISTANCE } from './controls';
 import { UIDrag } from './drag';
 import type { UIElement } from './element';
-import { UIPanel, getIsolatedContainer } from './element';
+import { UIPanel, checkElement, getIsolatedContainer } from './element';
 import type { UINavigationDirection, UINavigationEvent, UIPointerEventType, UIPointerInput } from './events';
 import { UIPointerEvent } from './events';
+import { UIInstance } from './instance';
 import type { UIManager } from './manager';
 import type { UINodeLayer } from './node_layer';
 import { UIPainter } from './painter';
@@ -35,6 +38,11 @@ export type UIDocumentEventMap = {
   close: [];
   dispose: [];
 };
+
+/** How often lists in lists are filled before a frame, each time what was made in the last one */
+const MAX_DATA_PASSES = 8;
+/** Seconds an open document may have bindings and no data before that is told */
+const DATA_TIMEOUT = 2;
 
 type PointerState = {
   /** Whether it is only there while it is pressed, as fingers are */
@@ -131,6 +139,15 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
   private readonly _safePixels: UIInsets = { left: 0, top: 0, right: 0, bottom: 0 };
   private _safeInsets: Readonly<UIInsets> = { left: 0, top: 0, right: 0, bottom: 0 };
   private readonly _nodeLayers: Set<UINodeLayer> = new Set();
+  private _data: any = null;
+  /** The elements that show something of the data, the ones containing others before those */
+  private _dataElements: UIElement[] = [];
+  private _dataElementsDirty = false;
+  private _updatingData = false;
+  /** Seconds the document has bindings and no data */
+  private _dataTime = 0;
+  /** What was told about bindings, so that it is told only once */
+  private readonly _bindingReports: Set<string> = new Set();
   /**
    * Whether the document is being edited: elements are shown as they are set up. {@link UIElement.update}
    * and what is called when an element becomes part of a document are left out, for these start animations.
@@ -267,6 +284,23 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
   }
   set scripts(value: ScriptAttachment[]) {
     this._scripts = normalizeScriptAttachments(value);
+  }
+  /**
+   * What the {@link UIElement.bindings} show: any object, such as the player. Elements follow what changes in it
+   * by themselves, so it is enough to set it once.
+   *
+   * @example
+   * ```ts
+   * const hud = await getEngine().ui.open('/assets/ui/hud.zui');
+   * hud.data = player;
+   * player.gold += 10; // Is seen in the next frame
+   * ```
+   */
+  get data(): any {
+    return this._data;
+  }
+  set data(value: any) {
+    this._data = value ?? null;
   }
   /** Pixels for each unit of the document */
   get scale() {
@@ -435,6 +469,7 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
   }
   /** Brings the places of all elements up to date, if anything changed since the last time */
   updateLayout() {
+    this.updateData();
     const theme = this.uiManager?.theme ?? '';
     if (theme !== this._managerTheme) {
       this._managerTheme = theme;
@@ -465,6 +500,9 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
     if (this.designMode || this._disposed) {
       return;
     }
+    // Before anything appears
+    this.updateData();
+    this.checkData(deltaTime);
     this.start();
     this._transitions.update(deltaTime);
     if (this._updating.size > 0) {
@@ -1343,6 +1381,77 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
       ? this.getResource(this._themes, path, element, () => getEngine().resourceManager.fetchUITheme(path))
       : undefined;
   }
+  /** @internal */
+  _bindingsChanged() {
+    this._dataElementsDirty = true;
+  }
+  /**
+   * Tells what is wrong with a binding, once
+   * @internal
+   */
+  _reportBinding(element: UIElement, binding: UIBinding, message: string) {
+    const file = getInterface(element, this);
+    const label = element.name ? `'${element.name}'` : `a ${getClassLabel(element)}`;
+    const text = `UI: ${file ? `${file}: ` : ''}${label} has ${binding.property || '?'} bound to '${binding.source}': ${message}`;
+    if (!this._bindingReports.has(text)) {
+      this._bindingReports.add(text);
+      console.warn(text);
+    }
+  }
+  /** Brings what is bound to the data and the entries of lists up to date */
+  private updateData() {
+    if (this._updatingData || this._disposed || !(this._dataElementsDirty || this._dataElements.length > 0)) {
+      return;
+    }
+    const isEdited = this.designMode && this._data === null;
+    this._updatingData = true;
+    try {
+      for (let pass = 0; pass < MAX_DATA_PASSES; pass++) {
+        if (this._dataElementsDirty) {
+          this._dataElementsDirty = false;
+          this._dataElements = [];
+          forEach(this._root, (element) => {
+            if (element._usesData) {
+              this._dataElements.push(element);
+            }
+          });
+        }
+        for (const element of this._dataElements) {
+          if (element.document === this) {
+            const { bindings } = element;
+            if (!isEdited && bindings.length > 0) {
+              const scope = getUIDataScope(element);
+              for (const binding of bindings) {
+                binding._update(element, scope);
+              }
+            }
+            if (element instanceof UIPanel) {
+              updateEntries(element, isEdited);
+            }
+          }
+        }
+        if (!this._dataElementsDirty) {
+          break;
+        }
+      }
+    } finally {
+      this._updatingData = false;
+    }
+  }
+  private checkData(deltaTime: number) {
+    if (this._data === null && this._dataTime >= 0 && this._manager) {
+      const element = this._dataElements.find((e) => e.bindings.length > 0 && !getUIDataScope(e).hasData);
+      this._dataTime = element ? this._dataTime + deltaTime : 0;
+      if (this._dataTime > DATA_TIMEOUT) {
+        this._dataTime = -1;
+        this._reportBinding(
+          element!,
+          element!.bindings[0],
+          'there are no data yet, a script has to set the data of the document'
+        );
+      }
+    }
+  }
   private get uiManager() {
     return this._manager ?? getApp()?.engine?.ui ?? null;
   }
@@ -1516,26 +1625,55 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
 
 const NO_THEME_STYLES: UIThemeStyles = { samples: [], named: 0 };
 
-/**
- * Makes sure that an element was found and has the right class
- * @internal
- */
-export function checkElement<T extends UIElement>(
-  element: Nullable<UIElement>,
-  name: string,
-  type?: GenericConstructor<T>
-): T {
-  if (!element) {
-    throw new Error(`UI: there is no element '${name}'`);
-  }
-  if (type && !(element instanceof type)) {
-    throw new Error(`UI: '${name}' is a ${element.constructor.name}, not a ${type.name}`);
-  }
-  return element as T;
-}
-
 function attach(root: UIElement, document: Nullable<UIDocument>) {
   forEach(root, (element) => element._setDocument(document));
+}
+
+/** The file an element is in, as far as it is known */
+function getInterface(element: UIElement, document: UIDocument) {
+  for (let panel = element.parent; panel; panel = panel.parent) {
+    if (panel instanceof UIInstance) {
+      return panel.source;
+    }
+  }
+  return getEngine().resourceManager.getAssetId(document) ?? '';
+}
+
+function getClassLabel(element: UIElement) {
+  const name = getEngine().resourceManager.getClassByObject(element)?.name ?? element.constructor.name;
+  return name.slice(name.lastIndexOf('/') + 1).replace(/^UI/, '');
+}
+
+/**
+ * Makes an entry for each item of a list, and takes away those that are too many
+ * @param isEdited - Whether to show what the list will look like, for there are no items
+ */
+function updateEntries(panel: UIPanel, isEdited: boolean) {
+  const { itemSource, items } = panel;
+  const count = !itemSource ? 0 : isEdited ? panel.previewItems : (items?.length ?? 0);
+  if (count === 0 && panel._entries.length === 0) {
+    return;
+  }
+  // Those that a script disposed or put elsewhere are made again
+  const entries = panel._entries.filter((entry) => !entry.disposed && entry.parent === panel);
+  panel._entries = entries;
+  while (entries.length > count) {
+    entries.pop()!.dispose();
+  }
+  for (let i = 0; i < count; i++) {
+    const entry = i < entries.length ? entries[i] : new UIInstance();
+    entry._itemIndex = i;
+    if (typeof itemSource === 'string') {
+      entry.source = itemSource;
+    } else if (!entry.content) {
+      entry._showElement(itemSource());
+    }
+    entry.data = isEdited ? null : items![i];
+    if (i === entries.length) {
+      entries.push(entry);
+      panel.addChild(entry);
+    }
+  }
 }
 
 function forEach(element: UIElement, callback: (element: UIElement) => void) {

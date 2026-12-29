@@ -2,9 +2,8 @@ import type { GenericConstructor, Nullable } from '@zephyr3d/base';
 import { getEngine } from '../app/api';
 import type { ScriptAttachment } from '../scene/script_attachment';
 import type { UIDocument } from './document';
-import { checkElement } from './document';
 import type { UIElement } from './element';
-import { UIPanel } from './element';
+import { UIPanel, checkElement } from './element';
 import type { UISize } from './types';
 
 /**
@@ -77,6 +76,16 @@ export class UIInstance extends UIPanel {
     this._fitContent = !!value;
     this.invalidateLayout();
   }
+  /**
+   * What the elements in it are bound to, see {@link UIElement.bindings}. When null, that of the interface it
+   * is in, up to the {@link UIDocument.data}. It can itself be bound, such as to `{player.weapon}`.
+   */
+  get data(): any {
+    return this._ownData ?? null;
+  }
+  set data(value: any) {
+    this._ownData = value ?? null;
+  }
   /** The root element of what is shown, null until it is loaded */
   get content() {
     return this._content;
@@ -129,6 +138,14 @@ export class UIInstance extends UIPanel {
       this.measureChild(this._content, width, height);
       this.arrangeChild(this._content, 0, 0, width, height);
     }
+  }
+  /**
+   * Shows an element that was made by a script instead of a file
+   * @internal
+   */
+  _showElement(element: UIElement) {
+    this._fitContent = true;
+    this.setContent(element, null);
   }
   /** @internal */
   override _setDocument(document: Nullable<UIDocument>) {

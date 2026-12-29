@@ -429,6 +429,53 @@ describe('dragging', () => {
     expect(ui.drag).toBeNull();
   });
 
+  test('a container can listen for what is in it', async () => {
+    const { ui, pointer } = setup();
+    const { document, slots, root } = makeSlots();
+    const log: string[] = [];
+    const items = ['sword', '', 'bow'];
+    const indexOf = (ev: UIDragEvent) => slots.indexOf(ev.target as UIBox);
+    root.on('dragstart', (ev) => {
+      ev.data = indexOf(ev);
+      if (!items[ev.data]) {
+        ev.cancel();
+      }
+    });
+    root.on('dragover', (ev) => void log.push(`over ${ev.target.name} in ${ev.currentTarget === root}`));
+    root.on('drop', (ev) => {
+      const to = indexOf(ev);
+      [items[ev.data], items[to]] = [items[to], items[ev.data]];
+      ev.accept();
+    });
+    root.on('dragend', (ev) => void log.push(`${ev.target.name} ${ev.accepted}`));
+    root.on('dragenter', () => void log.push('enter'));
+    await ui.open(document);
+    const drag = (from: number, to: number) => {
+      pointer('down', from * 100 + 10, 10);
+      pointer('move', to * 100 + 10, 10);
+      pointer('up', to * 100 + 10, 10);
+      return take(log);
+    };
+    expect(drag(0, 1)).toEqual(['over b in true', 'a true']);
+    expect(items).toEqual(['', 'sword', 'bow']);
+    // Refused by the container
+    expect(drag(0, 1)).toEqual([]);
+    slots[2].on('drop', (ev) => ev.stopPropagation());
+    expect(drag(1, 2)).toEqual(['over c in true', 'b false']);
+    expect(items).toEqual(['', 'sword', 'bow']);
+    // One that is refused by the element itself is not asked for again
+    slots[1].on('dragstart', (ev) => ev.cancel());
+    root.on('dragstart', () => void log.push('asked'));
+    expect(drag(1, 2)).toEqual([]);
+    // The end is told even if the element is gone by then
+    pointer('down', 210, 10);
+    pointer('move', 110, 10);
+    slots[2].dispose();
+    take(log);
+    pointer('up', 110, 10);
+    expect(take(log)).toEqual(['c true']);
+  });
+
   test('what is shown at the pointer', async () => {
     const { ui, pointer } = setup();
     const { document, slots, root } = makeSlots();

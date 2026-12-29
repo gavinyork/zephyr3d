@@ -2319,7 +2319,7 @@ const BASE_TOOLS = [
   {
     name: 'ui_create',
     description:
-      'Make an in-game user interface: a .zui file with a tree of elements, such as a HUD, a menu or a dialog. The root is a Canvas unless root is given; children go into it. An element is { class, name, properties, slot, children }: class Canvas, Overlay, HBox, VBox, Grid, ScrollView, Box, Button, Toggle, Slider, TextInput, Text, Image, ProgressBar, Instance (another .zui, its source, shown as a part of this one) or the path of a script of the project; name is what scripts find it by, so give one to everything that is changed or clicked; properties describe it (Text: text, fontSize, color, align; Box and Button: color, cornerRadius, image; ProgressBar and Slider: value, min, max, fillColor; Toggle: value, kind, group; TextInput: value, placeholder), ui_get_classes lists them all; slot is how its container places it. Slot in a Canvas: anchor (top_left, top, top_right, left, center, right, bottom_left, bottom, bottom_right, stretch_top, stretch_bottom, stretch_left, stretch_right, fill), position [x, y] from there to the right and down, size [width, height]; a stretch anchor covers its side without gaps, or takes offsets [left or x, top or y, right or width, bottom or height] instead of these two. Slot in the other containers: padding, hAlign, vAlign (start, center, end, fill), and fill in an HBox or VBox, the share of the free space; in a Grid also column, row, columnSpan and rowSpan. Colors are "#rrggbb" or "#rrggbbaa". Units are those of the design screen (document.designWidth x designHeight, 1920 x 1080 by default), scaled to the real one. A path ending with .ztheme makes a theme instead: its elements are samples, whose look (colors, images, fonts, borders) is that of all elements of their class, or with the property styleName of those with the same styleName; without children it starts with a sample of each class. Returns { path, element_count, issues, err }: issues are layout problems found on the design screen.',
+      'Make an in-game user interface: a .zui file with a tree of elements, such as a HUD, a menu or a dialog. The root is a Canvas unless root is given; children go into it. An element is { class, name, properties, bindings, slot, children }: class Canvas, Overlay, HBox, VBox, Grid, ScrollView, Box, Button, Toggle, Slider, TextInput, Text, Image, ProgressBar, Instance (another .zui, its source, shown as a part of this one) or the path of a script of the project; name is what scripts find it by, so give one to everything that is changed or clicked; properties describe it (Text: text, fontSize, color, align; Box and Button: color, cornerRadius, image; ProgressBar and Slider: value, min, max, fillColor; Toggle: value, kind, group; TextInput: value, placeholder), ui_get_classes lists them all; bindings lets properties follow the data a script sets as the data of the document, such as { text: "Gold: {gold}", visible: "{!dead}" }, see the skill user-interface; slot is how its container places it. Slot in a Canvas: anchor (top_left, top, top_right, left, center, right, bottom_left, bottom, bottom_right, stretch_top, stretch_bottom, stretch_left, stretch_right, fill), position [x, y] from there to the right and down, size [width, height]; a stretch anchor covers its side without gaps, or takes offsets [left or x, top or y, right or width, bottom or height] instead of these two. Slot in the other containers: padding, hAlign, vAlign (start, center, end, fill), and fill in an HBox or VBox, the share of the free space; in a Grid also column, row, columnSpan and rowSpan. Colors are "#rrggbb" or "#rrggbbaa". Units are those of the design screen (document.designWidth x designHeight, 1920 x 1080 by default), scaled to the real one. A path ending with .ztheme makes a theme instead: its elements are samples, whose look (colors, images, fonts, borders) is that of all elements of their class, or with the property styleName of those with the same styleName; without children it starts with a sample of each class. Returns { path, element_count, issues, err }: issues are layout problems found on the design screen.',
     inputSchema: {
       type: 'object',
       required: ['path'],
@@ -2345,7 +2345,7 @@ const BASE_TOOLS = [
   {
     name: 'ui_get_tree',
     description:
-      'Read a user interface (.zui) or a theme (.ztheme): its document properties and the tree of elements, each with path (its place, such as /0/2), class, name, the properties and slot values that are not at their defaults (what comes from the theme is not among them), and rect, where it is on the design screen as [x, y, width, height]. Shows changes the user made in the editor window that are not saved yet, and which elements the user has selected.',
+      'Read a user interface (.zui) or a theme (.ztheme): its document properties and the tree of elements, each with path (its place, such as /0/2), class, name, the properties and slot values that are not at their defaults (what comes from the theme is not among them), its bindings, and rect, where it is on the design screen as [x, y, width, height]. Shows changes the user made in the editor window that are not saved yet, and which elements the user has selected.',
     inputSchema: {
       type: 'object',
       required: ['path'],
@@ -2360,7 +2360,7 @@ const BASE_TOOLS = [
   {
     name: 'ui_edit',
     description:
-      'Change a user interface (.zui) or a theme (.ztheme) with one or more edits, applied in order as one undo step: if any of them fails nothing is changed. Ops: add { parent, index, spec } puts a new element, described as for ui_create, into a container (the root by default); set { element, name, properties, slot } changes only what is given, null returns a property to its default; move { element, parent, index, slot } puts it into another container, where it stays in place if that is a Canvas, or to another index; replace { element, spec } puts another element at its place; remove { element }; document { properties } changes the document. element and parent take a name or a path from ui_get_tree; paths change as elements come and go, so prefer names. The file is saved unless the user has unsaved changes in it (saved: false says so); an open editor window shows the changes at once. Returns where the elements are now and the layout issues on the design screen.',
+      'Change a user interface (.zui) or a theme (.ztheme) with one or more edits, applied in order as one undo step: if any of them fails nothing is changed. Ops: add { parent, index, spec } puts a new element, described as for ui_create, into a container (the root by default); set { element, name, properties, bindings, slot } changes only what is given, null returns a property to its default and takes a binding away; move { element, parent, index, slot } puts it into another container, where it stays in place if that is a Canvas, or to another index; replace { element, spec } puts another element at its place; remove { element }; document { properties } changes the document. element and parent take a name or a path from ui_get_tree; paths change as elements come and go, so prefer names. The file is saved unless the user has unsaved changes in it (saved: false says so); an open editor window shows the changes at once. Returns where the elements are now and the layout issues on the design screen.',
     inputSchema: {
       type: 'object',
       required: ['path', 'edits'],
@@ -2378,9 +2378,14 @@ const BASE_TOOLS = [
               element: { type: 'string', description: 'Name or path of the element.' },
               parent: { type: 'string', description: 'Name or path of the container.' },
               index: { type: 'integer', minimum: 0, description: 'Place among the children; last by default.' },
-              spec: { type: 'object', description: 'add, replace: { class, name, properties, slot, children }.' },
+              spec: { type: 'object', description: 'add, replace: { class, name, properties, bindings, slot, children }.' },
               name: { type: 'string', description: 'set: the new name.' },
               properties: { type: 'object' },
+              bindings: {
+                type: 'object',
+                description:
+                  'set: a source for each property, such as { "text": "{count}", "value": { "source": "{volume}", "twoWay": true } }.'
+              },
               slot: { type: 'object' }
             }
           }
@@ -2425,7 +2430,7 @@ const BASE_TOOLS = [
   {
     name: 'ui_screenshot',
     description:
-      'A picture of a user interface as it looks on a screen of a size, on a plain dark background instead of the game. Without a size it is that of the design screen. outlines draws the bounds and names of the elements, containers in orange. Pictures larger than max_size are scaled down.',
+      'A picture of a user interface as it looks on a screen of a size, on a plain dark background instead of the game. Without a size it is that of the design screen. data shows it with values for its bindings, as in the game. outlines draws the bounds and names of the elements, containers in orange. Pictures larger than max_size are scaled down.',
     inputSchema: {
       type: 'object',
       required: ['path'],
@@ -2441,6 +2446,11 @@ const BASE_TOOLS = [
           items: { type: 'number', minimum: 0 },
           description: 'What the notch, the rounded corners and the bar of a phone take of the screen: [left, top, right, bottom] in pixels, such as [47, 0, 47, 21] for 844x390. A SafeArea keeps clear of it; a dashed line shows it.'
         },
+        data: {
+          type: 'object',
+          description:
+            'What a script would set as the data of the document, such as { "gold": 1250, "items": [{ "name": "Sword" }] }. Nothing of it is saved. Without it the texts of the file are shown, and empty entries for lists.'
+        },
         max_size: { type: 'integer', default: 1280, description: 'Longest side of the picture in pixels, up to 2560.' },
         timeout_ms: { type: 'number', default: 30000 }
       }
@@ -2449,7 +2459,7 @@ const BASE_TOOLS = [
   {
     name: 'ui_check',
     description:
-      'Look for layout problems of a user interface on several screens: elements that stick out of the screen (outside), text that is cut off (truncated), text that sticks out of its element or elements that stick out of the box, row, column or grid they are in (overflow), text and buttons under the notch of a phone (unsafe, only with safe_insets), buttons on top of one another (overlap), elements without a size (empty), text below 10 or buttons below 24 pixels (small), files that do not exist (missing_asset), regions an image atlas does not have (missing_region), names of elements to focus that do not exist (missing_element), style names the theme does not have (missing_style), samples of a theme that are not used for there is another one (duplicate_style), instances that can not show their source (not_loaded), and two virtual sticks or buttons for the same one of the gamepad (duplicate_pad). What is wrong in an instance is told of the instance. sizes defaults to the design screen, 1280x720, 2560x1080 and 1024x768; add phones such as [844, 390] or [390, 844] if the game runs there.',
+      'Look for layout problems of a user interface on several screens: elements that stick out of the screen (outside), text that is cut off (truncated), text that sticks out of its element or elements that stick out of the box, row, column or grid they are in (overflow), text and buttons under the notch of a phone (unsafe, only with safe_insets), buttons on top of one another (overlap), elements without a size (empty), text below 10 or buttons below 24 pixels (small), files that do not exist (missing_asset), regions an image atlas does not have (missing_region), names of elements to focus that do not exist (missing_element), style names the theme does not have (missing_style), samples of a theme that are not used for there is another one (duplicate_style), instances that can not show their source (not_loaded), two virtual sticks or buttons for the same one of the gamepad (duplicate_pad), and bindings that can not work (bad_binding); with data also names these do not have. What is wrong in an instance is told of the instance. sizes defaults to the design screen, 1280x720, 2560x1080 and 1024x768; add phones such as [844, 390] or [390, 844] if the game runs there.',
     inputSchema: {
       type: 'object',
       required: ['path'],
@@ -2468,6 +2478,11 @@ const BASE_TOOLS = [
           maxItems: 4,
           items: { type: 'number', minimum: 0 },
           description: 'What a notch takes of all these screens, see ui_screenshot: [47, 0, 47, 21] for 844x390, [0, 47, 0, 34] for 390x844.'
+        },
+        data: {
+          type: 'object',
+          description:
+            'Values for its bindings, see ui_screenshot. Give long names and large numbers to see whether they fit.'
         },
         timeout_ms: { type: 'number', default: 30000 }
       }
@@ -3775,7 +3790,7 @@ const BASE_TOOLS = [
   {
     name: 'play_input',
     description:
-      'Send keyboard and pointer input to the running game, as events on its canvas that scripts read through getInput(). Events apply in order before the next frame. key_down holds a key across play_step calls until key_up; key_tap presses and releases it so getInput().keyPressed sees it on the next frame (isKeyDown does not). Keys are KeyboardEvent.code values (KeyW, Space, ArrowUp, ShiftLeft); key values (w, Shift) are accepted too. Pointer x and y are canvas pixels from the top left; click is pointer_down plus pointer_up. Pointer events take element instead of x and y: the name of an element of an open user interface, such as a button, or its path from play_query. That fails when the element is hidden or covered; one in a scroll view is scrolled to first. set_value { element, value } fills a text field (text), moves a slider (number) or switches a toggle (true or false) as the player would, with submit: true for Enter in a text field; keys do not type into text fields. On a virtual stick set_value takes [x, y] from -1 to 1 with y up, and holds it there until [0, 0]. With finger, a number from 1, pointer events are touches of that finger instead of the mouse, several at a time if wanted: two that move apart zoom in where the game supports it. To drag an element of the interface that is Draggable: pointer_down on it, pointer_move to the element with DropTarget, a play_step, pointer_up; a finger in a list has to rest first, step 0.6 seconds before it moves. The game then sees getInput().lastDevice touch and shows its touch controls. Returns the held keys and buttons and the fingers on the screen.',
+      'Send keyboard and pointer input to the running game, as events on its canvas that scripts read through getInput(). Events apply in order before the next frame. key_down holds a key across play_step calls until key_up; key_tap presses and releases it so getInput().keyPressed sees it on the next frame (isKeyDown does not). Keys are KeyboardEvent.code values (KeyW, Space, ArrowUp, ShiftLeft); key values (w, Shift) are accepted too. Pointer x and y are canvas pixels from the top left; click is pointer_down plus pointer_up. Pointer events take element instead of x and y: the name of an element of an open user interface, such as a button, its path from play_query, or slots[2]/use for what is in the entry 2 of a list. That fails when the element is hidden or covered; one in a scroll view is scrolled to first. set_value { element, value } fills a text field (text), moves a slider (number) or switches a toggle (true or false) as the player would, with submit: true for Enter in a text field; keys do not type into text fields. On a virtual stick set_value takes [x, y] from -1 to 1 with y up, and holds it there until [0, 0]. With finger, a number from 1, pointer events are touches of that finger instead of the mouse, several at a time if wanted: two that move apart zoom in where the game supports it. To drag an element of the interface that is Draggable: pointer_down on it, pointer_move to the element with DropTarget, a play_step, pointer_up; a finger in a list has to rest first, step 0.6 seconds before it moves. The game then sees getInput().lastDevice touch and shows its touch controls. Returns the held keys and buttons and the fingers on the screen.',
     inputSchema: {
       type: 'object',
       required: ['events'],
@@ -3812,7 +3827,7 @@ const BASE_TOOLS = [
   {
     name: 'play_query',
     description:
-      'Read nodes of the running scene: id, name, class, local position, rotation (quaternion x, y, z, w) and scale, world position, world rotation and world forward (the -Z axis), whether it is hidden, and its parent_id. nodes takes persistent ids or names (a name matches every node with it); without nodes every named node is listed, up to 200. properties reads node properties by their node_get_property_list names, returned under the properties of each node by those names. ui reads the open user interfaces instead: true lists the elements with a name or text, an array of names or paths only those, each with its text, value, whether it is shown and enabled, and rect in canvas pixels, and ui_drag: what is being dragged and the element it is over; with ui and without nodes no nodes are returned. Returns { frame, time, nodes, missing, truncated, ui, ui_drag, err }: truncated when the 200 nodes did not cover every match.',
+      'Read nodes of the running scene: id, name, class, local position, rotation (quaternion x, y, z, w) and scale, world position, world rotation and world forward (the -Z axis), whether it is hidden, and its parent_id. nodes takes persistent ids or names (a name matches every node with it); without nodes every named node is listed, up to 200. properties reads node properties by their node_get_property_list names, returned under the properties of each node by those names. ui reads the open user interfaces instead: true lists the elements with a name, text or bindings, an array of names or paths only those (slots[2]/count is the element count in the entry 2 of the list slots), each with its text, value, whether it is shown and enabled, its bindings with what the data have for them, and rect in canvas pixels, and ui_drag: what is being dragged and the element it is over; with ui and without nodes no nodes are returned. Returns { frame, time, nodes, missing, truncated, ui, ui_drag, err }: truncated when the 200 nodes did not cover every match.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -7330,10 +7345,10 @@ const handlers = {
     return sendUITool('ui_get_classes', args, ['classes']);
   },
   async ui_screenshot(args) {
-    return sendUITool('ui_screenshot', args, ['path', 'width', 'height', 'outlines', 'safe_insets', 'max_size']);
+    return sendUITool('ui_screenshot', args, ['path', 'width', 'height', 'outlines', 'safe_insets', 'data', 'max_size']);
   },
   async ui_check(args) {
-    return sendUITool('ui_check', args, ['path', 'sizes', 'safe_insets']);
+    return sendUITool('ui_check', args, ['path', 'sizes', 'safe_insets', 'data']);
   },
   async atlas_create(args) {
     return sendUITool('atlas_create', args, [

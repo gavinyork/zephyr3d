@@ -1,6 +1,6 @@
 ---
 name: user-interface
-description: Make in-game user interfaces (HUDs, menus, dialogs) as .zui files with a common theme, reuse parts such as item slots, keep them clear of the notch of phones, let them fade and slide in, put health bars over nodes of the scene, drag things between slots and into the scene, add sticks and buttons for touch screens, check them on several screens, connect them to scripts, write element classes of your own, and test clicks and keys in a play session; read before adding any UI to a game.
+description: Make in-game user interfaces (HUDs, menus, dialogs) as .zui files with a common theme, let them follow the data of the game by bindings, show lists such as inventories and shops, reuse parts such as item slots, keep them clear of the notch of phones, let them fade and slide in, put health bars over nodes of the scene, drag things between slots and into the scene, add sticks and buttons for touch screens, check them on several screens, connect them to scripts, write element classes of your own, and test clicks and keys in a play session; read before adding any UI to a game.
 ---
 
 # User interfaces of the game
@@ -61,8 +61,32 @@ A theme says once how the elements of all interfaces look: a `.ztheme` file with
 - `getEngine().ui.theme = '/assets/ui/dark.ztheme'` changes the look of the whole interface while the game runs; `menu.theme` that of one document.
 - `ui_check` reports `missing_style` for a style name the theme does not have.
 
+## Values of the game: bindings
+Properties follow data by themselves. The data are ordinary objects; changing them is all a script has to do.
+
+1. Bind elements, with the names in the data between braces: `{ class: "Text", name: "gold", properties: { text: "Gold: 100" }, bindings: { text: "Gold: {gold}" } }`, `{ class: "ProgressBar", bindings: { value: "{player.hp}", max: "{player.maxHp}" } }`, `{ class: "Button", bindings: { enabled: "{canBuy}", visible: "{!sold}" } }`. `properties.text` is the sample the editor shows.
+2. Give the data once, in the script of the document: `hud.data = shop;`. After `shop.gold -= 10` the text has changed in the next frame.
+3. Look at it with data, without playing: `ui_screenshot { path, data: { gold: 1250, player: { hp: 30, maxHp: 100 } } }`. `ui_check` with `data` finds names the data do not have and texts that do not fit: give long names and large numbers.
+
+- A source that is only `{name}` gives the value as it is: a number, boolean, color, image path or array. `{!name}` is the opposite. With anything around it, it is a text.
+- Nothing can be calculated in a source: write a getter, `get canBuy() { return this.gold >= this.price; }`. Getters run every frame, so keep them cheap and do not make new arrays in them.
+- Texts are ICU MessageFormat: `{gold}` is 1,250, `{hp, number, integer}`, `{rate, number, percent}`, `{time, number, ::.00}`, `{id, number, ::000}`, `{year, number, ::,_}` without separators, `{n, plural, =0 {none} one {# coin} other {# coins}}`, `{who, select, male {his} other {their}}`.
+- `twoWay: true` writes what the player does to the data: `value` of a Slider, Toggle or TextInput. That is done before `change`.
+- A name that does not exist is reported once in `play_logs` with the names there are, and as `error` in `play_query`.
+
+### Lists
+An inventory, a shop, a leaderboard: a container makes an entry for each item of an array.
+
+1. Make the entry as a `.zui` of its own, `designWidth` and `designHeight` as large as one: `{ class: "Text", bindings: { text: "{name}" } }`. Names are those of its item; `{$index}` is its position, `{$item}` the item itself, `{$root.gold}` is in the data of the document.
+2. `{ class: "Grid", name: "slots", properties: { columns: 5, itemSource: "/assets/ui/item_slot.zui" }, bindings: { items: "{inventory}" } }`. VBox and ScrollView do as well. The editor and `ui_screenshot` without data show empty entries, `previewItems` of them.
+3. Push to the array, splice it, swap items: the interface follows. `null` is an empty slot.
+4. Events of the entries arrive at the container: `hud.get('slots').on('click', (ev) => use(ev.target.item, ev.target.itemIndex))`. Drags too: make the root of the entry `draggable` and `dropTarget`, then `slots.on('dragstart', (ev) => ev.target.item ? (ev.data = ev.target.itemIndex) : ev.cancel())` and `slots.on('drop', (ev) => { swap(ev.data, ev.target.itemIndex); ev.accept(); })`.
+
+- Entries are used again for other items: keep state in the item, not on elements of the entry.
+- `play_query { ui: ["slots[2]/count"] }` and `play_input` with `element: "slots[2]/use"` reach what is in an entry.
+
 ## Parts used many times
-An `Instance` shows another `.zui` as a part of this one: the slot of an inventory, a row of a list, a health bar with its icon.
+An `Instance` shows another `.zui` as a part of this one: a health bar with its icon, a button with a price. For the entries of a list let bindings make them, see above.
 
 1. Make the part as a file of its own, with `designWidth` and `designHeight` as large as the part: `ui_create { path: "/assets/ui/item_slot.zui", document: { designWidth: 96, designHeight: 96 }, children: [...] }`. Let what is in it follow the size: `anchor: "fill"` for the background, corners for the rest.
 2. Put it where it is needed: `{ class: "Instance", name: "slot_1", properties: { source: "/assets/ui/item_slot.zui" } }`. It asks for the design size of the file, or with `fitContent: true` for the size of its content.
@@ -76,7 +100,7 @@ slot.get('count', UIText).text = '3';
 - Any number of them from a script: `const slot = await UIInstance.create('/assets/ui/item_slot.zui'); hud.get('inventory', UIGrid).addChild(slot);`. Remove one with `slot.dispose()`.
 - A script of the part gets the instance it is attached to as its host: `RuntimeScript<UIInstance>`, once for each instance. It has the same `get`, `find` and `on`. Tell the outside with `slot.dispatchEvent('change')`, or let the outside listen to the button in it.
 - The theme is that of the document it is in, and so is the font.
-- To let instances differ, set what is in them from the script; the file with the instance keeps only `source`.
+- To let instances differ, bind what is in them, and give each `data` of its own: `{ class: "Instance", bindings: { data: "{player.weapon}" } }`. The file with the instance keeps no values of what is in it.
 - `play_query { ui: ["slot_3/count"] }` and `play_input` with `element: "slot_3/use"` reach what is in one of several.
 
 ## Image atlases
@@ -123,7 +147,7 @@ bar.set({ width: 120, height: 12, showEffect: 'fade' });
 - For a position in the scene without a node: `hud.project(point, scene.mainCamera)` returns `{ x, y, distance }` in units of the document, null behind the camera.
 
 ## Drag and drop
-For inventories, equipment, shops. `draggable: true` lets an element be picked up with the mouse or a finger, `dropTarget: true` lets others be dropped on it; a slot has both. What happens then is up to the script, here with slots that are Instances:
+For inventories, equipment, shops. `draggable: true` lets an element be picked up with the mouse or a finger, `dropTarget: true` lets others be dropped on it; a slot has both. What happens then is up to the script, here with slots that are Instances (for slots made from data, listen to the container, see Lists):
 
 ```ts
 slots.forEach((slot, i) => {
@@ -144,7 +168,7 @@ slots.forEach((slot, i) => {
 });
 ```
 
-- `dragenter` and `dragleave` of a target highlight it; `dragleave` comes after a drop too. `drop` goes on to the targets around it until one calls `ev.accept()`, at once and not after an `await`.
+- `dragenter` and `dragleave` of a target highlight it; `dragleave` comes after a drop too. `drop` goes on to the elements around it until one calls `ev.accept()`, at once and not after an `await`.
 - `dragmove` and `dragend` go to the dragged element. For dropping into the scene: in `dragend`, `!ev.accepted && !ev.overUI`, then `camera.constructRay(ev.canvasX, ev.canvasY)`. A cancelled drag ends with `accepted` false too: clean up in `dragend`.
 - `ev.visual` can also be a new element, shown itself and disposed at the end, or null for none.
 - In a ScrollView a finger scrolls, and drags after it rested for 0.5 seconds. The mouse drags at once.
@@ -183,9 +207,9 @@ Attach it with `ui_edit { edits: [{ op: "document", properties: { scripts: [{ sc
 
 - `get(name, Class)` throws when there is no such element; `find(name)` returns null.
 - A script of a node or the scene finds a user interface that is open with `getEngine().ui.find('/assets/ui/hud.zui')`. One the scene lists is loaded together with it, so it may not be there yet in `onAttached`: look it up when it is needed.
-- Change what is shown by setting properties of elements (`text`, `value`, `visible`, `opacity`) when the value changes.
+- What shows values of the game (gold, health, a list) is bound to data, see above. Set properties of elements (`text`, `visible`, `opacity`) from the script for the rest.
 - Set `defaultFocus` of a menu to the name of its first button, so that keys and gamepads work from the start.
-- A settings slider: `const volume = menu.get('volume', UISlider); volume.value = settings.volume; volume.on('change', () => setVolume(volume.value)); volume.on('commit', () => save());`.
+- A settings slider is bound two-way: `{ value: { source: "{volume}", twoWay: true } }` and `menu.data = settings`, where `volume` is a setter that applies it. Save on `commit`.
 - A chat line: open it with `input.beginEdit()`, and send on `input.on('submit', () => { send(input.value); input.value = ''; })`. The game gets the keys back after that.
 
 ## Elements of your own
@@ -221,7 +245,7 @@ export default class Gauge extends UIElement {
 Start animations in `onAttached` with `requestUpdate()`; `update(dt)` then runs every frame until it returns false. The editor window, `ui_screenshot` and `ui_check` call neither: they show the element as it is set up. After setting a field of it from another script call `invalidatePaint()`, or `invalidateLayout()` when its size depends on it. A panel also overrides `arrange(width, height)` and places each child with `arrangeChild`. `docs_get_type_symbol` has `UIElement`, `UIPanel` and `UIPainter`.
 
 ## Test it in play
-- `play_query { ui: true }` returns the open user interfaces from the bottom to the top and their elements: text, value, rect in canvas pixels, whether they are shown, enabled or focused. `ui: ["score", "health"]` returns only these; names that are not there come back in `ui_missing`.
+- `play_query { ui: true }` returns the open user interfaces from the bottom to the top and their elements: text, value, bindings with what the data have for them, rect in canvas pixels, whether they are shown, enabled or focused. `ui: ["score", "health"]` returns only these; names that are not there come back in `ui_missing`.
 - `play_input { events: [{ type: "click", element: "start" }] }` clicks the middle of an element by name. It fails when the element is hidden or covered, as it would for the player.
 - `{ type: "set_value", element: "player_name", value: "Alex" }` fills a text field, `submit: true` presses Enter in it too; a number moves a slider, and `true` or `false` switches a toggle. Scripts get the same events as from the player. Keys sent with `play_input` do not type into text fields.
 - Input takes effect in the next `play_step`; opening a file takes a few frames more. Step 5 or so before looking.

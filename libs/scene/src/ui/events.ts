@@ -169,10 +169,10 @@ export type UIElementEventMap = {
   dragenter: [ev: UIDragEvent];
   /** It is not over the element any more: it went on, was dropped, or the drag was cancelled */
   dragleave: [ev: UIDragEvent];
-  /** It moved over the element. Goes on to the drop targets the element is in. */
+  /** It moved over the element. Goes on to the elements this one is in. */
   dragover: [ev: UIDragEvent];
   /**
-   * It was dropped on the element. Goes on to the drop targets the element is in, until one of them calls
+   * It was dropped on the element. Goes on to the elements this one is in, until one of them calls
    * {@link UIDragEvent.accept}. `dragleave` comes after it.
    */
   drop: [ev: UIDragEvent];

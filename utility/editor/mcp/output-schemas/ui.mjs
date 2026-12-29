@@ -20,7 +20,8 @@ const ISSUES = {
           'missing_style',
           'duplicate_style',
           'not_loaded',
-          'duplicate_pad'
+          'duplicate_pad',
+          'bad_binding'
         ],
         'What kind of problem it is'
       ),
@@ -65,6 +66,10 @@ const ELEMENT = {
   class: str('Class of the element, the path of the script for those of the project'),
   name: str('Name of the element'),
   properties: map(any('Value'), 'Properties that are not at their defaults'),
+  bindings: map(
+    any('The source, or { source, twoWay } if changes of the player are written back'),
+    'What its properties are bound to'
+  ),
   slot: map(any('Value'), 'How the container places it, where not at the defaults'),
   rect: vec('[x, y, width, height] on the design screen, in units of the document'),
   children: arr(any('An element like this one'), 'What is in it'),

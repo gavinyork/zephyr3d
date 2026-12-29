@@ -5,8 +5,11 @@ import type { RuntimeScriptConfig } from '../app/runtimescript';
 import { getRuntimeScriptProperties } from '../app/runtimescript';
 import type { GlyphFont } from '../text/runtime/glyph_font';
 import { SystemFont } from '../text/runtime/system_font';
+import type { UIBindingInit } from './binding';
+import { UIBinding } from './binding';
 import type { UIDocument } from './document';
 import type { UIElementEventMap, UINavigationDirection, UINavigationEvent, UIPointerEvent } from './events';
+import type { UIInstance } from './instance';
 import type { UIPainter } from './painter';
 import type { UIShader } from './shader';
 import type { UIThemeStyles } from './theme';
@@ -22,6 +25,7 @@ import type {
 } from './types';
 import { parseUIVector2, UITransform } from './types';
 
+const NO_BINDINGS: readonly UIBinding[] = [];
 /** Size an element grows from and shrinks to with the zoom effect */
 const ZOOM_SCALE = 0.75;
 /** Where elements come from by effect */
@@ -91,6 +95,12 @@ export class UIElement extends Observable<UIElementEventMap> implements IDisposa
   private _hovered = false;
   private _pressed = false;
   private _leaving = false;
+  private _bindings = NO_BINDINGS;
+  /**
+   * Of the entry of a list, see {@link UIPanel.items}, and -1 for all other elements
+   * @internal
+   */
+  _itemIndex = -1;
   /**
    * How far the element is there, from 0 to 1, while it appears or goes away
    * @internal
@@ -121,6 +131,67 @@ export class UIElement extends Observable<UIElementEventMap> implements IDisposa
       this._styleName = value;
       this._themeChanged();
     }
+  }
+  /**
+   * What keeps properties of the element the same as something in the {@link UIDocument.data}. They can be set
+   * with objects like `{ property: 'text', source: 'Gold: {gold}' }`.
+   */
+  get bindings(): readonly UIBinding[] {
+    return this._bindings;
+  }
+  set bindings(value: readonly (UIBinding | UIBindingInit)[]) {
+    this._bindings.forEach((binding) => (binding._element = null));
+    this._bindings = (value ?? []).map((item) => {
+      // One that belongs to another element stays there
+      const binding =
+        item instanceof UIBinding && !item._element
+          ? item
+          : new UIBinding(item.property, item.source, item.twoWay);
+      binding._element = this;
+      return binding;
+    });
+    this._bindingsChanged();
+  }
+  /**
+   * Keeps a property the same as something in the {@link UIDocument.data}.
+   *
+   * @example
+   * ```ts
+   * new UIText().bind('text', 'Gold: {gold}');
+   * new UISlider().bind('value', '{volume}', true);
+   * ```
+   *
+   * @param property - Name of the property. What it was bound to before is forgotten.
+   * @param source - See {@link UIBinding.source}
+   * @param twoWay - See {@link UIBinding.twoWay}
+   */
+  bind(property: string, source: string, twoWay = false): this {
+    const others = this._bindings.filter((binding) => binding.property !== property);
+    this.bindings = [...others, { property, source, twoWay }];
+    return this;
+  }
+  /** Leaves a property as it is from now on */
+  unbind(property: string): this {
+    this.bindings = this._bindings.filter((binding) => binding.property !== property);
+    return this;
+  }
+  /**
+   * Position in the list of the item this element shows, or something it is in, see {@link UIPanel.items}.
+   * -1 if it is in no list.
+   */
+  get itemIndex(): number {
+    return this.getEntry()?._itemIndex ?? -1;
+  }
+  /** The item this element shows, or something it is in, see {@link UIPanel.items}. Null if there is none. */
+  get item(): any {
+    return this.getEntry()?._ownData ?? null;
+  }
+  private getEntry(): Nullable<UIPanel> {
+    let element: Nullable<UIElement> = this as UIElement;
+    while (element && element._itemIndex < 0) {
+      element = element._parent;
+    }
+    return element as Nullable<UIPanel>;
   }
   /** The container the element is in */
   get parent() {
@@ -714,10 +785,36 @@ export class UIElement extends Observable<UIElementEventMap> implements IDisposa
       }
       this._document = document;
       this._themeStyles = null;
+      if (this._usesData) {
+        document?._bindingsChanged();
+      }
       if (document && !document.designMode) {
         this.onAttached();
       }
     }
+  }
+  /**
+   * Whether there is something to do for the element when the data change
+   * @internal
+   */
+  get _usesData() {
+    return this._bindings.length > 0;
+  }
+  /** @internal */
+  _bindingsChanged() {
+    this.off('change', this.writeBindings, this);
+    this.off('commit', this.refreshBindings, this);
+    if (this._bindings.some(({ twoWay }) => twoWay)) {
+      this.on('change', this.writeBindings, this);
+      this.on('commit', this.refreshBindings, this);
+    }
+    this._document?._bindingsChanged();
+  }
+  private writeBindings() {
+    this._bindings.forEach((binding) => binding._writeBack(this));
+  }
+  private refreshBindings() {
+    this._bindings.forEach((binding) => binding._refresh());
   }
   /** @internal */
   _themeChanged() {
@@ -914,6 +1011,16 @@ export class UIPanel<S extends UISlot = UISlot> extends UIElement {
   private readonly _children: UIElement[] = [];
   private _clipping = false;
   private _focusEdge: UIFocusEdge = 'leave';
+  private _items: Nullable<readonly unknown[]> = null;
+  private _itemSource: string | (() => UIElement) = '';
+  private _previewItems = 3;
+  /**
+   * The {@link UIInstance.data}
+   * @internal
+   */
+  _ownData: unknown = null;
+  /** @internal */
+  _entries: readonly UIInstance[] = [];
   /** Class with the properties this container has for each child */
   get slotClass(): new () => S {
     return UISlot as new () => S;
@@ -941,6 +1048,56 @@ export class UIPanel<S extends UISlot = UISlot> extends UIElement {
     this._focusEdge = value;
   }
   /**
+   * The interface that shows one of the {@link UIPanel.items}, a `.zui` file. Its elements are bound to the item:
+   * `{count}` is that of the item. For interfaces made by scripts it can be a function that makes an element, which
+   * is called for each entry. That is not saved.
+   */
+  get itemSource(): string | (() => UIElement) {
+    return this._itemSource;
+  }
+  set itemSource(value: string | (() => UIElement)) {
+    value ??= '';
+    if (value !== this._itemSource) {
+      if (typeof value !== typeof this._itemSource || typeof value === 'function') {
+        this._entries.forEach((entry) => entry.dispose());
+        this._entries = [];
+      }
+      this._itemSource = value;
+      this.document?._bindingsChanged();
+    }
+  }
+  /**
+   * A list to show, with a {@link UIInstance} of the {@link UIPanel.itemSource} for each item. They come after
+   * the other children and are kept up to date when the list or something in it changes, so it is enough to
+   * set it once, or to bind it. The one for the first item goes on to show the item that is first then.
+   *
+   * {@link UIElement.item} and {@link UIElement.itemIndex} tell which one an element belongs to.
+   */
+  get items(): Nullable<readonly any[]> {
+    return this._items;
+  }
+  set items(value: Nullable<readonly any[]>) {
+    if (value && !Array.isArray(value)) {
+      throw new Error('items takes an array');
+    }
+    this._items = value ?? null;
+  }
+  /** The elements made for the {@link UIPanel.items}. They are the last ones of the children. */
+  get entries(): readonly UIInstance[] {
+    return this._entries;
+  }
+  /** How many empty entries the editor shows, where there is no list yet */
+  get previewItems() {
+    return this._previewItems;
+  }
+  set previewItems(value: number) {
+    this._previewItems = Math.max(0, Math.round(value) || 0);
+  }
+  /** @internal */
+  override get _usesData() {
+    return super._usesData || !!this._itemSource || this._entries.length > 0;
+  }
+  /**
    * Puts an element into this container.
    *
    * @param child - The element. It is taken out of the container it is in.
@@ -950,7 +1107,10 @@ export class UIPanel<S extends UISlot = UISlot> extends UIElement {
   addChild<T extends UIElement>(child: T, slot?: UIProps<S>): T {
     return this.insertChild(child, this._children.length, slot);
   }
-  /** Puts an element into this container, before the one at an index */
+  /**
+   * Puts an element into this container, before the one at an index. What is made for the
+   * {@link UIPanel.items} stays behind it.
+   */
   insertChild<T extends UIElement>(child: T, index: number, slot?: UIProps<S>): T {
     for (let p: Nullable<UIElement> = this; p; p = p.parent) {
       if (p === child) {
@@ -963,7 +1123,8 @@ export class UIPanel<S extends UISlot = UISlot> extends UIElement {
       index--;
     }
     child.remove();
-    this._children.splice(Math.min(Math.max(index, 0), this._children.length), 0, child);
+    const entries = child._itemIndex < 0 ? this._entries.filter((entry) => entry.parent === this).length : 0;
+    this._children.splice(Math.min(Math.max(index, 0), this._children.length - entries), 0, child);
     child._setParent(this);
     if (child.slot.constructor !== this.slotClass) {
       child.slot = this.adoptSlot(child.slot);
@@ -1123,6 +1284,24 @@ export function getIsolatedContainer(element: UIElement): Nullable<UIPanel> {
     panel = panel.parent;
   }
   return panel;
+}
+
+/**
+ * Makes sure that an element was found and has the right class
+ * @internal
+ */
+export function checkElement<T extends UIElement>(
+  element: Nullable<UIElement>,
+  name: string,
+  type?: GenericConstructor<T>
+): T {
+  if (!element) {
+    throw new Error(`UI: there is no element '${name}'`);
+  }
+  if (type && !(element instanceof type)) {
+    throw new Error(`UI: '${name}' is a ${element.constructor.name}, not a ${type.name}`);
+  }
+  return element as T;
 }
 
 /** Sets the properties a class declares with {@link scriptProp} */

@@ -597,6 +597,11 @@ export class PropertyEditor extends Observable<{
   get showReset() {
     return this._showReset;
   }
+  /**
+   * Tells that something else sets a property, which is then marked with a sign that has the text as its hint.
+   * Null for the others.
+   */
+  getLinkHint: Nullable<(object: any, prop: PropertyAccessor<any>) => Nullable<string>> = null;
   /** Height of all rows, as of the last frame */
   get contentHeight() {
     return this._totalRowsHeight;
@@ -1742,6 +1747,14 @@ export class PropertyEditor extends Observable<{
           ImGui.SetTooltip(
             'Written at runtime by a playing animation or a simulation. Shows the current value; the value it had before is what gets saved.'
           );
+        }
+      }
+      const linkHint = this.getLinkHint?.(object, value);
+      if (linkHint) {
+        ImGui.SameLine();
+        ImGui.TextDisabled(FontGlyph.glyphs['link']);
+        if (ImGui.IsItemHovered()) {
+          ImGui.SetTooltip(linkHint);
         }
       }
       if (resettable && isSet) {

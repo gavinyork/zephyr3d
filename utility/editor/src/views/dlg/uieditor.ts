@@ -1,14 +1,22 @@
 import type { Nullable, VFS } from '@zephyr3d/base';
 import { ImGui } from '@zephyr3d/imgui';
 import type { Texture2D } from '@zephyr3d/device';
-import type { PropertyAccessor, PropertyValue, UIElement, UIPanel, UIStack } from '@zephyr3d/scene';
-import { UICanvasSlot, UIInstance, getEngine, isImageAtlasPath, isUIThemePath } from '@zephyr3d/scene';
+import type { PropertyAccessor, PropertyValue, UIPanel, UIStack } from '@zephyr3d/scene';
+import {
+  UICanvasSlot,
+  UIElement,
+  UIInstance,
+  getEngine,
+  isImageAtlasPath,
+  isUIThemePath
+} from '@zephyr3d/scene';
 import { PropertyEditor } from '../../components/grid';
 import { renderRegionGrid } from '../../components/regionpicker';
 import { renderEditableCombo } from '../../components/editablecombo';
 import { customTextInput } from '../../components/textinput';
 import { UICanvasView } from '../../components/uicanvasview';
 import { UISlotView } from '../../components/uislotview';
+import { UIBindingView } from '../../components/uibindingview';
 import type { UIDropPlace } from '../../components/uitree';
 import { UIElementTree, UI_CLASS_PAYLOAD } from '../../components/uitree';
 import { eventBus } from '../../core/eventbus';
@@ -40,7 +48,8 @@ import {
   getClassLabel,
   getElementClassLabel,
   getElementPath,
-  isContainer
+  isContainer,
+  toPropertyKey
 } from '../../core/services/uielements';
 import { UISessions } from '../../core/services/uisessions';
 import {
@@ -128,6 +137,18 @@ const NUDGE: Record<string, [number, number]> = {
   ArrowDown: [0, 1]
 };
 
+/** Tells that a property follows the data, so that its value is only what the editor shows */
+function getBindingHint(object: unknown, prop: PropertyAccessor<any>) {
+  if (!(object instanceof UIElement)) {
+    return null;
+  }
+  const key = prop.name === 'Visibility' ? 'visible' : toPropertyKey(prop.name);
+  const binding = object.bindings.find(({ property }) => property === key || property === prop.name);
+  return binding
+    ? `Bound to '${binding.source}'. This value is what the editor shows, and the game where there are no data yet.`
+    : null;
+}
+
 /** Edits a user interface, or the samples of a theme */
 export class DlgUIEditor extends SessionDialog<UIEditSession> {
   /** What was copied, also for the windows of other files */
@@ -136,6 +157,7 @@ export class DlgUIEditor extends SessionDialog<UIEditSession> {
   private readonly _tree: UIElementTree;
   private readonly _view: UICanvasView;
   private readonly _slotView: UISlotView;
+  private readonly _bindingView: UIBindingView;
   private readonly _props: PropertyEditor;
   /** What the property panel shows: the element selected last, or the document */
   private _shownPath = '';
@@ -187,9 +209,11 @@ export class DlgUIEditor extends SessionDialog<UIEditSession> {
     });
     this._customScreen = [this._view.screen.width, this._view.screen.height];
     this._slotView = new UISlotView(session, (desc) => this.changed(desc));
+    this._bindingView = new UIBindingView((desc, typing) => this.changed(desc, typing));
     this._props = new PropertyEditor(0.42);
     this._props.showLeadingColumn = false;
     this._props.showReset = true;
+    this._props.getLinkHint = getBindingHint;
     this._props.on('object_property_changed', this.onPropertyChanged, this);
     session.on('selection_changed', this.showProperties, this);
     this._vfs.on('changed', this.onFileChanged, this);
@@ -740,6 +764,9 @@ export class DlgUIEditor extends SessionDialog<UIEditSession> {
           this.renderStyle(element);
         }
         this._slotView.render(element);
+        if (!this._session.isTheme) {
+          this._bindingView.render(element);
+        }
       } else {
         ImGui.TextDisabled(`Showing ${element.name || getElementClassLabel(element)}, changing all of them`);
         ImGui.Separator();

@@ -11,7 +11,7 @@ import {
   UIVirtualStick
 } from '@zephyr3d/scene';
 import type { UIElementSpec } from './uielements';
-import { isContainer } from './uielements';
+import { isContainer, isListEntry } from './uielements';
 
 // What the canvas of the user interface editor does with elements: finding, moving, resizing and
 // anchoring them. Positions are in the units of the container of an element unless said otherwise.
@@ -26,6 +26,7 @@ function isSolid(element: UIElement) {
   return !isContainer(element) || element instanceof UIBox;
 }
 
+/** Finds an element that is accepted. For what a container shows for a list, that is the container. */
 function visit(
   element: UIElement,
   x: number,
@@ -51,7 +52,7 @@ function visit(
     for (const child of [...element.paintOrder].reverse()) {
       const found = visit(child, x, y, accept);
       if (found) {
-        return found;
+        return !isListEntry(found) ? found : element.parent ? element : null;
       }
     }
   }
