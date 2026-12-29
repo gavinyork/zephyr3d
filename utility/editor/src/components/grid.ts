@@ -31,6 +31,7 @@ import { eventBus } from '../core/eventbus';
 import type { SceneHierarchyNodePickerPayload } from './scenehierarchy';
 import type { VFSRendererAssetPickerPayload } from './vfsrenderer';
 import { matchesMimeType } from '../helpers/mimematch';
+import { renderRegionField } from './regionpicker';
 import { CustomInputTextFlags, customTextInput, requestCustomTextInputFocus } from './textinput';
 
 interface Property<T extends {}> {
@@ -1827,12 +1828,19 @@ export class PropertyEditor extends Observable<{
           break;
         }
         case 'string': {
+          const atlasPath = value.options?.imageAtlas?.(object);
           if (value.options?.enum) {
             const val = [value.options.enum.values.indexOf(tmpProperty.str[0])] as [number];
             changed = ImGui.Combo('##value', val, value.options.enum.labels) && !readonly;
             if (changed) {
               tmpProperty.str[0] = value.options.enum.values[val[0]] as string;
               needRefresh = true;
+            }
+          } else if (atlasPath) {
+            const region = renderRegionField(atlasPath, tmpProperty.str[0], readonly);
+            if (region !== null) {
+              tmpProperty.str[0] = region;
+              changed = true;
             }
           } else {
             const val = tmpProperty.str as [string];

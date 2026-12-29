@@ -1,8 +1,8 @@
 // End-to-end checks of in-game user interfaces: made, checked, played and built through MCP tools alone,
 // and edited in the window of a headless editor.
 //
-// Usage: node e2e/ui.mjs [tools|controls|window|mouse ...]   (from utility/editor, after npm run build)
-// Without arguments the groups run at the same time, each in an editor of its own. Pictures for a look at
+// Usage: node e2e/ui.mjs [tools|controls|atlas|window|mouse ...]   (from utility/editor, after npm run build)
+// Without arguments all groups run, two at a time, each in an editor of its own. Pictures for a look at
 // the result are written to the directory in ZEPHYR_E2E_SHOTS when it is set.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -14,9 +14,11 @@ import { fileURLToPath } from 'node:url';
 import { TOOL_OUTPUT_SCHEMAS, validateOutput } from '../mcp/output-schemas/index.mjs';
 
 const editorRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const electronBin = createRequire(path.join(editorRoot, 'package.json'))('electron');
+const requireHere = createRequire(path.join(editorRoot, 'package.json'));
+const electronBin = requireHere('electron');
+const UPNG = requireHere('upng-js');
 const TOKEN = 'e2e_token_0123456789abcdef';
-const GROUPS = { tools: 47881, window: 47882, mouse: 47883, controls: 47884 };
+const GROUPS = { tools: 47881, window: 47882, mouse: 47883, controls: 47884, atlas: 47885 };
 const SHOTS = process.env.ZEPHYR_E2E_SHOTS;
 const MENU = '/assets/ui/menu.zui';
 const HUD = '/assets/ui/hud.zui';
@@ -826,8 +828,8 @@ async function watchWindows() {
     const push = Array.prototype.push;
     Array.prototype.push = function (...items) {
       for (const item of items) {
-        if (item && item._session && item._view && item._slotView) {
-          window.__ui = item;
+        if (item && item._session && item._view) {
+          window[item._slotView ? '__ui' : '__atlas'] = item;
         }
       }
       return push.apply(this, items);
@@ -840,7 +842,7 @@ const openWindow = (file) =>
   evaluate(`
     const { __ui: last } = window;
     controller.view.editUI('${file}');
-    for (let i = 0; i < 200 && (window.__ui === last || !window.__ui._view._viewSize.width); i++) {
+    for (let i = 0; i < 200 && (window.__ui === last || !window.__ui._view._viewport._size.width); i++) {
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
     return window.__ui !== last && window.__ui._session.path;`);
@@ -923,35 +925,9 @@ async function windowChecks() {
   );
 }
 
-/** Uses the window as a person would, with events on the canvas of the editor */
-async function mouseChecks() {
-  const file = '/assets/ui/mouse.zui';
-  await must('scene_create', { path: '/assets/ed.zscn' });
-  await must('ui_create', {
-    path: file,
-    children: [
-      {
-        class: 'Button',
-        name: 'box',
-        properties: { color: '#2b5d9b' },
-        slot: { anchor: 'top_left', position: [200, 200], size: [400, 300] }
-      },
-      {
-        class: 'HBox',
-        name: 'row',
-        properties: { spacing: 20 },
-        slot: { anchor: 'bottom', position: [0, -100], size: [900, 200] },
-        children: ['a', 'b', 'c'].map((name) => ({
-          class: 'Box',
-          name,
-          properties: { color: '#50708f', width: 260 }
-        }))
-      }
-    ]
-  });
-  await watchWindows();
-  await openWindow(file);
-  await evaluate(`
+/** Adds what sends events of a mouse and keys to the canvas of the editor */
+const addMouse = () =>
+  evaluate(`
     const canvas = getDevice().canvas;
     // There is no such pointer for the browser
     canvas.setPointerCapture = canvas.releasePointerCapture = () => {};
@@ -1009,9 +985,41 @@ async function mouseChecks() {
       await new Promise((r) => setTimeout(r, 700));
       await frames(2);
     };
+    return true;`);
+
+/** Uses the window as a person would, with events on the canvas of the editor */
+async function mouseChecks() {
+  const file = '/assets/ui/mouse.zui';
+  await must('scene_create', { path: '/assets/ed.zscn' });
+  await must('ui_create', {
+    path: file,
+    children: [
+      {
+        class: 'Button',
+        name: 'box',
+        properties: { color: '#2b5d9b' },
+        slot: { anchor: 'top_left', position: [200, 200], size: [400, 300] }
+      },
+      {
+        class: 'HBox',
+        name: 'row',
+        properties: { spacing: 20 },
+        slot: { anchor: 'bottom', position: [0, -100], size: [900, 200] },
+        children: ['a', 'b', 'c'].map((name) => ({
+          class: 'Box',
+          name,
+          properties: { color: '#50708f', width: 260 }
+        }))
+      }
+    ]
+  });
+  await watchWindows();
+  await openWindow(file);
+  await addMouse();
+  await evaluate(`
     const view = window.__ui._view;
     /** Units of the document to pixels of the canvas */
-    window.__at = (x, y) => [view._origin.x + x * view._unit, view._origin.y + y * view._unit];
+    window.__at = (x, y) => [view._viewport.origin.x + x * view._unit, view._viewport.origin.y + y * view._unit];
     window.__rect = (name) => {
       const { document } = window.__ui._session;
       document.updateLayout();
@@ -1093,7 +1101,7 @@ async function mouseChecks() {
   const listed = classes.map(({ name }) => name.replace(/^UI/, ''));
   const row = (name) => `(() => {
     const { _view: view, _leftPanel: left } = window.__ui;
-    return [view._origin.x - view._pan.x - left.width + 30, view._origin.y - view._pan.y + 14 + 16 * ${listed.indexOf(name) + 1}];
+    return [view._viewport.origin.x - view._viewport._pan.x - left.width + 30, view._viewport.origin.y - view._viewport._pan.y + 14 + 16 * ${listed.indexOf(name) + 1}];
   })()`;
   result = await act(`
     await m.drag(${row('Button')}, at(1200, 400));
@@ -1141,9 +1149,9 @@ async function mouseChecks() {
   // The popups are not drawn before they are opened, so that mistakes in them show only then
   result = await act(`
     const { _view: view, _rightPanel: right } = window.__ui;
-    const top = view._origin.y - view._pan.y;
+    const top = view._viewport.origin.y - view._viewport._pan.y;
     await m.click(...at(300, 300));
-    const x = view._origin.x - view._pan.x + view._viewSize.width + 4;
+    const x = view._viewport.origin.x - view._viewport._pan.x + view._viewport._size.width + 4;
     await m.click(x + 38, top + 66);
     await window.__frames(4);
     return true;`);
@@ -1233,9 +1241,453 @@ async function mouseChecks() {
   check('M14 nothing went wrong', (await editorErrors()).length === 0, await editorErrors());
 }
 
+const KIT = '/assets/ui/kit.zatlas';
+const PANEL = '/assets/ui/atlas.zui';
+const BLUE = [40, 90, 200];
+const GREEN = [40, 180, 90];
+const RED = [200, 50, 40];
+const GOLD = [240, 180, 50];
+
+const readPng = (data) => {
+  const png = UPNG.decode(data);
+  return { width: png.width, height: png.height, data: new Uint8Array(UPNG.toRGBA8(png)[0]) };
+};
+/** The color at a pixel of a picture in base64 */
+function pixelOf(image, x, y) {
+  const { width, data } = readPng(Buffer.from(image, 'base64'));
+  const at = (Math.round(y) * width + Math.round(x)) * 4;
+  return [...data.slice(at, at + 3)];
+}
+const near = (a, b, tolerance = 6) => a.every((value, i) => Math.abs(value - b[i]) <= tolerance);
+const half = (color) => color.map((value) => Math.round(value / 2));
+
+/** A picture with a transparent edge of 2 pixels, a frame of 6, and half as bright inside */
+const makeFrame = (file, color, width = 40, height = 32) =>
+  must('texture_generate', {
+    path: file,
+    overwrite: true,
+    width,
+    height,
+    source: `function pixel(p) {
+      const d = Math.min(p.x, p.y, p.width - 1 - p.x, p.height - 1 - p.y);
+      const c = [${color.map((value) => value / 255)}];
+      return d < 2 ? [0, 0, 0, 0] : d < 8 ? [...c, 1] : [...c.map((v) => v / 2), 1];
+    }`,
+    preview: false
+  });
+const editAtlas = (file, ...edits) => call('atlas_edit', { path: file, edits });
+const regionsOf = async (file) =>
+  Object.fromEntries(
+    (await must('atlas_get', { path: file })).regions.map((region) => [region.name, region])
+  );
+/** The picture on the design screen, a pixel for each unit */
+const lookAt = async () => (await must('ui_screenshot', { path: PANEL, max_size: 1920 })).image;
+
+async function atlasChecks() {
+  await must('scene_create', { path: '/assets/main.zscn' });
+  await makeFrame('/assets/ui/src/button/normal.png', BLUE);
+  await makeFrame('/assets/ui/src/button/hover.png', GREEN);
+  await makeFrame('/assets/ui/src/button/pressed.png', RED);
+  await makeFrame('/assets/ui/src/panel.png', GOLD, 48, 48);
+  const made = await call('atlas_create', { path: KIT, from: ['/assets/ui/src'], padding: 2 });
+  check(
+    'I1 the images of a directory are packed into one, each a region',
+    !made.err &&
+      made.image === '/assets/ui/kit.png' &&
+      same(made.regions.map(({ name }) => name).sort(), [
+        'button/hover',
+        'button/normal',
+        'button/pressed',
+        'panel'
+      ]) &&
+      made.regions.every(({ rect, size, trim }) => rect[2] === size[0] - 4 && same(trim, [2, 2, 2, 2])) &&
+      same(made.pack, { sources: ['/assets/ui/src'], padding: 2, trim: true, max_size: 2048 }) &&
+      onDisk('/assets/ui/kit.png'),
+    made
+  );
+  const image = readPng(fs.readFileSync(disk('/assets/ui/kit.png')));
+  const { rect } = made.regions.find(({ name }) => name === 'button/hover');
+  const corner = (rect[1] * image.width + rect[0]) * 4;
+  check(
+    'I2 the pictures are in the image where the regions are',
+    same([image.width, image.height], made.image_size) &&
+      same([...image.data.slice(corner, corner + 3)], GREEN),
+    [image.width, image.height, made.image_size, [...image.data.slice(corner, corner + 4)]]
+  );
+  const names = ['button/normal', 'button/hover', 'button/pressed', 'panel'];
+  const bordered = await editAtlas(
+    KIT,
+    ...names.map((region) => ({ op: 'set', region, border: [8, 8, 8, 8] }))
+  );
+  check(
+    'I3 borders are set and saved, a line for each region',
+    bordered.saved &&
+      bordered.regions.length === 4 &&
+      diskText(KIT)
+        .split('\n')
+        .filter((line) => line.includes('"border":[8,8,8,8]')).length === 4,
+    [bordered, diskText(KIT)]
+  );
+
+  const panel = await must('ui_create', {
+    path: PANEL,
+    children: [
+      {
+        class: 'Box',
+        name: 'panel',
+        properties: { image: KIT, imageRegion: 'panel', imageMode: 'slice' },
+        slot: { anchor: 'top_left', position: [100, 300], size: [600, 400] }
+      },
+      {
+        class: 'Button',
+        name: 'start',
+        properties: {
+          image: KIT,
+          imageRegion: 'button/normal',
+          hoverImageRegion: 'button/hover',
+          pressedImageRegion: 'button/pressed',
+          imageMode: 'slice'
+        },
+        slot: { anchor: 'top_left', position: [100, 100], size: [400, 120] }
+      }
+    ]
+  });
+  const picture = await lookAt();
+  keep('atlas', { image: picture });
+  const seen = [
+    pixelOf(picture, 100 + 5, 300 + 200),
+    pixelOf(picture, 100 + 600 - 5, 300 + 200),
+    pixelOf(picture, 100 + 40, 300 + 200),
+    pixelOf(picture, 100 + 300, 300 + 5),
+    pixelOf(picture, 100 + 5, 100 + 60),
+    pixelOf(picture, 100 + 200, 100 + 60)
+  ];
+  check(
+    'I4 a panel and a button are stretched between their borders',
+    panel.issues.length === 0 &&
+      [GOLD, GOLD, half(GOLD), GOLD, BLUE, half(BLUE)].every((color, i) => near(seen[i], color)),
+    [panel.issues, seen]
+  );
+
+  await must('asset_move', {
+    moves: [
+      { from: KIT, to: '/assets/art/kit.zatlas' },
+      { from: '/assets/ui/kit.png', to: '/assets/art/kit_image.png' }
+    ]
+  });
+  const moved = await lookAt();
+  const users = await must('asset_search', { referencing: '/assets/art/kit_image.png' });
+  await must('asset_sync_references', { force: true });
+  const synced = await lookAt();
+  check(
+    'I5 it looks the same after the atlas and its image were moved, and after syncing',
+    moved === picture && synced === picture && (await must('ui_check', { path: PANEL })).ok,
+    [moved === picture, synced === picture]
+  );
+  check(
+    'I6 the files name the new paths then, and the atlas is found as the user of its image',
+    same(
+      users.assets.map((asset) => [asset.path, asset.type]),
+      [['/assets/art/kit.zatlas', 'atlas']]
+    ) &&
+      diskText(PANEL).includes('/assets/art/kit.zatlas') &&
+      !diskText(PANEL).includes(KIT) &&
+      diskText('/assets/art/kit.zatlas').includes('/assets/art/kit_image.png') &&
+      diskText('/assets/art/kit.zatlas')
+        .split('\n')
+        .filter((line) => line.includes('"border"')).length === 4,
+    [users, diskText(PANEL).slice(0, 600), diskText('/assets/art/kit.zatlas')]
+  );
+
+  const file = '/assets/art/kit.zatlas';
+  await editAtlas(file, { op: 'set', region: 'panel', name: 'window' });
+  const gone = await must('ui_check', { path: PANEL });
+  const undone = await call('ui_undo', { path: file });
+  check(
+    'I7 a region that is used but not there is reported, and undo brings it back',
+    gone.issues.some(({ kind, name }) => kind === 'missing_region' && name === 'panel') &&
+      undone.saved &&
+      (await must('ui_check', { path: PANEL })).ok &&
+      (await lookAt()) === picture,
+    [gone, undone]
+  );
+
+  await makeFrame('/assets/ui/src/panel.png', RED, 64, 48);
+  await must('atlas_get', { path: file });
+  const stale = await must('atlas_get', { path: file });
+  const repacked = await editAtlas(file, { op: 'pack' });
+  const region = (await regionsOf(file)).panel;
+  const redrawn = await lookAt();
+  check(
+    'I8 packing again takes over changed images, with the borders there were',
+    stale.sources_changed === true &&
+      repacked.saved &&
+      repacked.sources_changed === false &&
+      repacked.image === '/assets/art/kit_image.png' &&
+      same(region.size, [64, 48]) &&
+      same(region.border, [8, 8, 8, 8]) &&
+      near(pixelOf(redrawn, 100 + 5, 300 + 200), RED),
+    [stale, repacked, region, pixelOf(redrawn, 105, 500)]
+  );
+  await must('ui_undo', { path: file });
+  check(
+    'I9 undoing that brings the former image back too',
+    (await lookAt()) === picture && same((await regionsOf(file)).panel.size, [48, 48]),
+    await regionsOf(file)
+  );
+
+  // A sheet of three pictures, the last of which is 20 x 10
+  await must('texture_generate', {
+    path: '/assets/sheet/sheet.png',
+    width: 64,
+    height: 64,
+    source: `function pixel({ x, y }) {
+      if (x >= 2 && x < 26 && y >= 2 && y < 26) return [1, 0, 0, 1];
+      if (x >= 34 && x < 62 && y >= 4 && y < 20) return [0, 1, 0, 1];
+      if (x >= 10 && x < 20 && y >= 36 && y < 56) return [y < 40 ? 1 : 0, 0, 1, 1];
+      return [0, 0, 0, 0];
+    }`,
+    preview: false
+  });
+  const auto = await call('atlas_create', {
+    path: '/assets/sheet/auto.zatlas',
+    from: '/assets/sheet/sheet.png',
+    edits: [
+      { op: 'auto', prefix: 'part_' },
+      { op: 'set', region: 'part_0', name: 'red' }
+    ]
+  });
+  const grid = await editAtlas('/assets/sheet/auto.zatlas', { op: 'grid', count: [2, 2], prefix: 'cell_' });
+  const looked = await must('atlas_get', { path: '/assets/sheet/auto.zatlas', picture: true });
+  keep('atlas-grid', looked);
+  check(
+    'I10 a sheet is cut up by the space between its pictures, or into cells',
+    same(
+      auto.regions?.map(({ name, rect }) => [name, ...rect]),
+      [
+        ['red', 2, 2, 24, 24],
+        ['part_1', 34, 4, 28, 16],
+        ['part_2', 10, 36, 10, 20]
+      ]
+    ) &&
+      same(
+        grid.regions?.map(({ name, rect }) => [name, ...rect]),
+        [
+          ['red', 0, 0, 32, 32],
+          ['cell_0', 32, 0, 32, 32],
+          ['cell_1', 0, 32, 32, 32]
+        ]
+      ) &&
+      same(looked.picture_size, [640, 640]) &&
+      looked.image?.length > 500,
+    [auto, grid, looked.picture_size]
+  );
+
+  await must('asset_write_file', {
+    path: '/assets/sheet/packer.json',
+    content: JSON.stringify({
+      frames: {
+        'red.png': { frame: { x: 2, y: 2, w: 24, h: 24 }, rotated: false },
+        // Turned to the right in the sheet, where it is 10 wide and 20 high
+        'bar.png': { frame: { x: 10, y: 36, w: 20, h: 10 }, rotated: true }
+      },
+      meta: { image: 'sheet.png', size: { w: 64, h: 64 } }
+    })
+  });
+  const imported = await call('atlas_create', {
+    path: '/assets/sheet/packer.zatlas',
+    from: '/assets/sheet/packer.json'
+  });
+  const bar = imported.regions?.find(({ name }) => name === 'bar');
+  const upright = readPng(fs.readFileSync(disk(imported.image ?? '/assets/sheet/sheet.png')));
+  const colorAt = (x, y) => {
+    const at = ((bar.rect[1] + y) * upright.width + bar.rect[0] + x) * 4;
+    return [...upright.data.slice(at, at + 3)];
+  };
+  check(
+    'I11 a file of TexturePacker is imported, with turned pictures upright',
+    imported.region_count === 2 &&
+      same(bar?.size, [20, 10]) &&
+      // The top of what was turned to the right is its left side
+      same(colorAt(1, 5), [255, 0, 255]) &&
+      same(colorAt(18, 5), [0, 0, 255]),
+    [imported, bar && [colorAt(1, 5), colorAt(18, 5)]]
+  );
+
+  const before = diskText(file);
+  const outside = await editAtlas(
+    file,
+    { op: 'set', region: 'panel', border: [1, 1, 1, 1] },
+    { op: 'set', region: 'new', rect: [0, 0, 5000, 10] }
+  );
+  const nothing = await call('atlas_create', { path: '/assets/ui/none.zatlas', from: '/assets/ui/none.png' });
+  const again = await call('atlas_create', { path: file, from: '/assets/sheet/sheet.png' });
+  check(
+    'I12 mistakes are explained and change nothing',
+    /new.*not in the image/.test(outside.err) &&
+      diskText(file) === before &&
+      !!nothing.err &&
+      !onDisk('/assets/ui/none.zatlas') &&
+      /overwrite/.test(again.err),
+    [outside, nothing, again]
+  );
+  const info = await must('asset_info', { path: file });
+  check(
+    'I13 asset_info tells what is in it',
+    info.info?.type === 'atlas' && info.info.region_names?.includes('panel'),
+    info
+  );
+}
+
+async function atlasPlayChecks() {
+  await must('scene_set_properties', {
+    properties: [{ property_name: 'UIFiles', value: [{ properties: { File: PANEL } }] }]
+  });
+  await must('scene_save', {});
+  await must('project_set_settings', {
+    startup_scene: '/assets/main.zscn',
+    preferred_rhi: ['webgpu', 'WebGL2']
+  });
+  await must('play_start', { mode: 'step', timeout_ms: 90000 });
+  await must('play_step', { frames: 10 });
+  const { start } = (await shown())[PANEL];
+  const [x, y, width, height] = start.rect;
+  const middle = { x: x + width / 2, y: y + height / 2 };
+  const colorNow = async (name) => {
+    await must('play_step', { frames: 3 });
+    const { image, width: imageWidth } = await must('play_screenshot');
+    keep(`atlas-${name}`, { image });
+    const { width: real } = readPng(Buffer.from(image, 'base64'));
+    const scale = imageWidth ? real / imageWidth : 1;
+    return pixelOf(image, middle.x * scale, middle.y * scale);
+  };
+  const colors = [await colorNow('normal')];
+  await must('play_input', { events: [{ type: 'pointer_move', ...middle }] });
+  colors.push(await colorNow('hover'));
+  await must('play_input', { events: [{ type: 'pointer_down', ...middle }] });
+  colors.push(await colorNow('pressed'));
+  await must('play_input', { events: [{ type: 'pointer_up', ...middle }] });
+  check(
+    'I14 the states of a button are regions of the atlas in the game',
+    [BLUE, GREEN, RED].every((color, i) => near(colors[i], half(color), 10)),
+    colors
+  );
+  const logs = await must('play_logs', { level: 'error' });
+  check('I15 nothing went wrong while playing', logs.entries.length === 0, logs);
+  await must('play_stop', {});
+  const built = await call('project_build', { check_timeout_ms: 90000, timeout_ms: 240000 });
+  const dist = built.dist_path ?? '';
+  check(
+    'I16 the atlas and its image are in the built game',
+    !built.err &&
+      built.check?.ok === true &&
+      (built.check?.missing_files ?? []).length === 0 &&
+      ['/assets/art/kit.zatlas', '/assets/art/kit_image.png'].every((file) =>
+        fs.existsSync(path.join(dist, ...file.split('/')))
+      ),
+    built
+  );
+}
+
+/** Uses the window of an atlas as a person would */
+async function atlasWindowChecks() {
+  const file = '/assets/sheet/window.zatlas';
+  await must('atlas_create', { path: file, from: '/assets/sheet/sheet.png' });
+  await watchWindows();
+  await addMouse();
+  const opened = await evaluate(`
+    controller.view.editImageAtlas('${file}');
+    for (let i = 0; i < 200 && !window.__atlas?._view.pixels; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    await window.__frames(5);
+    return window.__atlas?._session.path;`);
+  check('X1 an atlas opens in a window', opened === file, opened);
+  const act = (script) =>
+    evaluate(`
+      const m = window.__mouse, key = window.__key, dialog = window.__atlas, session = dialog._session;
+      const at = (x, y) => { const p = dialog._view.toWindow(x, y); return [p.x, p.y]; };
+      const state = () => ({
+        regions: session.data.regions.map((region) => ({ ...region })),
+        selected: [...session.selection],
+        steps: session.history.filter((s) => s.done).map((s) => s.desc)
+      });
+      return (await (async () => { ${script} })()) ?? true;`);
+  let result = await act(`await m.drag(at(2.5, 2.5), at(25.5, 25.5)); return state();`);
+  check(
+    'X2 dragging over the image adds a region',
+    same(result.regions[0]?.rect, [2, 2, 24, 24]) &&
+      result.selected.length === 1 &&
+      result.steps.length === 1,
+    result
+  );
+  result = await act(`
+    await m.drag(at(2, 2 + 24 * 0.25), at(8, 2 + 24 * 0.25));
+    return state();`);
+  check(
+    'X3 dragging the line at its left side sets the border there',
+    same(result.regions[0]?.border, [6, 0, 0, 0]) && result.steps.length === 2,
+    result
+  );
+  result = await act(`await m.drag(at(14, 14), at(20, 17)); return state();`);
+  check('X4 dragging a region moves it', same(result.regions[0]?.rect, [8, 5, 24, 24]), result);
+  result = await act(`
+    await key('KeyZ', 'z', { ctrlKey: true });
+    await key('KeyZ', 'z', { ctrlKey: true });
+    return state();`);
+  check(
+    'X5 Ctrl+Z takes back one after the other',
+    same(result.regions, [{ name: 'region', rect: [2, 2, 24, 24] }]) && result.steps.length === 1,
+    result
+  );
+  keep('atlas-window', await must('editor_screenshot'));
+  const kept = await editAtlas(file, { op: 'auto', replace: false, prefix: 'auto_' });
+  result = await act(`session.select([]); dialog._sliceMode = 2; await window.__frames(5); return state();`);
+  keep('atlas-window-slices', await must('editor_screenshot'));
+  check(
+    'X6 the window shows what a tool changes, which is not saved with changes of the user',
+    kept.saved === false && result.regions.length === 4 && !diskText(file).includes('auto_'),
+    [kept, result]
+  );
+  result = await act(`await key('KeyS', 's', { ctrlKey: true }); return session.dirty;`);
+  check('X7 Ctrl+S saves both', result === false && diskText(file).includes('auto_2'), [
+    result,
+    diskText(file)
+  ]);
+
+  await evaluate(`
+    controller.view.editImageAtlas('/assets/art/kit.zatlas');
+    for (let i = 0; i < 200 && (window.__atlas._session.path === '${file}' || !window.__atlas._view.pixels); i++) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    const { _session: session } = window.__atlas;
+    session.select(['panel']);
+    await window.__frames(10);
+    return true;`);
+  keep('atlas-window-packed', await must('editor_screenshot'));
+  await openWindow(PANEL);
+  await evaluate(`
+    const { _session: session } = window.__ui;
+    session.select([session.document.find('start')]);
+    await window.__frames(20);
+    return true;`);
+  keep('atlas-ui-window', await must('editor_screenshot'));
+  result = await evaluate(`
+    const { _providers: providers } = controller.view._assetView.renderer._thumbnailService;
+    const { texture } = await providers.find(({ id }) => id === 'atlas').load({
+      path: '/assets/art/kit.zatlas', vfs: window.__ui._vfs ?? window.__ui._session.file.vfs, thumbnailSize: 128
+    });
+    const size = [texture.width, texture.height];
+    texture.dispose();
+    return size;`);
+  check('X8 the content browser has a small picture of it', result?.[0] > 0 && result[1] > 0, result);
+  check('X9 nothing went wrong', (await editorErrors()).length === 0, await editorErrors());
+}
+
 const RUN = {
   tools: [toolChecks, playChecks],
   controls: [controlChecks],
+  atlas: [atlasChecks, atlasPlayChecks, atlasWindowChecks],
   window: [windowChecks],
   mouse: [mouseChecks]
 };
@@ -1310,17 +1762,16 @@ if (groups.length === 1 && RUN[groups[0]]) {
   }
   process.exit(failures ? 1 : 0);
 } else {
-  // An editor each: a group does not see the files of another
-  const codes = await Promise.all(
-    (groups.length > 0 ? groups : Object.keys(RUN)).map(
-      (group) =>
-        new Promise((resolve) =>
-          spawn(process.execPath, [fileURLToPath(import.meta.url), group], { stdio: 'inherit' }).on(
-            'exit',
-            resolve
-          )
-        )
-    )
-  );
+  // An editor each: a group does not see the files of another. Two at a time, since more of them can take
+  // so much of a small graphics card that its driver is reset.
+  const waiting = groups.length > 0 ? groups : Object.keys(RUN);
+  const codes = [];
+  const runNext = async () => {
+    for (let group = waiting.shift(); group; group = waiting.shift()) {
+      const child = spawn(process.execPath, [fileURLToPath(import.meta.url), group], { stdio: 'inherit' });
+      codes.push(await new Promise((resolve) => child.on('exit', resolve)));
+    }
+  };
+  await Promise.all([runNext(), runNext()]);
   process.exit(codes.some((code) => code !== 0) ? 1 : 0);
 }

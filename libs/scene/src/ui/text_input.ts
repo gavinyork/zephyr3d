@@ -29,7 +29,7 @@ export type UITextInputKind = 'text' | 'password' | 'number' | 'decimal' | 'emai
 const FIELD_COLOR: Immutable<Vector4> = new Vector4(0.05, 0.07, 0.1, 0.85);
 const BORDER_COLOR: Immutable<Vector4> = new Vector4(1, 1, 1, 0.25);
 const FOCUS_COLOR: Immutable<Vector4> = new Vector4(0.25, 0.65, 0.95, 1);
-const TEXT_COLOR: Immutable<Vector4> = new Vector4(1, 1, 1, 1);
+const WHITE: Immutable<Vector4> = new Vector4(1, 1, 1, 1);
 const PLACEHOLDER_COLOR: Immutable<Vector4> = new Vector4(1, 1, 1, 0.4);
 const SELECTION_COLOR: Immutable<Vector4> = new Vector4(0.2, 0.5, 0.9, 0.6);
 const TEXT_PADDING: Immutable<Vector4> = new Vector4(14, 10, 14, 10);
@@ -132,7 +132,7 @@ export class UITextInput extends UIControl {
     this._maxLength = Math.max(0, Math.floor(value || 0));
   }
   get color(): Immutable<Vector4> {
-    return this.getStyle('color', FIELD_COLOR);
+    return this.getStyle('color', this.image ? WHITE : FIELD_COLOR);
   }
   set color(value: UIColorSource) {
     super.color = value;
@@ -198,7 +198,7 @@ export class UITextInput extends UIControl {
     this.setStyle('align', value, 'layout');
   }
   get textColor(): Immutable<Vector4> {
-    return this.getStyle('textColor', TEXT_COLOR);
+    return this.getStyle('textColor', WHITE);
   }
   set textColor(value: UIColorSource) {
     this.setStyle('textColor', parseUIColor(value));

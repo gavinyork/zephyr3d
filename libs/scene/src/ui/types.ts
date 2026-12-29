@@ -1,6 +1,7 @@
 import type { Immutable, Nullable } from '@zephyr3d/base';
 import { parseColor, Vector2, Vector4 } from '@zephyr3d/base';
 import type { Texture2D } from '@zephyr3d/device';
+import type { ImageAtlasRegion } from '../asset/image_atlas';
 
 /**
  * Whether an element is laid out, drawn, and reached by pointers.
@@ -58,11 +59,30 @@ export type UIColorSource = string | ArrayLike<number>;
 export type UIMarginSource = number | ArrayLike<number>;
 
 /**
- * An image: the path of an image file, or a texture.
+ * An image: the path of an image file or of an image atlas (`.zatlas`), or a texture.
  *
  * @public
  */
 export type UIImageSource = Nullable<string | Texture2D>;
+
+/**
+ * An image with the name of the region to show of it. The name is for image atlases; all of the atlas is
+ * shown when it is empty.
+ *
+ * @public
+ */
+export type UIImageRef = { image: UIImageSource; region: string };
+
+/**
+ * An image that is loaded, in the form {@link UIPainter.drawBox} takes it.
+ *
+ * @public
+ */
+export type UIImagePart = {
+  texture: Texture2D;
+  /** The one of several images in the texture to show, null for all of it */
+  region: Nullable<ImageAtlasRegion>;
+};
 
 /**
  * Properties of an object to set at once. Colors, vectors and margins are given in any of the forms the

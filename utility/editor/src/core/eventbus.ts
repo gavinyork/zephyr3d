@@ -27,6 +27,7 @@ type EventBusEventMap = {
   edit_material_function: [path: string];
   edit_primitive: [label: string, path: string];
   edit_ui: [path: string];
+  edit_image_atlas: [path: string];
   reveal_asset: [path: string];
   assets_deleting: [paths: string[]];
   scripts_rewritten: [paths: string[]];

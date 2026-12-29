@@ -750,6 +750,14 @@
       },
       "size": 512
     },
+    "ui-atlas": {
+      "accepted": {
+        "win32-x64": [
+          "28e9b985aa557daf09fc70ed28c935cd"
+        ]
+      },
+      "size": 512
+    },
     "ui-controls": {
       "accepted": {
         "win32-x64": [

@@ -47,7 +47,9 @@ import {
   ConstantVec3Node,
   FoliageSystem,
   getEngine,
+  IMAGE_ATLAS_EXTENSION,
   isAssetMetaPath,
+  isImageAtlasPath,
   PBRBlockNode,
   PBRBluePrintMaterial,
   PBRMetallicRoughnessMaterial,
@@ -67,10 +69,13 @@ import type { RuntimeEditorAssetContext, RuntimeEditorMenuContext } from '../cor
 import type { PropertyAccessor } from '@zephyr3d/scene';
 import {
   AssetThumbnailService,
+  AtlasAssetThumbnailProvider,
   ImageAssetThumbnailProvider,
   UIAssetThumbnailProvider
 } from './assetthumbnail';
 import { UISessions } from '../core/services/uisessions';
+import { isAtlasImagePath } from '../core/services/atlasimages';
+import { AtlasSessions, createAtlasFrom } from '../core/services/atlassessions';
 import { getDesktopAPI, isDesktopApp } from '../core/services/desktop';
 import { ElectronFS } from '../core/services/electronfs';
 import { rewritePathString, type PathRewriteRule } from '../helpers/assetreference';
@@ -403,6 +408,17 @@ export class ContentListView extends ListView<{}, FileInfo | DirectoryInfo> {
               { extensions: ['.zui'], overwrite: false }
             );
           }
+          if (ImGui.MenuItem('Image Atlas...')) {
+            this.renderer.createNewFile(
+              'Create Image Atlas',
+              'Name',
+              async (path) => {
+                await AtlasSessions.create(path);
+                eventBus.dispatchEvent('edit_image_atlas', path);
+              },
+              { extensions: [IMAGE_ATLAS_EXTENSION], overwrite: false }
+            );
+          }
           ImGui.Separator();
           if (ImGui.MenuItem('Typescript...')) {
             this.renderer.createNewFile(
@@ -541,6 +557,18 @@ export class ContentListView extends ListView<{}, FileInfo | DirectoryInfo> {
           void DlgTextureSettings.editTextureSettings(this.renderer.VFS, texturePaths);
         }
       }
+      const atlasSources = this.getAtlasSources(selectedItems);
+      if (atlasSources.length > 0 && !this.renderer.VFS.readOnly) {
+        ImGui.Separator();
+        if (
+          ImGui.MenuItem(atlasSources[0].endsWith('.json') ? 'Import As Image Atlas' : 'Create Image Atlas')
+        ) {
+          createAtlasFrom(atlasSources).then(
+            (path) => eventBus.dispatchEvent('edit_image_atlas', path),
+            (err) => DlgMessage.messageBox('Image Atlas', err instanceof Error ? err.message : `${err}`)
+          );
+        }
+      }
       const meshPaths = selectedItems.every(
         (item) =>
           !('subDir' in item) &&
@@ -566,6 +594,12 @@ export class ContentListView extends ListView<{}, FileInfo | DirectoryInfo> {
         this.renderer.exportSelectedItems();
       }
     }
+  }
+  /** What an image atlas can be made of: images and directories, or a file of TexturePacker */
+  private getAtlasSources(items: readonly (FileInfo | DirectoryInfo)[]) {
+    const paths = items.map((item) => ('subDir' in item ? item.path : item.meta.path));
+    const isList = items.length === 1 && !('subDir' in items[0]) && /\.json$/i.test(paths[0]);
+    return isList || items.every((item, i) => 'subDir' in item || isAtlasImagePath(paths[i])) ? paths : [];
   }
   protected onSelectionChanged(): void {
     this.renderer.emitSelectedChanged();
@@ -728,7 +762,7 @@ export class VFSRenderer extends makeObservable(Disposable)<{
     this._vfs.on('changed', this.onVFSChanged, this);
     this._treePanel = new DockPannel(0, 0, treePanelWidth, -1, 8, 200, 500, ResizeDirection.Right, 0, 99999);
     this._thumbnailService = new AssetThumbnailService(
-      [new ImageAssetThumbnailProvider(), new UIAssetThumbnailProvider()],
+      [new ImageAssetThumbnailProvider(), new AtlasAssetThumbnailProvider(), new UIAssetThumbnailProvider()],
       256,
       2
     );
@@ -1697,6 +1731,8 @@ export class VFSRenderer extends makeObservable(Disposable)<{
         eventBus.dispatchEvent('edit_primitive', name, file.meta.path);
       } else if (file.meta.path.toLowerCase().endsWith('.zui')) {
         eventBus.dispatchEvent('edit_ui', file.meta.path);
+      } else if (isImageAtlasPath(file.meta.path)) {
+        eventBus.dispatchEvent('edit_image_atlas', file.meta.path);
       } else {
         const mimeType = this._vfs.guessMIMEType(file.meta.path);
         this.openFile(file.meta.path, mimeType);

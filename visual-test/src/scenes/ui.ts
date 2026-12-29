@@ -1,7 +1,16 @@
 import type { Texture2D } from '@zephyr3d/device';
-import type { FontAsset, GlyphContour, GlyphData, GlyphFont, UIPainter, UIProps } from '@zephyr3d/scene';
+import type {
+  FontAsset,
+  GlyphContour,
+  GlyphData,
+  GlyphFont,
+  UIBoxStyle,
+  UIPainter,
+  UIProps
+} from '@zephyr3d/scene';
 import {
   getDevice,
+  ImageAtlas,
   UIBox,
   UIButton,
   UICanvas,
@@ -481,4 +490,123 @@ export const uiControls: VisualScene = {
     right.scrollTo(Infinity);
   },
   overlay: (target) => controls!.render(target)
+};
+
+/** 64 x 64: images on magenta, which is not to be seen anywhere */
+function createAtlasTexture(): Texture2D {
+  const size = 64;
+  const texels = new Uint8Array(size * size * 4);
+  const fill = (
+    x: number,
+    y: number,
+    width: number,
+    height: number,
+    color: (x: number, y: number) => number[]
+  ) => {
+    for (let row = 0; row < height; row++) {
+      for (let column = 0; column < width; column++) {
+        texels.set(color(column, row), ((y + row) * size + x + column) * 4);
+      }
+    }
+  };
+  fill(0, 0, size, size, () => [255, 0, 255, 255]);
+  fill(3, 5, 24, 24, (x, y) => {
+    const edges = +(x < 8 || x >= 16) + +(y < 8 || y >= 16);
+    return x < 4 && y < 4
+      ? [255, 255, 255, 255]
+      : [
+          [70, 130, 200, 255],
+          [190, 60, 50, 255],
+          [250, 200, 60, 255]
+        ][edges];
+  });
+  fill(32, 5, 12, 8, (x, y) => (((x >> 1) + (y >> 1)) % 2 ? [80, 200, 120, 255] : [20, 70, 60, 255]));
+  // What is left of a disk of 20 texels with an empty margin
+  fill(40, 30, 16, 16, (x, y) => {
+    const distance = Math.hypot(x - 7.5, y - 7.5);
+    return distance < 8 ? [255, 160 + y * 5, 40, 255] : [0, 0, 0, 0];
+  });
+  const texture = getDevice().createTexture2D('rgba8unorm', size, size, { mipmapping: false })!;
+  texture.update(texels, 0, 0, size, size);
+  return texture;
+}
+
+class Drawing extends UIElement {
+  style: UIBoxStyle = {};
+  paint(painter: UIPainter) {
+    painter.drawBox(0, 0, this.actualWidth, this.actualHeight, this.style);
+  }
+}
+
+let atlasDocument: UIDocument | null = null;
+
+export const uiAtlas: VisualScene = {
+  name: 'ui-atlas',
+  description:
+    'Images of an atlas in the user interface: all image modes, trimmed edges, parts, uncovering around the center. The magenta between the images must not show.',
+  setup({ scene, size }) {
+    bareScene(scene);
+    atlasDocument?.dispose();
+    const { document, place } = createDocument(size);
+    atlasDocument = document;
+    const texture = createAtlasTexture();
+    const regions = [
+      { name: 'panel', rect: [3, 5, 24, 24] as const, border: [8, 8, 8, 8] as const },
+      { name: 'check', rect: [32, 5, 12, 8] as const },
+      { name: 'disk', rect: [40, 30, 16, 16] as const, trim: [2, 0, 2, 8] as const }
+    ];
+    const atlas = new ImageAtlas({ image: '', size: [64, 64], regions });
+    // The same one for a texture of half the size
+    const large = new ImageAtlas({
+      image: '',
+      size: [128, 128],
+      regions: regions.map((region) => ({
+        ...region,
+        rect: region.rect.map((value) => value * 2) as never,
+        border: region.border?.map((value) => value * 2) as never
+      }))
+    });
+    const draw = (
+      name: string,
+      style: UIBoxStyle,
+      x: number,
+      y: number,
+      width: number,
+      height: number,
+      from = atlas
+    ) => {
+      const drawing = new Drawing();
+      drawing.style = { texture, region: from.getRegion(name), ...style };
+      return place(drawing, x, y, width, height);
+    };
+
+    (['panel', 'check', 'disk'] as const).forEach((name, row) => {
+      (['stretch', 'slice', 'tile', 'contain', 'cover'] as const).forEach((mode, i) => {
+        place(new UIBox().set({ color: '#ffffff18' }), 16 + i * 98, 12 + row * 72, 88, 62);
+        draw(name, { mode, slice: 4, imageScale: 1.5 }, 16 + i * 98, 12 + row * 72, 88, 62);
+      });
+    });
+    // Borders of the region, twice as large, as large as it is, turned
+    draw('panel', {}, 16, 236, 88, 56);
+    draw('panel', { imageScale: 2 }, 114, 236, 88, 56);
+    draw('panel', {}, 212, 236, 88, 56, large);
+    draw('panel', { color: [1, 1, 1, 0.5] }, 320, 240, 70, 46).rotation = 20;
+    draw('disk', { mode: 'tile', radius: 16, borderWidth: 2, borderColor: [1, 1, 1, 1] }, 408, 236, 88, 56);
+
+    // Small ones, and parts of them, also mirrored
+    draw('check', {}, 16, 304, 12, 8);
+    draw('check', { mode: 'tile' }, 40, 304, 60, 40);
+    draw('check', { mode: 'tile', imageScale: 0.5 }, 110, 304, 60, 40);
+    draw('panel', { uv: [0, 0, 0.5, 0.5], mode: 'stretch' }, 180, 304, 40, 40);
+    draw('panel', { uv: [1, 0, 0, 1] }, 230, 304, 60, 40);
+    draw('panel', { uv: [0, 0, 0.5, 0.5], mode: 'tile' }, 300, 304, 60, 40);
+    draw('disk', {}, 370, 304, 20, 20);
+    draw('disk', {}, 400, 300, 96, 72);
+
+    [0.1, 0.25, 0.4, 0.5, 0.65, 0.9].forEach((sweep, i) => {
+      draw('panel', { sweep }, 16 + i * 82, 384, 70, 50);
+      draw(i % 2 ? 'disk' : 'check', { sweep: 1 - sweep }, 16 + i * 82, 444, 56, 56).rotation = i * 8;
+    });
+  },
+  overlay: (target) => atlasDocument!.render(target)
 };

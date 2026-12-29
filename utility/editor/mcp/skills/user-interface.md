@@ -40,7 +40,21 @@ A label in the middle of a button: `{ class: "Button", name: "start", children: 
 - Use a few colors and two or three font sizes throughout. Text below 20 units is hard to read on a phone.
 - `Button` and the other controls shade their `color` when the pointer is over it, when it is pressed and when it is disabled; `hoverColor`, `pressedColor` and `disabledColor` replace that. What keys have chosen gets an outline (`focusedBorderColor`). The knob of a Slider has `thumb` properties, the mark of a Toggle `onColor` and `mark` ones.
 - Images are ordinary textures of the project: `image` of a Box, Button or Image. For a frame set `imageMode: "slice"` and `slice: [left, top, right, bottom]`, the borders that keep their size, in pixels of the image. Find some with `asset_search`, import them, or make simple ones with `texture_generate`.
+- Several pictures that belong together, such as the frames of a button and icons, go into an image atlas (below).
 - Text uses the fonts of the system unless `font` names a font asset. System fonts differ between devices: leave some room, or set a font.
+
+## Image atlases
+A `.zatlas` file names the pictures, called regions, in one image. An element shows one with two properties: `image: "/assets/ui/kit.zatlas"` and `imageRegion: "panel"`. One image for many pictures loads and draws faster, and the borders for `imageMode: "slice"` are kept with the region, so elements need no `slice` of their own.
+
+1. Make it with `atlas_create`:
+   - single images: `{ path: "/assets/ui/kit.zatlas", from: ["/assets/ui/src"] }` packs all PNG, JPEG and WebP files of the directory into `/assets/ui/kit.png`. The region of `src/button/hover.png` is named `button/hover`.
+   - a sheet with transparent space between its pictures: `{ path, from: "/assets/ui/sheet.png", edits: [{ op: "auto" }] }`.
+   - a sheet of equal cells: `edits: [{ op: "grid", cell: [32, 32], prefix: "icon_" }]`.
+   - a JSON file of TexturePacker, beside its image: `from: "/assets/ui/sheet.json"`.
+2. `atlas_get { path, picture: true }` shows the regions with their names. After slicing, name those you use: `atlas_edit { edits: [{ op: "set", region: "region_0", name: "panel", border: [12, 12, 12, 12] }] }`. For a closer look at a border: `atlas_get { regions: ["panel"], picture: true }`.
+3. After single images were changed, `atlas_edit { edits: [{ op: "pack" }] }` packs them again with the names and borders there were.
+
+The states of a button: `{ class: "Button", properties: { image: "/assets/ui/kit.zatlas", imageRegion: "button/normal", hoverImageRegion: "button/hover", pressedImageRegion: "button/pressed", imageMode: "slice" } }`. Names are what interfaces refer to: `ui_check` reports `missing_region` for one the atlas no longer has.
 
 ## Show it
 - With a scene, without code: `scene_set_properties { properties: [{ property_name: "UIFiles", value: [{ class: "SceneUIFile", properties: { File: "/assets/ui/hud.zui" } }] }] }`. It is there while the scene is shown. The list replaces the former one.

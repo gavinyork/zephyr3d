@@ -85,7 +85,7 @@ import { callAssetReferenceTool } from './mcpassetreferences';
 import { AssetReferenceService } from '../core/services/assetreferences';
 import { generateTexture } from './mcptexture';
 import { callUITool } from './mcpui';
-import { UISessions } from '../core/services/uisessions';
+import { saveAllSessions } from '../core/services/editedassets';
 import { buildProjectTool, getProjectSettingsTool, setProjectSettingsTool } from './mcpproject';
 import { captureOnNextFrame } from './capture';
 import {
@@ -1578,7 +1578,7 @@ async function openPlayWindow(editor: Editor, params: any): Promise<any> {
     return { err: `Scene file not found: ${scene}` };
   }
   try {
-    await UISessions.saveAll();
+    await saveAllSessions();
   } catch (err) {
     return { err: `Saving the user interfaces before playing failed: ${err}` };
   }
@@ -3519,6 +3519,9 @@ ${err.stack}`
     case 'ui_get_classes':
     case 'ui_screenshot':
     case 'ui_check':
+    case 'atlas_create':
+    case 'atlas_get':
+    case 'atlas_edit':
       // Names of properties are given as the tools take them
       return new VerbatimJson((await callUITool(method, params)) as JsonValue);
     case 'asset_read_directory': {
@@ -4614,7 +4617,7 @@ ${err.stack}`
         savedScene = scenePath;
       }
       try {
-        await UISessions.saveAll();
+        await saveAllSessions();
       } catch (err) {
         return { err: `Saving the user interfaces before building failed: ${err}` };
       }

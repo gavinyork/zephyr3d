@@ -19,16 +19,16 @@ import {
   snap
 } from '../core/services/uicanvas';
 import { drawUIDocument } from '../core/services/uirender';
+import { ATLAS_REGION_PAYLOAD } from './regionpicker';
 import { UI_CLASS_PAYLOAD } from './uitree';
-
-type Point = { x: number; y: number };
+import type { Point } from './viewport2d';
+import { Viewport2D } from './viewport2d';
 
 /** An element in a canvas while it is dragged */
 type Moved = { element: UIElement; slot: UICanvasSlot; offsets: number[]; rect: Rect };
 type Rect = { x: number; y: number; width: number; height: number };
 
 type Drag =
-  | { kind: 'pan'; from: Point; pan: Point }
   /** Pressed on an element that may be moved. `pick` is selected if it is not. */
   | { kind: 'press'; from: Point; pick: Nullable<UIElement> }
   | { kind: 'move'; from: Point; container: UIPanel; moved: Moved[]; lines: UISnapLines }
@@ -41,7 +41,6 @@ type Drag =
 const DRAG_THRESHOLD = 4;
 const SNAP_DISTANCE = 6;
 const HANDLE_SIZE = 4;
-const MIN_ZOOM = 0.05;
 const MAX_ZOOM = 8;
 /** Beyond this the image is enlarged, or it would take too much memory */
 const MAX_TEXTURE_SIZE = 4096;
@@ -65,6 +64,7 @@ export type UICanvasViewOptions = {
   /** Something was dropped at a point of the document, over a container */
   onDropClass: (name: string, container: UIPanel, x: number, y: number) => void;
   onDropAssets: (paths: string[], container: UIPanel, x: number, y: number) => void;
+  onDropRegion: (atlas: string, name: string, container: UIPanel, x: number, y: number) => void;
   onReorder: (element: UIElement, stack: UIStack, index: number) => void;
   onContextMenu: () => void;
 };
@@ -78,16 +78,12 @@ export class UICanvasView {
   private readonly _session: UIEditSession;
   private readonly _options: UICanvasViewOptions;
   private readonly _framebuffer: DRef<FrameBuffer> = new DRef();
-  private _zoom = 1;
-  private _pan: Point = { x: 0, y: 0 };
-  private _fit = true;
-  private _viewSize = { width: 0, height: 0 };
+  private readonly _viewport = new Viewport2D(MAX_ZOOM);
   private _drag: Nullable<Drag> = null;
   /** Lines to show while something is aligned with something else, in units of the document */
   private _guides: { from: Point; to: Point }[] = [];
   private _playing: Nullable<UIDocument> = null;
-  /** From the units of the document to pixels of the window */
-  private _origin: Point = { x: 0, y: 0 };
+  /** Pixels of the window for each unit of the document */
   private _unit = 1;
   constructor(session: UIEditSession, options: UICanvasViewOptions) {
     this._session = session;
@@ -102,19 +98,19 @@ export class UICanvasView {
     this.releaseFramebuffer();
   }
   get zoom() {
-    return this._zoom;
+    return this._viewport.zoom;
   }
   /** Enlarges the view around its center */
   set zoom(value: number) {
-    this.zoomAt(value, { x: this._viewSize.width / 2, y: this._viewSize.height / 2 });
+    this._viewport.zoom = value;
   }
   /** Shows the whole screen */
   fit() {
-    this._fit = true;
+    this._viewport.fit();
   }
   /** Whether something is being dragged, so that the document is not in its final state */
   get dragging() {
-    return !!this._drag && this._drag.kind !== 'pan' && this._drag.kind !== 'press';
+    return !!this._drag && this._drag.kind !== 'press';
   }
   /** Whether the elements react to the mouse as they do in the game */
   get playing() {
@@ -157,23 +153,12 @@ export class UICanvasView {
       return;
     }
     const position = ImGui.GetCursorScreenPos();
-    this._viewSize = { width: size.x, height: size.y };
-    if (this._fit) {
-      const margin = 24;
-      this._zoom = Math.min(
-        Math.max(16, size.x - margin * 2) / this.screen.width,
-        Math.max(16, size.y - margin * 2) / this.screen.height
-      );
-      this._pan = {
-        x: Math.round((size.x - this.screen.width * this._zoom) / 2),
-        y: Math.round((size.y - this.screen.height * this._zoom) / 2)
-      };
-    }
+    this._viewport.layout(position, size, this.screen.width, this.screen.height);
+    const { zoom, origin } = this._viewport;
     this._playing?.update(ImGui.GetIO().DeltaTime);
     const document = this._playing ?? this._session.document;
-    const width = this.screen.width * this._zoom;
-    const height = this.screen.height * this._zoom;
-    this._origin = { x: position.x + this._pan.x, y: position.y + this._pan.y };
+    const width = this.screen.width * zoom;
+    const height = this.screen.height * zoom;
     const texture = this.renderDocument(document, width, height);
     this._unit = (document.scale * width) / texture.width;
 
@@ -189,21 +174,15 @@ export class UICanvasView {
     const end = { x: position.x + size.x, y: position.y + size.y };
     drawList.PushClipRect(position, vec(end), true);
     drawList.AddRectFilled(position, vec(end), color(0.11, 0.11, 0.12));
-    const corner = { x: this._origin.x + width, y: this._origin.y + height };
-    drawList.AddImage(
-      texture,
-      vec(this._origin),
-      vec(corner),
-      new ImGui.ImVec2(0, 1),
-      new ImGui.ImVec2(1, 0)
-    );
+    const corner = { x: origin.x + width, y: origin.y + height };
+    drawList.AddImage(texture, vec(origin), vec(corner), new ImGui.ImVec2(0, 1), new ImGui.ImVec2(1, 0));
     drawList.AddRect(
-      new ImGui.ImVec2(this._origin.x - 1, this._origin.y - 1),
+      new ImGui.ImVec2(origin.x - 1, origin.y - 1),
       new ImGui.ImVec2(corner.x + 1, corner.y + 1),
       color(0.45, 0.45, 0.5)
     );
     const mouse = ImGui.GetMousePos();
-    if (hovered || this._drag) {
+    if (hovered || this._drag || this._viewport.panning) {
       this.handleMouse(document, mouse, hovered);
     }
     if (!this._playing) {
@@ -213,19 +192,10 @@ export class UICanvasView {
   }
 
   private toWindow(x: number, y: number): Point {
-    return { x: this._origin.x + x * this._unit, y: this._origin.y + y * this._unit };
+    return { x: this._viewport.origin.x + x * this._unit, y: this._viewport.origin.y + y * this._unit };
   }
   private toDocument({ x, y }: Point): Point {
-    return { x: (x - this._origin.x) / this._unit, y: (y - this._origin.y) / this._unit };
-  }
-  private zoomAt(zoom: number, center: Point) {
-    zoom = Math.min(Math.max(zoom, MIN_ZOOM), MAX_ZOOM);
-    this._pan = {
-      x: center.x - ((center.x - this._pan.x) * zoom) / this._zoom,
-      y: center.y - ((center.y - this._pan.y) * zoom) / this._zoom
-    };
-    this._zoom = zoom;
-    this._fit = false;
+    return { x: (x - this._viewport.origin.x) / this._unit, y: (y - this._viewport.origin.y) / this._unit };
   }
 
   private renderDocument(document: UIDocument, width: number, height: number): Texture2D {
@@ -264,6 +234,11 @@ export class UICanvasView {
       const container = pickContainer(document, point.x, point.y);
       this._options.onDropClass((cls.Data as { name: string }).name, container, point.x, point.y);
     }
+    const region = ImGui.AcceptDragDropPayload(ATLAS_REGION_PAYLOAD);
+    if (region) {
+      const { path, name } = region.Data as { path: string; name: string };
+      this._options.onDropRegion(path, name, pickContainer(document, point.x, point.y), point.x, point.y);
+    }
     const assets = ImGui.AcceptDragDropPayload('ASSET');
     if (Array.isArray(assets?.Data)) {
       const paths = (assets.Data as { isDir: boolean; path: string }[])
@@ -276,37 +251,12 @@ export class UICanvasView {
   }
 
   private handleMouse(document: UIDocument, mouse: Point, hovered: boolean) {
-    const io = ImGui.GetIO();
-    const position = ImGui.GetItemRectMin();
-    if (hovered && io.MouseWheel !== 0 && !(this._playing && this.forwardWheel(document, mouse))) {
-      this.zoomAt(this._zoom * Math.pow(1.15, io.MouseWheel), {
-        x: mouse.x - position.x,
-        y: mouse.y - position.y
-      });
-    }
-    const space = !io.WantTextInput && ImGui.IsKeyDown(ImGui.GetKeyIndex(ImGui.Key.Space));
-    if (space && hovered) {
-      ImGui.SetMouseCursor(ImGui.MouseCursor.Hand);
-    }
-    if (!this._drag && hovered) {
-      if (
-        ImGui.IsMouseClicked(ImGui.MouseButton.Middle) ||
-        (space && ImGui.IsMouseClicked(ImGui.MouseButton.Left))
-      ) {
-        this._drag = { kind: 'pan', from: { ...mouse }, pan: { ...this._pan } };
-        return;
-      }
-    }
-    const drag = this._drag;
-    if (drag?.kind === 'pan') {
-      if (io.MouseDown[0] || io.MouseDown[2]) {
-        this._pan = { x: drag.pan.x + mouse.x - drag.from.x, y: drag.pan.y + mouse.y - drag.from.y };
-        this._fit = false;
-      } else {
-        this._drag = null;
-      }
+    const isWheelUsed =
+      hovered && ImGui.GetIO().MouseWheel !== 0 && !!this._playing && this.forwardWheel(document, mouse);
+    if (this._viewport.handleMouse(mouse, hovered, !isWheelUsed, !this._drag)) {
       return;
     }
+    const drag = this._drag;
     if (this._playing) {
       this.forwardMouse(document, mouse, hovered);
       return;
@@ -320,7 +270,7 @@ export class UICanvasView {
     }
     if (!drag && hovered && ImGui.IsMouseClicked(ImGui.MouseButton.Left)) {
       this.press(mouse);
-    } else if (drag && io.MouseDown[0]) {
+    } else if (drag && ImGui.GetIO().MouseDown[0]) {
       this.moveDrag(drag, mouse);
     } else if (drag) {
       this.release(drag);
@@ -329,8 +279,8 @@ export class UICanvasView {
   /** Position in the picture of the document, in its pixels */
   private toPicture(mouse: Point) {
     const framebuffer = this._framebuffer.get()!;
-    const ratio = framebuffer.getWidth() / (this.screen.width * this._zoom);
-    return { x: (mouse.x - this._origin.x) * ratio, y: (mouse.y - this._origin.y) * ratio };
+    const ratio = framebuffer.getWidth() / (this.screen.width * this._viewport.zoom);
+    return { x: (mouse.x - this._viewport.origin.x) * ratio, y: (mouse.y - this._viewport.origin.y) * ratio };
   }
   /** Scrolls what is under the mouse while the document is tried out. Returns false when nothing is there. */
   private forwardWheel(document: UIDocument, mouse: Point) {

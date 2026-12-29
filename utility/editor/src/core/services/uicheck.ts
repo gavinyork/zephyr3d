@@ -1,6 +1,6 @@
 import type { VFS } from '@zephyr3d/base';
 import type { PropertyValue, UIDocument, UIElement } from '@zephyr3d/scene';
-import { UIPanel, UIText, getEngine } from '@zephyr3d/scene';
+import { UIPanel, UIText, getEngine, isImageAtlasPath } from '@zephyr3d/scene';
 import { getElementPath, listElements } from './uielements';
 
 export type UIIssueKind =
@@ -18,6 +18,8 @@ export type UIIssueKind =
   | 'small'
   /** Uses a file that is not there */
   | 'missing_asset'
+  /** Uses a region that is not in the image atlas */
+  | 'missing_region'
   | 'missing_element';
 
 export type UIIssue = {
@@ -178,6 +180,37 @@ export function getUsedAssets(element: UIElement | UIDocument): { property: stri
   return result;
 }
 
+/** Regions of image atlases an element uses, by the name of the property */
+export function getUsedRegions(element: UIElement): { property: string; atlas: string; region: string }[] {
+  const manager = getEngine().resourceManager;
+  const result: { property: string; atlas: string; region: string }[] = [];
+  for (const prop of manager.getAllPropertiesByClass(manager.getClassByObject(element))) {
+    const atlas = prop.options?.imageAtlas?.(element);
+    if (atlas) {
+      const value: Required<PropertyValue> = { num: [], str: [''], bool: [], object: [] };
+      prop.get.call(element, value);
+      if (value.str[0] && (!prop.isSet || prop.isSet.call(element))) {
+        result.push({
+          property: prop.name[0].toLowerCase() + prop.name.slice(1),
+          atlas,
+          region: value.str[0]
+        });
+      }
+    }
+  }
+  return result;
+}
+
+/** Names of the regions of an atlas, null if it can not be loaded */
+async function getRegionNames(path: string) {
+  try {
+    const atlas = await getEngine().resourceManager.fetchImageAtlas(path);
+    return atlas && new Set(atlas.regions.map(({ name }) => name));
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Looks for what is likely to be wrong with an interface on screens of several sizes. Afterwards the
  * document has the size it is designed for.
@@ -194,7 +227,7 @@ export async function checkUIDocument(
     (size: readonly [number, number] | null) => (kind: UIIssueKind, e: UIElement, text: string) => {
       const element = getElementPath(e);
       // The amount differs between screens, the first one is told
-      const key = `${kind} ${element} ${kind === 'overlap' || kind === 'missing_element' ? text : ''}`;
+      const key = `${kind} ${element} ${kind === 'overlap' || kind.startsWith('missing') ? text : ''}`;
       const issue: UIIssue = issues.get(key) ?? {
         kind,
         element,
@@ -217,6 +250,7 @@ export async function checkUIDocument(
     const name = document.defaultFocus;
     report('missing_element', document.root, `is to focus '${name}' first, which does not exist`);
   }
+  const atlases = new Map<string, Awaited<ReturnType<typeof getRegionNames>>>();
   for (const element of listElements(document)) {
     for (const direction of ['up', 'down', 'left', 'right'] as const) {
       const name = element.getFocusTarget(direction);
@@ -227,6 +261,18 @@ export async function checkUIDocument(
     for (const { property, path } of getUsedAssets(element)) {
       if (!(await vfs.exists(path))) {
         report('missing_asset', element, `uses ${path} as ${property}, which does not exist`);
+      } else if (isImageAtlasPath(path) && !atlases.has(path)) {
+        atlases.set(path, await getRegionNames(path));
+      }
+    }
+    for (const { property, atlas, region } of getUsedRegions(element)) {
+      const names = atlases.get(atlas);
+      if (names && !names.has(region)) {
+        report(
+          'missing_region',
+          element,
+          `shows '${region}' of ${atlas} as ${property}, which is not in the atlas`
+        );
       }
     }
   }

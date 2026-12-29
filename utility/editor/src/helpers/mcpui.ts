@@ -4,9 +4,8 @@
  */
 import type { Texture2D } from '@zephyr3d/device';
 import type { UIElement } from '@zephyr3d/scene';
-import { UIDocument, UIPanel, getEngine } from '@zephyr3d/scene';
+import { UIDocument, UIPanel, getEngine, isImageAtlasPath } from '@zephyr3d/scene';
 import { ProjectService } from '../core/services/project';
-import { currentAssetPath, occupiedPathError } from '../core/services/assetfiles';
 import type { UIIssue } from '../core/services/uicheck';
 import { checkUIDocument } from '../core/services/uicheck';
 import { giveSize } from '../core/services/uieditactions';
@@ -35,7 +34,17 @@ import {
 import { moveToContainer } from '../core/services/uicanvas';
 import { renderUIDocument } from '../core/services/uirender';
 import { UISessions } from '../core/services/uisessions';
+import { ATLAS_TOOLS, openAtlas } from './mcpatlas';
 import { pixelsToCanvas } from './mcpcapture';
+import {
+  checkNewPath,
+  getDescription,
+  maySave,
+  message,
+  requireAssetPath,
+  saveIfAllowed,
+  undoSteps
+} from './mcpsessions';
 
 const MAX_EDITS = 200;
 const MAX_ISSUES = 40;
@@ -74,22 +83,8 @@ type Edit = {
   slot?: Record<string, unknown>;
 };
 
-const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
-
-function requirePath(params: any, isNew = false) {
-  const vfs = ProjectService.VFS;
-  let path = typeof params?.path === 'string' ? vfs.normalizePath(params.path.trim()) : '';
-  if (!path.startsWith('/assets/') || !path.toLowerCase().endsWith('.zui')) {
-    throw new Error('`path` must be a .zui file under /assets, e.g. /assets/ui/hud.zui');
-  }
-  if (path.startsWith('/assets/@builtins/')) {
-    throw new Error('Built-in assets cannot be edited');
-  }
-  if (!isNew) {
-    path = currentAssetPath(path);
-  }
-  return path;
-}
+const requirePath = (params: any, isNew = false) =>
+  requireAssetPath(params, '.zui', '/assets/ui/hud.zui', isNew);
 
 async function openSession(params: any) {
   const path = requirePath(params);
@@ -150,39 +145,9 @@ async function checkDesignSize(session: UIEditSession) {
   return limitIssues(await checkUIDocument(document, [[designWidth, designHeight]], ProjectService.VFS));
 }
 
-/**
- * Whether the file may be written after a change by an assistant. What the user has changed meanwhile and
- * not saved is for them to save.
- */
-async function maySave(session: UIEditSession) {
-  await session.commit('Edit');
-  return !session.conflict && (!session.dirty || session.dirtyByAgentOnly);
-}
-
-async function saveIfAllowed(session: UIEditSession, allowed: boolean) {
-  if (allowed) {
-    await session.save();
-    return { saved: true };
-  }
-  return {
-    saved: false,
-    note: session.conflict
-      ? 'Not saved: the file was changed outside of the editor while the user has changes that are not saved. The user decides in the window which to keep.'
-      : 'Not saved: the user has changes in the user interface editor that are not saved. They see yours there and save them together, with Ctrl+S.'
-  };
-}
-
 async function create(params: any) {
   const path = requirePath(params, true);
-  const vfs = ProjectService.VFS;
-  const occupied = occupiedPathError(path, vfs);
-  if (occupied) {
-    throw new Error(occupied);
-  }
-  const existed = await vfs.exists(path);
-  if (existed && params.overwrite !== true) {
-    throw new Error(`${path} exists; change it with ui_edit, or pass overwrite: true to replace it`);
-  }
+  const existed = await checkNewPath(path, params.overwrite === true, 'ui_edit');
   if (params.root !== undefined && params.children !== undefined) {
     throw new Error('Give either root, or children for a Canvas as the root');
   }
@@ -349,11 +314,7 @@ async function edit(params: any) {
   }
   const session = await openSession(params);
   const allowed = await maySave(session);
-  const desc =
-    typeof params.description === 'string' && params.description.trim()
-      ? params.description.trim().slice(0, 80)
-      : `${edits.length} change${edits.length > 1 ? 's' : ''}`;
-  const touched = await session.edit(desc, 'agent', async (document) => {
+  const touched = await session.edit(getDescription(params, edits.length), 'agent', async (document) => {
     const elements: UIElement[] = [];
     for (const [i, item] of edits.entries()) {
       try {
@@ -387,29 +348,10 @@ function pick(value: Record<string, unknown>, keys: string[]) {
 }
 
 async function undo(params: any) {
-  const session = await openSession(params);
-  const allowed = await maySave(session);
-  const redo = params.redo === true;
-  const steps = Math.min(Math.max(Math.round(Number(params.steps) || 1), 1), 200);
-  const changed: { desc: string; origin: string }[] = [];
-  for (let i = 0; i < steps; i++) {
-    const done = session.history.filter(({ done }) => done).length;
-    const entry = session.history[redo ? done : done - 1];
-    if (!entry || !(await (redo ? session.redo() : session.undo()))) {
-      break;
-    }
-    changed.push({ desc: entry.desc, origin: entry.origin });
+  if (typeof params?.path === 'string' && isImageAtlasPath(params.path.trim())) {
+    return undoSteps(await openAtlas(params), params);
   }
-  if (changed.length === 0) {
-    throw new Error(redo ? 'There is nothing to redo' : 'There is nothing to undo');
-  }
-  return {
-    path: session.path,
-    [redo ? 'redone' : 'undone']: changed,
-    can_undo: session.canUndo,
-    can_redo: session.canRedo,
-    ...(await saveIfAllowed(session, allowed))
-  };
+  return undoSteps(await openSession(params), params);
 }
 
 async function getClasses(params: any) {
@@ -527,7 +469,8 @@ const TOOLS: Record<string, (params: any) => Promise<Record<string, unknown>>> =
   ui_undo: undo,
   ui_get_classes: getClasses,
   ui_screenshot: screenshot,
-  ui_check: check
+  ui_check: check,
+  ...ATLAS_TOOLS
 };
 
 export async function callUITool(method: string, params: any): Promise<Record<string, unknown>> {

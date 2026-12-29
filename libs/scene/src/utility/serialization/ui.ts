@@ -1,5 +1,7 @@
 import type { GenericConstructor, Nullable } from '@zephyr3d/base';
+import { mimeTypeOf } from '@zephyr3d/base';
 import { getRuntimeScriptProperties } from '../../app/runtimescript';
+import { IMAGE_ATLAS_EXTENSION, isImageAtlasPath } from '../../asset/image_atlas';
 import { ScriptAttachment } from '../../scene/script_attachment';
 import { UIDocument } from '../../ui/document';
 import { UIElement, UIPanel } from '../../ui/element';
@@ -23,7 +25,15 @@ type PropOptions = PropertyAccessorOptions & {
 };
 
 const SIZES: Partial<Record<ScalarType, number>> = { vec2: 2, vec4: 4, rgba: 4 };
-const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/tga', 'image/x-dds', 'image/webp', 'image/ktx2'];
+const IMAGE_TYPES = [
+  'image/jpeg',
+  'image/png',
+  'image/tga',
+  'image/x-dds',
+  'image/webp',
+  'image/ktx2',
+  mimeTypeOf(IMAGE_ATLAS_EXTENSION)
+];
 const FONT_TYPES = ['font/ttf', 'font/otf'];
 const ALIGNMENTS = ['start', 'center', 'end', 'fill'];
 const IMAGE_MODES = ['stretch', 'slice', 'tile', 'contain', 'cover'];
@@ -118,6 +128,25 @@ function prop(name: string, type: ScalarType, description: string, options: Prop
 
 function style(name: string, type: ScalarType, description: string, options: PropOptions = {}) {
   return prop(name, type, description, { ...options, style: true });
+}
+
+/**
+ * The name of a region, when the image property before it is an image atlas
+ *
+ * @param image - Name of that property. Where it is not set, the region is one of the image of the element.
+ */
+function imageRegion(image: string, description: string, group = 'Image') {
+  const key = image[0].toLowerCase() + image.slice(1);
+  const getAtlas = (element: UIElement) => {
+    const { [key]: own, image: main } = element as unknown as Record<string, unknown>;
+    const path = own || main;
+    return typeof path === 'string' && isImageAtlasPath(path) ? path : '';
+  };
+  const accessor = style(`${image}Region`, 'string', description, { group, imageAtlas: getAtlas });
+  accessor.isHidden = function (this: UIElement) {
+    return !getAtlas(this) && !this.isStyleSet(`${key}Region`);
+  };
+  return accessor;
 }
 
 /** A list of numbers, written as text such as `1, 0, 2` */
@@ -300,7 +329,7 @@ const imageProps = () => [
   style(
     'ImageMode',
     'string',
-    'Stretch deforms the image to the size of the element. Slice keeps its borders and corners in shape. Tile repeats it. Contain fits all of it in, Cover fills the element and cuts the rest.',
+    'Stretch deforms the image to the size of the element. Slice keeps its borders and corners in shape, and is what images with borders in an atlas do when this is not set. Tile repeats it. Contain fits all of it in, Cover fills the element and cuts the rest.',
     {
       group: 'Image',
       values: IMAGE_MODES
@@ -309,7 +338,7 @@ const imageProps = () => [
   style(
     'Slice',
     'vec4',
-    'Borders of the image that keep their width in the Slice mode, in pixels of the image: left, top, right, bottom.',
+    'Borders of the image that keep their width in the Slice mode, in pixels of the image: left, top, right, bottom. Those given in the image atlas when not set.',
     {
       group: 'Image',
       minValue: 0
@@ -331,8 +360,14 @@ const imageProps = () => [
 
 function getBoxProps(): PropertyAccessor[] {
   return [
-    style('Color', 'rgba', 'Color of the rectangle, or tint of its image.', { animatable: true }),
-    style('Image', 'asset', 'Image that fills the rectangle.', { group: 'Image', mimeTypes: IMAGE_TYPES }),
+    style('Color', 'rgba', 'Color of the rectangle, or tint of its image: white leaves it as it is.', {
+      animatable: true
+    }),
+    style('Image', 'asset', 'Image that fills the rectangle, or an image atlas it is in.', {
+      group: 'Image',
+      mimeTypes: IMAGE_TYPES
+    }),
+    imageRegion('Image', 'The image of the atlas to show. All of the atlas when empty.'),
     ...imageProps(),
     style('BorderWidth', 'float', 'Width of the line around the rectangle, drawn inside of it.', {
       minValue: 0
@@ -344,14 +379,21 @@ function getBoxProps(): PropertyAccessor[] {
 function getControlProps(): PropertyAccessor[] {
   const states = { group: 'States' };
   const image = { ...states, mimeTypes: IMAGE_TYPES };
+  const stateRegion = (name: string) =>
+    imageRegion(name, 'The image of the atlas to show in this state. The normal one when not set.', 'States');
   return [
     style(
       'HoverColor',
       'rgba',
-      'Color under the mouse. A little lighter than the normal one when not set.',
+      'Color under the mouse. When not set, a little lighter than the normal one, unless there is an image for this state.',
       states
     ),
-    style('PressedColor', 'rgba', 'Color while pressed. Darker than the normal one when not set.', states),
+    style(
+      'PressedColor',
+      'rgba',
+      'Color while pressed. When not set, darker than the normal one, unless there is an image for this state.',
+      states
+    ),
     style(
       'FocusedColor',
       'rgba',
@@ -360,14 +402,18 @@ function getControlProps(): PropertyAccessor[] {
     ),
     style('DisabledColor', 'rgba', 'Color while not enabled. The normal one when not set.', states),
     style('HoverImage', 'asset', 'Image under the mouse. The normal one when not set.', image),
+    stateRegion('HoverImage'),
     style('PressedImage', 'asset', 'Image while pressed. The normal one when not set.', image),
+    stateRegion('PressedImage'),
     style(
       'FocusedImage',
       'asset',
       'Image while chosen with keys or a gamepad. The normal one when not set.',
       image
     ),
+    stateRegion('FocusedImage'),
     style('DisabledImage', 'asset', 'Image while not enabled. The normal one when not set.', image),
+    stateRegion('DisabledImage'),
     style(
       'FocusedBorderColor',
       'rgba',
@@ -402,10 +448,16 @@ function getControlProps(): PropertyAccessor[] {
 
 function getImageProps(): PropertyAccessor[] {
   return [
-    style('Image', 'asset', 'The image. Without one, a plain rectangle is shown.', {
-      group: 'Image',
-      mimeTypes: IMAGE_TYPES
-    }),
+    style(
+      'Image',
+      'asset',
+      'The image, or an image atlas it is in. Without one, a plain rectangle is shown.',
+      {
+        group: 'Image',
+        mimeTypes: IMAGE_TYPES
+      }
+    ),
+    imageRegion('Image', 'The image of the atlas to show. All of the atlas when empty.'),
     style('Color', 'rgba', 'Tint of the image, white leaves it as it is.', { animatable: true }),
     ...imageProps(),
     prop('UvRect', 'vec4', 'Part of the image to show: left, top, right, bottom, from 0 to 1.', {
@@ -522,6 +574,11 @@ function getProgressBarProps(): PropertyAccessor[] {
       ...fill,
       mimeTypes: IMAGE_TYPES
     }),
+    imageRegion(
+      'FillImage',
+      'The image of the atlas for the full part. The atlas can be that of Image.',
+      'Fill'
+    ),
     style('FillPadding', 'vec4', 'Gap between the bar and the full part: left, top, right, bottom.', fill)
   ];
 }
@@ -542,11 +599,17 @@ function getToggleProps(): PropertyAccessor[] {
       group: 'States',
       mimeTypes: IMAGE_TYPES
     }),
+    imageRegion(
+      'OnImage',
+      'The image of the atlas while it is on. The atlas can be that of Image.',
+      'States'
+    ),
     style('MarkColor', 'rgba', 'Color of the check mark, the dot or the knob.', mark),
     style('MarkImage', 'asset', 'Image in place of the check mark, the dot or the knob.', {
       ...mark,
       mimeTypes: IMAGE_TYPES
     }),
+    imageRegion('MarkImage', 'The image of the atlas for the mark. The atlas can be that of Image.', 'Mark'),
     style('MarkSize', 'vec2', 'Width and height of the box, the circle or the switch.', {
       ...mark,
       minValue: 0
@@ -582,6 +645,11 @@ function getSliderProps(): PropertyAccessor[] {
     ),
     style('ThumbPressedColor', 'rgba', 'Color of the thumb while dragged. Darker when not set.', thumb),
     style('ThumbImage', 'asset', 'Image of the thumb.', { ...thumb, mimeTypes: IMAGE_TYPES }),
+    imageRegion(
+      'ThumbImage',
+      'The image of the atlas for the thumb. The atlas can be that of Image.',
+      'Thumb'
+    ),
     style('ThumbRadius', 'vec4', 'Rounds the corners of the thumb, which is a circle when not set.', {
       ...thumb,
       minValue: 0

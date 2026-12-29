@@ -5,7 +5,9 @@ import {
   getAssetMetaPath,
   getImpostorDir,
   getMeshSDFPath,
-  IMPOSTOR_DIR
+  IMPOSTOR_DIR,
+  formatImageAtlas,
+  isImageAtlasPath
 } from '@zephyr3d/scene';
 import { eventBus } from '../eventbus';
 import { projectFileName } from '../build/templates';
@@ -26,6 +28,7 @@ export const REFERENCING_EXTENSIONS = new Set([
   '.zbpt',
   '.zmf',
   '.zui',
+  '.zatlas',
   '.json'
 ]);
 const SCRIPT_EXTENSIONS = ['.ts', '.js', '.mjs'];
@@ -134,6 +137,13 @@ function followRedirects(redirects: Pick<PathRedirects, 'has' | 'resolve'>, valu
     }
   }
   return null;
+}
+
+/** The text of an asset that is kept as JSON */
+export function formatAsset(path: string, content: any) {
+  return isImageAtlasPath(path) && content?.type === 'ImageAtlas' && Array.isArray(content.data?.regions)
+    ? formatImageAtlas(content.data)
+    : JSON.stringify(content, null, 2);
 }
 
 /** Puts the current paths of moved assets into JSON text that names their old ones */
@@ -768,7 +778,7 @@ export class AssetReferenceService {
           });
           if (changed) {
             if (!dryRun) {
-              await vfs.writeFile(file, JSON.stringify(json, null, 2), { encoding: 'utf8', create: true });
+              await vfs.writeFile(file, formatAsset(file, json), { encoding: 'utf8', create: true });
             }
             result.rewritten.push(file);
           }

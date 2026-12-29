@@ -27,6 +27,8 @@ import {
 } from './createprojectdlg';
 import { DlgShapeEditor } from './shapeeditordlg';
 import { DlgUIEditor } from './uieditor';
+import { DlgAtlasEditor } from './atlaseditor';
+import { SessionDialog, ensureSessionsSaved } from './sessiondialog';
 import { ProjectService } from '../../core/services/project';
 import { assetEditorTitle, currentAssetPath } from '../../core/services/assetfiles';
 
@@ -111,13 +113,19 @@ export class Dialog {
   public static async editUI(path: string, width?: number, height?: number) {
     return DlgUIEditor.editUI(currentAssetPath(path), width, height);
   }
-  /** Asks whether to save user interfaces with changes. Returns false if the user cancels. */
-  public static async ensureUISaved() {
-    return DlgUIEditor.ensureSaved();
+  public static async editImageAtlas(path: string, width?: number, height?: number) {
+    return DlgAtlasEditor.editAtlas(currentAssetPath(path), width, height);
   }
-  /** Gives a key to the user interface editor if its window has the focus. Returns whether it was used. */
-  public static handleUIEditorKey(ev: KeyboardEvent) {
-    return DlgUIEditor.handleKey(ev);
+  /**
+   * Asks whether to save user interfaces and image atlases with changes. Returns false if the user
+   * cancels.
+   */
+  public static async ensureAssetsSaved() {
+    return ensureSessionsSaved();
+  }
+  /** Gives a key to the window that edits an asset and has the focus. Returns whether it was used. */
+  public static handleAssetEditorKey(ev: KeyboardEvent) {
+    return SessionDialog.handleKey(ev);
   }
   public static duplicateFocusedBlueprintSelection() {
     return (

@@ -10,7 +10,7 @@ import type { UIElementEventMap, UINavigationDirection, UINavigationEvent, UIPoi
 import type { UIPainter } from './painter';
 import type { UIShader } from './shader';
 import { UIOverlaySlot, UIScriptSlot, UISlot } from './slot';
-import type { UIImageSource, UIProps, UIRect, UISize, UIVisibility } from './types';
+import type { UIImagePart, UIImageSource, UIProps, UIRect, UISize, UIVisibility } from './types';
 import { parseUIVector2, UITransform } from './types';
 
 /**
@@ -489,14 +489,25 @@ export class UIElement extends Observable<UIElementEventMap> implements IDisposa
   }
   /**
    * Gets the texture of an image, or null while it is loading. The layout is updated when it is there.
+   * Of an image atlas, this is the texture all of its images are in; see {@link UIElement.getImage}.
    */
   protected getTexture(source: UIImageSource): Nullable<Texture2D> {
+    return this.getImage(source)?.texture ?? null;
+  }
+  /**
+   * Gets an image, or null while it is loading. The layout is updated when it is there.
+   *
+   * @param source - The image, or an image atlas
+   * @param region - Name of the region of the atlas to get, all of it when empty
+   * @returns What to draw with {@link UIPainter.drawBox}. Also null if the atlas has no such region.
+   */
+  protected getImage(source: UIImageSource, region = ''): Nullable<UIImagePart> {
     return typeof source === 'string'
       ? source
-        ? (this._document?._getTexture(source, this) ?? null)
+        ? (this._document?._getImage(source, region, this) ?? null)
         : null
       : source && !source.disposed
-        ? source
+        ? { texture: source, region: null }
         : null;
   }
   /**

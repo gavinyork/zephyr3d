@@ -27,7 +27,7 @@ import {
   snap
 } from '../../../utility/editor/src/core/services/uicanvas';
 import { checkUIDocument } from '../../../utility/editor/src/core/services/uicheck';
-import type { UISessionFile } from '../../../utility/editor/src/core/services/uieditsession';
+import type { SessionFile } from '../../../utility/editor/src/core/services/assetsession';
 import { UIEditSession, formatUIFile } from '../../../utility/editor/src/core/services/uieditsession';
 import {
   addNewElement,
@@ -45,7 +45,7 @@ const VFS = new MemoryFS();
 const resourceManager = new ResourceManager(VFS);
 setApp({ engine: { VFS, resourceManager } } as any);
 
-class TestFile implements UISessionFile {
+class TestFile implements SessionFile {
   path = '/assets/test.zui';
   disposed = false;
   constructor(public text: string) {}

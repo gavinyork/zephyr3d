@@ -1213,6 +1213,16 @@ export class ResourceManager {
     return texture;
   }
   /**
+   * Load an image atlas, a `.zatlas` file.
+   *
+   * @param path - Path of the file
+   * @returns The atlas. Its image is a texture to be fetched on its own.
+   * @throws If the file can not be read or is not an image atlas
+   */
+  async fetchImageAtlas(path: string, options?: BaseFetchOptions) {
+    return this._assetManager.fetchImageAtlas(path, options);
+  }
+  /**
    * Load a material by ID and track the allocation for reverse lookup.
    *
    * @param id - Material identifier or path.

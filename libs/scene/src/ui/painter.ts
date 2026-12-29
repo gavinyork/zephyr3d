@@ -1,6 +1,7 @@
 import type { Immutable, Nullable } from '@zephyr3d/base';
 import type { Texture2D } from '@zephyr3d/device';
 import { getEngine } from '../app/api';
+import type { ImageAtlasRegion } from '../asset/image_atlas';
 import type { FontAsset } from '../text/font';
 import type { GlyphFont } from '../text/runtime/glyph_font';
 import type { ParagraphLayout, ParagraphOptions } from '../text/runtime/paragraph';
@@ -16,7 +17,8 @@ import { UITransform } from './types';
  * How an image fills a rectangle.
  *
  * - `stretch`: takes the shape of the rectangle.
- * - `slice`: the borders given by the slice margins keep their width, only the middle stretches.
+ * - `slice`: the borders given by the slice margins keep their width, only the middle stretches. The
+ *   default for a region of an atlas that has borders.
  * - `tile`: repeats at its own size.
  * - `contain`: keeps its proportions, as large as fits in the rectangle.
  * - `cover`: keeps its proportions and covers the rectangle; what sticks out is cut.
@@ -30,10 +32,15 @@ export type UIBoxStyle = {
   /** Fill color, multiplied with the image if there is one; white by default */
   color?: ArrayLike<number>;
   texture?: Nullable<Texture2D>;
-  /** Part of the texture to use: left, top, right, bottom texture coordinates */
+  /** The image is this one of several in the texture */
+  region?: Nullable<ImageAtlasRegion>;
+  /** Part of the image to use: left, top, right, bottom, as fractions of its size */
   uv?: ArrayLike<number>;
   mode?: UIImageMode;
-  /** Widths in texels of the borders that do not stretch, for the `slice` mode */
+  /**
+   * Widths of the borders that do not stretch, for the `slice` mode, in pixels of the image. Those of the
+   * region by default.
+   */
   slice?: UIMarginSource;
   /** Size of a texel in the `slice` and `tile` modes, 1 by default */
   imageScale?: number;
@@ -42,6 +49,11 @@ export type UIBoxStyle = {
   /** The border is inside of the rectangle */
   borderWidth?: number;
   borderColor?: ArrayLike<number>;
+  /**
+   * How much is uncovered, clockwise from the top around the center, from 0 to 1. Less than 1 leaves the
+   * corners as they are and stretches the image.
+   */
+  sweep?: number;
 };
 
 /** @public */
@@ -55,6 +67,8 @@ export type UIArcStyle = {
   endAngle?: number;
   color?: ArrayLike<number>;
   texture?: Nullable<Texture2D>;
+  /** The image is this one of several in the texture */
+  region?: Nullable<ImageAtlasRegion>;
   borderWidth?: number;
   borderColor?: ArrayLike<number>;
 };
@@ -207,11 +221,17 @@ export class UIPainter {
   }
   /** Draws a rectangle filled with a color or an image */
   drawBox(x: number, y: number, width: number, height: number, style: UIBoxStyle = {}) {
-    const { texture = null, mode = 'stretch', imageScale = 1 } = style;
-    let uv = style.uv ?? FULL_UV;
+    const { texture = null, region = null, imageScale = 1, sweep = 1 } = style;
+    const mode = sweep < 1 ? 'stretch' : (style.mode ?? (region?.hasBorder ? 'slice' : 'stretch'));
+    const part = style.uv ?? FULL_UV;
+    const image = region ?? texture ?? { width: 1, height: 1 };
+    const imageWidth = image.width * Math.abs(part[2] - part[0]);
+    const imageHeight = image.height * Math.abs(part[3] - part[1]);
+    let uv = region ? getPart(region.uv, part) : part;
+    if (sweep <= 0) {
+      return this;
+    }
     if (texture && (mode === 'contain' || mode === 'cover')) {
-      const imageWidth = texture.width * Math.abs(uv[2] - uv[0]);
-      const imageHeight = texture.height * Math.abs(uv[3] - uv[1]);
       const scaleX = width / imageWidth;
       const scaleY = height / imageHeight;
       if (mode === 'contain') {
@@ -252,18 +272,33 @@ export class UIPainter {
       borderColor: style.borderColor,
       borderWidth,
       texture,
-      uv
+      uv,
+      uvBounds: region?.uvBounds
     };
-    if (texture && mode === 'slice') {
-      const slice = style.slice ?? 0;
+    if (sweep < 1) {
+      quad.kind = QuadKind.Sweep;
+      quad.shape = [sweep, 0, 0, 0];
+    } else if (texture && mode === 'slice') {
+      const slice = style.slice ?? region?.border ?? 0;
+      // The texture may be smaller than the image the region was made for
+      const texelsX = (texture.width * Math.abs(uv[2] - uv[0])) / imageWidth;
+      const texelsY = (texture.height * Math.abs(uv[3] - uv[1])) / imageHeight;
       quad.kind = QuadKind.NineSlice;
-      quad.shape = typeof slice === 'number' ? [slice, slice, slice, slice] : slice;
-      quad.scale = imageScale;
+      quad.shape = (typeof slice === 'number' ? [slice, slice, slice, slice] : Array.from(slice)).map(
+        (border, side) => border * (side % 2 === 0 ? texelsX : texelsY)
+      );
+      quad.scale = imageScale / texelsX;
     } else {
       quad.shape = getCornerRadii(style.radius, width, height);
       if (texture && mode === 'tile') {
-        quad.uv = [0, 0, width / (texture.width * imageScale), height / (texture.height * imageScale)];
-        quad.repeat = true;
+        if (!region && isFullUV(part)) {
+          quad.uv = [0, 0, width / (imageWidth * imageScale), height / (imageHeight * imageScale)];
+          quad.repeat = true;
+        } else {
+          quad.kind = QuadKind.Tile;
+          quad.scale = (imageScale * imageWidth) / (texture.width * Math.abs(uv[2] - uv[0]));
+          quad.uvBounds ??= sortUV(uv);
+        }
       }
     }
     this.addQuad(quad);
@@ -283,6 +318,8 @@ export class UIPainter {
         borderColor: style.borderColor,
         borderWidth: style.borderWidth,
         texture: style.texture,
+        uv: style.region?.uv,
+        uvBounds: style.region?.uvBounds,
         shape: [innerRadius, outerRadius, (startAngle * Math.PI) / 180, (endAngle * Math.PI) / 180]
       });
     }
@@ -368,6 +405,27 @@ export class UIPainter {
     const { transform, opacity, clip, shader } = this._state;
     this._batch.addQuad(quad, transform, opacity, clip, shader);
   }
+}
+
+/** Texture coordinates of a part of an image, given as fractions of the image */
+function getPart(uv: ArrayLike<number>, part: ArrayLike<number>) {
+  const width = uv[2] - uv[0];
+  const height = uv[3] - uv[1];
+  return [
+    uv[0] + width * part[0],
+    uv[1] + height * part[1],
+    uv[0] + width * part[2],
+    uv[1] + height * part[3]
+  ];
+}
+
+function isFullUV(uv: ArrayLike<number>) {
+  return FULL_UV.every((value, i) => uv[i] === value);
+}
+
+/** The same rectangle with the smaller coordinates first */
+function sortUV(uv: ArrayLike<number>) {
+  return [Math.min(uv[0], uv[2]), Math.min(uv[1], uv[3]), Math.max(uv[0], uv[2]), Math.max(uv[1], uv[3])];
 }
 
 /** Radii of the four corners, made smaller when they do not fit */

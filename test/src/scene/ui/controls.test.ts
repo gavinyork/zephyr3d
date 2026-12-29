@@ -468,3 +468,35 @@ describe('UITextInput', () => {
     expect([a.editing, b.editing, b.selection]).toEqual([false, true, { start: 0, end: 1 }]);
   });
 });
+
+describe('colors of controls', () => {
+  const rgb = ({ x, y, z }: { x: number; y: number; z: number }) => [x, y, z];
+
+  it('shows images as they are', () => {
+    const button = new UIButton();
+    const plain = rgb(button.color);
+    expect(plain).not.toEqual([1, 1, 1]);
+    button.image = '/assets/kit.zatlas';
+    expect(rgb(button.color)).toEqual([1, 1, 1]);
+    // The same image is shaded in the other states
+    expect(rgb(button.pressedColor)).toEqual([0.75, 0.75, 0.75]);
+    button.pressedImageRegion = 'down';
+    expect(rgb(button.pressedColor)).toEqual([1, 1, 1]);
+    button.image = null;
+    expect(rgb(button.color)).toEqual(plain);
+  });
+
+  it('keeps a color that is set', () => {
+    const toggle = new UIToggle();
+    toggle.image = '/assets/kit.zatlas';
+    const on = rgb(toggle.onColor);
+    expect(on).not.toEqual([1, 1, 1]);
+    toggle.onImageRegion = 'on';
+    expect(rgb(toggle.onColor)).toEqual([1, 1, 1]);
+    toggle.color = toggle.onColor = '#ff0000';
+    expect([rgb(toggle.color), rgb(toggle.onColor)]).toEqual([
+      [1, 0, 0],
+      [1, 0, 0]
+    ]);
+  });
+});

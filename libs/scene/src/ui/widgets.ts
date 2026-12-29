@@ -6,7 +6,15 @@ import { UIElement } from './element';
 import type { UIBoxStyle, UIImageMode, UIPainter } from './painter';
 import { UIOverlay } from './panels';
 import { UIOverlaySlot, UISlot } from './slot';
-import type { UIColorSource, UIImageSource, UIMarginSource, UIRect, UISize } from './types';
+import type {
+  UIColorSource,
+  UIImagePart,
+  UIImageRef,
+  UIImageSource,
+  UIMarginSource,
+  UIRect,
+  UISize
+} from './types';
 import { parseUIColor, parseUIMargin } from './types';
 
 const WHITE: Immutable<Vector4> = new Vector4(1, 1, 1, 1);
@@ -27,25 +35,33 @@ export class UIBox extends UIOverlay {
   set color(value: UIColorSource) {
     this.setStyle('color', parseUIColor(value));
   }
+  /** An image, or an image atlas of which {@link UIBox.imageRegion} is shown */
   get image(): UIImageSource {
     return this.getStyle<UIImageSource>('image', null);
   }
   set image(value: UIImageSource) {
     this.setStyle('image', value ?? null);
   }
-  /** How the image fills the rectangle */
+  /** Name of the region to show when the image is an image atlas, all of the atlas when empty */
+  get imageRegion() {
+    return this.getStyle('imageRegion', '');
+  }
+  set imageRegion(value: string) {
+    this.setStyle('imageRegion', value ?? '');
+  }
+  /** How the image fills the rectangle; `slice` by default for a region with borders, else `stretch` */
   get imageMode() {
-    return this.getStyle<UIImageMode>('imageMode', 'stretch');
+    return this.getStyle<UIImageMode>('imageMode', getDefaultMode(this.getOwnImage()));
   }
   set imageMode(value: UIImageMode) {
     this.setStyle('imageMode', value);
   }
   /**
    * For the `slice` mode, widths of the borders of the image that do not stretch, in pixels of the
-   * image: left, top, right, bottom.
+   * image: left, top, right, bottom. Those of the region by default.
    */
   get slice(): Immutable<Vector4> {
-    return this.getStyle('slice', ZERO);
+    return this.getStyle('slice', getDefaultSlice(this.getOwnImage()));
   }
   set slice(value: UIMarginSource) {
     this.setStyle('slice', parseUIMargin(value));
@@ -84,25 +100,55 @@ export class UIBox extends UIOverlay {
   protected getBoxStyle(): UIBoxStyle {
     return {
       color: this.color,
-      ...this.getImageStyle(this.image),
-      mode: this.imageMode,
-      slice: this.slice,
-      imageScale: this.imageScale,
+      ...this.getImageStyle(this.image, this.imageRegion),
+      ...this.getFillStyle(),
       radius: this.cornerRadius,
       borderWidth: this.borderWidth,
       borderColor: this.borderColor
     };
   }
-  protected getImageStyle(image: UIImageSource): Pick<UIBoxStyle, 'texture' | 'color'> {
-    const texture = this.getTexture(image);
-    // Nothing rather than a plain rectangle until the image is there
-    return image && !texture ? { texture, color: TRANSPARENT } : { texture };
+  /** How images fill what they are drawn in. What is not set depends on the image. */
+  protected getFillStyle(): Pick<UIBoxStyle, 'mode' | 'slice' | 'imageScale'> {
+    return {
+      mode: this.getStyle<UIImageMode | undefined>('imageMode', undefined),
+      slice: this.getStyle<Immutable<Vector4> | undefined>('slice', undefined),
+      imageScale: this.imageScale
+    };
   }
+  protected getImageStyle(
+    image: UIImageSource,
+    region = ''
+  ): Pick<UIBoxStyle, 'texture' | 'region' | 'color'> {
+    // Nothing rather than a plain rectangle until the image is there
+    return this.getImage(image, region) ?? { texture: null, ...(image ? { color: TRANSPARENT } : {}) };
+  }
+  /**
+   * Gets the image of a part of the element, such as the mark of a toggle, from the style properties with a
+   * name and with the name followed by `Region`. When only the region is set, it is one of
+   * {@link UIBox.image}, so that the path of an atlas needs to be given only once.
+   */
+  protected getPartImage(name: string): UIImageRef {
+    const region = this.getStyle(`${name}Region`, '');
+    const image = this.getStyle<UIImageSource>(name, null) ?? (region ? this.image : null);
+    return { image, region };
+  }
+  private getOwnImage() {
+    return this.getImage(this.image, this.imageRegion);
+  }
+}
+
+function getDefaultMode(image: Nullable<UIImagePart>): UIImageMode {
+  return image?.region?.hasBorder ? 'slice' : 'stretch';
+}
+
+function getDefaultSlice(image: Nullable<UIImagePart>): Immutable<Vector4> {
+  return image?.region?.hasBorder ? new Vector4(...image.region.border) : ZERO;
 }
 
 /** @public */
 export type UIControlState = 'normal' | 'hover' | 'pressed' | 'focused' | 'disabled';
 
+const STATES: readonly UIControlState[] = ['normal', 'hover', 'pressed', 'focused', 'disabled'];
 const CONTROL_COLOR: Immutable<Vector4> = new Vector4(0.2, 0.26, 0.36, 1);
 const CONTROL_RADIUS: Immutable<Vector4> = new Vector4(8, 8, 8, 8);
 
@@ -127,8 +173,9 @@ export class UIControl extends UIBox {
     this.interactive = true;
     this.focusable = true;
   }
+  /** Fill color; white by default when there is an image, which is shown as it is then */
   get color(): Immutable<Vector4> {
-    return this.getStyle('color', CONTROL_COLOR);
+    return this.getStyle('color', this.image ? WHITE : CONTROL_COLOR);
   }
   set color(value: UIColorSource) {
     super.color = value;
@@ -139,23 +186,38 @@ export class UIControl extends UIBox {
   set cornerRadius(value: UIMarginSource) {
     super.cornerRadius = value;
   }
-  /** Color while a mouse is over the control; a little lighter than the normal one by default */
+  /**
+   * Color while a mouse is over the control. A little lighter than the normal one by default, or like the
+   * normal one when there is an image for this state.
+   */
   get hoverColor(): Immutable<Vector4> {
-    return this.getStyle<Immutable<Vector4> | null>('hoverColor', null) ?? lighten(this.color);
+    return (
+      this.getStyle<Immutable<Vector4> | null>('hoverColor', null) ??
+      (this.hasOwnImage('hover') ? this.color : lighten(this.color))
+    );
   }
   set hoverColor(value: UIColorSource) {
     this.setStyle('hoverColor', parseUIColor(value));
   }
-  /** Color while the control is pressed; darker than the normal one by default */
+  /**
+   * Color while the control is pressed. Darker than the normal one by default, or like the normal one when
+   * there is an image for this state.
+   */
   get pressedColor(): Immutable<Vector4> {
-    return this.getStyle<Immutable<Vector4> | null>('pressedColor', null) ?? darken(this.color);
+    return (
+      this.getStyle<Immutable<Vector4> | null>('pressedColor', null) ??
+      (this.hasOwnImage('pressed') ? this.color : darken(this.color))
+    );
   }
   set pressedColor(value: UIColorSource) {
     this.setStyle('pressedColor', parseUIColor(value));
   }
-  /** Color while the control is chosen with the keyboard or a gamepad; the hover color by default */
+  /**
+   * Color while the control is chosen with the keyboard or a gamepad. The hover color by default, or the
+   * normal one when there is an image for this state.
+   */
   get focusedColor(): Immutable<Vector4> {
-    return this.getStyle('focusedColor', this.hoverColor);
+    return this.getStyle('focusedColor', this.hasOwnImage('focused') ? this.color : this.hoverColor);
   }
   set focusedColor(value: UIColorSource) {
     this.setStyle('focusedColor', parseUIColor(value));
@@ -174,11 +236,27 @@ export class UIControl extends UIBox {
   set hoverImage(value: UIImageSource) {
     this.setStyle('hoverImage', value ?? null);
   }
+  /**
+   * Region of {@link UIControl.hoverImage}. When only this is set, it is one of {@link UIBox.image}, as for
+   * the other states.
+   */
+  get hoverImageRegion() {
+    return this.getStateRegion('hover');
+  }
+  set hoverImageRegion(value: string) {
+    this.setStyle('hoverImageRegion', value ?? '');
+  }
   get pressedImage(): UIImageSource {
     return this.getStyle('pressedImage', this.image);
   }
   set pressedImage(value: UIImageSource) {
     this.setStyle('pressedImage', value ?? null);
+  }
+  get pressedImageRegion() {
+    return this.getStateRegion('pressed');
+  }
+  set pressedImageRegion(value: string) {
+    this.setStyle('pressedImageRegion', value ?? '');
   }
   get focusedImage(): UIImageSource {
     return this.getStyle('focusedImage', this.image);
@@ -186,11 +264,23 @@ export class UIControl extends UIBox {
   set focusedImage(value: UIImageSource) {
     this.setStyle('focusedImage', value ?? null);
   }
+  get focusedImageRegion() {
+    return this.getStateRegion('focused');
+  }
+  set focusedImageRegion(value: string) {
+    this.setStyle('focusedImageRegion', value ?? '');
+  }
   get disabledImage(): UIImageSource {
     return this.getStyle('disabledImage', this.image);
   }
   set disabledImage(value: UIImageSource) {
     this.setStyle('disabledImage', value ?? null);
+  }
+  get disabledImageRegion() {
+    return this.getStateRegion('disabled');
+  }
+  set disabledImageRegion(value: string) {
+    this.setStyle('disabledImageRegion', value ?? '');
   }
   /** Border color while the control is chosen with the keyboard or a gamepad */
   get focusedBorderColor(): Immutable<Vector4> {
@@ -256,8 +346,17 @@ export class UIControl extends UIBox {
     return state === 'normal' ? this.color : this[`${state}Color`];
   }
   /** The image in a state */
-  protected getStateImage(state: UIControlState): UIImageSource {
-    return state === 'normal' ? this.image : this[`${state}Image`];
+  protected getStateImage(state: UIControlState): UIImageRef {
+    return state === 'normal'
+      ? { image: this.image, region: this.imageRegion }
+      : { image: this[`${state}Image`], region: this[`${state}ImageRegion`] };
+  }
+  private hasOwnImage(state: Exclude<UIControlState, 'normal'>) {
+    return !!this.getPartImage(`${state}Image`).image;
+  }
+  private getStateRegion(state: Exclude<UIControlState, 'normal'>) {
+    // Another image has other regions
+    return this.getStyle(`${state}ImageRegion`, this.isStyleSet(`${state}Image`) ? '' : this.imageRegion);
   }
   /** Blends from the colors shown now to those of the current state. To call when these change. */
   protected startTransition() {
@@ -272,19 +371,21 @@ export class UIControl extends UIBox {
   protected getBoxStyle(): UIBoxStyle {
     const state = this.state;
     // The images of the other states are loaded before they are needed
-    for (const other of [this.hoverImage, this.pressedImage, this.focusedImage, this.disabledImage]) {
-      this.getTexture(other);
+    for (const other of STATES) {
+      const { image, region } = this.getStateImage(other);
+      this.getImage(image, region);
     }
     const isFocused = state === 'focused';
     const color = this.getStateColor(state) as Vector4;
     const border = (isFocused ? this.focusedBorderColor : this.borderColor) as Vector4;
+    const { image, region } = this.getStateImage(state);
     this._shownState = state;
     Vector4.lerp(this._fromColor, color, this._progress, this._shownColor);
     Vector4.lerp(this._fromBorder, border, this._progress, this._shownBorder);
     return {
       ...super.getBoxStyle(),
       color: this._shownColor,
-      ...this.getImageStyle(this.getStateImage(state)),
+      ...this.getImageStyle(image, region),
       borderColor: this._shownBorder,
       borderWidth: isFocused ? Math.max(this.borderWidth, this.focusedBorderWidth) : this.borderWidth
     };
@@ -355,11 +456,19 @@ export class UIImage extends UIElement {
   private _fillAmount = 1;
   private _fillDirection: UIFillDirection = 'right';
   private readonly _uvRect = new Vector4(0, 0, 1, 1);
+  /** An image, or an image atlas of which {@link UIImage.imageRegion} is shown */
   get image(): UIImageSource {
     return this.getStyle<UIImageSource>('image', null);
   }
   set image(value: UIImageSource) {
     this.setStyle('image', value ?? null, 'layout');
+  }
+  /** Name of the region to show when the image is an image atlas, all of the atlas when empty */
+  get imageRegion() {
+    return this.getStyle('imageRegion', '');
+  }
+  set imageRegion(value: string) {
+    this.setStyle('imageRegion', value ?? '', 'layout');
   }
   /** Multiplied with the image. A plain rectangle in this color is shown when there is no image. */
   get color(): Immutable<Vector4> {
@@ -368,19 +477,19 @@ export class UIImage extends UIElement {
   set color(value: UIColorSource) {
     this.setStyle('color', parseUIColor(value));
   }
-  /** How the image fills the element */
+  /** How the image fills the element; `slice` by default for a region with borders, else `stretch` */
   get imageMode() {
-    return this.getStyle<UIImageMode>('imageMode', 'stretch');
+    return this.getStyle<UIImageMode>('imageMode', getDefaultMode(this.getOwnImage()));
   }
   set imageMode(value: UIImageMode) {
     this.setStyle('imageMode', value);
   }
   /**
    * For the `slice` mode, widths of the borders of the image that do not stretch, in pixels of the
-   * image: left, top, right, bottom.
+   * image: left, top, right, bottom. Those of the region by default.
    */
   get slice(): Immutable<Vector4> {
-    return this.getStyle('slice', ZERO);
+    return this.getStyle('slice', getDefaultSlice(this.getOwnImage()));
   }
   set slice(value: UIMarginSource) {
     this.setStyle('slice', parseUIMargin(value));
@@ -429,51 +538,44 @@ export class UIImage extends UIElement {
     this.invalidatePaint();
   }
   measure(): UISize {
-    const texture = this.getTexture(this.image);
+    const image = this.getOwnImage();
     const { x, y, z, w } = this._uvRect;
-    return texture
-      ? {
-          width: texture.width * Math.abs(z - x) * this.imageScale,
-          height: texture.height * Math.abs(w - y) * this.imageScale
-        }
-      : { width: 0, height: 0 };
+    const { width, height } = image?.region ?? image?.texture ?? { width: 0, height: 0 };
+    return {
+      width: width * Math.abs(z - x) * this.imageScale,
+      height: height * Math.abs(w - y) * this.imageScale
+    };
   }
   paint(painter: UIPainter): void {
-    const image = this.image;
-    const texture = this.getTexture(image);
+    const image = this.getOwnImage();
     const width = this.actualWidth;
     const height = this.actualHeight;
     const amount = this._fillAmount;
-    if ((image && !texture) || amount <= 0) {
+    if ((this.image && !image) || amount <= 0) {
       return;
     }
-    if (amount < 1 && this._fillDirection === 'radial') {
-      const { x, y, z, w } = this._uvRect;
-      const { positions, fractions } = getRadialFan(width, height, amount);
-      painter.drawMesh({
-        positions,
-        uvs: fractions.map((f, i) => (i % 2 === 0 ? x + (z - x) * f : y + (w - y) * f)),
-        color: this.color,
-        texture
-      });
-      return;
-    }
-    if (amount < 1) {
+    const isSwept = amount < 1 && this._fillDirection === 'radial';
+    const isClipped = amount < 1 && !isSwept;
+    if (isClipped) {
       painter.save();
       clipFill(painter, this._fillDirection, amount, 0, 0, width, height);
     }
     painter.drawBox(0, 0, width, height, {
       color: this.color,
-      texture,
+      ...image,
       uv: this._uvRect,
-      mode: this.imageMode,
-      slice: this.slice,
+      mode: this.getStyle<UIImageMode | undefined>('imageMode', undefined),
+      slice: this.getStyle<Immutable<Vector4> | undefined>('slice', undefined),
       imageScale: this.imageScale,
-      radius: this.cornerRadius
+      radius: this.cornerRadius,
+      sweep: isSwept ? amount : 1
     });
-    if (amount < 1) {
+    if (isClipped) {
       painter.restore();
     }
+  }
+  private getOwnImage() {
+    return this.getImage(this.image, this.imageRegion);
   }
 }
 
@@ -490,29 +592,6 @@ function clipFill(
   const w = horizontal ? width * amount : width;
   const h = horizontal ? height : height * amount;
   painter.clip(direction === 'left' ? x + width - w : x, direction === 'up' ? y + height - h : y, w, h);
-}
-
-/** Triangles covering the part of a rectangle swept clockwise from the top around its center */
-function getRadialFan(width: number, height: number, amount: number) {
-  const positions: number[] = [];
-  const fractions: number[] = [];
-  const end = amount * 2;
-  // In half turns: the end, and the corners that come before it
-  const angles = [0, 0.25, 0.75, 1.25, 1.75].filter((angle) => angle < end);
-  angles.push(end);
-  const points = angles.map((angle) => {
-    const dx = Math.sin(angle * Math.PI);
-    const dy = -Math.cos(angle * Math.PI);
-    const reach = 0.5 / Math.max(Math.abs(dx), Math.abs(dy));
-    return [0.5 + dx * reach, 0.5 + dy * reach];
-  });
-  for (let i = 1; i < points.length; i++) {
-    for (const [u, v] of [[0.5, 0.5], points[i - 1], points[i]]) {
-      positions.push(u * width, v * height);
-      fractions.push(u, v);
-    }
-  }
-  return { positions, fractions };
 }
 
 /** @public */
@@ -762,14 +841,14 @@ export class UIProgressBar extends UIBox {
     this.invalidatePaint();
   }
   get color(): Immutable<Vector4> {
-    return this.getStyle('color', TRACK_COLOR);
+    return this.getStyle('color', this.image ? WHITE : TRACK_COLOR);
   }
   set color(value: UIColorSource) {
     super.color = value;
   }
   /** Color of the full part, multiplied with its image if there is one */
   get fillColor(): Immutable<Vector4> {
-    return this.getStyle('fillColor', FILL_COLOR);
+    return this.getStyle('fillColor', this.getPartImage('fillImage').image ? WHITE : FILL_COLOR);
   }
   set fillColor(value: UIColorSource) {
     this.setStyle('fillColor', parseUIColor(value));
@@ -780,6 +859,13 @@ export class UIProgressBar extends UIBox {
   }
   set fillImage(value: UIImageSource) {
     this.setStyle('fillImage', value ?? null);
+  }
+  /** Region of {@link UIProgressBar.fillImage}, or of {@link UIBox.image} when only this is set */
+  get fillImageRegion() {
+    return this.getStyle('fillImageRegion', '');
+  }
+  set fillImageRegion(value: string) {
+    this.setStyle('fillImageRegion', value ?? '');
   }
   /** Space between the sides of the bar and the full part */
   get fillPadding(): Immutable<Vector4> {
@@ -810,14 +896,13 @@ export class UIProgressBar extends UIBox {
       return;
     }
     const radius = this.cornerRadius;
+    const { image, region } = this.getPartImage('fillImage');
     painter.save();
     clipFill(painter, this._direction, fraction, left, top, width, height);
     painter.drawBox(left, top, width, height, {
       color: this.fillColor,
-      ...this.getImageStyle(this.fillImage),
-      mode: this.imageMode,
-      slice: this.slice,
-      imageScale: this.imageScale,
+      ...this.getImageStyle(image, region),
+      ...this.getFillStyle(),
       // Parallel to the corners of the bar
       radius: [
         Math.max(0, radius.x - Math.max(x, y)),

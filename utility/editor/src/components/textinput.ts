@@ -859,7 +859,12 @@ export function customTextInput(
   const selectedTextColor = ImGui.GetColorU32(new ImGui.ImVec4(1, 1, 1, 1));
   drawList.AddRectFilled(rectMin, rectMax, bgColor, style.FrameRounding);
   drawList.AddRect(rectMin, rectMax, borderColor, style.FrameRounding, ImGui.DrawCornerFlags.None, 1);
-  drawList.PushClipRect(clipMin, clipMax, true);
+  // Underscores reach a little below the line
+  drawList.PushClipRect(
+    new ImGui.ImVec2(clipMin.x, rectMin.y + 1),
+    new ImGui.ImVec2(clipMax.x, rectMax.y - 1),
+    true
+  );
 
   let selectionStart = 0;
   let selectionEnd = 0;

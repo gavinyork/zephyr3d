@@ -952,6 +952,7 @@ const ASSET_TYPE_NAMES = [
   'hair',
   'font',
   'ui',
+  'atlas',
   'audio',
   'video',
   'data',
@@ -2163,7 +2164,7 @@ const BASE_TOOLS = [
   {
     name: 'asset_search',
     description:
-      "Find project assets. query: words that must all appear in the path (name or folder), case-insensitive, best name matches first. type: one or more of texture, model (source .glb/.gltf/.fbx/.obj/.vrm to import), animation, prefab (placeable .zprefab), mesh (.zmsh), material (.zmtl), blueprint, scene, script, hair, font, ui (user interfaces, .zui), audio, video, data, other. path: directory to search (default /assets; built-in assets only when it is under /assets/@builtins). referencing: an asset path; only assets whose content names it (scenes, prefabs, materials, blueprints): who uses this texture/material/mesh. Returns { total, assets: [{ path, type, bytes, modified }], err }; use asset_info for details.",
+      "Find project assets. query: words that must all appear in the path (name or folder), case-insensitive, best name matches first. type: one or more of texture, model (source .glb/.gltf/.fbx/.obj/.vrm to import), animation, prefab (placeable .zprefab), mesh (.zmsh), material (.zmtl), blueprint, scene, script, hair, font, ui (user interfaces, .zui), atlas (image atlases, .zatlas), audio, video, data, other. path: directory to search (default /assets; built-in assets only when it is under /assets/@builtins). referencing: an asset path; only assets whose content names it (scenes, prefabs, materials, blueprints): who uses this texture/material/mesh. Returns { total, assets: [{ path, type, bytes, modified }], err }; use asset_info for details.",
     inputSchema: {
       type: 'object',
       properties: {
@@ -2185,7 +2186,7 @@ const BASE_TOOLS = [
   {
     name: 'asset_info',
     description:
-      'Describe a project asset: type, bytes, modified, and by type: texture width, height, format, mip levels, import settings (.zmeta); mesh vertex and triangle counts, LODs and bounds; prefab node count and classes, mesh, triangle and material counts, bounds (size in meters, before any scaling: use it to scale and place the prefab) and animation names; material class; script line count. For scenes, prefabs, materials and blueprints, dependencies lists the asset paths it references, each with exists (missing ones are broken references). referencers: true also lists the assets that reference this one (slower: reads every scene, prefab and material). Returns { info, err }.',
+      'Describe a project asset: type, bytes, modified, and by type: texture width, height, format, mip levels, import settings (.zmeta); mesh vertex and triangle counts, LODs and bounds; prefab node count and classes, mesh, triangle and material counts, bounds (size in meters, before any scaling: use it to scale and place the prefab) and animation names; material class; image, size and region names of an image atlas; script line count. For scenes, prefabs, materials and blueprints, dependencies lists the asset paths it references, each with exists (missing ones are broken references). referencers: true also lists the assets that reference this one (slower: reads every scene, prefab and material). Returns { info, err }.',
     inputSchema: {
       type: 'object',
       required: ['path'],
@@ -2380,12 +2381,12 @@ const BASE_TOOLS = [
   {
     name: 'ui_undo',
     description:
-      'Undo or redo changes of a user interface file. Each file has a history of its own, apart from that of the scene (editor_undo), with the steps of the user and of agents; the steps undone are returned with who made them. The file is saved afterwards as with ui_edit.',
+      'Undo or redo changes of a user interface file or an image atlas. Each file has a history of its own, apart from that of the scene (editor_undo), with the steps of the user and of agents; the steps undone are returned with who made them. The file is saved afterwards as with ui_edit.',
     inputSchema: {
       type: 'object',
       required: ['path'],
       properties: {
-        path: { type: 'string', description: 'The .zui file.' },
+        path: { type: 'string', description: 'The .zui or .zatlas file.' },
         steps: { type: 'integer', minimum: 1, default: 1 },
         redo: { type: 'boolean', default: false },
         timeout_ms: { type: 'number', default: 30000 }
@@ -2429,7 +2430,7 @@ const BASE_TOOLS = [
   {
     name: 'ui_check',
     description:
-      'Look for layout problems of a user interface on several screens: elements that stick out of the screen (outside), text that is cut off (truncated) or sticks out of its element (overflow), buttons on top of one another (overlap), elements without a size (empty), text below 10 or buttons below 24 pixels (small), files that do not exist (missing_asset), and names of elements to focus that do not exist (missing_element). sizes defaults to the design screen, 1280x720, 2560x1080 and 1024x768; add phones such as [844, 390] or [390, 844] if the game runs there.',
+      'Look for layout problems of a user interface on several screens: elements that stick out of the screen (outside), text that is cut off (truncated) or sticks out of its element (overflow), buttons on top of one another (overlap), elements without a size (empty), text below 10 or buttons below 24 pixels (small), files that do not exist (missing_asset), regions an image atlas does not have (missing_region), and names of elements to focus that do not exist (missing_element). sizes defaults to the design screen, 1280x720, 2560x1080 and 1024x768; add phones such as [844, 390] or [390, 844] if the game runs there.',
     inputSchema: {
       type: 'object',
       required: ['path'],
@@ -2443,6 +2444,100 @@ const BASE_TOOLS = [
           description: 'Screens as [width, height] in pixels.'
         },
         timeout_ms: { type: 'number', default: 30000 }
+      }
+    }
+  },
+  {
+    name: 'atlas_create',
+    description:
+      'Make an image atlas: a .zatlas file that names the pictures (regions) of one image, for the frames, buttons and icons of user interfaces. from is an image with several pictures in it (then cut it up with edits, such as { "op": "auto" }); or a JSON file of TexturePacker beside its image; or single images and directories of them, which are packed into a new image beside the atlas, each named by its path in the directory without the extension. Images are PNG, JPEG or WebP files under /assets. A user interface shows a region with the properties image (path of the .zatlas) and imageRegion (its name) of an Image, Box or Button; of a Button also hoverImageRegion and the like. Returns the regions and err.',
+    inputSchema: {
+      type: 'object',
+      required: ['path', 'from'],
+      properties: {
+        path: { type: 'string', description: 'Where to write the .zatlas, under /assets, e.g. /assets/ui/icons.zatlas.' },
+        from: {
+          anyOf: [{ type: 'string' }, { type: 'array', minItems: 1, items: { type: 'string' } }],
+          description: 'An image or TexturePacker file, or a list of images and directories to pack.'
+        },
+        padding: { type: 'integer', minimum: 0, maximum: 64, description: 'Packing: free pixels between pictures, 4 by default.' },
+        trim: { type: 'boolean', description: 'Packing: cut off transparent edges, true by default. They still count for the size of the picture.' },
+        max_size: { type: 'integer', minimum: 16, maximum: 8192, description: 'Packing: largest width and height of the image, 2048 by default.' },
+        edits: {
+          type: 'array',
+          maxItems: 1000,
+          items: { type: 'object' },
+          description:
+            'What atlas_edit takes, done before the file is written. Example: [{ "op": "grid", "cell": [32, 32], "prefix": "icon_" }]'
+        },
+        overwrite: { type: 'boolean', default: false, description: 'Replace the file when it exists.' },
+        timeout_ms: { type: 'number', default: 60000 }
+      }
+    }
+  },
+  {
+    name: 'atlas_get',
+    description:
+      'Read an image atlas (.zatlas): its image, how it was packed, and its regions with name, rect [x, y, width, height] in pixels from the top left of the image, size (larger than the rect where transparent edges were cut off), border and pivot. picture: true also returns the image with the regions outlined in blue and their borders in green. Shows changes the user made in the editor window that are not saved yet.',
+    inputSchema: {
+      type: 'object',
+      required: ['path'],
+      properties: {
+        path: { type: 'string', description: 'The .zatlas file.' },
+        regions: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Only the regions with these names; the picture then shows the part of the image they are in.'
+        },
+        picture: { type: 'boolean', default: false },
+        max_size: { type: 'integer', default: 1280, description: 'Longest side of the picture in pixels, up to 2560. Small images are enlarged.' },
+        timeout_ms: { type: 'number', default: 30000 }
+      }
+    }
+  },
+  {
+    name: 'atlas_edit',
+    description:
+      'Change an image atlas (.zatlas) with one or more edits, applied in order as one undo step (ui_undo takes it back): if any of them fails nothing is changed. Ops: set { region, name, rect, border, pivot } changes what is given of a region, or adds one if there is none by that name and rect is given; name is its new name; border [left, top, right, bottom] are the sides that keep their size when a user interface stretches the picture (imageMode slice), null removes it; pivot [x, y] is a fraction of the size. remove { regions: [names] }. auto { alpha, min_size, prefix, replace } makes a region of each picture that has transparent space around it. grid { cell: [w, h] or count: [columns, rows], margin, spacing, skip_empty, prefix, replace } cuts the image into equal cells. These two replace the regions there are unless replace is false; those that stay about where they are keep their names and borders, and new ones are named by the prefix and a number, row by row. pack { sources, padding, trim, max_size } packs again after images were changed, or other ones; borders are kept by name. image { image } uses another image file. User interfaces refer to regions by name: after renaming or removing some, ui_check finds those that are missing. The file is saved unless the user has unsaved changes in it (saved: false says so).',
+    inputSchema: {
+      type: 'object',
+      required: ['path', 'edits'],
+      properties: {
+        path: { type: 'string', description: 'The .zatlas file.' },
+        edits: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 1000,
+          items: {
+            type: 'object',
+            required: ['op'],
+            properties: {
+              op: { type: 'string', enum: ['set', 'remove', 'auto', 'grid', 'pack', 'image'] },
+              region: { type: 'string', description: 'set: name of the region.' },
+              name: { type: 'string', description: 'set: its new name.' },
+              rect: { type: 'array', items: { type: 'integer' }, description: 'set: [x, y, width, height] in pixels.' },
+              border: { type: ['array', 'null'], items: { type: 'integer' }, description: 'set: [left, top, right, bottom] in pixels.' },
+              pivot: { type: ['array', 'null'], items: { type: 'number' }, description: 'set: [x, y], [0.5, 0.5] is the center.' },
+              regions: { type: 'array', items: { type: 'string' }, description: 'remove: names.' },
+              cell: { type: 'array', items: { type: 'integer' }, description: 'grid: [width, height] of a cell in pixels.' },
+              count: { type: 'array', items: { type: 'integer' }, description: 'grid: [columns, rows].' },
+              margin: { type: 'array', items: { type: 'integer' }, description: 'grid: [x, y] of the first cell.' },
+              spacing: { type: 'array', items: { type: 'integer' }, description: 'grid: [x, y] between two cells.' },
+              skip_empty: { type: 'boolean', default: true, description: 'grid: leave out cells that are transparent.' },
+              alpha: { type: 'integer', minimum: 0, maximum: 254, description: 'auto: pixels up to this alpha count as transparent, 0 by default.' },
+              min_size: { type: 'integer', minimum: 1, description: 'auto: leave out what is smaller, 2 pixels by default.' },
+              prefix: { type: 'string', description: 'auto, grid: what names begin with.' },
+              replace: { type: 'boolean', default: true, description: 'auto, grid: false keeps the regions there are.' },
+              image: { type: 'string', description: 'image: path of the file.' },
+              sources: { type: 'array', items: { type: 'string' }, description: 'pack: images and directories; those of the last time by default.' },
+              padding: { type: 'integer', minimum: 0, maximum: 64 },
+              trim: { type: 'boolean' },
+              max_size: { type: 'integer', minimum: 16, maximum: 8192 }
+            }
+          }
+        },
+        description: { type: 'string', description: 'What the edits do, shown in the undo history.' },
+        timeout_ms: { type: 'number', default: 60000 }
       }
     }
   },
@@ -5272,6 +5367,7 @@ const READONLY_TOOL_NAMES = new Set([
   'ui_get_classes',
   'ui_screenshot',
   'ui_check',
+  'atlas_get',
   'material_get_classes',
   'material_get_property_list',
   'material_get_properties',
@@ -5471,7 +5567,7 @@ const TOOLSETS = [
   {
     name: 'ui',
     description:
-      'In-game user interfaces (.zui files): HUDs, menus, dialogs, buttons, text, images and progress bars. Make one from a description, read and change its elements, undo, picture of it on any screen size, layout checks. Test it running with the play toolset.',
+      'In-game user interfaces (.zui files): HUDs, menus, dialogs, buttons, text, images and progress bars. Make one from a description, read and change its elements, undo, picture of it on any screen size, layout checks. Image atlases (.zatlas files) for its pictures, frames and icons: pack single images, cut up a sheet, set nine-slice borders. Test it running with the play toolset.',
     tools: [
       'ui_create',
       'ui_get_tree',
@@ -5479,7 +5575,10 @@ const TOOLSETS = [
       'ui_undo',
       'ui_get_classes',
       'ui_screenshot',
-      'ui_check'
+      'ui_check',
+      'atlas_create',
+      'atlas_get',
+      'atlas_edit'
     ]
   },
   {
@@ -6473,6 +6572,8 @@ const NOT_UNDOABLE_TOOLS = new Set([
   'ui_create',
   'ui_edit',
   'ui_undo',
+  'atlas_create',
+  'atlas_edit',
   'asset_import_from_url',
   'asset_import_model',
   'material_create',
@@ -7204,6 +7305,23 @@ const handlers = {
   },
   async ui_check(args) {
     return sendUITool('ui_check', args, ['path', 'sizes']);
+  },
+  async atlas_create(args) {
+    return sendUITool('atlas_create', args, [
+      'path',
+      'from',
+      'padding',
+      'trim',
+      'max_size',
+      'edits',
+      'overwrite'
+    ]);
+  },
+  async atlas_get(args) {
+    return sendUITool('atlas_get', args, ['path', 'regions', 'picture', 'max_size']);
+  },
+  async atlas_edit(args) {
+    return sendUITool('atlas_edit', args, ['path', 'edits', 'description']);
   },
   async asset_read_directory(args) {
     const path = typeof args.path === 'string' ? args.path.trim() : '';
@@ -8497,9 +8615,9 @@ const IMAGE_RESULT_TOOLS = new Set([
 ]);
 // Tools that may return an image besides their result: allowed in batches and scripts, which keep
 // the result and drop the image
-const PREVIEW_IMAGE_TOOLS = new Set(['texture_generate']);
+const PREVIEW_IMAGE_TOOLS = new Set(['texture_generate', 'atlas_get']);
 
-/** Runs a ui_* tool in the editor page with the arguments that were given */
+/** Runs a ui_* or atlas_* tool in the editor page with the arguments that were given */
 function sendUITool(method, args, keys) {
   const params = {};
   for (const key of keys) {

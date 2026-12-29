@@ -1,6 +1,13 @@
 import { DRef, Disposable, mimeTypeOf, type FileMetadata, type Nullable, type VFS } from '@zephyr3d/base';
 import type { Texture2D } from '@zephyr3d/device';
-import { CopyBlitter, fetchSampler, getDevice, getEngine } from '@zephyr3d/scene';
+import {
+  CopyBlitter,
+  IMAGE_ATLAS_EXTENSION,
+  fetchSampler,
+  getDevice,
+  getEngine,
+  parseImageAtlas
+} from '@zephyr3d/scene';
 import { withoutPreloadRecording } from '../core/services/assetpreload';
 import { createDocument, parseUIFile, whenDocumentReady } from '../core/services/uieditsession';
 import { renderUIDocument } from '../core/services/uirender';
@@ -274,7 +281,7 @@ export class AssetThumbnailService extends Disposable {
 }
 
 export class ImageAssetThumbnailProvider implements AssetThumbnailProvider {
-  readonly id = 'image';
+  readonly id: string = 'image';
 
   matches(request: AssetThumbnailRequest) {
     return request.mimeType.startsWith('image/');
@@ -284,7 +291,7 @@ export class ImageAssetThumbnailProvider implements AssetThumbnailProvider {
     return `bucket-${getBucketedThumbnailSize(request.thumbnailSize)}`;
   }
 
-  async load(request: AssetThumbnailRequest) {
+  async load(request: AssetThumbnailRequest): Promise<Nullable<AssetThumbnailResult>> {
     const textureRef = new DRef<Texture2D>(
       // Thumbnails are not what a scene loading meanwhile fetches
       await withoutPreloadRecording(() =>
@@ -323,6 +330,21 @@ export class ImageAssetThumbnailProvider implements AssetThumbnailProvider {
     } finally {
       textureRef.dispose();
     }
+  }
+}
+
+/** Shows image atlases as their image */
+export class AtlasAssetThumbnailProvider extends ImageAssetThumbnailProvider {
+  override readonly id = 'atlas';
+
+  override matches(request: AssetThumbnailRequest) {
+    return request.mimeType === mimeTypeOf(IMAGE_ATLAS_EXTENSION);
+  }
+
+  override async load(request: AssetThumbnailRequest): Promise<Nullable<AssetThumbnailResult>> {
+    const text = (await request.vfs.readFile(request.path, { encoding: 'utf8' })) as string;
+    const { image } = parseImageAtlas(JSON.parse(text));
+    return image ? super.load({ ...request, path: image, mimeType: request.vfs.guessMIMEType(image) }) : null;
   }
 }
 

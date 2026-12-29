@@ -5,7 +5,7 @@ import { UIPanel } from './element';
 import type { UINavigationEvent, UIPointerEvent } from './events';
 import type { UIPainter } from './painter';
 import { UISlot } from './slot';
-import type { UIColorSource, UIImageSource, UIMarginSource, UIRect, UISize } from './types';
+import type { UIColorSource, UIImageRef, UIImageSource, UIMarginSource, UIRect, UISize } from './types';
 import { parseUIColor, parseUIMargin, parseUIVector2 } from './types';
 import type { UIControlState } from './widgets';
 import { UIControl, UIProgressBar, createLabelSlot, darken, lighten } from './widgets';
@@ -103,9 +103,9 @@ export class UIToggle extends UIControl {
   set cornerRadius(value: UIMarginSource) {
     super.cornerRadius = value;
   }
-  /** Fill color while the toggle is on */
+  /** Fill color while the toggle is on; white by default when there is an image for that */
   get onColor(): Immutable<Vector4> {
-    return this.getStyle('onColor', ON_COLOR);
+    return this.getStyle('onColor', this.getPartImage('onImage').image ? WHITE : ON_COLOR);
   }
   set onColor(value: UIColorSource) {
     this.setStyle('onColor', parseUIColor(value));
@@ -116,6 +116,13 @@ export class UIToggle extends UIControl {
   }
   set onImage(value: UIImageSource) {
     this.setStyle('onImage', value ?? null);
+  }
+  /** Region of {@link UIToggle.onImage}, or of {@link UIBox.image} when only this is set */
+  get onImageRegion() {
+    return this.getStyle('onImageRegion', '');
+  }
+  set onImageRegion(value: string) {
+    this.setStyle('onImageRegion', value ?? '');
   }
   /** Color of the check mark, the dot or the knob */
   get markColor(): Immutable<Vector4> {
@@ -130,6 +137,13 @@ export class UIToggle extends UIControl {
   }
   set markImage(value: UIImageSource) {
     this.setStyle('markImage', value ?? null);
+  }
+  /** Region of {@link UIToggle.markImage}, or of {@link UIBox.image} when only this is set */
+  get markImageRegion() {
+    return this.getStyle('markImageRegion', '');
+  }
+  set markImageRegion(value: string) {
+    this.setStyle('markImageRegion', value ?? '');
   }
   /** Size of the box, the circle or the switch; a `button` is as large as the element */
   get markSize(): Immutable<Vector2> {
@@ -202,8 +216,9 @@ export class UIToggle extends UIControl {
         ? lighten(color)
         : color;
   }
-  protected getStateImage(state: UIControlState): UIImageSource {
-    return (this._value ? this.onImage : null) ?? super.getStateImage(state);
+  protected getStateImage(state: UIControlState): UIImageRef {
+    const on = this._value ? this.getPartImage('onImage') : null;
+    return on?.image ? on : super.getStateImage(state);
   }
   protected adoptSlot(old: UISlot) {
     if (old.constructor !== UISlot) {
@@ -229,13 +244,13 @@ export class UIToggle extends UIControl {
    */
   protected paintMark(painter: UIPainter, width: number, height: number, amount: number) {
     const color = this.markColor;
-    const image = this.markImage;
+    const { image, region } = this.getPartImage('markImage');
     if (this._kind === 'switch') {
       const gap = Math.max(this.borderWidth, height * 0.12);
       const size = height - gap * 2;
       painter.drawBox(gap + (width - size - gap * 2) * amount, gap, size, size, {
         color,
-        ...this.getImageStyle(image),
+        ...this.getImageStyle(image, region),
         radius: image ? 0 : size / 2
       });
       return;
@@ -245,7 +260,7 @@ export class UIToggle extends UIControl {
     }
     painter.opacity *= amount;
     if (image) {
-      painter.drawBox(0, 0, width, height, { color, ...this.getImageStyle(image), mode: 'contain' });
+      painter.drawBox(0, 0, width, height, { color, ...this.getImageStyle(image, region), mode: 'contain' });
     } else if (this._kind === 'radio') {
       const size = Math.min(width, height) * 0.45;
       painter.drawBox((width - size) / 2, (height - size) / 2, size, size, { color, radius: size / 2 });
@@ -387,6 +402,13 @@ export class UISlider extends UIProgressBar {
   set thumbImage(value: UIImageSource) {
     this.setStyle('thumbImage', value ?? null);
   }
+  /** Region of {@link UISlider.thumbImage}, or of {@link UIBox.image} when only this is set */
+  get thumbImageRegion() {
+    return this.getStyle('thumbImageRegion', '');
+  }
+  set thumbImageRegion(value: string) {
+    this.setStyle('thumbImageRegion', value ?? '');
+  }
   /** Radius of the corners of the thumb, which is round by default */
   get thumbRadius(): Immutable<Vector4> {
     return this.getStyle('thumbRadius', ROUND);
@@ -436,6 +458,7 @@ export class UISlider extends UIProgressBar {
     const centerX = this.isVertical ? this.actualWidth / 2 : bar.x + bar.width * share;
     const centerY = this.isVertical ? bar.y + bar.height * share : this.actualHeight / 2;
     const isFocused = this.focused && !!this.document?.focusVisible;
+    const { image, region } = this.getPartImage('thumbImage');
     painter.drawBox(centerX - width / 2, centerY - height / 2, width, height, {
       color:
         this._drag === 'dragging'
@@ -443,7 +466,7 @@ export class UISlider extends UIProgressBar {
           : this.hovered || isFocused
             ? this.thumbHoverColor
             : this.thumbColor,
-      ...this.getImageStyle(this.thumbImage),
+      ...this.getImageStyle(image, region),
       radius: this.thumbRadius,
       borderColor: this.focusedBorderColor,
       borderWidth: isFocused ? this.focusedBorderWidth : 0

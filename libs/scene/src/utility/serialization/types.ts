@@ -110,6 +110,11 @@ export type PropertyAccessorOptions = {
   animatable?: boolean;
   /** Allowed MIME types for file-picker-like editors. */
   mimeTypes?: string[];
+  /**
+   * For a string that names a region of an image atlas: the path of the atlas, from the object that has the
+   * property. Empty when there is none, and then the property has no meaning.
+   */
+  imageAtlas?: (object: any) => string;
   /** Accept scene hierarchy node drag-drop in the inspector. */
   sceneNode?: PropertySceneNodeOptions;
   /** Render object-array entries inline instead of expandable nested groups. */

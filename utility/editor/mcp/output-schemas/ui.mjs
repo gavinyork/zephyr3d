@@ -6,7 +6,17 @@ const ISSUES = {
   issues: arr(
     obj({
       kind: enumOf(
-        ['outside', 'truncated', 'overflow', 'overlap', 'empty', 'small', 'missing_asset', 'missing_element'],
+        [
+          'outside',
+          'truncated',
+          'overflow',
+          'overlap',
+          'empty',
+          'small',
+          'missing_asset',
+          'missing_region',
+          'missing_element'
+        ],
         'What kind of problem it is'
       ),
       element: str('Path of the element'),
@@ -44,6 +54,35 @@ const ELEMENT = {
   rect: vec('[x, y, width, height] on the design screen, in units of the document'),
   children: arr(any('An element like this one'), 'What is in it'),
   child_count: int('Elements in it, when depth left them out')
+};
+
+const ATLAS = {
+  path: str('Path of the .zatlas file'),
+  image: str('Path of the image the regions are in'),
+  image_size: vec('[width, height] of the image in pixels'),
+  region_count: int('How many regions there are'),
+  pack: obj(
+    {
+      sources: arr(str('Path of an image or a directory')),
+      padding: int('Free pixels between the pictures'),
+      trim: bool('Whether transparent edges were cut off'),
+      max_size: int('Largest width and height of the image')
+    },
+    'How the image was packed, if it was'
+  ),
+  sources_changed: bool('Whether images were changed since they were packed, as far as it is known'),
+  regions: arr(
+    obj({
+      name: str('Name of the region'),
+      rect: vec('[x, y, width, height] in the image, in pixels'),
+      size: vec('[width, height] of the picture with the edges that were cut off'),
+      border: vec('[left, top, right, bottom] in pixels that keep their size when it is stretched'),
+      pivot: vec('[x, y] as a fraction of the size'),
+      trim: vec('[left, top, right, bottom] of the edges that were cut off, in pixels')
+    }),
+    'Regions: all, those asked for, or those the edits were about'
+  ),
+  regions_listed: int('How many are listed, when there are more')
 };
 
 export default {
@@ -114,5 +153,18 @@ export default {
     sizes: arr(vec('[width, height] in pixels'), 'The screens that were checked'),
     ok: bool('Whether nothing was found'),
     ...ISSUES
-  })
+  }),
+  atlas_create: result({
+    ...ATLAS,
+    replaced: bool('Whether there was a file before'),
+    next: str('What to do with it')
+  }),
+  atlas_get: image({
+    ...ATLAS,
+    unsaved_changes: bool('Whether it has changes that are not in the file yet'),
+    selected: arr(str('Name of a region'), 'Regions the user has selected in the editor window'),
+    picture_size: vec('[width, height] of the picture in pixels'),
+    picture_area: vec('[x, y, width, height] of the part of the image it shows')
+  }),
+  atlas_edit: result({ ...ATLAS, applied: int('Edits made'), ...SAVED })
 };

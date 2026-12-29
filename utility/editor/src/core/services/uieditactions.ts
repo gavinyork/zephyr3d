@@ -132,7 +132,7 @@ export function addNewElement(
 /** Adds an image element for each image file */
 export function addImages(
   session: UIEditSession,
-  images: readonly { path: string; width: number; height: number }[],
+  images: readonly { path: string; region?: string; width: number; height: number }[],
   container: UIPanel,
   point?: Point
 ): Promise<void> {
@@ -142,8 +142,11 @@ export function addImages(
     document.updateLayout();
     const added: UIElement[] = [];
     for (const [i, image] of images.entries()) {
-      const name = image.path.slice(image.path.lastIndexOf('/') + 1).replace(/\.\w+$/, '');
-      const spec = { class: 'UIImage', name, properties: { image: image.path } };
+      const { region } = image;
+      const file = region ?? image.path.replace(/\.\w+$/, '');
+      const name = file.slice(file.lastIndexOf('/') + 1);
+      const properties = { image: image.path, ...(region ? { imageRegion: region } : {}) };
+      const spec = { class: 'UIImage', name, properties };
       const at = point && { x: point.x + i * 20, y: point.y + i * 20 };
       added.push(await addNew(document, target, spec, [image.width, image.height], undefined, at));
     }

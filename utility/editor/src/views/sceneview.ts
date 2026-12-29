@@ -1622,7 +1622,7 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
   }
   play(recordPipelines = false) {
     ensureDependencies().then(async () => {
-      if (!(await Dialog.ensureUISaved())) {
+      if (!(await Dialog.ensureAssetsSaved())) {
         return;
       }
       this.controller.editor.getProjectSettings().then((settings) => {
@@ -1645,7 +1645,7 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
   }
   async playCurrentScene() {
     await ensureDependencies();
-    if (!(await this.controller.ensureSceneSaved()) || !(await Dialog.ensureUISaved())) {
+    if (!(await this.controller.ensureSceneSaved()) || !(await Dialog.ensureAssetsSaved())) {
       return;
     }
     const scenePath = this.controller.scenePath;
@@ -1781,7 +1781,7 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
     ImGui.PopStyleVar(2);
   }
   handleEvent(ev: Event, type?: string): boolean {
-    if (ev instanceof KeyboardEvent && Dialog.handleUIEditorKey(ev)) {
+    if (ev instanceof KeyboardEvent && Dialog.handleAssetEditorKey(ev)) {
       return true;
     }
     if (this.shortcut(ev)) {
@@ -2133,6 +2133,7 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
     eventBus.on('edit_primitive', this.editPrimitive, this);
     eventBus.on('edit_material_function', this.editMaterialFunction, this);
     eventBus.on('edit_ui', this.editUI, this);
+    eventBus.on('edit_image_atlas', this.editImageAtlas, this);
     this.reset();
     this._sceneHierarchy!.selectNode(this.controller.model.scene.rootNode);
   }
@@ -2170,6 +2171,7 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
     eventBus.off('edit_material', this.editMaterial, this);
     eventBus.off('edit_material_function', this.editMaterialFunction, this);
     eventBus.off('edit_ui', this.editUI, this);
+    eventBus.off('edit_image_atlas', this.editImageAtlas, this);
     eventBus.off('edit_primitive', this.editPrimitive, this);
     this.endEditAll();
     this.sceneFinialize();
@@ -3432,6 +3434,11 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
   private editUI(path: string) {
     Dialog.editUI(path).catch((err) => {
       void DlgMessage.messageBox('Error', `Open user interface failed: ${err}`);
+    });
+  }
+  private editImageAtlas(path: string) {
+    Dialog.editImageAtlas(path).catch((err) => {
+      void DlgMessage.messageBox('Error', `Open image atlas failed: ${err}`);
     });
   }
   private editPrimitive(label: string, path: string) {

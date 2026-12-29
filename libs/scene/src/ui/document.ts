@@ -2,6 +2,8 @@ import type { GenericConstructor, IDisposable, Immutable, Nullable } from '@zeph
 import { DRef, Observable } from '@zephyr3d/base';
 import type { FrameBuffer, Texture2D } from '@zephyr3d/device';
 import { getApp, getDevice, getEngine } from '../app/api';
+import type { ImageAtlas } from '../asset/image_atlas';
+import { isImageAtlasPath } from '../asset/image_atlas';
 import { normalizeScriptAttachments, type ScriptAttachment } from '../scene/script_attachment';
 import type { FontAsset } from '../text/font';
 import type { GlyphFont } from '../text/runtime/glyph_font';
@@ -14,7 +16,7 @@ import type { UIManager } from './manager';
 import { UIPainter } from './painter';
 import { UICanvas } from './panels';
 import { QuadBatch } from './quad_batch';
-import type { UIRect, UIScaleMode, UISize } from './types';
+import type { UIImagePart, UIRect, UIScaleMode, UISize } from './types';
 import { UITransform } from './types';
 
 /** @public */
@@ -39,6 +41,9 @@ type Resource<T> = {
   value: Nullable<T>;
   /** To lay out again when the resource is there */
   waiting: Nullable<Set<UIElement>>;
+  load: () => Promise<Nullable<T>>;
+  /** The load that was started last */
+  loading: Nullable<Promise<void>>;
 };
 
 /**
@@ -79,6 +84,9 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
   private _activated: Nullable<UIElement> = null;
   private readonly _updating: Set<UIElement> = new Set();
   private readonly _textures: Map<string, Resource<DRef<Texture2D>>> = new Map();
+  private readonly _atlases: Map<string, Resource<ImageAtlas>> = new Map();
+  /** Regions that were asked for and do not exist, to tell about each only once */
+  private readonly _missingRegions: Set<string> = new Set();
   private readonly _fonts: Map<string, Resource<FontAsset>> = new Map();
   private readonly _loading: Set<Promise<void>> = new Set();
   /**
@@ -260,8 +268,37 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
         value?.dispose();
       }
       this._textures.clear();
+      this._atlases.clear();
       this._fonts.clear();
     }
+  }
+  /**
+   * Loads images, image atlases and fonts again. To call after their files were changed, and after
+   * {@link AssetManager.invalidateAsset}.
+   *
+   * @param path - Path of the file
+   * @returns Whether the document uses it
+   */
+  reloadAsset(path: string): boolean {
+    let used = false;
+    const { VFS } = getEngine();
+    const wanted = VFS.resolvePath(path);
+    for (const resources of [this._textures, this._atlases, this._fonts] as Map<
+      string,
+      Resource<unknown>
+    >[]) {
+      for (const [key, resource] of resources) {
+        if (VFS.resolvePath(key) === wanted) {
+          used = true;
+          this._missingRegions.clear();
+          // What was there is shown until then
+          resource.waiting = new Set();
+          forEach(this._root, (element) => resource.waiting!.add(element));
+          this.startLoading(resources, key, resource);
+        }
+      }
+    }
+    return used;
   }
   /** Resolves when all images and fonts used so far are loaded, and all text can be drawn */
   async whenReady(): Promise<void> {
@@ -914,14 +951,43 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
     forEach(element, (e) => e.onStateChanged());
   }
   /** @internal */
-  _getTexture(path: string, element: UIElement): Nullable<Texture2D> {
+  _getAtlas(path: string, element: UIElement): Nullable<ImageAtlas> {
+    return isImageAtlasPath(path)
+      ? this.getResource(this._atlases, path, element, () =>
+          getEngine().resourceManager.fetchImageAtlas(path)
+        )
+      : null;
+  }
+  /** @internal */
+  _getImage(path: string, regionName: string, element: UIElement): Nullable<UIImagePart> {
+    if (!isImageAtlasPath(path)) {
+      const texture = this.getTexture(path, element);
+      return texture && { texture, region: null };
+    }
+    const atlas = this._getAtlas(path, element);
+    if (!atlas?.image) {
+      return null;
+    }
+    const region = regionName ? atlas.getRegion(regionName) : null;
+    if (regionName && !region) {
+      const key = `${regionName} ${path}`;
+      if (!this._missingRegions.has(key)) {
+        this._missingRegions.add(key);
+        console.warn(`UI: the image atlas '${path}' has no region '${regionName}'`);
+      }
+      return null;
+    }
+    const texture = this.getTexture(atlas.image, element);
+    return texture && { texture, region };
+  }
+  private getTexture(path: string, element: UIElement): Nullable<Texture2D> {
     return (
       this.getResource(this._textures, path, element, async () => {
         const texture = await getEngine().resourceManager.fetchTexture<Texture2D>(path);
         if (!texture?.isTexture2D()) {
           throw new Error('not a 2D image');
         }
-        return this._disposed ? null : new DRef<Texture2D>(texture);
+        return new DRef<Texture2D>(texture);
       })?.get() ?? null
     );
   }
@@ -950,27 +1016,41 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
       known.waiting?.add(element);
       return known.value;
     }
-    const resource: Resource<T> = { value: null, waiting: new Set([element]) };
+    const resource: Resource<T> = { value: null, waiting: new Set([element]), load, loading: null };
     resources.set(path, resource);
-    const loading = load()
+    this.startLoading(resources, path, resource);
+    return null;
+  }
+  private startLoading<T>(resources: Map<string, Resource<T>>, path: string, resource: Resource<T>) {
+    const loading = resource
+      .load()
       .then((value) => {
-        resource.value = value;
+        let unused: unknown = value;
+        if (resource.loading === loading && resources.get(path) === resource) {
+          unused = resource.value;
+          resource.value = value;
+        }
+        if (unused instanceof DRef) {
+          unused.dispose();
+        }
       })
       .catch((err) => {
         console.error(`UI: can not load '${path}': ${err}`);
       })
       .finally(() => {
         this._loading.delete(loading);
-        const waiting = resource.waiting!;
-        resource.waiting = null;
-        for (const e of waiting) {
-          if (e.document === this) {
-            e.invalidateLayout();
+        if (resource.loading === loading) {
+          const { waiting } = resource;
+          resource.waiting = null;
+          for (const element of waiting ?? []) {
+            if (element.document === this) {
+              element.invalidateLayout();
+            }
           }
         }
       });
+    resource.loading = loading;
     this._loading.add(loading);
-    return null;
   }
   /** Lets go of pointers and the focus on an element and what is in it */
   private releaseInput(root: UIElement, keepHover = false) {

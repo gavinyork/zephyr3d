@@ -49,6 +49,7 @@ import { FontAsset } from '../text';
 import type { MeshLodSettings } from './mesh_lod_builder';
 import type { AssetRequest, AssetRequestType } from './asset_preload';
 import { getRecordableOptions } from './asset_preload';
+import { ImageAtlas, parseImageAtlas } from './image_atlas';
 
 /**
  * Base fetch options
@@ -331,6 +332,8 @@ export class AssetManager {
   private _jsonDatas: {
     [url: string]: Promise<any>;
   };
+  /** Atlases by the JSON data they were made of */
+  private readonly _imageAtlases: WeakMap<object, ImageAtlas> = new WeakMap();
   /** @internal */
   private readonly _vfsIds = new WeakMap<VFS, number>();
   private _nextVfsId = 1;
@@ -679,6 +682,22 @@ export class AssetManager {
       this.cacheRequest('json', hash, url, P);
     }
     return P;
+  }
+  /**
+   * Fetch an image atlas, a `.zatlas` file, via VFS. Its image is a texture to be fetched on its own.
+   *
+   * @param url - Resource URL or VFS path.
+   * @returns A promise that resolves to the atlas, the same one for the same file.
+   * @throws If the file can not be read or is not an image atlas.
+   */
+  async fetchImageAtlas(url: string, options?: BaseFetchOptions): Promise<ImageAtlas> {
+    const json = await this.fetchJsonData<object>(url, null, null, options);
+    let atlas = this._imageAtlases.get(json);
+    if (!atlas) {
+      atlas = new ImageAtlas(parseImageAtlas(json));
+      this._imageAtlases.set(json, atlas);
+    }
+    return atlas;
   }
   /**
    * Fetch a binary resource via VFS.

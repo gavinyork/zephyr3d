@@ -2,6 +2,7 @@
  * asset_search and asset_info: find project assets by name, type and what they reference, and
  * describe one asset (size, dimensions, triangle counts, bounds, what it uses and what uses it)
  */
+import { getAtlasInfo } from './mcpatlas';
 import { getUIInfo } from './mcpui';
 import { AssetReferenceService, REFERENCING_EXTENSIONS } from '../core/services/assetreferences';
 import type { FileMetadata, VFS, AABB } from '@zephyr3d/base';
@@ -37,6 +38,7 @@ const ASSET_TYPES: Record<string, string[]> = {
   blueprint: ['.zbpt', '.zmf'],
   scene: ['.zscn'],
   ui: ['.zui'],
+  atlas: ['.zatlas'],
   script: ['.ts', '.js', '.mjs'],
   hair: ['.hair', '.zhair', '.abc', '.zabc'],
   font: ['.ttf', '.otf'],
@@ -369,6 +371,8 @@ export async function getAssetInfo(params: any) {
       Object.assign(info, await prefabInfo(path));
     } else if (type === 'ui') {
       Object.assign(info, await getUIInfo(path));
+    } else if (type === 'atlas') {
+      Object.assign(info, await getAtlasInfo(path));
     } else if (type === 'script' || type === 'data') {
       const text = (await vfs.readFile(path, { encoding: 'utf8' })) as string;
       info.lines = text.split('\n').length;
