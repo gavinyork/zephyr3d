@@ -1,6 +1,8 @@
-import { Vector3 } from '@zephyr3d/base';
+import { Interpolator, Vector3 } from '@zephyr3d/base';
 import type { Application } from '../../../libs/scene/src/app/app';
 import { setApp } from '../../../libs/scene/src/app/api';
+import { AssetPreloader } from '../../../libs/scene/src/asset/asset_preload';
+import type { AssetRequest } from '../../../libs/scene/src/asset/asset_preload';
 import type { AudioSystem } from '../../../libs/scene/src/audio/audio_system';
 import { GraphNode } from '../../../libs/scene/src/scene/graph_node';
 import { Scene } from '../../../libs/scene/src/scene/scene';
@@ -30,7 +32,10 @@ async function running(editorMode = 'none') {
   const s = setup();
   await settle();
   await s.vfs.writeFile('/a.ogg', new Uint8Array([0x52, 1, 2, 3]).buffer);
-  setApp({ engine: { audio: s.system }, editorMode } as unknown as Application);
+  setApp({
+    engine: { audio: s.system, resourceManager: { assetManager: s.assets } },
+    editorMode
+  } as unknown as Application);
   s.system.listener.setManual(new Vector3(0, 0, 0), new Vector3(0, 0, -1));
   s.system._update(0);
   return s;
@@ -115,6 +120,76 @@ describe('sound emitter', () => {
     expect(emitter.currentSound).toBeNull();
     expect(fetch).not.toHaveBeenCalled();
   });
+  test('in the editor it lists its sound for builds to load ahead, without loading it', async () => {
+    const { assets } = await running('editor');
+    const fetch = jest.spyOn(assets, 'fetchAudioClip');
+    const fetchJson = jest.spyOn(assets, 'fetchJsonData');
+    const requests: AssetRequest[] = [];
+    assets.addRequestListener((request) => void requests.push(request));
+    const scene = new Scene();
+    const emitter = new SoundEmitter(scene);
+    emitter.sound = '/a.ogg';
+    const bank = new SoundEmitter(scene);
+    bank.sound = '/b.zsnd';
+    const streamed = new SoundEmitter(scene);
+    streamed.stream = true;
+    streamed.sound = '/c.ogg';
+    expect(requests).toEqual([
+      { type: 'audio', url: '/a.ogg' },
+      { type: 'audio', url: '/b.zsnd' }
+    ]);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(fetchJson).not.toHaveBeenCalled();
+  });
+  test('a recorded sound bank preloads its audio file', async () => {
+    const { system, assets, vfs } = await running();
+    await vfs.writeFile(
+      '/b.zsnd',
+      JSON.stringify({ type: 'SoundBank', data: { source: '/a.ogg', cues: { hit: { start: 0 } } } })
+    );
+    const preloader = new AssetPreloader(
+      () => vfs,
+      () => assets
+    );
+    const progress = await preloader.createTask([[{ type: 'audio', url: '/b.zsnd' }]]).run();
+    expect(progress.failed).toBe(0);
+    expect(system.getLoadedClip('/a.ogg')).not.toBeNull();
+    const decode = jest.spyOn(assets, 'fetchAudioClip');
+    const bank = await system.loadBank('/b.zsnd');
+    expect(bank?.clip).toBe(system.getLoadedClip('/a.ogg'));
+    expect(await decode.mock.results[0]?.value).toBe(bank?.clip);
+  });
+  test('describes where it can be heard', () => {
+    const scene = new Scene();
+    const emitter = new SoundEmitter(scene);
+    expect(emitter.getAudibleRange()).toEqual({
+      shape: 'sphere',
+      extents: [4, 0, 0],
+      coneOffset: 0,
+      coneSphereRadius: 0,
+      coneSphereFalloff: 0,
+      falloff: 36,
+      directivity: null,
+      nonSpatializedRadius: [0, 0]
+    });
+    emitter.setAttenuation({ shape: 'cone', radius: 2, coneAngle: 20, model: 'naturalSound' });
+    emitter.setAttenuation({ naturalSoundFalloff: 'hold' });
+    emitter.directional = true;
+    emitter.directivity = { innerAngle: 90, outerAngle: 180 };
+    const range = emitter.getAudibleRange()!;
+    expect(range.shape).toBe('cone');
+    expect(range.extents).toEqual([2, 20, 30]);
+    expect(range.falloff).toBe(Infinity);
+    expect(range.directivity).toEqual({ innerAngle: 90, outerAngle: 180 });
+    // Not fading with distance: no shape
+    emitter.setAttenuation({ enabled: false });
+    expect(emitter.getAudibleRange()!.shape).toBeNull();
+    // Directional all round: as loud everywhere
+    emitter.directivity = {};
+    expect(emitter.getAudibleRange()!.directivity).toBeNull();
+    emitter.spatial = false;
+    expect(emitter.getAudibleRange()).toBeNull();
+  });
   test('3D settings changed while playing take effect at once', async () => {
     const { system } = await running();
     const scene = new Scene();
@@ -158,6 +233,9 @@ describe('sound emitter', () => {
         case 'vec3':
           current = value.num.slice(0, 3);
           break;
+        case 'object':
+          current = value.object[0];
+          break;
         default:
           current = value.num[0];
           break;
@@ -179,7 +257,8 @@ describe('sound emitter', () => {
     set('WhenLocked', { str: ['defer'] });
     set('Shape', { str: ['box'] });
     set('BoxExtents', { num: [1, 2, 3] });
-    set('Curve', { str: ['[[0,1],[1,0]]'] });
+    const curve = new Interpolator('linear', 'number', new Float32Array([0, 1]), new Float32Array([1, 0]));
+    set('Curve', { object: [curve] });
     set('InnerAngle', { num: [90] });
     set('VolumeRange', { num: [0.5, 0.8] });
     expect(emitter.sound).toBe('/b.zsnd');
@@ -193,8 +272,45 @@ describe('sound emitter', () => {
     ]);
     expect(emitter.directivity.innerAngle).toBe(90);
     expect(emitter.volumeRange).toEqual([0.5, 0.8]);
-    // Curves that are not JSON leave it as it was
-    set('Curve', { str: ['[[0,1'] });
-    expect(emitter.attenuation.curve!.length).toBe(2);
+    const get = (name: string) => {
+      const value = {
+        num: [] as number[],
+        str: [] as string[],
+        bool: [] as boolean[],
+        object: [] as unknown[]
+      };
+      props.get(name)!.get.call(emitter, value as never);
+      return value;
+    };
+    // The curve edited stays the emitter's, so an editor changing it in place goes on changing it
+    expect(get('Curve').object[0]).toBe(curve);
+    curve.outputs[1] = 0.5;
+    set('Curve', { object: [curve] });
+    expect(emitter.attenuation.curve![1]).toEqual([1, 0.5]);
+    expect(get('Curve').object[0]).toBe(curve);
+    // Smooth curves become linear between many keys
+    const smooth = new Interpolator(
+      'cubicspline-natural',
+      'number',
+      new Float32Array([0, 0.5, 1]),
+      new Float32Array([1, 0.2, 0])
+    );
+    set('Curve', { object: [smooth] });
+    expect(emitter.attenuation.curve!.length).toBe(33);
+    expect(emitter.attenuation.curve![16][1]).toBeCloseTo(0.2);
+    // A curve set in code is shown as one
+    emitter.setAttenuation({
+      curve: [
+        [0, 1],
+        [0.5, 0.25],
+        [1, 0]
+      ]
+    });
+    const shown = get('Curve').object[0] as Interpolator;
+    expect(Array.from(shown.inputs)).toEqual([0, 0.5, 1]);
+    expect(Array.from(shown.outputs)).toEqual([1, 0.25, 0]);
+    set('Curve', { object: [null] });
+    expect(emitter.attenuation.curve).toEqual([]);
+    expect(get('Curve').object[0]).toBeNull();
   });
 });

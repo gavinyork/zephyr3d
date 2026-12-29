@@ -1,4 +1,5 @@
-import { mimeTypeOf } from '@zephyr3d/base';
+import type { Nullable } from '@zephyr3d/base';
+import { Interpolator as InterpolatorClass, mimeTypeOf } from '@zephyr3d/base';
 import type { SceneNode } from '../../../scene';
 import { GraphNode } from '../../../scene';
 import { SoundEmitter } from '../../../scene/sound_emitter';
@@ -23,6 +24,64 @@ const AUDIO_MIME_TYPES = [
   '.weba',
   '.zsnd'
 ].map((ext) => mimeTypeOf(ext));
+
+/** Keys a non-linear curve is sampled at, as attenuation curves are linear between keys */
+const CURVE_SAMPLES = 32;
+
+/**
+ * The custom attenuation curve of each emitter as an interpolator, kept while the curve is the same,
+ * so an editor changing it in place goes on editing the one the emitter has
+ */
+const customCurves = new WeakMap<
+  SoundEmitter,
+  { points: readonly (readonly [number, number])[]; curve: InterpolatorClass }
+>();
+
+function getCustomCurve(node: SoundEmitter): Nullable<InterpolatorClass> {
+  const points = node.attenuation.curve;
+  if (!points || points.length === 0) {
+    return null;
+  }
+  const cached = customCurves.get(node);
+  if (cached?.points === points) {
+    return cached.curve;
+  }
+  const curve = new InterpolatorClass(
+    'linear',
+    'number',
+    new Float32Array(points.map((p) => p[0])),
+    new Float32Array(points.map((p) => p[1]))
+  );
+  customCurves.set(node, { points, curve });
+  return curve;
+}
+
+function setCustomCurve(node: SoundEmitter, curve: Nullable<InterpolatorClass>) {
+  const points: [number, number][] = [];
+  if (curve && curve.inputs.length > 0) {
+    const inputs = curve.inputs;
+    const outputs = curve.outputs;
+    if (curve.mode === 'linear' || inputs.length === 1) {
+      for (let i = 0; i < inputs.length; i++) {
+        points.push([inputs[i], outputs[i * curve.stride]]);
+      }
+    } else {
+      const t0 = inputs[0];
+      const t1 = inputs[inputs.length - 1];
+      const value = new Float32Array(curve.stride);
+      for (let i = 0; i <= CURVE_SAMPLES; i++) {
+        const t = t0 + ((t1 - t0) * i) / CURVE_SAMPLES;
+        curve.interpolate(t, value);
+        points.push([t, value[0]]);
+      }
+    }
+  }
+  node.setAttenuation({ curve: points });
+  if (curve && points.length > 0) {
+    // The same object stays the emitter's curve
+    customCurves.set(node, { points: node.attenuation.curve!, curve });
+  }
+}
 
 /** A float setting of the attenuation */
 function attenuationFloat(
@@ -72,6 +131,23 @@ export function getSoundEmitterClass(): SerializableClass {
         return !this.spatial || this.attenuation.enabled === false;
       };
       return defineProps([
+        {
+          name: 'Preview',
+          description: 'Plays the sound from the emitter, heard from the viewport camera, or stops it',
+          type: 'command',
+          options: { group: 'Playback' },
+          get(value) {
+            value.str = ['Play', 'Stop'];
+          },
+          command(this: SoundEmitter, index) {
+            if (index === 0) {
+              this.play();
+            } else {
+              this.stop();
+            }
+            return false;
+          }
+        },
         {
           name: 'Sound',
           description:
@@ -365,25 +441,30 @@ export function getSoundEmitterClass(): SerializableClass {
         {
           name: 'Curve',
           description:
-            'Volume against distance for the Custom model, as pairs of distance (0 at full volume, 1 at the falloff distance) and volume (0 to 1), written as JSON, such as [[0,1],[0.5,0.3],[1,0]]',
-          type: 'string',
-          default: '[]',
-          options: { group: 'Attenuation' },
+            'Volume against distance for the Custom model: across from full volume on the left to the falloff distance on the right, and from silent at the bottom to full volume at the top. Without a curve the sound is as loud at any distance',
+          type: 'object',
+          default: null,
+          options: { group: 'Attenuation', objectTypes: [InterpolatorClass], edit: 'curve1f' },
           isHidden(this: SoundEmitter) {
             return notAttenuating.call(this) || this.attenuation.model !== 'custom';
           },
+          isNullable() {
+            return true;
+          },
+          create() {
+            return new InterpolatorClass(
+              'linear',
+              'number',
+              new Float32Array([0, 1]),
+              new Float32Array([1, 0])
+            );
+          },
           get(this: SoundEmitter, value) {
-            value.str[0] = JSON.stringify(this.attenuation.curve ?? []);
+            value.object[0] = getCustomCurve(this);
           },
           set(this: SoundEmitter, value) {
-            try {
-              const curve = JSON.parse(value.str[0] || '[]');
-              if (Array.isArray(curve)) {
-                this.setAttenuation({ curve });
-              }
-            } catch {
-              // Left unchanged
-            }
+            const curve = value.object[0];
+            setCustomCurve(this, curve instanceof InterpolatorClass ? curve : null);
           }
         },
         {

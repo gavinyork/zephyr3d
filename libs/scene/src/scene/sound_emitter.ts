@@ -12,8 +12,49 @@ import type {
   StopOptions,
   VirtualizationMode
 } from '../audio/types';
-import type { AttenuationSettings, DirectivitySettings } from '../audio/attenuation';
+import type { AttenuationSettings, AttenuationShape, DirectivitySettings } from '../audio/attenuation';
+import {
+  hasDirectivity,
+  MAX_WORLD_DISTANCE,
+  maxFalloffDistance,
+  resolveAttenuation,
+  resolveDirectivity
+} from '../audio/attenuation';
 import { resolveSpatialSettings } from '../audio/spatial_voice';
+
+/**
+ * Where the sound of a {@link SoundEmitter} can be heard, for tools that draw it. Distances are in
+ * meters along the axes of the node, scale left out; the sound faces the node's -Z axis.
+ * @public
+ */
+export interface SoundEmitterRange {
+  /**
+   * Shape heard at full volume, or null when the sound does not fade with distance and is heard
+   * as loud anywhere
+   */
+  shape: Nullable<AttenuationShape>;
+  /**
+   * Size of the shape: the radius of a sphere; half the size of a box along X, Y and Z; half the
+   * length along Y and the radius of a capsule; the radius, then the angle from straight ahead and
+   * the falloff angle in degrees of a cone
+   */
+  extents: [number, number, number];
+  /** How far the tip of a cone is behind the node */
+  coneOffset: number;
+  /** Radius of the sphere around the tip of a cone heard at full volume in any direction */
+  coneSphereRadius: number;
+  /** Distance over which the sound around the tip of a cone fades out */
+  coneSphereFalloff: number;
+  /** Distance beyond the shape at which the sound is silent; Infinity when it never is */
+  falloff: number;
+  /**
+   * Angles in degrees of the cones in front heard at full volume (inner) and at the outer volume
+   * outside (outer), whole openings; null when the sound is as loud in all directions
+   */
+  directivity: Nullable<{ innerAngle: number; outerAngle: number }>;
+  /** Distances within which the sound starts to lose its direction, and has none */
+  nonSpatializedRadius: [start: number, end: number];
+}
 
 /**
  * Events of a {@link SoundEmitter}, forwarded from the sound it plays.
@@ -369,6 +410,32 @@ export class SoundEmitter extends castObservable(GraphNode)<SoundEmitterEventMap
     this._dopplerSmoothing = Math.max(0, val) || 0;
     this.updateSpatial();
   }
+  /**
+   * Where the sound can be heard, with all its settings filled in.
+   * @returns The range, or null when the sound is not {@link SoundEmitter.spatial} and is heard the
+   *   same everywhere
+   */
+  getAudibleRange(): Nullable<SoundEmitterRange> {
+    if (!this._spatial) {
+      return null;
+    }
+    const a = resolveAttenuation(this._attenuation);
+    const d = resolveDirectivity(this._directivity);
+    const falloff = maxFalloffDistance(a);
+    return {
+      shape: a.enabled ? a.shape : null,
+      extents: [...a.extents],
+      coneOffset: a.coneOffset,
+      coneSphereRadius: a.coneSphereRadius,
+      coneSphereFalloff: a.coneSphereFalloff,
+      falloff: falloff >= MAX_WORLD_DISTANCE ? Infinity : falloff,
+      directivity:
+        this._directional && hasDirectivity(d)
+          ? { innerAngle: d.innerAngle, outerAngle: d.outerAngle }
+          : null,
+      nonSpatializedRadius: [a.nonSpatializedRadiusStart, a.nonSpatializedRadiusEnd]
+    };
+  }
   /** The sound playing, paused or about to play; null when none */
   get currentSound(): Nullable<SoundHandle> {
     return this._handle;
@@ -518,10 +585,17 @@ export class SoundEmitter extends castObservable(GraphNode)<SoundEmitterEventMap
   }
   /** @internal Loads the sound ahead, so it starts at once */
   private preloadSound() {
-    if (!this._sound || this._stream || !this.attached || !isRuntime()) {
+    const app = tryGetApp();
+    if (!this._sound || this._stream || !this.attached || !app) {
       return;
     }
-    void audioSystem()?.preload([this._sound]);
+    if (app.editorMode === 'editor') {
+      // Nothing plays by itself in the editor, which still lists what the scene loads when it
+      // runs, for builds to load it ahead
+      app.engine.resourceManager.assetManager._recordRequest('audio', this._sound);
+      return;
+    }
+    void app.engine.audio.preload([this._sound]);
   }
 }
 

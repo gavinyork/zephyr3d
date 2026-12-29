@@ -4,7 +4,8 @@ import type { IDisposable } from '@zephyr3d/base';
 import type { AssetManager } from './assetmanager';
 
 /**
- * Kind of an asset request, named after the fetch method of {@link AssetManager} it replays
+ * Kind of an asset request, named after the fetch method of {@link AssetManager} it replays; an
+ * `audio` request for a sound bank (`.zsnd`) loads the bank and decodes its audio file
  * @public
  */
 export type AssetRequestType =
@@ -279,10 +280,19 @@ export class AssetPreloadTask {
       case 'json':
         return manager.fetchJsonData(request.url, undefined, null, options);
       case 'audio':
-        return manager.fetchAudioClip(request.url, options);
+        return /\.zsnd$/i.test(request.url)
+          ? this.fetchSoundBankClip(request.url, options)
+          : manager.fetchAudioClip(request.url, options);
       default:
         throw new Error(`Unknown asset request type ${request.type}`);
     }
+  }
+  /** Loads a sound bank file and decodes its audio file, for the bank to be played at once */
+  private async fetchSoundBankClip(url: string, options: any) {
+    const manager = this._assetManager;
+    const json = await manager.fetchJsonData<{ data?: { source?: unknown } }>(url, undefined, null, options);
+    const source = json?.data?.source;
+    return typeof source === 'string' ? manager.fetchAudioClip(source, options) : null;
   }
   private async load(source: string | AssetPreloadData | AssetRequest[]): Promise<AssetRequest[]> {
     if (Array.isArray(source)) {

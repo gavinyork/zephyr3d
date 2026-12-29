@@ -395,6 +395,15 @@ export class AssetManager {
   removeRequestListener(listener: (request: AssetRequest) => void) {
     this._requestListeners.delete(listener);
   }
+  /**
+   * @internal Reports a fetch to the request listeners without making it: one the scene makes only
+   * when it runs, listed by the editor that loads it without running it
+   */
+  _recordRequest(type: AssetRequestType, url: string) {
+    if (this._requestListeners.size > 0) {
+      this.notifyRequest(type, this.resolveUrl(url), undefined);
+    }
+  }
   /** @internal */
   private notifyRequest(type: AssetRequestType, url: string, options: unknown, replayable = true) {
     if (this._requestListeners.size === 0 || !replayable) {

@@ -1,7 +1,14 @@
 import { Matrix4x4, Quaternion, Vector3, Vector4, DRef, DWeakRef, Disposable } from '@zephyr3d/base';
 import type { Scene, SceneNode } from '@zephyr3d/scene';
 import { TetrahedronFrameShape } from '@zephyr3d/scene';
-import { BoundingBox, Mesh, Primitive, UnlitMaterial, PerspectiveCamera } from '@zephyr3d/scene';
+import {
+  BoundingBox,
+  Mesh,
+  Primitive,
+  UnlitMaterial,
+  PerspectiveCamera,
+  SoundEmitter
+} from '@zephyr3d/scene';
 import type { EditorPluginManager } from '../core/plugin';
 
 const PROXY_NAME = '$__PROXY__$';
@@ -10,12 +17,68 @@ const PROXY_FACTORY_ID_KEY = '$__PROXY_FACTORY_ID__$';
 const FOG_VOLUME_PROXY_COLOR = new Vector4(200 / 255, 1, 1, 1);
 /** Segments of each great circle of the local fog volume's wireframe sphere */
 const FOG_VOLUME_PROXY_SEGMENTS = 48;
+/** Color of the loudspeaker drawn for a sound emitter */
+export const SOUND_EMITTER_PROXY_COLOR = new Vector4(0.2, 0.7, 1, 1);
+/** Scale of the loudspeaker drawn for a sound emitter */
+const SOUND_EMITTER_PROXY_SIZE = 1.6;
 
 type NodeProxyPluginRegistry = Pick<EditorPluginManager, 'tryCreateNodeProxy' | 'updateNodeProxy'>;
 
 /** Whether a node is the gizmo the editor puts under a light or camera to draw and pick it */
 export function isEditorProxyNode(node: SceneNode) {
   return !!node && node.name === PROXY_NAME && node.sealed;
+}
+
+/**
+ * Lines of the loudspeaker drawn for a sound emitter, facing -Z: the magnet, the cone widening
+ * forward, and two waves in front
+ * @returns Points of three floats, pairs of indices of points, and how far from the origin it reaches
+ */
+function buildSoundEmitterIcon() {
+  const size = SOUND_EMITTER_PROXY_SIZE;
+  const vertices: number[] = [];
+  const indices: number[] = [];
+  const add = (x: number, y: number, z: number) => vertices.push(x * size, y * size, z * size) / 3 - 1;
+  const m = 0.06;
+  const back = [add(-m, -m, 0.1), add(m, -m, 0.1), add(m, m, 0.1), add(-m, m, 0.1)];
+  const front = [add(-m, -m, 0), add(m, -m, 0), add(m, m, 0), add(-m, m, 0)];
+  const r = 0.16;
+  const rim = [add(-r, -r, -0.14), add(r, -r, -0.14), add(r, r, -0.14), add(-r, r, -0.14)];
+  for (let i = 0; i < 4; i++) {
+    const j = (i + 1) % 4;
+    indices.push(back[i], back[j], front[i], front[j], rim[i], rim[j], back[i], front[i], front[i], rim[i]);
+  }
+  const waveSegments = 6;
+  const spread = Math.PI / 6;
+  for (const radius of [0.24, 0.32]) {
+    for (const axis of [0, 1]) {
+      let prev = -1;
+      for (let i = 0; i <= waveSegments; i++) {
+        const a = -spread + (2 * spread * i) / waveSegments;
+        const s = Math.sin(a) * radius;
+        const c = -Math.cos(a) * radius;
+        const index = axis === 0 ? add(s, 0, c) : add(0, s, c);
+        if (prev >= 0) {
+          indices.push(prev, index);
+        }
+        prev = index;
+      }
+    }
+  }
+  return { vertices, indices, extent: 0.32 * size };
+}
+
+/**
+ * The loudspeaker of a sound emitter as segments, two points of three floats each in the space of the
+ * emitter, to draw it with wider lines than the proxy mesh has
+ */
+export function getSoundEmitterIconSegments() {
+  const { vertices, indices } = buildSoundEmitterIcon();
+  const segments = new Float32Array(indices.length * 3);
+  for (let i = 0; i < indices.length; i++) {
+    segments.set(vertices.slice(indices[i] * 3, indices[i] * 3 + 3), i * 3);
+  }
+  return segments;
 }
 
 export class NodeProxy extends Disposable {
@@ -25,9 +88,12 @@ export class NodeProxy extends Disposable {
   private readonly _rectLightPrimitive: DRef<Primitive>;
   private readonly _perspectiveCameraPrimitive: DRef<TetrahedronFrameShape>;
   private readonly _fogVolumePrimitive: DRef<Primitive>;
+  private readonly _soundEmitterPrimitive: DRef<Primitive>;
   private readonly _lightProxyMaterial: DRef<UnlitMaterial>;
   private _fogVolumesVisible: boolean;
   private _fogVolumeSources: DWeakRef<SceneNode>[];
+  private _soundEmittersVisible: boolean;
+  private _soundEmitterSources: DWeakRef<SceneNode>[];
   private _scene: Scene;
   private readonly _plugins: NodeProxyPluginRegistry | null;
   private _proxyList: DWeakRef<SceneNode>[];
@@ -41,10 +107,49 @@ export class NodeProxy extends Disposable {
     this._rectLightPrimitive = new DRef();
     this._perspectiveCameraPrimitive = new DRef();
     this._fogVolumePrimitive = new DRef();
+    this._soundEmitterPrimitive = new DRef();
     this._lightProxyMaterial = new DRef(new UnlitMaterial());
     this._proxyList = [];
     this._fogVolumesVisible = true;
     this._fogVolumeSources = [];
+    this._soundEmittersVisible = true;
+    this._soundEmitterSources = [];
+  }
+  /** The sound emitters that have a loudspeaker, with it */
+  getSoundEmitterProxies() {
+    const result: { emitter: SceneNode; proxy: SceneNode }[] = [];
+    this._soundEmitterSources = this._soundEmitterSources.filter((ref) => {
+      const emitter = ref.get();
+      const proxy =
+        emitter && !emitter.disposed ? emitter.children.find((child) => this.isProxy(child)) : null;
+      if (!proxy) {
+        ref.dispose();
+        return false;
+      }
+      if (emitter!.attached) {
+        result.push({ emitter: emitter!, proxy });
+      }
+      return true;
+    });
+    return result;
+  }
+  /** Whether the loudspeakers of sound emitters are drawn, and so can be clicked */
+  get soundEmittersVisible() {
+    return this._soundEmittersVisible;
+  }
+  set soundEmittersVisible(val: boolean) {
+    if (val !== this._soundEmittersVisible) {
+      this._soundEmittersVisible = val;
+      this._scene?.rootNode.iterate((node) => {
+        if (node instanceof SoundEmitter) {
+          const proxy = node.children.find((child) => this.isProxy(child));
+          if (proxy) {
+            proxy.showState = val ? 'inherit' : 'hidden';
+          }
+        }
+        return false;
+      });
+    }
   }
   /** Whether the wireframe spheres of local fog volumes are drawn, and so can be clicked */
   get fogVolumesVisible() {
@@ -86,7 +191,11 @@ export class NodeProxy extends Disposable {
     if (proxy) {
       proxy.sealed = true;
       proxy.parent = src;
-      proxy.showState = src.isLocalFogVolume() && !this._fogVolumesVisible ? 'hidden' : 'inherit';
+      proxy.showState =
+        (src.isLocalFogVolume() && !this._fogVolumesVisible) ||
+        (src instanceof SoundEmitter && !this._soundEmittersVisible)
+          ? 'hidden'
+          : 'inherit';
       if ('castShadow' in proxy) {
         (proxy as any).castShadow = false;
       }
@@ -104,6 +213,9 @@ export class NodeProxy extends Disposable {
         src.off('transformchanged', this.onFogVolumeTransformChanged, this);
         src.on('transformchanged', this.onFogVolumeTransformChanged, this);
         this._fogVolumeSources.push(new DWeakRef(src));
+      }
+      if (src instanceof SoundEmitter && !this._soundEmitterSources.some((ref) => ref.get() === src)) {
+        this._soundEmitterSources.push(new DWeakRef(src));
       }
     }
     return proxy;
@@ -150,6 +262,8 @@ export class NodeProxy extends Disposable {
           const sy = Math.hypot(m[4], m[5], m[6]);
           const sz = Math.hypot(m[8], m[9], m[10]);
           proxy.scale.setXYZ(sx > 0 ? radius / sx : 0, sy > 0 ? radius / sy : 0, sz > 0 ? radius / sz : 0);
+        } else if (src instanceof SoundEmitter) {
+          (material as UnlitMaterial).albedoColor = SOUND_EMITTER_PROXY_COLOR;
         } else if (src instanceof PerspectiveCamera) {
           proxy.scale.z = src.getFarPlane();
           proxy.scale.y = src.getTanHalfFovy() * src.getFarPlane();
@@ -187,6 +301,7 @@ export class NodeProxy extends Disposable {
     this._rectLightPrimitive.dispose();
     this._perspectiveCameraPrimitive.dispose();
     this._fogVolumePrimitive.dispose();
+    this._soundEmitterPrimitive.dispose();
     this._lightProxyMaterial.dispose();
     for (const ref of this._proxyList) {
       ref.dispose();
@@ -197,6 +312,10 @@ export class NodeProxy extends Disposable {
       ref.dispose();
     }
     this._fogVolumeSources = [];
+    for (const ref of this._soundEmitterSources) {
+      ref.dispose();
+    }
+    this._soundEmitterSources = [];
   }
   private onFogVolumeTransformChanged(node: SceneNode) {
     this.updateProxy(node);
@@ -219,6 +338,9 @@ export class NodeProxy extends Disposable {
     }
     if (src.isLocalFogVolume()) {
       return this.getLocalFogVolumeProxyMesh();
+    }
+    if (src instanceof SoundEmitter) {
+      return this.getSoundEmitterProxyMesh();
     }
     return null;
   }
@@ -359,6 +481,23 @@ export class NodeProxy extends Disposable {
     return new Mesh(
       this._scene,
       this._fogVolumePrimitive.get(),
+      this._lightProxyMaterial.get().createInstance()
+    );
+  }
+  private getSoundEmitterProxyMesh() {
+    if (!this._soundEmitterPrimitive.get()) {
+      const { vertices, indices, extent } = buildSoundEmitterIcon();
+      this._soundEmitterPrimitive.set(
+        NodeProxy.createLinePrimitive(
+          vertices,
+          indices,
+          new BoundingBox(new Vector3(-extent, -extent, -extent), new Vector3(extent, extent, extent))
+        )
+      );
+    }
+    return new Mesh(
+      this._scene,
+      this._soundEmitterPrimitive.get(),
       this._lightProxyMaterial.get().createInstance()
     );
   }
