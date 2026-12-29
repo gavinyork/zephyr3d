@@ -341,7 +341,14 @@ export class UIManager {
     this._drawn = [...this._opened].sort((a, b) => a.zOrder - b.zOrder);
     this._documents = this._drawn.filter((document) => !document._isClosing);
     this._hoverDirty = true;
-    const modal = this._documents.some((document) => document.modal);
+    const inputDocuments = this.getInputDocuments();
+    for (const document of this._documents) {
+      if (!inputDocuments.includes(document)) {
+        // It does not get to know any more when they are released
+        document._releasePointers();
+      }
+    }
+    const modal = this.hasModal;
     const input = this._input;
     if (!input) {
       return;

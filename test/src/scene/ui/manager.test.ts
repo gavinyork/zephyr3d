@@ -195,6 +195,32 @@ describe('UIManager', () => {
     ui.safeInsets = null;
     expect(ui.safeInsets).toEqual({ left: 0, top: 0, right: 0, bottom: 0 });
   });
+  test('what is pressed under a modal document is released', async () => {
+    const { ui, make, pointer } = setup();
+    const hud = make('hud');
+    const menu = make('menu', 200, 200);
+    const log: string[] = [];
+    for (const type of ['pointerup', 'pointercancel', 'click'] as const) {
+      hud.button.on(type, () => void log.push(type));
+    }
+    await ui.open(hud.document);
+    pointer('pointerdown', 5, 5, 7, 'touch');
+    pointer('pointerdown', 5, 5);
+    expect(hud.button.pressed).toBe(true);
+    await ui.open(menu.document, { modal: true });
+    expect(log).toEqual(['pointercancel', 'pointercancel']);
+    expect(hud.button.pressed).toBe(false);
+    pointer('pointerup', 5, 5, 7, 'touch');
+    pointer('pointerup', 5, 5);
+    menu.document.close();
+    expect(log.splice(0)).toHaveLength(2);
+    // The next click is an ordinary one
+    pointer('pointerdown', 5, 5);
+    pointer('pointerup', 5, 5);
+    expect(log).toEqual(['pointerup', 'click']);
+    expect(hud.document.isPointerCaptured(7)).toBe(false);
+  });
+
   test('a modal document takes all input and gives the locked mouse back', async () => {
     const { ui, input, pointer, key, make } = setup();
     const hud = make('hud');

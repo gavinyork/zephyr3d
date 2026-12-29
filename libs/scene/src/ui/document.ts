@@ -34,6 +34,8 @@ export type UIDocumentEventMap = {
 };
 
 type PointerState = {
+  /** Whether it is only there while it is pressed, as fingers are */
+  isTouch: boolean;
   /** The element the pointer is over and what it is in, from the inside out */
   hovered: UIElement[];
   /** The element the pointer was pressed on, or the one that took it over */
@@ -649,7 +651,7 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
     }
     let state = this._pointers.get(pointerId);
     if (!state) {
-      state = { hovered: [], captured: null, clicks: false };
+      state = { isTouch: pointerType !== 'mouse', hovered: [], captured: null, clicks: false };
       this._pointers.set(pointerId, state);
     }
     const captured = state.captured;
@@ -1273,8 +1275,27 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
     resource.loading = loading;
     this._loading.add(loading);
   }
+  /**
+   * Lets go of all pointers, for others get their events from now on
+   * @internal
+   */
+  _releasePointers() {
+    this.releasePointers(this._root, true);
+    for (const [pointerId, state] of this._pointers) {
+      if (state.isTouch) {
+        this.setHovered(state, null, { x: NaN, y: NaN, pointerId, pointerType: 'touch' });
+        this._pointers.delete(pointerId);
+      }
+    }
+  }
   /** Lets go of pointers and the focus on an element and what is in it */
   private releaseInput(root: UIElement, keepHover = false) {
+    this.releasePointers(root, keepHover);
+    if (this._focused && contains(root, this._focused)) {
+      this.focusedElement = null;
+    }
+  }
+  private releasePointers(root: UIElement, keepHover: boolean) {
     for (const [pointerId, state] of this._pointers) {
       const { captured } = state;
       if (captured && contains(root, captured)) {
@@ -1297,9 +1318,6 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
     }
     if (this._activated && contains(root, this._activated)) {
       this.releaseActivated();
-    }
-    if (this._focused && contains(root, this._focused)) {
-      this.focusedElement = null;
     }
   }
   private invalidateText() {
