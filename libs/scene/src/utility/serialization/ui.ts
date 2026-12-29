@@ -943,7 +943,7 @@ function getDocumentProps(): PropertyAccessor[] {
       name: 'Scripts',
       description: 'Scripts attached to the document when it is opened.',
       type: 'object_array',
-      options: { objectTypes: [ScriptAttachment] },
+      options: { objectTypes: [ScriptAttachment], elementLabel: 'Script' },
       isNullable: () => false,
       get(this: UIDocument, value) {
         value.object = [...this.scripts];

@@ -1926,7 +1926,7 @@ const BASE_TOOLS = [
   {
     name: 'project_create',
     description:
-      'Create a new editor project with the given name and open it, empty or from a template: third_person (a character with a follow camera in a small yard), first_person (walk and look through your own eyes, push crates) or showroom (a model on a turntable with an orbit viewer). A template writes its player scripts under /assets/scripts, saves /assets/scenes/main.zscn as the startup scene and opens it, ready for project_build or play_start. Returns { id, template, startup_scene, scene_path, err }.',
+      'Create a new editor project with the given name and open it, empty or from a template: third_person (a character with a follow camera in a small yard), first_person (walk and look through your own eyes, push crates) or showroom (a model on a turntable with an orbit viewer). A template writes its player scripts under /assets/scripts and a HUD that tells the controls (/assets/ui/hud.zui with hud.ts), saves /assets/scenes/main.zscn as the startup scene and opens it, ready for project_build or play_start. Returns { id, template, startup_scene, scene_path, err }.',
     inputSchema: {
       type: 'object',
       required: ['name'],

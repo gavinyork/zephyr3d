@@ -1295,6 +1295,8 @@ async function projectBuildChecks() {
   await callTool('project_set_settings', { startup_scene: '/assets/play_e2e.zscn' });
 }
 
+const TEMPLATE_HUD = '/assets/ui/hud.zui';
+
 /** Each project template: creates a project that builds without errors, and its scripts play */
 async function projectTemplateChecks() {
   const playerAfterWalking = async (seconds) => {
@@ -1378,13 +1380,13 @@ async function projectTemplateChecks() {
       );
     }
     const scripts = {
-      third_person: ['thirdpersonplayer.ts'],
-      first_person: ['firstpersonplayer.ts'],
-      showroom: ['orbitviewer.ts', 'turntable.ts']
+      third_person: ['scripts/thirdpersonplayer.ts', 'ui/hud.ts'],
+      first_person: ['scripts/firstpersonplayer.ts', 'ui/hud.ts'],
+      showroom: ['scripts/orbitviewer.ts', 'scripts/turntable.ts', 'ui/hud.ts']
     }[template];
     for (const script of scripts) {
       const diagnostics = structured(
-        await callTool('script_diagnostics', { path: `/assets/scripts/${script}`, timeout_ms: 60000 })
+        await callTool('script_diagnostics', { path: `/assets/${script}`, timeout_ms: 60000 })
       );
       check(
         `T: ${script} of the ${template} template type-checks`,
@@ -1392,6 +1394,16 @@ async function projectTemplateChecks() {
         JSON.stringify(diagnostics).slice(0, 1500)
       );
     }
+    const layouts = [
+      await callTool('ui_check', { path: TEMPLATE_HUD }),
+      await callTool('ui_check', { path: TEMPLATE_HUD, sizes: [[844, 390]], safe_insets: [47, 0, 47, 21] }),
+      await callTool('ui_check', { path: TEMPLATE_HUD, sizes: [[390, 844]], safe_insets: [0, 47, 0, 34] })
+    ].map(structured);
+    check(
+      `T: the HUD of the ${template} template fits the usual screens and a phone held either way`,
+      layouts.every((layout) => !layout?.err && layout?.issues?.length === 0),
+      JSON.stringify(layouts).slice(0, 1500)
+    );
     const built = structured(await callTool('project_build', { check_timeout_ms: 90000 }));
     check(
       `T: the ${template} template builds and starts without errors`,
@@ -1404,6 +1416,25 @@ async function projectTemplateChecks() {
     }
     const started = structured(await callTool('play_start', { mode: 'step', timeout_ms: 90000 }));
     check(`T: the ${template} template plays`, started?.running === true && !started?.err, JSON.stringify(started));
+    await callTool('play_step', { seconds: 0.5 });
+    const helpShown = async () => {
+      const { ui } = structured(await callTool('play_query', { ui: ['help', 'crosshair', 'title'] })) ?? {};
+      return Object.fromEntries((ui?.[0]?.elements ?? []).map(({ name, shown }) => [name, shown]));
+    };
+    const hud = await helpShown();
+    check(
+      `T: the ${template} template tells how to play`,
+      hud.help === true &&
+        hud.crosshair === (template === 'first_person' ? true : undefined) &&
+        hud.title === (template === 'showroom' ? true : undefined),
+      JSON.stringify(hud)
+    );
+    if (template === 'showroom') {
+      await callTool('play_input', { events: [{ type: 'click', x: 300, y: 200 }] });
+      await callTool('play_step', { seconds: 0.5 });
+      const after = await helpShown();
+      check('T: the help of the showroom goes away with the first click', after.help === false, JSON.stringify(after));
+    }
     if (template === 'showroom') {
       const query = async () =>
         structured(await callTool('play_query', { nodes: ['Turntable'] }))?.nodes?.[0] ?? null;

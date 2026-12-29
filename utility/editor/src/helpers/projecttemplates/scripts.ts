@@ -3,6 +3,53 @@
  * so they are written to be read and changed: plain engine API, comments on what to change.
  */
 
+/** For the games that capture the mouse */
+export const PLAYER_HUD_SCRIPT = `import type { UIDocument } from '@zephyr3d/scene';
+import { getInput, RuntimeScript } from '@zephyr3d/scene';
+
+/**
+ * The HUD, attached to hud.zui. Open that file in the editor to change how it looks; elements are found here
+ * by their names. The help is there until the player captures the mouse with a click, or uses a gamepad.
+ */
+export default class extends RuntimeScript<UIDocument> {
+  private hud: UIDocument = null;
+
+  onAttached(hud: UIDocument) {
+    this.hud = hud;
+  }
+
+  onUpdate() {
+    const input = getInput();
+    // It fades in and out: that is the ShowEffect of the element
+    this.hud.get('help').visible = !input.pointerLocked && input.lastDevice !== 'gamepad';
+  }
+}
+`;
+
+export const VIEWER_HUD_SCRIPT = `import type { UIDocument } from '@zephyr3d/scene';
+import { getInput, RuntimeScript } from '@zephyr3d/scene';
+
+/**
+ * The text over the model, attached to hud.zui. Open that file in the editor to change it; elements are found
+ * here by their names. The help goes away for good when the view is turned or zoomed for the first time.
+ */
+export default class extends RuntimeScript<UIDocument> {
+  private hud: UIDocument = null;
+
+  onAttached(hud: UIDocument) {
+    this.hud = hud;
+  }
+
+  onUpdate() {
+    const input = getInput();
+    if (input.mousePressed(0) || input.wheelDelta.y !== 0 || input.lastDevice === 'gamepad') {
+      // It fades out: that is the ShowEffect of the element
+      this.hud.get('help').visible = false;
+    }
+  }
+}
+`;
+
 export const THIRD_PERSON_PLAYER_SCRIPT = `import { Quaternion, Vector3 } from '@zephyr3d/base';
 import type { Camera, SceneNode } from '@zephyr3d/scene';
 import {
@@ -47,7 +94,6 @@ export default class extends RuntimeScript<SceneNode> {
   private host: SceneNode = null;
   private camera: Camera = null;
   private follow: FollowCameraController = null;
-  private hint: HTMLElement = null;
   private readonly actions = new InputActionMap('third-person', {
     move: {
       type: 'vector2',
@@ -84,7 +130,10 @@ export default class extends RuntimeScript<SceneNode> {
   private readonly onPointerDown = () => {
     // Mouse look needs the pointer captured, which needs a click
     if (!getInput().pointerLocked) {
-      void getInput().requestPointerLock();
+      // Browsers refuse it for a moment after Escape; the next click does it then
+      getInput()
+        .requestPointerLock()
+        .catch(() => {});
     }
   };
 
@@ -109,7 +158,6 @@ export default class extends RuntimeScript<SceneNode> {
       this.follow.yaw = this.facing + Math.PI;
       this.camera.controller = this.follow;
     }
-    this.hint = showHint('Click to capture the mouse - WASD walk, Shift run, Space jump, mouse look, wheel zoom');
   }
 
   onUpdate() {
@@ -120,9 +168,6 @@ export default class extends RuntimeScript<SceneNode> {
     }
     // Kept until the next physics step, which may come in a later frame
     this.jumpRequested ||= this.actions.pressed('jump');
-    if (this.hint) {
-      this.hint.style.opacity = getInput().pointerLocked ? '0' : '1';
-    }
   }
 
   onFixedUpdate(dt: number) {
@@ -167,26 +212,10 @@ export default class extends RuntimeScript<SceneNode> {
     if (this.camera && this.camera.controller === this.follow) {
       this.camera.controller = null;
     }
-    this.hint?.remove();
-    this.hint = null;
     this.follow = null;
     this.camera = null;
     this.host = null;
   }
-}
-
-/** A line of help in the corner of the page, faded out while the mouse is captured */
-function showHint(text: string) {
-  if (typeof document === 'undefined') {
-    return null;
-  }
-  const hint = document.createElement('div');
-  hint.textContent = text;
-  hint.style.cssText =
-    'position:fixed;left:12px;bottom:12px;padding:6px 10px;border-radius:4px;background:rgba(0,0,0,0.5);' +
-    'color:#fff;font:13px system-ui,sans-serif;pointer-events:none;z-index:5;transition:opacity 0.3s';
-  document.body.appendChild(hint);
-  return hint;
 }
 `;
 
@@ -232,8 +261,6 @@ export default class extends RuntimeScript<SceneNode> {
 
   private host: SceneNode = null;
   private camera: Camera = null;
-  private hint: HTMLElement = null;
-  private crosshair: HTMLElement = null;
   private readonly actions = new InputActionMap('first-person', {
     move: {
       type: 'vector2',
@@ -258,7 +285,10 @@ export default class extends RuntimeScript<SceneNode> {
   private readonly onPointerDown = () => {
     // Mouse look needs the pointer captured, which needs a click
     if (!getInput().pointerLocked) {
-      void getInput().requestPointerLock();
+      // Browsers refuse it for a moment after Escape; the next click does it then
+      getInput()
+        .requestPointerLock()
+        .catch(() => {});
     }
   };
 
@@ -280,16 +310,6 @@ export default class extends RuntimeScript<SceneNode> {
       // This script places the camera itself
       this.camera.controller = null;
     }
-    this.hint = showOverlay(
-      'position:fixed;left:12px;bottom:12px;padding:6px 10px;border-radius:4px;background:rgba(0,0,0,0.5);' +
-        'color:#fff;font:13px system-ui,sans-serif;pointer-events:none;z-index:5;transition:opacity 0.3s',
-      'Click to capture the mouse - WASD walk, Shift run, Space jump, mouse look, click to push'
-    );
-    this.crosshair = showOverlay(
-      'position:fixed;left:50%;top:50%;width:6px;height:6px;margin:-3px 0 0 -3px;border-radius:50%;' +
-        'background:rgba(255,255,255,0.8);box-shadow:0 0 2px rgba(0,0,0,0.8);pointer-events:none;z-index:5',
-      ''
-    );
   }
 
   onUpdate() {
@@ -301,9 +321,6 @@ export default class extends RuntimeScript<SceneNode> {
     // A click that captures the mouse does not push
     this.pushRequested ||=
       this.actions.pressed('push') && (getInput().lastDevice === 'gamepad' || getInput().pointerLocked);
-    if (this.hint) {
-      this.hint.style.opacity = getInput().pointerLocked ? '0' : '1';
-    }
   }
 
   onFixedUpdate(dt: number) {
@@ -355,10 +372,6 @@ export default class extends RuntimeScript<SceneNode> {
     getApp().off('pointerdown', this.onPointerDown);
     getInput().removeActionMap(this.actions);
     getInput().exitPointerLock();
-    this.hint?.remove();
-    this.crosshair?.remove();
-    this.hint = null;
-    this.crosshair = null;
     this.camera = null;
     this.host = null;
   }
@@ -382,18 +395,6 @@ export default class extends RuntimeScript<SceneNode> {
       hit.body.applyImpulse(Vector3.scale(direction, this.pushStrength, new Vector3()));
     }
   }
-}
-
-/** An element over the page, without the mouse reaching it */
-function showOverlay(style: string, text: string) {
-  if (typeof document === 'undefined') {
-    return null;
-  }
-  const element = document.createElement('div');
-  element.textContent = text;
-  element.style.cssText = style;
-  document.body.appendChild(element);
-  return element;
 }
 `;
 

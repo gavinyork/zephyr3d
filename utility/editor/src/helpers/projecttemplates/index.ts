@@ -2,8 +2,8 @@
  * Project templates: a new project that starts as a small playable game, built from the editor's
  * built-in meshes and materials with the scripts that play it, so it needs no other assets.
  *
- * A template writes its scripts, builds its startup scene and saves it, and sets the project's
- * startup scene and title. Everything it makes is the project's own to change from then on.
+ * A template writes its scripts and its HUD, builds its startup scene and saves it, and sets the
+ * project's startup scene and title. Everything it makes is the project's own to change from then on.
  */
 import { AABB, Quaternion, Vector3, type VFS } from '@zephyr3d/base';
 import {
@@ -28,11 +28,14 @@ import {
   setupCamera,
   type SurfaceDesc
 } from '../examplescenes/common';
+import { buildHud, HUD_PATH, HUD_SCRIPT_PATH, type HudDesc } from './hud';
 import {
   FIRST_PERSON_PLAYER_SCRIPT,
   ORBIT_VIEWER_SCRIPT,
+  PLAYER_HUD_SCRIPT,
   THIRD_PERSON_PLAYER_SCRIPT,
-  TURNTABLE_SCRIPT
+  TURNTABLE_SCRIPT,
+  VIEWER_HUD_SCRIPT
 } from './scripts';
 
 const BUILTIN_CYLINDER = '/assets/@builtins/primitives/cylinder.zmsh';
@@ -79,6 +82,13 @@ async function writeCapsule(ctx: ProjectTemplateContext, path: string, height: n
     throw new Error(`The capsule was written but could not be loaded: ${path}`);
   }
   return primitive;
+}
+
+/** Writes the HUD of the game and its script, and lets the scene open it */
+async function addHud(ctx: ProjectTemplateContext, script: string, desc: HudDesc) {
+  await ctx.writeScript(HUD_SCRIPT_PATH, script);
+  await ctx.writeFile(HUD_PATH, await buildHud(desc));
+  ctx.scene.uiFiles = [HUD_PATH];
 }
 
 /** Places meshes made of the built-in meshes, with colliders for the ones to walk on and push */
@@ -303,6 +313,17 @@ export const thirdPersonTemplate: ProjectTemplate = {
     addSun(scene, 45, 60, { static: [level], dynamic: [player, crates], limit: yardShadowLimit() });
     // The script makes this camera follow the player; this is the view of the scene in the editor
     setupCamera(scene, new Vector3(0, 2.6, 10.5), new Vector3(0, 1.3, 6), 0.1, 500);
+    await addHud(ctx, PLAYER_HUD_SCRIPT, {
+      help: 'Click to play',
+      controls: [
+        ['WASD', 'Walk'],
+        ['Shift', 'Run'],
+        ['Space', 'Jump'],
+        ['Mouse', 'Turn the camera'],
+        ['Wheel', 'Zoom'],
+        ['Esc', 'Release the mouse']
+      ]
+    });
   }
 };
 
@@ -342,6 +363,18 @@ export const firstPersonTemplate: ProjectTemplate = {
     addSun(scene, 50, 120, { static: [level], dynamic: [crates], limit: yardShadowLimit() });
     // The script puts this camera at the player's eyes; this is the view of the scene in the editor
     setupCamera(scene, new Vector3(0, 1.6, 8), new Vector3(0, 1.6, 0), 0.05, 500);
+    await addHud(ctx, PLAYER_HUD_SCRIPT, {
+      help: 'Click to play',
+      controls: [
+        ['WASD', 'Walk'],
+        ['Shift', 'Run'],
+        ['Space', 'Jump'],
+        ['Mouse', 'Look around'],
+        ['Click', 'Push what is in front of you'],
+        ['Esc', 'Release the mouse']
+      ],
+      crosshair: true
+    });
   }
 };
 
@@ -349,7 +382,7 @@ export const showroomTemplate: ProjectTemplate = {
   id: 'showroom',
   label: 'Showroom',
   description:
-    'A model on a turning pedestal that you look around with the mouse, for presenting your own models: replace Display Model with yours.',
+    'A model on a turning pedestal that you look around with the mouse, for presenting your own models: replace Display Model with yours, and its name in the HUD.',
   async build(ctx) {
     const { scene } = ctx;
     const viewerPath = '/assets/scripts/orbitviewer.ts';
@@ -401,6 +434,14 @@ export const showroomTemplate: ProjectTemplate = {
       500
     );
     camera.scripts = [new ScriptAttachment(viewerPath, { target })];
+    await addHud(ctx, VIEWER_HUD_SCRIPT, {
+      title: 'Display Model',
+      help: 'Look around',
+      controls: [
+        ['Drag', 'Turn'],
+        ['Wheel', 'Zoom']
+      ]
+    });
   }
 };
 
