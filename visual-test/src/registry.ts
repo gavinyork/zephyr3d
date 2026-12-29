@@ -1,5 +1,6 @@
 import type { VisualScene } from './types';
 import { uiAtlas, uiControls, uiShapes, uiText, uiTheme } from './scenes/ui';
+import { text3d } from './scenes/text';
 import { sanityOrientation } from './scenes/sanity-orientation';
 import {
   hair,
@@ -255,6 +256,8 @@ export const SCENES: VisualScene[] = [
   physicsMeshGround,
   physicsJoints,
   physicsVehicle,
+  // Text in the scene.
+  text3d,
   // User interface.
   uiShapes,
   uiText,

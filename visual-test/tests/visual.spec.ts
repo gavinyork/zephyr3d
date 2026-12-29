@@ -235,6 +235,7 @@ const REGRESSION_SCENE_NAMES = [
   'physics-mesh-ground',
   'physics-joints',
   'physics-vehicle',
+  'text-3d',
   'ui-shapes',
   'ui-text',
   'ui-controls',

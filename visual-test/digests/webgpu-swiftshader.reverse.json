@@ -928,6 +928,14 @@
       },
       "size": 512
     },
+    "text-3d": {
+      "accepted": {
+        "win32-x64": [
+          "329e15f0c3b368867094a283cc44817f"
+        ]
+      },
+      "size": 512
+    },
     "transmission-rect-backlit": {
       "accepted": {
         "linux-x64": [

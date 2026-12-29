@@ -739,6 +739,14 @@
       },
       "size": 512
     },
+    "text-3d": {
+      "accepted": {
+        "win32-x64": [
+          "868fe679eb327ad0afe3eee81dd23c59"
+        ]
+      },
+      "size": 512
+    },
     "transmission-rect-backlit": {
       "accepted": {
         "linux-x64": [

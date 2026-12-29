@@ -1,13 +1,5 @@
 import type { Texture2D } from '@zephyr3d/device';
-import type {
-  FontAsset,
-  GlyphContour,
-  GlyphData,
-  GlyphFont,
-  UIBoxStyle,
-  UIPainter,
-  UIProps
-} from '@zephyr3d/scene';
+import type { GlyphFont, ImageAtlasRegionData, UIBoxStyle, UIPainter, UIProps } from '@zephyr3d/scene';
 import { MemoryFS } from '@zephyr3d/base';
 import {
   getDevice,
@@ -35,6 +27,7 @@ import {
 } from '@zephyr3d/scene';
 import type { VisualScene } from '../types';
 import { bareScene } from './common';
+import { createTestFont } from './test-font';
 
 /** A document in units of pixels, on a plain background */
 function createDocument(size: number) {
@@ -214,111 +207,13 @@ export const uiShapes: VisualScene = {
   overlay: (target) => shapes!.render(target)
 };
 
-// ---- Text, in a font made here: images of system fonts would differ from machine to machine
+// ---- Text
 
-const polygon = (points: [number, number][]): GlyphContour =>
-  points.map(([x, y]) => ({ x, y, onCurve: true }));
-
-/** An ellipse of quadratic curves */
-function ellipse(cx: number, cy: number, rx: number, ry: number, clockwise: boolean): GlyphContour {
-  const count = 8;
-  const k = 1 / Math.cos(Math.PI / count);
-  return Array.from({ length: count * 2 }, (_, i) => {
-    const angle = ((clockwise ? -1 : 1) * i * Math.PI) / count;
-    const r = i % 2 ? k : 1;
-    return {
-      x: Math.round(cx + rx * r * Math.cos(angle)),
-      y: Math.round(cy + ry * r * Math.sin(angle)),
-      onCurve: i % 2 === 0
-    };
-  });
-}
-
-const GLYPHS: Record<string, GlyphContour[]> = {
-  E: [
-    polygon([
-      [80, 0],
-      [80, 700],
-      [520, 700],
-      [520, 610],
-      [180, 610],
-      [180, 400],
-      [470, 400],
-      [470, 310],
-      [180, 310],
-      [180, 90],
-      [530, 90],
-      [530, 0]
-    ])
-  ],
-  O: [ellipse(400, 350, 330, 360, true), ellipse(400, 350, 220, 260, false)],
-  L: [
-    polygon([
-      [80, 0],
-      [80, 700],
-      [180, 700],
-      [180, 90],
-      [480, 90],
-      [480, 0]
-    ])
-  ],
-  V: [
-    polygon([
-      [20, 700],
-      [130, 700],
-      [320, 140],
-      [510, 700],
-      [620, 700],
-      [370, 0],
-      [270, 0]
-    ])
-  ],
-  i: [
-    polygon([
-      [80, 0],
-      [80, 500],
-      [170, 500],
-      [170, 0]
-    ]),
-    ellipse(125, 630, 62, 62, true)
-  ],
-  '…': [ellipse(120, 60, 60, 60, true), ellipse(360, 60, 60, 60, true), ellipse(600, 60, 60, 60, true)],
-  ' ': []
-};
-const CHARACTERS = Object.keys(GLYPHS);
-
-const font = {
-  metrics: { unitsPerEm: 1000, ascent: 800, descent: -200, lineGap: 100 },
-  msdfGlyphSize: 64,
-  msdfAtlasPageSize: 512,
-  findGlyph: (grapheme: string) => CHARACTERS.indexOf(grapheme) + 1,
-  getAdvance: (index: number) => font.getGlyph(index)!.advanceWidth,
-  getKerning: () => 0,
-  getGlyph(index: number): GlyphData | null {
-    const contours = GLYPHS[CHARACTERS[index - 1]];
-    if (!contours) {
-      return null;
-    }
-    const points = contours.flat();
-    const xs = points.length > 0 ? points.map(({ x }) => x) : [0];
-    const ys = points.length > 0 ? points.map(({ y }) => y) : [0];
-    const xMax = Math.max(...xs);
-    return {
-      glyphIndex: index,
-      advanceWidth: points.length > 0 ? xMax + 60 : 300,
-      leftSideBearing: Math.min(...xs),
-      xMin: Math.min(...xs),
-      yMin: Math.min(...ys),
-      xMax,
-      yMax: Math.max(...ys),
-      contours
-    };
-  }
-};
+const font = createTestFont();
 
 class TestText extends UIText {
   protected getFonts(): GlyphFont[] {
-    return [font as unknown as FontAsset];
+    return [font];
   }
 }
 
@@ -390,7 +285,7 @@ export const uiText: VisualScene = {
 
 class TestInput extends UITextInput {
   protected getFonts(): GlyphFont[] {
-    return [font as unknown as FontAsset];
+    return [font];
   }
 }
 
@@ -554,10 +449,10 @@ export const uiAtlas: VisualScene = {
     const { document, place } = createDocument(size);
     atlasDocument = document;
     const texture = createAtlasTexture();
-    const regions = [
-      { name: 'panel', rect: [3, 5, 24, 24] as const, border: [8, 8, 8, 8] as const },
-      { name: 'check', rect: [32, 5, 12, 8] as const },
-      { name: 'disk', rect: [40, 30, 16, 16] as const, trim: [2, 0, 2, 8] as const }
+    const regions: ImageAtlasRegionData[] = [
+      { name: 'panel', rect: [3, 5, 24, 24], border: [8, 8, 8, 8] },
+      { name: 'check', rect: [32, 5, 12, 8] },
+      { name: 'disk', rect: [40, 30, 16, 16], trim: [2, 0, 2, 8] }
     ];
     const atlas = new ImageAtlas({ image: '', size: [64, 64], regions });
     // The same one for a texture of half the size
