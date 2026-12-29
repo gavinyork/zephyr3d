@@ -115,6 +115,8 @@ export type PropertyAccessorOptions = {
    * property. Empty when there is none, and then the property has no meaning.
    */
   imageAtlas?: (object: any) => string;
+  /** The property is a text for which there are some values to choose from, such as the names of something. */
+  suggestions?: (object: any) => readonly string[];
   /** Accept scene hierarchy node drag-drop in the inspector. */
   sceneNode?: PropertySceneNodeOptions;
   /** Render object-array entries inline instead of expandable nested groups. */

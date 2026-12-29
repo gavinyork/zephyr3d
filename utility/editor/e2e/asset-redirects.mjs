@@ -400,6 +400,7 @@ const WRITING_TOOLS = {
   asset_copy: ['txt', (path) => ({ from: '/assets/w/source.txt', to: path })],
   asset_move: ['txt', (path) => ({ moves: [{ from: '/assets/w/source.txt', to: path }] })],
   asset_delete: ['txt', (path) => ({ paths: [path], force: true })],
+  atlas_create: ['zatlas', (path) => ({ path, overwrite: true })],
   asset_import_model: [
     'zprefab',
     () => ({ src_path: '/assets/w/model.obj', dest_dir: '/assets/w', name: 'old' })
@@ -451,6 +452,7 @@ const OTHER_TOOLS_WITH_PATHS = [
   'node_animation_set',
   'foliage_set_layers',
   'sdf_bake',
+  'atlas_edit',
   'ui_edit',
   'ui_undo'
 ];

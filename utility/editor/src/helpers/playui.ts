@@ -4,6 +4,7 @@
 import type { UIDocument, UIElement } from '@zephyr3d/scene';
 import {
   UIControl,
+  UIInstance,
   UIPanel,
   UIProgressBar,
   UIScrollView,
@@ -27,6 +28,26 @@ function forEachElement(element: UIElement, visit: (element: UIElement) => void)
 function getPath(element: UIElement): string {
   const { parent } = element;
   return parent ? `${parent.parent ? getPath(parent) : ''}/${parent.children.indexOf(element)}` : '/';
+}
+
+/** The instance of another interface an element is in */
+function getInstance(element: UIElement): UIInstance | null {
+  for (let panel = element.parent; panel; panel = panel.parent) {
+    if (panel instanceof UIInstance) {
+      return panel;
+    }
+  }
+  return null;
+}
+
+/** Whether a name or path means an element. One in an instance also has the name of that before its own. */
+function isMeant(ref: string, element: UIElement): boolean {
+  if (ref === element.name || ref === getPath(element)) {
+    return true;
+  }
+  const at = ref.length - element.name.length - 1;
+  const instance = at > 0 && element.name && ref.endsWith(`/${element.name}`) ? getInstance(element) : null;
+  return !!instance && isMeant(ref.slice(0, at), instance);
 }
 
 function isShown(element: UIElement): boolean {
@@ -57,9 +78,11 @@ function describeElement(document: UIDocument, element: UIElement) {
   const text = element instanceof UIText || element instanceof UIControl ? getText(element) : '';
   const hasValue =
     element instanceof UIProgressBar || element instanceof UIToggle || element instanceof UITextInput;
+  const instance = getInstance(element);
   return {
     name: element.name,
     path: getPath(element),
+    ...(instance ? { instance: instance.name || getPath(instance) } : {}),
     class: cls?.name ?? element.constructor.name,
     rect: [x, y, width, height].map((value) => Math.round(value * 10) / 10),
     shown: isShown(element),
@@ -88,17 +111,15 @@ export function queryUI(filter: unknown): { ui?: unknown[]; ui_missing?: string[
     const elements: unknown[] = [];
     let truncated = false;
     forEachElement(document.root, (element) => {
-      const ref = wanted?.find((ref) => ref === element.name || ref === getPath(element));
-      if (wanted ? ref === undefined : !element.name && !(element instanceof UIText)) {
+      const refs = wanted?.filter((ref) => isMeant(ref, element));
+      if (refs ? refs.length === 0 : !element.name && !(element instanceof UIText)) {
         return;
       }
       if (count >= MAX_ELEMENTS) {
         truncated = true;
         return;
       }
-      if (ref !== undefined) {
-        missing.delete(ref);
-      }
+      refs?.forEach((ref) => missing.delete(ref));
       count++;
       elements.push(describeElement(document, element));
     });
@@ -121,7 +142,7 @@ function findTarget(ref: unknown): { document: UIDocument; element: UIElement } 
   for (const document of getEngine().ui.documents) {
     document.updateLayout();
     forEachElement(document.root, (element) => {
-      if (element.name === ref || getPath(element) === ref) {
+      if (isMeant(ref, element)) {
         found.push({ document, element });
       }
     });

@@ -3,6 +3,7 @@ import type { Texture2D } from '@zephyr3d/device';
 import {
   CopyBlitter,
   IMAGE_ATLAS_EXTENSION,
+  UI_THEME_EXTENSION,
   fetchSampler,
   getDevice,
   getEngine,
@@ -348,12 +349,12 @@ export class AtlasAssetThumbnailProvider extends ImageAssetThumbnailProvider {
   }
 }
 
-/** Shows user interface files as they look on the screen they are made for */
+/** Shows user interfaces as they look on the screen they are made for, and themes with their samples */
 export class UIAssetThumbnailProvider implements AssetThumbnailProvider {
   readonly id = 'ui';
 
   matches(request: AssetThumbnailRequest) {
-    return request.mimeType === mimeTypeOf('.zui');
+    return [mimeTypeOf('.zui'), mimeTypeOf(UI_THEME_EXTENSION)].includes(request.mimeType);
   }
 
   getVariantKey(request: AssetThumbnailRequest) {
@@ -363,7 +364,7 @@ export class UIAssetThumbnailProvider implements AssetThumbnailProvider {
   async load(request: AssetThumbnailRequest): Promise<AssetThumbnailResult> {
     const text = (await request.vfs.readFile(request.path, { encoding: 'utf8' })) as string;
     const document = await withoutPreloadRecording(async () => {
-      const document = await createDocument(parseUIFile(text));
+      const document = await createDocument(parseUIFile(text), request.path);
       await whenDocumentReady(document);
       return document;
     });

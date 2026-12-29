@@ -5,8 +5,10 @@ import {
   UICanvasSlot,
   UIDocument,
   UIElement,
+  UIInstance,
   UIPanel,
   UIStack,
+  UITheme,
   getEngine,
   getUISlotProperties,
   parseUIColor,
@@ -66,7 +68,8 @@ export const UI_CLASS_NAMES = [
   'UITextInput',
   'UIText',
   'UIImage',
-  'UIProgressBar'
+  'UIProgressBar',
+  'UIInstance'
 ];
 
 /** Points of a canvas an element can be attached to by name, as [min x, min y, max x, max y] */
@@ -104,6 +107,16 @@ export function getElementClass(element: UIElement): SerializableClass {
     throw new Error(`The class of '${element.name || element.constructor.name}' is not known`);
   }
   return cls;
+}
+
+/** Whether elements can be put into one. What an instance shows is in another file, and not changed here. */
+export function isContainer(element: Nullable<UIElement>): element is UIPanel {
+  return element instanceof UIPanel && !element.isolated;
+}
+
+/** The elements in a container, none for another element or an instance */
+export function getChildElements(element: UIElement): readonly UIElement[] {
+  return isContainer(element) ? element.children : [];
 }
 
 /** Name to show for the class of an element: Button, or that of the script */
@@ -533,7 +546,7 @@ export async function addElement(
   index?: number,
   created?: UIElement[]
 ): Promise<UIElement> {
-  if (!(container instanceof UIPanel)) {
+  if (!isContainer(container)) {
     throw new Error(
       `${getClassLabel(getElementClass(container).name)} can not have children; put it into a container such as a Canvas or an Overlay`
     );
@@ -609,14 +622,13 @@ export function getSlotValues(slot: UISlot) {
 export function getElementSpec(element: UIElement): UIElementSpec {
   const properties = getElementValues(element);
   const slot = element.parent ? getSlotValues(element.slot) : {};
+  const children = getChildElements(element);
   return {
     class: getElementClass(element).name,
     ...(element.name ? { name: element.name } : {}),
     ...(Object.keys(properties).length > 0 ? { properties } : {}),
     ...(Object.keys(slot).length > 0 ? { slot } : {}),
-    ...(element instanceof UIPanel && element.children.length > 0
-      ? { children: element.children.map(getElementSpec) }
-      : {})
+    ...(children.length > 0 ? { children: children.map(getElementSpec) } : {})
   };
 }
 
@@ -628,6 +640,9 @@ export function setDocumentProperties(document: UIDocument, values: Record<strin
   const { scripts, ...rest } = values;
   let attachments: Nullable<ScriptAttachment[]> = null;
   if (scripts !== undefined) {
+    if (document instanceof UITheme) {
+      throw new Error('A theme has no scripts');
+    }
     if (!Array.isArray(scripts)) {
       throw new Error('scripts takes an array of { script, config }');
     }
@@ -642,7 +657,7 @@ export function setDocumentProperties(document: UIDocument, values: Record<strin
       return new ScriptAttachment(script, config ?? null);
     });
   }
-  assign(document, getProperties(document), rest, 'The document');
+  assign(document, getProperties(document), rest, document instanceof UITheme ? 'A theme' : 'The document');
   if (attachments) {
     document.scripts = attachments;
   }
@@ -686,11 +701,11 @@ export async function describeElementClass(name: string): Promise<UIClassInfo> {
   const cls = getElementClass(element);
   const info: UIClassInfo = {
     name: cls.name,
-    container: element instanceof UIPanel,
+    container: isContainer(element),
     ...(cls.name.startsWith('/') ? { script: cls.name } : {}),
     properties: getProperties(element).map((prop) => describeProperty(prop, element))
   };
-  if (element instanceof UIPanel) {
+  if (isContainer(element)) {
     const slot = new element.slotClass();
     const props = getUISlotProperties(slot, manager()) as PropertyAccessor<any>[];
     if (props.length > 0) {
@@ -699,6 +714,13 @@ export async function describeElementClass(name: string): Promise<UIClassInfo> {
   }
   element.dispose();
   return info;
+}
+
+export function describeTheme(): UIPropertyInfo[] {
+  const theme = new UITheme();
+  const properties = getProperties(theme).map((prop) => describeProperty(prop, theme));
+  theme.dispose();
+  return properties;
 }
 
 export function describeDocument(): UIPropertyInfo[] {
@@ -730,7 +752,7 @@ export function getElementPath(element: UIElement): string {
 export function findElementByPath(document: UIDocument, path: string): Nullable<UIElement> {
   let element: Nullable<UIElement> = document.root;
   for (const index of path.split('/').filter((part) => part !== '')) {
-    element = element instanceof UIPanel ? (element.children[Number(index)] ?? null) : null;
+    element = element ? (getChildElements(element)[Number(index)] ?? null) : null;
   }
   return element;
 }
@@ -740,12 +762,15 @@ export function listElements(document: UIDocument): UIElement[] {
   const result: UIElement[] = [];
   const visit = (element: UIElement) => {
     result.push(element);
-    if (element instanceof UIPanel) {
-      element.children.forEach(visit);
-    }
+    getChildElements(element).forEach(visit);
   };
   visit(document.root);
   return result;
+}
+
+/** The elements of a document that show other user interfaces */
+export function listInstances(document: UIDocument): UIInstance[] {
+  return listElements(document).filter((element) => element instanceof UIInstance);
 }
 
 /**

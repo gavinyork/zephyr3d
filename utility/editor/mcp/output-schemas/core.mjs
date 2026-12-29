@@ -42,6 +42,7 @@ const projectSettings = obj(
     favicon: str("Icon of the build page; '' for none"),
     startup_scene: str("Scene the build opens; '' for none"),
     startup_script: str("Script the build runs before loading the startup scene; '' for none"),
+    ui_theme: str("Theme of the user interfaces that have none of their own; '' for none"),
     default_splash: bool('Whether the build shows the engine splash screen while starting'),
     splash_background: str("Splash screen color as #rrggbb; '' for the default"),
     preferred_rhi: arr(

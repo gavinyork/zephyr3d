@@ -31,6 +31,7 @@ import { eventBus } from '../core/eventbus';
 import type { SceneHierarchyNodePickerPayload } from './scenehierarchy';
 import type { VFSRendererAssetPickerPayload } from './vfsrenderer';
 import { matchesMimeType } from '../helpers/mimematch';
+import { renderEditableCombo } from './editablecombo';
 import { renderRegionField } from './regionpicker';
 import { CustomInputTextFlags, customTextInput, requestCustomTextInputFocus } from './textinput';
 
@@ -1836,6 +1837,18 @@ export class PropertyEditor extends Observable<{
               tmpProperty.str[0] = value.options.enum.values[val[0]] as string;
               needRefresh = true;
             }
+          } else if (value.options?.suggestions) {
+            const suggestions = [...value.options.suggestions(object)];
+            const width = ImGui.GetContentRegionAvail().x;
+            changed =
+              renderEditableCombo(
+                '##value',
+                tmpProperty.str as [string],
+                suggestions,
+                width,
+                readonly,
+                ' '
+              ) && !readonly;
           } else if (atlasPath) {
             const region = renderRegionField(atlasPath, tmpProperty.str[0], readonly);
             if (region !== null) {

@@ -20,6 +20,7 @@ function describeSettings(settings: ProjectSettings) {
     favicon: settings.favicon ?? '',
     startup_scene: settings.startupScene ?? '',
     startup_script: settings.startupScript ?? '',
+    ui_theme: settings.uiTheme ?? '',
     default_splash: settings.defaultSplash !== false,
     splash_background: settings.splashBackground ?? '',
     preferred_rhi: [...(settings.preferredRHI ?? [])],
@@ -115,6 +116,10 @@ export async function setProjectSettingsTool(editor: Editor, params: any) {
       settings.startupScript =
         (await assetPathSetting('startup_script', params.startup_script, SCRIPT_EXTENSIONS)) || undefined;
       changed.push('startup_script');
+    }
+    if (has('ui_theme')) {
+      settings.uiTheme = (await assetPathSetting('ui_theme', params.ui_theme, ['.ztheme'])) || undefined;
+      changed.push('ui_theme');
     }
     if (has('default_splash')) {
       settings.defaultSplash = booleanSetting('default_splash', params.default_splash);

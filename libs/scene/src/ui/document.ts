@@ -9,13 +9,14 @@ import type { FontAsset } from '../text/font';
 import type { GlyphFont } from '../text/runtime/glyph_font';
 import { SystemFont } from '../text/runtime/system_font';
 import type { UIElement } from './element';
-import { UIPanel } from './element';
+import { UIPanel, getIsolatedContainer } from './element';
 import type { UINavigationDirection, UINavigationEvent, UIPointerEventType, UIPointerInput } from './events';
 import { UIPointerEvent } from './events';
 import type { UIManager } from './manager';
 import { UIPainter } from './painter';
 import { UICanvas } from './panels';
 import { QuadBatch } from './quad_batch';
+import type { UITheme, UIThemeStyles } from './theme';
 import type { UIImagePart, UIRect, UIScaleMode, UISize } from './types';
 import { UITransform } from './types';
 
@@ -66,6 +67,9 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
   private _zOrder = 0;
   private _font = '';
   private _fontFamily = '';
+  private _theme = '';
+  /** The one of {@link UIManager.theme} the elements were asked to look like last */
+  private _managerTheme = '';
   private _defaultFocus = '';
   private _scripts: ScriptAttachment[] = [];
   private _targetWidth = 0;
@@ -88,6 +92,7 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
   /** Regions that were asked for and do not exist, to tell about each only once */
   private readonly _missingRegions: Set<string> = new Set();
   private readonly _fonts: Map<string, Resource<FontAsset>> = new Map();
+  private readonly _themes: Map<string, Resource<UITheme>> = new Map();
   private readonly _loading: Set<Promise<void>> = new Set();
   /**
    * Whether the document is being edited: elements are shown as they are set up. {@link UIElement.update}
@@ -177,7 +182,25 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
       this._manager?._documentChanged();
     }
   }
-  /** Font file for text that has none itself, that of {@link UIManager.font} when empty */
+  /**
+   * How elements look where they do not say it themselves: a `.ztheme` file, see {@link UITheme}. That of
+   * {@link UIManager.theme} when empty.
+   */
+  get theme() {
+    return this._theme;
+  }
+  set theme(value: string) {
+    this._theme = value ?? '';
+    this._themeChanged();
+  }
+  /** The theme in use, null while it is loading or when there is none */
+  get currentTheme(): Nullable<UITheme> {
+    return this.getTheme(this._root) ?? null;
+  }
+  /**
+   * Font file for text that has none itself. When empty, that of the theme, or else of
+   * {@link UIManager.font}.
+   */
   get font() {
     return this._font;
   }
@@ -223,11 +246,11 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
   get statistics() {
     return { drawCalls: this._batch.drawCallCount, quads: this._batch.quadCount };
   }
-  /** Finds the first element with a name, null if there is none */
+  /** Finds the first element with a name, null if there is none. Not in a {@link UIInstance}, see there. */
   find(name: string): Nullable<UIElement> {
     return this._root.name === name
       ? this._root
-      : this._root instanceof UIPanel
+      : this._root instanceof UIPanel && !this._root.isolated
         ? this._root.find(name)
         : null;
   }
@@ -239,14 +262,7 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
    * @throws If there is no such element, or if it is of another class
    */
   get<T extends UIElement = UIElement>(name: string, type?: GenericConstructor<T>): T {
-    const element = this.find(name);
-    if (!element) {
-      throw new Error(`UIDocument: there is no element '${name}'`);
-    }
-    if (type && !(element instanceof type)) {
-      throw new Error(`UIDocument: '${name}' is a ${element.constructor.name}, not a ${type.name}`);
-    }
-    return element as T;
+    return checkElement(this.find(name), name, type);
   }
   /** Closes the document if it is open, and disposes it */
   close() {
@@ -270,11 +286,12 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
       this._textures.clear();
       this._atlases.clear();
       this._fonts.clear();
+      this._themes.clear();
     }
   }
   /**
-   * Loads images, image atlases and fonts again. To call after their files were changed, and after
-   * {@link AssetManager.invalidateAsset}.
+   * Loads images, image atlases, fonts, themes and interfaces shown by a {@link UIInstance} again. To call
+   * after their files were changed, and after {@link AssetManager.invalidateAsset}.
    *
    * @param path - Path of the file
    * @returns Whether the document uses it
@@ -283,7 +300,10 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
     let used = false;
     const { VFS } = getEngine();
     const wanted = VFS.resolvePath(path);
-    for (const resources of [this._textures, this._atlases, this._fonts] as Map<
+    forEach(this._root, (element) => {
+      used = element._reloadAsset(wanted) || used;
+    });
+    for (const resources of [this._textures, this._atlases, this._fonts, this._themes] as Map<
       string,
       Resource<unknown>
     >[]) {
@@ -300,7 +320,7 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
     }
     return used;
   }
-  /** Resolves when all images and fonts used so far are loaded, and all text can be drawn */
+  /** Resolves when everything used so far is loaded, such as images and fonts, and all text can be drawn */
   async whenReady(): Promise<void> {
     while (!this._disposed) {
       // Elements ask for what they need when they are laid out and drawn
@@ -334,6 +354,11 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
   }
   /** Brings the places of all elements up to date, if anything changed since the last time */
   updateLayout() {
+    const theme = this.uiManager?.theme ?? '';
+    if (theme !== this._managerTheme) {
+      this._managerTheme = theme;
+      this._themeChanged();
+    }
     if (this._layoutDirty) {
       this._layoutDirty = false;
       this._scale = this.calcScale();
@@ -870,7 +895,11 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
   /** The element that was set for a direction, or the first one in it that can have the focus */
   private findFocusTarget(from: UIElement, direction: UINavigationDirection): Nullable<UIElement> {
     const name = from.getFocusTarget(direction);
-    const element = name ? this.find(name) : null;
+    return name ? this.findFocusable(name, getIsolatedContainer(from)) : null;
+  }
+  /** The element with a name, or the first one in it that can have the focus */
+  private findFocusable(name: string, scope: Nullable<UIPanel>): Nullable<UIElement> {
+    const element = (scope ?? this).find(name);
     if (!element || isFocusable(element)) {
       return element;
     }
@@ -887,8 +916,8 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
     }
   }
   private findDefaultFocus(): Nullable<UIElement> {
-    const element = this._defaultFocus ? this.find(this._defaultFocus) : null;
-    if (element && isFocusable(element)) {
+    const element = this._defaultFocus ? this.findFocusable(this._defaultFocus, null) : null;
+    if (element) {
       return element;
     }
     const candidates: UIElement[] = [];
@@ -917,10 +946,7 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
   }
   /** @internal */
   _setManager(manager: Nullable<UIManager>) {
-    if (manager !== this._manager) {
-      this._manager = manager;
-      this.invalidateText();
-    }
+    this._manager = manager;
   }
   /** @internal */
   _layoutChanged() {
@@ -933,6 +959,18 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
   /** @internal */
   _paintChanged() {
     this._paintDirty = true;
+  }
+  /** @internal */
+  _themeChanged() {
+    forEach(this._root, (element) => element._themeChanged());
+  }
+  /**
+   * Lets {@link UIDocument.whenReady} wait for something
+   * @internal
+   */
+  _waitFor(loading: Promise<void>) {
+    this._loading.add(loading);
+    void loading.finally(() => this._loading.delete(loading));
   }
   /** @internal */
   _requestUpdate(element: UIElement) {
@@ -949,6 +987,24 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
       this.releaseInput(element, true);
     }
     forEach(element, (e) => e.onStateChanged());
+  }
+  /**
+   * What the theme has for an element, null while it is loading
+   * @internal
+   */
+  _getThemeStyles(element: UIElement): Nullable<UIThemeStyles> {
+    const theme = this.getTheme(element);
+    return theme === undefined ? NO_THEME_STYLES : theme && theme.getStyles(element);
+  }
+  /** @returns undefined if there is none, null while it is loading */
+  private getTheme(element: UIElement): Nullable<UITheme> | undefined {
+    const path = this._theme || this.uiManager?.theme;
+    return path
+      ? this.getResource(this._themes, path, element, () => getEngine().resourceManager.fetchUITheme(path))
+      : undefined;
+  }
+  private get uiManager() {
+    return this._manager ?? getApp()?.engine?.ui ?? null;
   }
   /** @internal */
   _getAtlas(path: string, element: UIElement): Nullable<ImageAtlas> {
@@ -993,13 +1049,14 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
   }
   /** @internal */
   _getFonts(font: string, family: string, weight: number, italic: boolean, element: UIElement): GlyphFont[] {
-    const manager = this._manager ?? getApp()?.engine?.ui ?? null;
-    const path = font || this._font || manager?.font;
+    const manager = this.uiManager;
+    const theme = this.getTheme(element);
+    const path = font || this._font || theme?.font || manager?.font;
     const asset = path
       ? this.getResource(this._fonts, path, element, () => getEngine().resourceManager.fetchFontAsset(path))
       : null;
     const system = SystemFont.get({
-      family: family || this._fontFamily || manager?.fontFamily,
+      family: family || this._fontFamily || theme?.fontFamily || manager?.fontFamily,
       weight,
       italic
     });
@@ -1044,7 +1101,11 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
           resource.waiting = null;
           for (const element of waiting ?? []) {
             if (element.document === this) {
-              element.invalidateLayout();
+              if ((resources as Map<string, unknown>) === this._themes) {
+                element._themeChanged();
+              } else {
+                element.invalidateLayout();
+              }
             }
           }
         }
@@ -1085,6 +1146,26 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
     // Any element may show text
     forEach(this._root, (element) => element.invalidateLayout());
   }
+}
+
+const NO_THEME_STYLES: UIThemeStyles = { samples: [], named: 0 };
+
+/**
+ * Makes sure that an element was found and has the right class
+ * @internal
+ */
+export function checkElement<T extends UIElement>(
+  element: Nullable<UIElement>,
+  name: string,
+  type?: GenericConstructor<T>
+): T {
+  if (!element) {
+    throw new Error(`UI: there is no element '${name}'`);
+  }
+  if (type && !(element instanceof type)) {
+    throw new Error(`UI: '${name}' is a ${element.constructor.name}, not a ${type.name}`);
+  }
+  return element as T;
 }
 
 function attach(root: UIElement, document: Nullable<UIDocument>) {

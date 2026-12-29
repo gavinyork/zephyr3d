@@ -1,34 +1,42 @@
 import type { UIElement } from '@zephyr3d/scene';
-import { UIDocument, getEngine, registerScriptElements } from '@zephyr3d/scene';
+import { UIDocument, UIPanel, UITheme, getEngine, registerScriptElements } from '@zephyr3d/scene';
 import type { CommandOrigin } from '../command';
 import type { SessionFile } from './assetsession';
 import { AssetSession, toCurrentPaths } from './assetsession';
-import { findElementByPath, getElementPath, listElements } from './uielements';
+import { findElementByPath, getElementPath, listElements, listInstances } from './uielements';
 
 /** How long to wait for images and glyphs before a document is shown without them */
 const READY_TIMEOUT = 2000;
 
-/** Data of a user interface file */
+/** Data of a file with a user interface or a theme */
 export function parseUIFile(text: string): Record<string, unknown> {
   const content = JSON.parse(text);
-  if (content?.type !== 'UIDocument' || !content.data) {
+  if (!['UIDocument', 'UITheme'].includes(content?.type) || !content.data) {
     throw new Error('This is not a user interface');
   }
   return content.data;
 }
 
-export function formatUIFile(data: unknown) {
-  return JSON.stringify({ type: 'UIDocument', data }, null, 2);
+/** @param data - A serialized document or theme */
+export function formatUIFile(data: object) {
+  const { ClassName: type } = data as { ClassName: string };
+  return JSON.stringify({ type, data }, null, 2);
 }
 
 /**
  * Makes a document from its data, with the element classes of the project it uses
  *
+ * @param path - The file it is in
  * @param designMode - Whether it is for editing, where elements are not animated
  */
-export async function createDocument(data: Record<string, unknown>, designMode = true): Promise<UIDocument> {
+export async function createDocument(
+  data: Record<string, unknown>,
+  path: string,
+  designMode = true
+): Promise<UIDocument> {
   await registerScriptElements(data, getEngine());
-  const document = await getEngine().resourceManager.deserializeObject<UIDocument>({ designMode }, data);
+  const context = { designMode, path };
+  const document = await getEngine().resourceManager.deserializeObject<UIDocument>(context, data);
   if (!(document instanceof UIDocument)) {
     throw new Error('This is not a user interface');
   }
@@ -45,7 +53,7 @@ export async function whenDocumentReady(document: UIDocument, timeout = READY_TI
 }
 
 /**
- * A user interface file being edited. Undoing makes a new document of it: hold on to elements through
+ * A user interface or a theme being edited. Undoing makes a new document of it: hold on to elements through
  * the selection or by path.
  */
 export class UIEditSession extends AssetSession {
@@ -58,13 +66,17 @@ export class UIEditSession extends AssetSession {
   /** @throws If the file can not be read, is no user interface, or uses an element that can not be loaded */
   static async load(file: SessionFile): Promise<UIEditSession> {
     const fileText = await file.readText();
-    const document = await createDocument(parseUIFile(fileText));
+    const document = await createDocument(parseUIFile(fileText), file.path);
     document.setTargetSize(document.designWidth, document.designHeight);
     await whenDocumentReady(document);
     return new UIEditSession(file, document, toCurrentPaths(await serialize(document)), fileText);
   }
   get document() {
     return this._document;
+  }
+  /** Whether it is a theme, which holds samples instead of an interface */
+  get isTheme() {
+    return this._document instanceof UITheme;
   }
   get selection(): readonly UIElement[] {
     return this._selection;
@@ -121,6 +133,19 @@ export class UIEditSession extends AssetSession {
     return this.exclusive(async () => {
       await this.record('Edit', 'user');
       await this.updateClasses();
+      // What is in other files is made anew by loading those again
+      const manager = getEngine().resourceManager;
+      for (const instance of listInstances(this._document)) {
+        const isScripted = instance.children.some(function check(element: UIElement): boolean {
+          const name = manager.getClassByObject(element)?.name;
+          return (
+            !name || name.startsWith('/') || (element instanceof UIPanel && element.children.some(check))
+          );
+        });
+        if (isScripted) {
+          this._document.reloadAsset(instance.source);
+        }
+      }
     });
   }
 
@@ -131,7 +156,7 @@ export class UIEditSession extends AssetSession {
     return formatUIFile(data);
   }
   protected override async fromFileText(fileText: string) {
-    const document = await createDocument(parseUIFile(fileText));
+    const document = await createDocument(parseUIFile(fileText), this.path);
     try {
       return await serialize(document);
     } finally {
@@ -142,7 +167,7 @@ export class UIEditSession extends AssetSession {
     return this._selection.map(getElementPath);
   }
   protected override async show(text: string, selection: string[]) {
-    const document = await createDocument(JSON.parse(text));
+    const document = await createDocument(JSON.parse(text), this.path);
     document.setTargetSize(document.designWidth, document.designHeight);
     // The old one stays until this one can be shown completely
     await whenDocumentReady(document);

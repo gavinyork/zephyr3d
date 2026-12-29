@@ -7,13 +7,14 @@ export const message = (err: unknown) => (err instanceof Error ? err.message : S
 
 /**
  * The path a tool is to work on, as the file is called now
- * @throws If it is no path of a file with that extension that may be edited
+ * @throws If it is no path of a file with one of the extensions that may be edited
  */
-export function requireAssetPath(params: any, extension: string, example: string, isNew = false) {
+export function requireAssetPath(params: any, extensions: readonly string[], example: string, isNew = false) {
   const vfs = ProjectService.VFS;
   const path = typeof params?.path === 'string' ? vfs.normalizePath(params.path.trim()) : '';
-  if (!path.startsWith('/assets/') || !path.toLowerCase().endsWith(extension)) {
-    throw new Error(`\`path\` must be a ${extension} file under /assets, e.g. ${example}`);
+  const isKnown = extensions.some((extension) => path.toLowerCase().endsWith(extension));
+  if (!path.startsWith('/assets/') || !isKnown) {
+    throw new Error(`\`path\` must be a ${extensions.join(' or ')} file under /assets, e.g. ${example}`);
   }
   if (path.startsWith('/assets/@builtins/')) {
     throw new Error('Built-in assets cannot be edited');

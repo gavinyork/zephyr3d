@@ -8,8 +8,10 @@ import type {
   UIPainter,
   UIProps
 } from '@zephyr3d/scene';
+import { MemoryFS } from '@zephyr3d/base';
 import {
   getDevice,
+  getEngine,
   ImageAtlas,
   UIBox,
   UIButton,
@@ -19,6 +21,7 @@ import {
   UIGrid,
   UIHBox,
   UIImage,
+  UIInstance,
   UIOverlay,
   UIProgressBar,
   UIScrollView,
@@ -26,6 +29,7 @@ import {
   UISlider,
   UIText,
   UITextInput,
+  UITheme,
   UIToggle,
   UIVBox
 } from '@zephyr3d/scene';
@@ -609,4 +613,105 @@ export const uiAtlas: VisualScene = {
     });
   },
   overlay: (target) => atlasDocument!.render(target)
+};
+
+/** Writes documents and themes to files, for what is only loaded from there */
+async function writeFiles(files: Record<string, UIDocument>) {
+  const { VFS, resourceManager } = getEngine();
+  const memory = new MemoryFS();
+  for (const [name, document] of Object.entries(files)) {
+    const type = document instanceof UITheme ? 'UITheme' : 'UIDocument';
+    const data = await resourceManager.serializeObject(document);
+    await memory.writeFile(`/${name}`, JSON.stringify({ type, data }), { encoding: 'utf8', create: true });
+    document.dispose();
+  }
+  await VFS.unmount('/ui-files');
+  await VFS.mount('/ui-files', memory);
+}
+
+/** The slot of an inventory, whose colors all come from the theme */
+function createItemSlot() {
+  const root = new UICanvas();
+  const button = root.addChild(new UIButton().set({ name: 'use' }), { anchorMax: 1, offsets: 0 });
+  button.addChild(new UIBox().set({ styleName: 'icon', width: 28, height: 28 }), {
+    hAlign: 'center',
+    vAlign: 'center'
+  });
+  root.addChild(new UIProgressBar().set({ name: 'durability', value: 0.5 }), {
+    anchorMin: [0, 1],
+    anchorMax: 1,
+    offsets: [8, -12, 8, 6]
+  });
+  const document = new UIDocument(root);
+  document.designWidth = document.designHeight = 64;
+  return document;
+}
+
+function createTheme(...samples: UIElement[]) {
+  const root = new UIVBox();
+  samples.forEach((sample) => root.addChild(sample));
+  return new UITheme(root);
+}
+
+let themed: UIDocument[] = [];
+
+export const uiTheme: VisualScene = {
+  name: 'ui-theme',
+  description:
+    'The same interface with one theme at the left and another one at the right: a grid of instances of an item slot, the last three of them disabled, larger and turned, and controls below. The button at the bottom has a color of its own.',
+  async setup({ scene, size }) {
+    bareScene(scene);
+    themed.forEach((document) => document.dispose());
+    themed = [];
+    await writeFiles({
+      'slot.zui': createItemSlot(),
+      'blue.ztheme': createTheme(
+        new UIButton().set({ color: '#24476f', cornerRadius: 4, borderWidth: 2, borderColor: '#4a90d9' }),
+        new UIButton().set({ styleName: 'main', color: '#4a90d9' }),
+        new UIBox().set({ styleName: 'icon', color: '#9fd0ff', cornerRadius: 14 }),
+        new UIProgressBar().set({ color: '#101820', fillColor: '#50c878' }),
+        new UIToggle().set({ onColor: '#4a90d9', markColor: '#101820' }),
+        new UISlider().set({ fillColor: '#4a90d9' })
+      ),
+      'gold.ztheme': createTheme(
+        new UIButton().set({ color: '#5a3a1c', cornerRadius: [20, 4, 20, 4] }),
+        new UIButton().set({ styleName: 'main', borderWidth: 4, borderColor: '#ffd98a' }),
+        new UIBox().set({ styleName: 'icon', color: '#ffd98a' }),
+        new UIProgressBar().set({ color: '#2a1a0c', fillColor: '#d94a4a', cornerRadius: 3 }),
+        new UIToggle().set({ onColor: '#d9a441', cornerRadius: 12 }),
+        new UISlider().set({ fillColor: '#d9a441', thumbColor: '#ffd98a', thumbRadius: 3 })
+      )
+    });
+    const half = size / 2;
+    for (const [i, name] of ['blue', 'gold'].entries()) {
+      const { document, root, place } = createDocument(size);
+      if (i > 0) {
+        root.children[0].dispose();
+      }
+      document.theme = `/ui-files/${name}.ztheme`;
+      const x = i * half + 16;
+      const grid = place(new UIGrid(), x, 16, 224, 224);
+      grid.set({ columns: 3, columnSpacing: 12, rowSpacing: 12 });
+      for (let slot = 0; slot < 8; slot++) {
+        const instance = grid.addChild(new UIInstance().set({ source: '/ui-files/slot.zui' }));
+        if (slot === 5) {
+          instance.enabled = false;
+        } else if (slot === 6) {
+          instance.set({ width: 72, height: 72 });
+        } else if (slot === 7) {
+          instance.set({ rotation: 12 });
+        }
+      }
+      place(new UIButton().set({ styleName: 'main' }), x, 264, 104, 44);
+      place(new UIButton(), x + 120, 264, 104, 44);
+      place(new UIToggle().set({ value: true }), x, 330, 32, 32);
+      place(new UIToggle().set({ value: true, kind: 'switch' }), x + 48, 330, 64, 32);
+      place(new UISlider().set({ value: 0.6 }), x + 128, 330, 96, 32);
+      place(new UIProgressBar().set({ value: 0.7 }), x, 384, 224, 16);
+      place(new UIButton().set({ styleName: 'main', color: '#50c878' }), x, 420, 224, 60);
+      themed.push(document);
+    }
+    await Promise.all(themed.map((document) => document.whenReady()));
+  },
+  overlay: (target) => themed.forEach((document) => document.render(target))
 };

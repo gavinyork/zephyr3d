@@ -1,8 +1,9 @@
 import type { Nullable } from '@zephyr3d/base';
-import type { UIDocument, UIElement, UISize, UIRect } from '@zephyr3d/scene';
+import type { UIDocument, UIElement, UIPanel, UISize, UIRect } from '@zephyr3d/scene';
 import type { UIStack } from '@zephyr3d/scene';
-import { UIBox, UICanvasSlot, UIPanel, UIProgressBar, UITextInput } from '@zephyr3d/scene';
+import { UIBox, UICanvasSlot, UIProgressBar, UITextInput } from '@zephyr3d/scene';
 import type { UIElementSpec } from './uielements';
+import { isContainer } from './uielements';
 
 // What the canvas of the user interface editor does with elements: finding, moving, resizing and
 // anchoring them. Positions are in the units of the container of an element unless said otherwise.
@@ -14,7 +15,7 @@ const MIN_SIZE = 1;
 
 /** Whether an element shows where it is by itself, unlike containers that only place others */
 function isSolid(element: UIElement) {
-  return !(element instanceof UIPanel) || element instanceof UIBox;
+  return !isContainer(element) || element instanceof UIBox;
 }
 
 function visit(
@@ -29,7 +30,7 @@ function visit(
   const local = element.documentToLocal(x, y);
   const inside =
     local.x >= 0 && local.y >= 0 && local.x < element.actualWidth && local.y < element.actualHeight;
-  if (element instanceof UIPanel) {
+  if (isContainer(element)) {
     const clip = element.clipRect;
     const isSeen =
       local.x >= clip.x &&
@@ -83,7 +84,7 @@ export function pickContainer(document: UIDocument, x: number, y: number, except
 
 /** Whether other elements are put into one. Bars and text fields could have some, but seldom do. */
 function holdsElements(element: UIElement) {
-  return element instanceof UIPanel && !(element instanceof UIProgressBar || element instanceof UITextInput);
+  return isContainer(element) && !(element instanceof UIProgressBar || element instanceof UITextInput);
 }
 
 /** Whether both anchors of a slot are at the same place along an axis, so that the size is given */

@@ -1,5 +1,6 @@
 import type { UIDocument, UIElement } from '@zephyr3d/scene';
-import { UICanvasSlot, UIControl, UIPanel, UIProgressBar, UIText } from '@zephyr3d/scene';
+import type { UIPanel } from '@zephyr3d/scene';
+import { UICanvasSlot, UIControl, UIInstance, UIProgressBar, UIText } from '@zephyr3d/scene';
 import type { UIEditSession } from './uieditsession';
 import type { UIElementSpec } from './uielements';
 import {
@@ -10,6 +11,7 @@ import {
   getElementSpec,
   getFreeName,
   getSlotValues,
+  isContainer,
   listElements,
   setSlotProperties
 } from './uielements';
@@ -58,7 +60,7 @@ export function getTargetContainer(session: UIEditSession): UIPanel {
   let element: UIElement | null = session.selection[session.selection.length - 1] ?? null;
   // What is added after a button or a slider is rarely meant to be in it
   const isControl = () => element instanceof UIControl || element instanceof UIProgressBar;
-  while (element && (!(element instanceof UIPanel) || (isControl() && element.parent))) {
+  while (element && (!isContainer(element) || (isControl() && element.parent))) {
     element = element.parent;
   }
   return (element ?? session.document.root) as UIPanel;
@@ -99,6 +101,10 @@ async function addNew(
   point?: Point
 ) {
   const element = await addElement(container, rename(document, spec), index);
+  if (element instanceof UIInstance) {
+    // Its size is known then
+    await element.load();
+  }
   const [width, height] = size;
   if (element.slot instanceof UICanvasSlot) {
     if (point) {
@@ -154,9 +160,45 @@ export function addImages(
   });
 }
 
+/** Adds an instance of each of some interfaces, as large as the screen they are made for */
+export function addInstances(
+  session: UIEditSession,
+  paths: readonly string[],
+  container: UIPanel,
+  point?: Point
+): Promise<void> {
+  const path = getElementPath(container);
+  return session.edit(paths.length === 1 ? 'Add Instance' : 'Add Instances', 'user', async (document) => {
+    const target = requireContainer(document, path);
+    document.updateLayout();
+    const added: UIElement[] = [];
+    for (const [i, source] of paths.entries()) {
+      const name = source.slice(source.lastIndexOf('/') + 1).replace(/\.\w+$/, '');
+      const at = point && { x: point.x + i * 20, y: point.y + i * 20 };
+      const spec = { class: 'UIInstance', name, properties: { source } };
+      const element = (await addNew(document, target, spec, [100, 100], undefined, at)) as UIInstance;
+      if (element.error) {
+        throw new Error(element.error);
+      }
+      const { width, height } = element.designSize;
+      if (element.slot instanceof UICanvasSlot) {
+        if (width >= target.actualWidth && height >= target.actualHeight) {
+          setSlotProperties(element.slot, { anchor: 'fill', offsets: [0, 0, 0, 0] });
+        } else {
+          const { x, y } = element.slot.offsets;
+          const offset = point ? [Math.round(50 - width / 2), Math.round(50 - height / 2)] : [0, 0];
+          element.slot.offsets = [x + offset[0], y + offset[1], width, height];
+        }
+      }
+      added.push(element);
+    }
+    session.select(added);
+  });
+}
+
 function requireContainer(document: UIDocument, path: string) {
   const container = findElementByPath(document, path);
-  if (!(container instanceof UIPanel)) {
+  if (!isContainer(container)) {
     throw new Error(`The container at ${path} is gone`);
   }
   return container;

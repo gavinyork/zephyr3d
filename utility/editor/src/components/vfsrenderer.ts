@@ -48,6 +48,7 @@ import {
   FoliageSystem,
   getEngine,
   IMAGE_ATLAS_EXTENSION,
+  UI_THEME_EXTENSION,
   isAssetMetaPath,
   isImageAtlasPath,
   PBRBlockNode,
@@ -74,6 +75,7 @@ import {
   UIAssetThumbnailProvider
 } from './assetthumbnail';
 import { UISessions } from '../core/services/uisessions';
+import { createStarterTheme } from '../core/services/uithemes';
 import { isAtlasImagePath } from '../core/services/atlasimages';
 import { AtlasSessions, createAtlasFrom } from '../core/services/atlassessions';
 import { getDesktopAPI, isDesktopApp } from '../core/services/desktop';
@@ -406,6 +408,17 @@ export class ContentListView extends ListView<{}, FileInfo | DirectoryInfo> {
                 eventBus.dispatchEvent('edit_ui', path);
               },
               { extensions: ['.zui'], overwrite: false }
+            );
+          }
+          if (ImGui.MenuItem('UI Theme...')) {
+            this.renderer.createNewFile(
+              'Create UI Theme',
+              'Name',
+              async (path) => {
+                await UISessions.create(path, await createStarterTheme());
+                eventBus.dispatchEvent('edit_ui', path);
+              },
+              { extensions: [UI_THEME_EXTENSION], overwrite: false }
             );
           }
           if (ImGui.MenuItem('Image Atlas...')) {
@@ -1729,7 +1742,7 @@ export class VFSRenderer extends makeObservable(Disposable)<{
           name = `${name} (read-only)`;
         }
         eventBus.dispatchEvent('edit_primitive', name, file.meta.path);
-      } else if (file.meta.path.toLowerCase().endsWith('.zui')) {
+      } else if (/\.(?:zui|ztheme)$/i.test(file.meta.path)) {
         eventBus.dispatchEvent('edit_ui', file.meta.path);
       } else if (isImageAtlasPath(file.meta.path)) {
         eventBus.dispatchEvent('edit_image_atlas', file.meta.path);

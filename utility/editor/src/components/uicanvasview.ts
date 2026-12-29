@@ -3,10 +3,10 @@ import { DRef } from '@zephyr3d/base';
 import type { FrameBuffer, Texture2D } from '@zephyr3d/device';
 import { ImGui } from '@zephyr3d/imgui';
 import type { UIDocument, UIElement, UIPanel } from '@zephyr3d/scene';
-import { UICanvasSlot, UIControl, UIStack, getDevice } from '@zephyr3d/scene';
+import { UICanvasSlot, UIControl, UIInstance, UIStack, getDevice } from '@zephyr3d/scene';
 import type { UIEditSession } from '../core/services/uieditsession';
 import { createDocument } from '../core/services/uieditsession';
-import { listElements } from '../core/services/uielements';
+import { listElements, listInstances } from '../core/services/uielements';
 import type { UIEdges, UISnapLines } from '../core/services/uicanvas';
 import {
   getSnapLines,
@@ -67,6 +67,8 @@ export type UICanvasViewOptions = {
   onDropRegion: (atlas: string, name: string, container: UIPanel, x: number, y: number) => void;
   onReorder: (element: UIElement, stack: UIStack, index: number) => void;
   onContextMenu: () => void;
+  /** An instance was double clicked, to change what it shows */
+  onOpen: (path: string) => void;
 };
 
 /** Shows the document of a session on a screen of some size, and lets the mouse change it */
@@ -120,7 +122,7 @@ export class UICanvasView {
     // A copy, for the state of the elements is not to be saved
     const data = JSON.parse(this._session.getData());
     this.stopPlaying();
-    this._playing = await createDocument(data, false);
+    this._playing = await createDocument(data, this._session.path, false);
   }
   stopPlaying() {
     this._playing?.dispose();
@@ -269,7 +271,12 @@ export class UICanvasView {
       this._options.onContextMenu();
     }
     if (!drag && hovered && ImGui.IsMouseClicked(ImGui.MouseButton.Left)) {
-      this.press(mouse);
+      const picked = ImGui.IsMouseDoubleClicked(ImGui.MouseButton.Left) ? this.pick(mouse) : null;
+      if (picked instanceof UIInstance && picked.source) {
+        this._options.onOpen(picked.source);
+      } else {
+        this.press(mouse);
+      }
     } else if (drag && ImGui.GetIO().MouseDown[0]) {
       this.moveDrag(drag, mouse);
     } else if (drag) {
@@ -588,6 +595,16 @@ export class UICanvasView {
         if (element.parent && isShown(element)) {
           outline(element, color(1, 1, 1, 0.25), 1);
         }
+      }
+    }
+    for (const instance of listInstances(document)) {
+      if (!instance.content && isShown(instance)) {
+        outline(instance, color(1, 0.75, 0.3, 0.8), 1);
+        const [from, , to] = this.getCorners(instance);
+        const text = instance.error || (instance.source ? 'Loading...' : 'Set the Source of this instance');
+        drawList.PushClipRect(vec(from), vec(to), true);
+        drawList.AddText(new ImGui.ImVec2(from.x + 6, from.y + 4), color(1, 0.75, 0.3), text);
+        drawList.PopClipRect();
       }
     }
     if (mouse) {

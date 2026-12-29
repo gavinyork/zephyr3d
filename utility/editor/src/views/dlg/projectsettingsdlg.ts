@@ -219,6 +219,31 @@ export class DlgProjectSettings extends DialogRenderer<ProjectSettings> {
       }
     }
 
+    const uiTheme = [this._settings.uiTheme ?? ''] as [string];
+    if (customTextInput('UI Theme', uiTheme)) {
+      this._settings.uiTheme = uiTheme[0];
+    }
+    if (ImGui.IsItemHovered()) {
+      ImGui.SetTooltip(
+        'How user interfaces look that have no theme of their own. Double click to select file'
+      );
+      if (ImGui.IsMouseDoubleClicked(0)) {
+        DlgOpenFile.openFile(
+          'Select Theme File',
+          this._vfs,
+          '/assets',
+          'UI Theme (*.ztheme)|*.ztheme',
+          false,
+          500,
+          400
+        ).then((value) => {
+          if (value.length > 0) {
+            this._settings.uiTheme = value[0].meta.path;
+          }
+        });
+      }
+    }
+
     const items = [
       {
         text: 'WebGL2',

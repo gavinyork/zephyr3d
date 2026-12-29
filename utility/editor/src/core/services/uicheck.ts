@@ -1,7 +1,7 @@
 import type { VFS } from '@zephyr3d/base';
 import type { PropertyValue, UIDocument, UIElement } from '@zephyr3d/scene';
-import { UIPanel, UIText, getEngine, isImageAtlasPath } from '@zephyr3d/scene';
-import { getElementPath, listElements } from './uielements';
+import { UIInstance, UIPanel, UIText, UITheme, getEngine, isImageAtlasPath } from '@zephyr3d/scene';
+import { getElementClassLabel, getElementPath, listElements, listInstances } from './uielements';
 
 export type UIIssueKind =
   /** Sticks out of the screen */
@@ -20,7 +20,13 @@ export type UIIssueKind =
   | 'missing_asset'
   /** Uses a region that is not in the image atlas */
   | 'missing_region'
-  | 'missing_element';
+  | 'missing_element'
+  /** Has a style name the theme has nothing for */
+  | 'missing_style'
+  /** A sample of a theme that is not used, because there is another one before it for the same */
+  | 'duplicate_style'
+  /** Is to show another interface and can not */
+  | 'not_loaded';
 
 export type UIIssue = {
   kind: UIIssueKind;
@@ -86,13 +92,35 @@ function isIn(element: UIElement, other: UIElement) {
   return false;
 }
 
+/** The instance an element is in, the outermost one: what is in it is not part of the document */
+function getInstance(element: UIElement): UIInstance | null {
+  let result: UIInstance | null = null;
+  for (let e = element.parent; e; e = e.parent) {
+    result = e instanceof UIInstance ? e : result;
+  }
+  return result;
+}
+
 const label = (element: UIElement) => element.name || getElementPath(element);
+
+/** All elements that are drawn, those shown by instances too */
+function listAllElements(document: UIDocument) {
+  const result: UIElement[] = [];
+  const visit = (element: UIElement) => {
+    result.push(element);
+    if (element instanceof UIPanel) {
+      element.children.forEach(visit);
+    }
+  };
+  visit(document.root);
+  return result;
+}
 
 function checkSize(document: UIDocument, report: (kind: UIIssueKind, e: UIElement, message: string) => void) {
   document.updateLayout();
   const { width, height } = document.size;
   const { scale } = document;
-  const shown = listElements(document).filter((element) => element.parent && isShown(element));
+  const shown = listAllElements(document).filter((element) => element.parent && isShown(element));
   for (const element of shown) {
     const bounds = element.documentBounds;
     if (bounds.width < TOLERANCE || bounds.height < TOLERANCE) {
@@ -155,12 +183,17 @@ function checkSize(document: UIDocument, report: (kind: UIIssueKind, e: UIElemen
         !isIn(element, other) &&
         getOverlap(bounds, getVisibleBounds(other)) > TOLERANCE
       ) {
-        report('overlap', element, `overlaps ${label(other)}, both can be clicked`);
+        const instance = getInstance(other);
+        const what = instance ? `${describeInner(other)} in ${label(instance)}` : label(other);
+        report('overlap', element, `overlaps ${what}, both can be clicked`);
       }
     }
   });
 }
 
+/** Tells an element of another file apart, whose path means nothing in this one */
+const describeInner = (element: UIElement) =>
+  element.name ? `'${element.name}'` : `a ${getElementClassLabel(element)}`;
 const format = (value: number) => `${Math.round(value)}`;
 const shorten = (text: string) => (text.length > 40 ? `${text.slice(0, 40)}...` : text).replace(/\s+/g, ' ');
 
@@ -201,6 +234,48 @@ export function getUsedRegions(element: UIElement): { property: string; atlas: s
   return result;
 }
 
+function getInnerInstances(instance: UIInstance): UIInstance[] {
+  const visit = (element: UIElement): UIInstance[] => [
+    ...(element instanceof UIInstance ? [element] : []),
+    ...(element instanceof UIPanel ? element.children.flatMap(visit) : [])
+  ];
+  return instance.children.flatMap(visit);
+}
+
+function checkStyles(
+  document: UIDocument,
+  report: (kind: UIIssueKind, e: UIElement, message: string) => void
+) {
+  if (document instanceof UITheme) {
+    const found = new Map<string, UIElement>();
+    for (const sample of document.samples) {
+      const key = `${getElementClassLabel(sample)} '${sample.styleName}'`;
+      const first = found.get(key);
+      if (first) {
+        const what = sample.styleName ? `the style '${sample.styleName}'` : 'the style without a name';
+        const cls = getElementClassLabel(sample);
+        report('duplicate_style', sample, `is not used, ${label(first)} is ${what} of ${cls} already`);
+      } else {
+        found.set(key, sample);
+      }
+    }
+    return;
+  }
+  const theme = document.currentTheme;
+  for (const element of listElements(document)) {
+    const { styleName } = element;
+    if (styleName && !theme?.getStyleNames(element).includes(styleName)) {
+      report(
+        'missing_style',
+        element,
+        theme
+          ? `has the style name '${styleName}', which the theme has no ${getElementClassLabel(element)} for`
+          : `has the style name '${styleName}', but there is no theme`
+      );
+    }
+  }
+}
+
 /** Names of the regions of an atlas, null if it can not be loaded */
 async function getRegionNames(path: string) {
   try {
@@ -224,10 +299,14 @@ export async function checkUIDocument(
 ): Promise<UIIssue[]> {
   const issues: Map<string, UIIssue> = new Map();
   const addTo =
-    (size: readonly [number, number] | null) => (kind: UIIssueKind, e: UIElement, text: string) => {
+    (size: readonly [number, number] | null) => (kind: UIIssueKind, inner: UIElement, text: string) => {
+      const instance = getInstance(inner);
+      const e = instance ?? inner;
       const element = getElementPath(e);
+      text = instance ? `shows ${describeInner(inner)}, which ${text}` : text;
       // The amount differs between screens, the first one is told
-      const key = `${kind} ${element} ${kind === 'overlap' || kind.startsWith('missing') ? text : ''}`;
+      const isSame = !instance && kind !== 'overlap' && !kind.startsWith('missing');
+      const key = `${kind} ${element} ${isSame ? '' : instance ? describeInner(inner) : text}`;
       const issue: UIIssue = issues.get(key) ?? {
         kind,
         element,
@@ -249,6 +328,26 @@ export async function checkUIDocument(
   if (document.defaultFocus && !document.find(document.defaultFocus)) {
     const name = document.defaultFocus;
     report('missing_element', document.root, `is to focus '${name}' first, which does not exist`);
+  }
+  for (const { property, path } of getUsedAssets(document)) {
+    if (!(await vfs.exists(path))) {
+      report(
+        'missing_asset',
+        document.root,
+        `is in a document with ${path} as ${property}, which does not exist`
+      );
+    }
+  }
+  checkStyles(document, report);
+  for (const instance of listInstances(document)) {
+    if (!instance.source) {
+      report('not_loaded', instance, 'shows nothing, set its source');
+    } else if (await vfs.exists(instance.source)) {
+      const broken = [instance, ...getInnerInstances(instance)].find(({ error }) => !!error);
+      if (broken) {
+        report('not_loaded', instance, `is not complete. ${broken.error}`);
+      }
+    }
   }
   const atlases = new Map<string, Awaited<ReturnType<typeof getRegionNames>>>();
   for (const element of listElements(document)) {

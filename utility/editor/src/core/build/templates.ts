@@ -279,7 +279,7 @@ application.ready().then(async () => {
   getEngine().resourceManager.setModelLoader('model/gltf-binary', new GLTFImporter());
   getEngine().resourceManager.setModelLoader('model/fbx', new FBXImporter());
   getEngine().resourceManager.setModelLoader('model/obj', new OBJImporter());
-  ${physics ? `// Before the startup scene, so it is simulated from its first frame\n  await initPhysics(rapierPhysics);\n  ` : ''}${
+  ${settings.uiTheme ? `getEngine().ui.theme = ${JSON.stringify(settings.uiTheme)};\n  ` : ''}${physics ? `// Before the startup scene, so it is simulated from its first frame\n  await initPhysics(rapierPhysics);\n  ` : ''}${
     splash
       ? `// The splash screen of index.html shows the loading until the startup scene is drawn
   const splashScreen = (window as any).${SPLASH_SCREEN_GLOBAL};
@@ -387,6 +387,7 @@ application.ready().then(async () => {
   getEngine().resourceManager.setModelLoader('model/gltf-binary', new GLTFImporter());
   getEngine().resourceManager.setModelLoader('model/fbx', new FBXImporter());
   getEngine().resourceManager.setModelLoader('model/obj', new OBJImporter());
+  getEngine().ui.theme = settings.uiTheme ?? '';
   application.run();
   await getEngine().startup(settings.startupScene ?? '', settings.startupScript);
   await application.nextFrame();

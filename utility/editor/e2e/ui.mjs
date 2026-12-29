@@ -1,7 +1,7 @@
 // End-to-end checks of in-game user interfaces: made, checked, played and built through MCP tools alone,
 // and edited in the window of a headless editor.
 //
-// Usage: node e2e/ui.mjs [tools|controls|atlas|window|mouse ...]   (from utility/editor, after npm run build)
+// Usage: node e2e/ui.mjs [tools|controls|atlas|reuse|window|mouse ...]   (from utility/editor, after npm run build)
 // Without arguments all groups run, two at a time, each in an editor of its own. Pictures for a look at
 // the result are written to the directory in ZEPHYR_E2E_SHOTS when it is set.
 import { spawn } from 'node:child_process';
@@ -18,7 +18,7 @@ const requireHere = createRequire(path.join(editorRoot, 'package.json'));
 const electronBin = requireHere('electron');
 const UPNG = requireHere('upng-js');
 const TOKEN = 'e2e_token_0123456789abcdef';
-const GROUPS = { tools: 47881, window: 47882, mouse: 47883, controls: 47884, atlas: 47885 };
+const GROUPS = { tools: 47881, window: 47882, mouse: 47883, controls: 47884, atlas: 47885, reuse: 47886 };
 const SHOTS = process.env.ZEPHYR_E2E_SHOTS;
 const MENU = '/assets/ui/menu.zui';
 const HUD = '/assets/ui/hud.zui';
@@ -1684,10 +1684,398 @@ async function atlasWindowChecks() {
   check('X9 nothing went wrong', (await editorErrors()).length === 0, await editorErrors());
 }
 
+const THEMES = { blue: '/assets/ui/blue.ztheme', red: '/assets/ui/red.ztheme' };
+const SLOT = '/assets/ui/slot.zui';
+const MOVED_SLOT = '/assets/ui/parts/slot.zui';
+const BAG = '/assets/ui/bag.zui';
+const PLAIN = [16, 120, 60];
+const hex = ([r, g, b]) => `#${[r, g, b].map((value) => value.toString(16).padStart(2, '0')).join('')}`;
+
+const sample = (name, properties) => ({
+  class: 'Button',
+  name,
+  properties: { hoverColor: properties.color, ...properties },
+  children: [label(name)]
+});
+const at = (x, y, width, height) => ({ position: [x, y], size: [width, height] });
+/** The color in the middle of an element, in a picture with a pixel for each unit */
+const colorAt = (image, [x, y, width, height]) => pixelOf(image, x + width / 2, y + height * 0.2);
+
+async function reuseChecks() {
+  await must('scene_create', { path: '/assets/main.zscn' });
+  const starter = await call('ui_create', { path: '/assets/ui/starter.ztheme' });
+  keep('theme-starter', await must('ui_screenshot', { path: '/assets/ui/starter.ztheme' }));
+  check(
+    'R1 a theme without samples given starts with one of each class',
+    !starter.err &&
+      starter.issues.length === 0 &&
+      same(starter.styles.find((style) => style.class === 'UIButton')?.names, ['', 'primary', 'danger']) &&
+      JSON.parse(diskText('/assets/ui/starter.ztheme')).type === 'UITheme',
+    starter
+  );
+  for (const [name, color, radius] of [
+    ['blue', BLUE, 0],
+    ['red', RED, 24]
+  ]) {
+    await must('ui_create', {
+      path: THEMES[name],
+      children: [
+        sample('plain', { color: hex(color), cornerRadius: radius }),
+        sample('main', { styleName: 'main', color: hex(half(color)) }),
+        { class: 'Text', name: 'text', properties: { text: 'Text', color: '#ffffff', fontSize: 30 } }
+      ]
+    });
+  }
+  const button = (name, y, properties = {}) => ({
+    class: 'Button',
+    name,
+    properties,
+    children: [label(name)],
+    slot: at(100, y, 400, 100)
+  });
+  const makeMenu = (document) =>
+    must('ui_create', {
+      path: MENU,
+      overwrite: true,
+      children: [
+        button('play', 100, { styleName: 'main' }),
+        button('options', 250),
+        button('quit', 400, { color: hex(PLAIN) })
+      ],
+      document
+    });
+  const look = async (name) => {
+    await sleep(300);
+    const picture = keep(name, await must('ui_screenshot', { path: MENU, max_size: 1920 }));
+    return [100, 250, 400].map((y) => colorAt(picture, [100, y, 400, 100]));
+  };
+  await makeMenu();
+  const bare = await look('theme-none');
+  await must('project_set_settings', { ui_theme: THEMES.blue });
+  const blue = await look('theme-blue');
+  await must('project_set_settings', { ui_theme: THEMES.red });
+  const red = await look('theme-red');
+  check(
+    'R2 the theme of the project gives a menu its look, and another theme another one',
+    near(blue[0], half(BLUE)) &&
+      near(blue[1], BLUE) &&
+      near(red[0], half(RED)) &&
+      near(red[1], RED) &&
+      [bare, blue, red].every((colors) => near(colors[2], PLAIN)) &&
+      !near(bare[1], BLUE),
+    [bare, blue, red]
+  );
+  await must('ui_edit', {
+    path: MENU,
+    edits: [{ op: 'document', properties: { theme: THEMES.blue } }]
+  });
+  const own = await look('theme-own');
+  const tree = await must('ui_get_tree', { path: MENU });
+  check(
+    'R3 that of the document comes first, and none of it is written into the elements',
+    near(own[1], BLUE) &&
+      tree.theme === THEMES.blue &&
+      tree.document.theme === THEMES.blue &&
+      byName(tree.root).options.properties === undefined,
+    [own, tree]
+  );
+  const changed = await edit(THEMES.blue, {
+    op: 'set',
+    element: 'plain',
+    properties: { color: hex(GREEN) }
+  });
+  const green = await look('theme-changed');
+  await must('ui_undo', { path: THEMES.blue });
+  const back = await look('theme-undone');
+  check(
+    'R4 a change of the theme shows in what uses it, and is undone',
+    changed.saved && near(green[1], GREEN) && near(back[1], BLUE),
+    [changed, green, back]
+  );
+  const wrong = await edit(MENU, { op: 'set', element: 'play', properties: { styleName: 'mein' } });
+  const twice = await edit(THEMES.red, { op: 'add', spec: sample('again', { color: '#ffffff' }) });
+  check(
+    'R5 style names without a sample, and samples for the same are reported',
+    same(
+      wrong.issues.map(({ kind, name }) => [kind, name]),
+      [['missing_style', 'play']]
+    ) &&
+      same(
+        twice.issues.map(({ kind, name }) => [kind, name]),
+        [['duplicate_style', 'again']]
+      ),
+    [wrong.issues, twice.issues]
+  );
+  await must('ui_undo', { path: MENU });
+  await must('ui_undo', { path: THEMES.red });
+  const classes = await must('ui_get_classes', { classes: ['Instance', 'theme'] });
+  const properties = classes.classes.map((cls) => cls.properties.map(({ name }) => name));
+  check(
+    'R6 instances and themes are described',
+    classes.classes[0].container === false &&
+      properties[0].includes('source') &&
+      properties[1].includes('designWidth') &&
+      !properties[1].includes('modal'),
+    classes
+  );
+  const info = await must('asset_info', { path: THEMES.blue, referencers: true });
+  const found = await must('asset_search', { type: 'theme' });
+  check(
+    'R7 themes are found as assets, with what uses them',
+    info.info.referencers?.includes(MENU) &&
+      JSON.stringify(info.info).includes('main') &&
+      found.assets.length === 3,
+    [info, found]
+  );
+}
+
+const SLOT_SCRIPT = `
+import type { UIInstance } from '@zephyr3d/scene';
+import { RuntimeScript, UIText } from '@zephyr3d/scene';
+
+export default class Slot extends RuntimeScript<UIInstance> {
+  onAttached(slot: UIInstance) {
+    const count = slot.get('count', UIText);
+    slot.on('click', () => {
+      count.text = \`\${Number(count.text) + 1}\`;
+    });
+  }
+}
+`;
+const BAG_SCRIPT = `
+import type { UIDocument } from '@zephyr3d/scene';
+import { getEngine, RuntimeScript, UIButton, UIGrid, UIInstance, UIText } from '@zephyr3d/scene';
+
+export default class Bag extends RuntimeScript<UIDocument> {
+  async onAttached(bag: UIDocument) {
+    const { ui } = getEngine();
+    bag.get('look', UIButton).on('click', () => {
+      ui.theme = ui.theme.includes('red') ? '${THEMES.blue}' : '${THEMES.red}';
+    });
+    bag.get('slot_2', UIInstance).get('count', UIText).text = '7';
+    const more = await UIInstance.create('${SLOT}');
+    more.name = 'slot_new';
+    bag.get('slots', UIGrid).addChild(more);
+  }
+}
+`;
+
+async function makeBag() {
+  await must('script_write_source', { path: '/assets/scripts/slot.ts', content: SLOT_SCRIPT });
+  await must('script_write_source', { path: '/assets/scripts/bag.ts', content: BAG_SCRIPT });
+  await must('ui_create', {
+    path: SLOT,
+    children: [
+      {
+        class: 'Button',
+        name: 'use',
+        slot: { anchor: 'fill' },
+        children: [
+          {
+            class: 'Text',
+            name: 'count',
+            properties: { text: '1' },
+            slot: { hAlign: 'end', vAlign: 'end', padding: 8 }
+          }
+        ]
+      }
+    ],
+    document: { designWidth: 120, designHeight: 120, scripts: ['/assets/scripts/slot.ts'] }
+  });
+  return call('ui_create', {
+    path: BAG,
+    children: [
+      {
+        class: 'Grid',
+        name: 'slots',
+        properties: { columns: 4, columnSpacing: 20, rowSpacing: 20 },
+        slot: { anchor: 'top_left', position: [100, 100], autoSize: true },
+        children: [1, 2, 3, 4, 5].map((i) => ({
+          class: 'Instance',
+          name: `slot_${i}`,
+          properties: { source: SLOT }
+        }))
+      },
+      {
+        class: 'Button',
+        name: 'look',
+        properties: { styleName: 'main' },
+        children: [label('Look')],
+        slot: { anchor: 'bottom_left', position: [100, -100], size: [300, 100] }
+      }
+    ],
+    document: { scripts: ['/assets/scripts/bag.ts'] }
+  });
+}
+
+async function instanceChecks() {
+  await must('project_set_settings', { ui_theme: THEMES.red });
+  const made = await makeBag();
+  const { root } = await must('ui_get_tree', { path: BAG });
+  const slots = Object.values(byName(root)).filter(({ name }) => /^slot_/.test(name));
+  check(
+    'P1 an interface is shown in several places, as large as it is made',
+    !made.err &&
+      made.issues.length === 0 &&
+      made.element_count === 9 &&
+      same(slots.at(-1).rect, [100, 240, 120, 120]) &&
+      slots.every((slot) => slot.properties.source === SLOT && !slot.children),
+    [made, slots]
+  );
+  const colorOf = async (name) => {
+    await sleep(300);
+    const picture = keep(name, await must('ui_screenshot', { path: BAG, max_size: 1920 }));
+    return pixelOf(picture, 520 + 30, 100 + 30);
+  };
+  const before = await colorOf('bag');
+  await edit(SLOT, { op: 'set', element: 'use', properties: { color: hex(GREEN) } });
+  const after = await colorOf('bag-changed');
+  await must('ui_undo', { path: SLOT });
+  check(
+    'P2 a change of its file shows in all of them, which have the theme of where they are',
+    near(before, RED) && near(after, GREEN),
+    [before, after]
+  );
+  const loop = await edit(SLOT, {
+    op: 'add',
+    spec: { class: 'Instance', name: 'loop', properties: { source: BAG } }
+  });
+  await must('ui_undo', { path: SLOT });
+  const inside = await edit(BAG, { op: 'add', parent: 'slot_1', spec: { class: 'Text' } });
+  check(
+    'P3 an interface in itself is reported, and nothing can be put into an instance',
+    same(
+      loop.issues.filter(({ kind }) => kind === 'not_loaded').map(({ name }) => name),
+      ['loop']
+    ) && /no container/.test(inside.err),
+    [loop, inside]
+  );
+  await must('asset_move', { moves: [{ from: SLOT, to: MOVED_SLOT }] });
+  const moved = await must('ui_check', { path: BAG });
+  check('P4 a file that is moved is still found', moved.ok, moved);
+  await must('scene_set_properties', {
+    properties: [{ property_name: 'UIFiles', value: [{ properties: { File: BAG } }] }]
+  });
+  await must('scene_save', {});
+  await must('project_set_settings', {
+    startup_scene: '/assets/main.zscn',
+    preferred_rhi: ['webgpu', 'WebGL2']
+  });
+  await must('play_start', { mode: 'step', timeout_ms: 90000 });
+  await must('play_step', { frames: 15 });
+  const ask = async (...names) => {
+    const { ui, ui_missing: missing } = await must('play_query', { ui: names });
+    return missing ?? ui.flatMap(({ elements }) => elements).map(({ text }) => text);
+  };
+  const start = await ask('slot_1/count', 'slot_2/count', 'slot_new/count');
+  await must('play_input', { events: [{ type: 'click', element: 'slot_2/use' }] });
+  await must('play_step', { frames: 3 });
+  await must('play_input', { events: [{ type: 'click', element: 'slot_new/use' }] });
+  await must('play_step', { frames: 3 });
+  const clicked = await ask('slot_1/count', 'slot_2/count', 'slot_new/count');
+  check(
+    'P5 each has scripts and values of its own in the game, also one made by a script',
+    same(start, ['1', '7', '1']) && same(clicked, ['1', '8', '2']),
+    [start, clicked]
+  );
+  const colorNow = async (name) => {
+    const { ui } = await must('play_query', { ui: ['slot_4'] });
+    const [x, y, width] = ui[0].elements[0].rect;
+    const shot = await must('play_screenshot');
+    const { width: shotWidth } = shot;
+    const image = keep(name, shot);
+    const scale = shotWidth ? readPng(Buffer.from(image, 'base64')).width / shotWidth : 1;
+    return pixelOf(image, (x + width / 4) * scale, (y + width / 4) * scale);
+  };
+  const red = await colorNow('bag-play-red');
+  await must('play_input', { events: [{ type: 'click', element: 'look' }] });
+  await must('play_step', { frames: 10 });
+  const blue = await colorNow('bag-play-blue');
+  check(
+    'P6 the game starts with the theme of the project, and a script changes the look of all of it',
+    near(red, RED, 10) && near(blue, BLUE, 10),
+    [red, blue]
+  );
+  const logs = await must('play_logs', { level: 'error' });
+  check('P7 nothing went wrong while playing', logs.entries.length === 0, logs);
+  await must('play_stop', {});
+  const built = await call('project_build', { check_timeout_ms: 90000, timeout_ms: 240000 });
+  const dist = built.dist_path ?? '';
+  const index = fs.existsSync(path.join(dist, 'index.js'))
+    ? fs.readFileSync(path.join(dist, 'index.js'), 'utf8')
+    : '';
+  check(
+    'P8 the built game has the theme and the interfaces in it',
+    !built.err &&
+      built.check?.ok === true &&
+      index.includes(THEMES.red) &&
+      [THEMES.red, BAG].every((file) => fs.existsSync(path.join(dist, ...file.split('/')))),
+    built
+  );
+}
+
+/** Uses the window with instances and themes as a person would */
+async function reuseWindowChecks() {
+  await watchWindows();
+  await addMouse();
+  const opened = await openWindow('/assets/ui/starter.ztheme');
+  await evaluate(`
+    window.__ui._session.select([window.__ui._session.document.find('danger')]);
+    await window.__frames(20);
+    return true;`);
+  keep('theme-window', await must('editor_screenshot'));
+  check(
+    'V1 a theme opens in the window',
+    opened === '/assets/ui/starter.ztheme' && (await editorErrors()).length === 0,
+    [opened, await editorErrors()]
+  );
+  await openWindow(BAG);
+  const act = (script) =>
+    evaluate(`
+      const m = window.__mouse, dialog = window.__ui, session = dialog._session, view = dialog._view;
+      const at = (x, y) => [view._viewport.origin.x + x * view._unit, view._viewport.origin.y + y * view._unit];
+      const get = (name) => session.document.find(name);
+      const state = () => ({
+        selected: session.selection.map((e) => e.name),
+        steps: session.history.filter((s) => s.done).map((s) => s.desc)
+      });
+      return (await (async () => { ${script} })()) ?? true;`);
+  let result = await act(`await m.click(...at(300, 160)); return state();`);
+  keep('bag-window', await must('editor_screenshot'));
+  check('V2 a click selects an instance, not what is in it', same(result.selected, ['slot_2']), result);
+  result = await act(`
+    await dialog.dropAssets(['${MOVED_SLOT}'], session.document.root, 1000, 500);
+    session.document.updateLayout();
+    const { x, y, width, height } = get('slot').documentBounds;
+    return { rect: [x, y, width, height], ...state() };`);
+  check(
+    'V3 an interface dropped onto the canvas is added in its size',
+    same(result.rect, [940, 440, 120, 120]) && same(result.steps, ['Add Instance']),
+    result
+  );
+  result = await act(`
+    await m.doubleClick(...at(1000, 500));
+    for (let i = 0; i < 100 && window.__ui === dialog; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    return window.__ui._session.path;`);
+  check('V4 a double click opens its file', result === MOVED_SLOT, result);
+  await openWindow(MENU);
+  result = await act(`
+    session.select([get('quit')]);
+    dialog._styleName = ['calm'];
+    await window.__frames(10);
+    return state();`);
+  keep('style-popup', await must('editor_screenshot'));
+  check('V5 the look of an element can be moved into the theme', result.selected[0] === 'quit', result);
+  check('V6 nothing went wrong', (await editorErrors()).length === 0, await editorErrors());
+}
+
 const RUN = {
   tools: [toolChecks, playChecks],
   controls: [controlChecks],
   atlas: [atlasChecks, atlasPlayChecks, atlasWindowChecks],
+  reuse: [reuseChecks, instanceChecks, reuseWindowChecks],
   window: [windowChecks],
   mouse: [mouseChecks]
 };

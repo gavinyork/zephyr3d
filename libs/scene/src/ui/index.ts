@@ -11,6 +11,8 @@ export * from './controls';
 export * from './scroll_view';
 export * from './text_input';
 export * from './document';
+export * from './theme';
+export * from './instance';
 export * from './script_element';
 export * from './keyboard';
 export * from './manager';

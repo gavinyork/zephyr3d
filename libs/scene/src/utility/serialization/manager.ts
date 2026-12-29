@@ -128,6 +128,12 @@ import {
   getJSONArrayClass
 } from './json';
 import { getUIClasses } from './ui';
+import { getEngine } from '../../app/api';
+import type { UIDocument } from '../../ui/document';
+import type { UIElement } from '../../ui/element';
+import { UICanvas } from '../../ui/panels';
+import { registerScriptElements } from '../../ui/script_element';
+import type { UITheme } from '../../ui/theme';
 import { getScriptAttachmentClass } from './scene/script';
 import {
   ConstantBooleanNode,
@@ -316,6 +322,8 @@ export class ResourceManager {
   private _materialsByAssetId: Map<string, Set<DWeakRef<Material>>>;
   private _prefabContentCache: Map<string, Promise<Nullable<{ type: string; data: object }>>> | null;
   private _embeddedDir: Nullable<string> = null;
+  /** Themes by the JSON data they were made of */
+  private readonly _uiThemes: WeakMap<object, Promise<UITheme>> = new WeakMap();
   /**
    * Create a ResourceManager bound to a virtual file system.
    *
@@ -1223,6 +1231,48 @@ export class ResourceManager {
     return this._assetManager.fetchImageAtlas(path, options);
   }
   /**
+   * Load a theme for user interfaces, a `.ztheme` file.
+   *
+   * @param path - Path of the file
+   * @returns The theme, the same one for the same file. It must not be changed.
+   * @throws If the file can not be read or is not a theme
+   */
+  async fetchUITheme(path: string): Promise<UITheme> {
+    const json = await this._assetManager.fetchJsonData<Record<string, unknown>>(path);
+    let theme = this._uiThemes.get(json);
+    if (!theme) {
+      theme = this.loadUITheme(json);
+      this._uiThemes.set(json, theme);
+    }
+    return theme;
+  }
+  private async loadUITheme(json: Record<string, unknown>) {
+    const data = getUIData(json, 'UITheme', 'theme');
+    await registerScriptElements(data, getEngine());
+    return (await this.deserializeObject<UITheme>(null, data))!;
+  }
+  /**
+   * Load what is in a user interface, a `.zui` file, to be shown as a part of another one.
+   *
+   * @param path - Path of the file
+   * @returns The elements, made anew each time, and a document with nothing but the properties of the file
+   * @throws If the file can not be read or is not a user interface
+   */
+  async fetchUIContent(path: string): Promise<{ document: UIDocument; root: UIElement }> {
+    const text = await this._assetManager.fetchTextData(path);
+    const data = getUIData(JSON.parse(text), 'UIDocument', 'user interface');
+    await registerScriptElements(data, getEngine());
+    const { Root: root, ...settings } = data.Object as Record<string, unknown>;
+    const document = await this.deserializeObject<UIDocument>(
+      { designMode: true },
+      { ...data, Object: settings }
+    );
+    const element = root
+      ? await this.deserializeObject<UIElement>(null, root as Record<string, unknown>)
+      : new UICanvas();
+    return { document: document!, root: element! };
+  }
+  /**
    * Load a material by ID and track the allocation for reverse lookup.
    *
    * @param id - Material identifier or path.
@@ -1931,6 +1981,9 @@ export class ResourceManager {
                 : null;
           if (value) {
             json[k] = value;
+          } else if (prop.isSet) {
+            // Set to nothing, which is not the same as what an unset one follows
+            json[k] = '';
           }
           break;
         }
@@ -2022,4 +2075,12 @@ export class ResourceManager {
       }
     }
   }
+}
+
+/** The data in a user interface file of some type */
+function getUIData(json: Record<string, unknown>, type: string, what: string) {
+  if (json?.type !== type || !json.data) {
+    throw new Error(`this is not a ${what}`);
+  }
+  return json.data as Record<string, unknown>;
 }

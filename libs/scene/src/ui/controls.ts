@@ -1,7 +1,7 @@
 import type { Immutable } from '@zephyr3d/base';
 import { Vector2, Vector4 } from '@zephyr3d/base';
 import type { UIElement } from './element';
-import { UIPanel } from './element';
+import { UIPanel, getIsolatedContainer } from './element';
 import type { UINavigationEvent, UIPointerEvent } from './events';
 import type { UIPainter } from './painter';
 import { UISlot } from './slot';
@@ -85,7 +85,8 @@ export class UIToggle extends UIControl {
   }
   /**
    * Of the toggles of a document with the same group, only one is on. The user can not switch it off, but
-   * switch on another one, which is the one that dispatches `change`. None when empty.
+   * switch on another one, which is the one that dispatches `change`. None when empty. Each
+   * {@link UIInstance} has groups of its own.
    */
   get group() {
     return this._group;
@@ -105,28 +106,28 @@ export class UIToggle extends UIControl {
   }
   /** Fill color while the toggle is on; white by default when there is an image for that */
   get onColor(): Immutable<Vector4> {
-    return this.getStyle('onColor', this.getPartImage('onImage').image ? WHITE : ON_COLOR);
+    return this.getPartColor('onColor', 'onImage', ON_COLOR, true);
   }
   set onColor(value: UIColorSource) {
     this.setStyle('onColor', parseUIColor(value));
   }
   /** Image while the toggle is on, the one of the state it is in by default */
   get onImage(): UIImageSource {
-    return this.getStyle<UIImageSource>('onImage', null);
+    return this.getPartStyle<UIImageSource>('onImage', ['image', 'imageRegion'], null);
   }
   set onImage(value: UIImageSource) {
     this.setStyle('onImage', value ?? null);
   }
   /** Region of {@link UIToggle.onImage}, or of {@link UIBox.image} when only this is set */
   get onImageRegion() {
-    return this.getStyle('onImageRegion', '');
+    return this.getPartImage('onImage', true).region;
   }
   set onImageRegion(value: string) {
     this.setStyle('onImageRegion', value ?? '');
   }
   /** Color of the check mark, the dot or the knob */
   get markColor(): Immutable<Vector4> {
-    return this.getStyle('markColor', WHITE);
+    return this.getPartColor('markColor', 'markImage', WHITE);
   }
   set markColor(value: UIColorSource) {
     this.setStyle('markColor', parseUIColor(value));
@@ -140,7 +141,7 @@ export class UIToggle extends UIControl {
   }
   /** Region of {@link UIToggle.markImage}, or of {@link UIBox.image} when only this is set */
   get markImageRegion() {
-    return this.getStyle('markImageRegion', '');
+    return this.getPartImage('markImage').region;
   }
   set markImageRegion(value: string) {
     this.setStyle('markImageRegion', value ?? '');
@@ -217,7 +218,7 @@ export class UIToggle extends UIControl {
         : color;
   }
   protected getStateImage(state: UIControlState): UIImageRef {
-    const on = this._value ? this.getPartImage('onImage') : null;
+    const on = this._value ? this.getPartImage('onImage', true) : null;
     return on?.image ? on : super.getStateImage(state);
   }
   protected adoptSlot(old: UISlot) {
@@ -288,11 +289,14 @@ export class UIToggle extends UIControl {
       if (element instanceof UIToggle && element !== this && element._group === this._group) {
         result.push(element);
       }
-      if (element instanceof UIPanel) {
+      if (element instanceof UIPanel && !element.isolated) {
         element.children.forEach(visit);
       }
     };
-    if (this._group && this.document) {
+    const container = getIsolatedContainer(this);
+    if (this._group && container) {
+      container.children.forEach(visit);
+    } else if (this._group && this.document) {
       visit(this.document.root);
     }
     return result;
@@ -377,21 +381,21 @@ export class UISlider extends UIProgressBar {
     this.setStyle('thumbSize', parseUIVector2(value), 'layout');
   }
   get thumbColor(): Immutable<Vector4> {
-    return this.getStyle('thumbColor', WHITE);
+    return this.getPartColor('thumbColor', 'thumbImage', WHITE);
   }
   set thumbColor(value: UIColorSource) {
     this.setStyle('thumbColor', parseUIColor(value));
   }
   /** Color of the thumb under a mouse or while chosen with keys; a little lighter by default */
   get thumbHoverColor(): Immutable<Vector4> {
-    return this.getStyle<Immutable<Vector4> | null>('thumbHoverColor', null) ?? lighten(this.thumbColor);
+    return this.getVariantColor('thumbHoverColor', 'thumbColor', ['thumbImage']) ?? lighten(this.thumbColor);
   }
   set thumbHoverColor(value: UIColorSource) {
     this.setStyle('thumbHoverColor', parseUIColor(value));
   }
   /** Color of the thumb while it is dragged; darker by default */
   get thumbPressedColor(): Immutable<Vector4> {
-    return this.getStyle<Immutable<Vector4> | null>('thumbPressedColor', null) ?? darken(this.thumbColor);
+    return this.getVariantColor('thumbPressedColor', 'thumbColor', ['thumbImage']) ?? darken(this.thumbColor);
   }
   set thumbPressedColor(value: UIColorSource) {
     this.setStyle('thumbPressedColor', parseUIColor(value));
@@ -404,7 +408,7 @@ export class UISlider extends UIProgressBar {
   }
   /** Region of {@link UISlider.thumbImage}, or of {@link UIBox.image} when only this is set */
   get thumbImageRegion() {
-    return this.getStyle('thumbImageRegion', '');
+    return this.getPartImage('thumbImage').region;
   }
   set thumbImageRegion(value: string) {
     this.setStyle('thumbImageRegion', value ?? '');

@@ -15,7 +15,10 @@ const ISSUES = {
           'small',
           'missing_asset',
           'missing_region',
-          'missing_element'
+          'missing_element',
+          'missing_style',
+          'duplicate_style',
+          'not_loaded'
         ],
         'What kind of problem it is'
       ),
@@ -27,6 +30,16 @@ const ISSUES = {
     'What is likely to be wrong with the layout'
   ),
   issues_total: int('All issues, when more were found than are listed')
+};
+
+const STYLES = {
+  styles: arr(
+    obj({
+      class: str('Class name'),
+      names: arr(str('Style name'), 'Style names, empty for the look of all elements of the class')
+    }),
+    'What a theme has a look for, by class'
+  )
 };
 
 const SAVED = {
@@ -91,11 +104,14 @@ export default {
     replaced: bool('Whether there was a file before'),
     element_count: int('Elements in the document, the root included'),
     next: str('How to show it'),
+    ...STYLES,
     ...ISSUES
   }),
   ui_get_tree: result({
     path: str('Path of the file'),
     document: map(any('Value'), 'Properties of the document'),
+    theme: str('The theme it has, its own or that of the project'),
+    ...STYLES,
     root: obj(ELEMENT, 'The element asked for with what is in it, the root by default'),
     unsaved_changes: bool('Whether the document has changes that are not in the file yet'),
     selected: arr(str('Path of an element'), 'Elements the user has selected in the editor window')

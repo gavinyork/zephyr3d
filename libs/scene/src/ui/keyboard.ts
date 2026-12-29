@@ -37,12 +37,19 @@ const REPEAT_TIME = 0.07;
  * @public
  */
 export function createUIKeyboard(input: UITextInput): UIDocument {
-  const document = new UIDocument(new UIKeyboard(input));
+  const document = new UIKeyboardDocument(new UIKeyboard(input));
   document.modal = true;
   document.zOrder = 10000;
   document.defaultFocus = isNumeric(input) ? 'key-5' : 'key-g';
   document.on('cancel', () => document.close());
   return document;
+}
+
+/** Colors its keys itself, which would not go with the images of a theme */
+class UIKeyboardDocument extends UIDocument {
+  override _getThemeStyles() {
+    return { samples: [], named: 0 };
+  }
 }
 
 class UIKeyboard extends UICanvas {

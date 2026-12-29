@@ -1,9 +1,15 @@
 import type { Nullable } from '@zephyr3d/base';
 import { ImGui } from '@zephyr3d/imgui';
 import type { UIElement } from '@zephyr3d/scene';
-import { UIPanel, UIText } from '@zephyr3d/scene';
+import type { UIPanel } from '@zephyr3d/scene';
+import { UIInstance, UIText } from '@zephyr3d/scene';
 import type { UIEditSession } from '../core/services/uieditsession';
-import { getElementClassLabel, getElementPath } from '../core/services/uielements';
+import {
+  getChildElements,
+  getElementClassLabel,
+  getElementPath,
+  isContainer
+} from '../core/services/uielements';
 import { TreeView, TreeViewData } from './treeview';
 
 /** Payload of an element dragged in the tree, by its path */
@@ -13,7 +19,11 @@ export const UI_CLASS_PAYLOAD = 'UI_CLASS';
 
 /** Name to show for an element */
 export function getElementLabel(element: UIElement) {
-  const label = getElementClassLabel(element);
+  const kind =
+    element instanceof UIInstance && element.source
+      ? element.source.slice(element.source.lastIndexOf('/') + 1)
+      : getElementClassLabel(element);
+  const label = element.styleName ? `${kind}: ${element.styleName}` : kind;
   if (element.name) {
     return `${element.name}  [${label}]`;
   }
@@ -29,7 +39,7 @@ class UIElementData extends TreeViewData<UIElement> {
     return this._session.document.root;
   }
   getChildren(parent: UIElement): UIElement[] {
-    return parent instanceof UIPanel ? [...parent.children] : [];
+    return [...getChildElements(parent)];
   }
   getParent(node: UIElement) {
     return node.parent;
@@ -102,14 +112,14 @@ export class UIElementTree extends TreeView<
     const max = ImGui.GetItemRectMax();
     const part = (ImGui.GetMousePos().y - min.y) / Math.max(1, max.y - min.y);
     const { parent } = node;
-    const edge = node instanceof UIPanel ? 0.25 : 0.5;
+    const edge = isContainer(node) ? 0.25 : 0.5;
     const before = !!parent && part < edge;
     const after = !!parent && !before && part > 1 - edge;
     const place: UIDropPlace =
       before || after
         ? { container: parent!, index: parent!.children.indexOf(node) + (after ? 1 : 0) }
-        : { container: node as UIPanel, index: node instanceof UIPanel ? node.children.length : 0 };
-    if (place.container instanceof UIPanel) {
+        : { container: node as UIPanel, index: getChildElements(node).length };
+    if (isContainer(place.container)) {
       const rect = before || after ? ImGui.DragDropFlags.AcceptNoDrawDefaultRect : 0;
       for (const type of [UI_ELEMENT_PAYLOAD, UI_CLASS_PAYLOAD]) {
         if (!ImGui.AcceptDragDropPayload(type, ImGui.DragDropFlags.AcceptBeforeDelivery | rect)) {

@@ -59,6 +59,8 @@ export type ProjectSettings = {
   favicon?: string;
   startupScene?: string;
   startupScript?: string;
+  /** Theme of the user interfaces that have none of their own, a .ztheme file */
+  uiTheme?: string;
   /** Show the engine's splash screen (logo and loading progress) in builds and previews; defaults to true */
   defaultSplash?: boolean;
   /** CSS color of the splash screen */
@@ -224,6 +226,9 @@ export class ProjectService {
       Math.min(settings?.activeMorphTargetLimit ?? DEFAULT_ACTIVE_MORPH_TARGET_LIMIT, morphTargetLimit)
     );
     setSkinInfluenceLimit(settings?.skinInfluenceLimit);
+    if (tryGetApp()?.engine) {
+      getEngine().ui.theme = settings?.uiTheme ?? '';
+    }
   }
   static async listProjects(): Promise<ProjectInfo[]> {
     const manifest = await this.readManifest(true);

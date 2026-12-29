@@ -637,7 +637,7 @@ export class Engine {
   /** @internal */
   async _attachDeclaredScripts<
     T extends Host & {
-      scripts: { script: string; config: unknown }[];
+      scripts: readonly { script: string; config: unknown }[];
       script?: string;
       scriptConfig?: unknown;
     }

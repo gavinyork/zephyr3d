@@ -5,6 +5,8 @@ import type { Engine } from '../app/engine';
 import type { InputEventMap, InputManager } from '../app/inputmgr';
 import type { Scene } from '../scene';
 import type { UIDocument } from './document';
+import type { UIInstance } from './instance';
+import { getUIInstances } from './instance';
 import type { UIPointerInput } from './events';
 import { createUIKeyboard } from './keyboard';
 import { registerScriptElements } from './script_element';
@@ -71,6 +73,7 @@ export class UIManager {
   private _documents: readonly UIDocument[] = [];
   private _font = '';
   private _fontFamily = '';
+  private _theme = '';
   private _input: Nullable<InputManager> = null;
   /** Pointers that were pressed on something behind the interface, which keeps them until released */
   private readonly _foreignPointers: Set<number> = new Set();
@@ -123,6 +126,16 @@ export class UIManager {
     this._documents.forEach((document) => (document.fontFamily = document.fontFamily));
   }
   /**
+   * How the elements of documents without a theme of their own look: a `.ztheme` file, see {@link UITheme}.
+   * Set it to give the whole interface another look, also while it is shown.
+   */
+  get theme() {
+    return this._theme;
+  }
+  set theme(value: string) {
+    this._theme = value ?? '';
+  }
+  /**
    * Loads a document without showing it. Its images and fonts are loaded when the promise resolves.
    *
    * @param path - A `.zui` file
@@ -136,11 +149,10 @@ export class UIManager {
       throw new Error(`UIManager: '${path}' is not a user interface`);
     }
     await registerScriptElements(content.data, this._engine);
-    const document = await resourceManager.deserializeObject<UIDocument>(null, content.data);
+    const document = await resourceManager.deserializeObject<UIDocument>({ path }, content.data);
     if (!document) {
       throw new Error(`UIManager: can not load '${path}'`);
     }
-    resourceManager.setAssetId(document, path);
     await this.prepare(document);
     return document;
   }
@@ -171,6 +183,8 @@ export class UIManager {
       if (typeof source !== 'string') {
         await this.prepare(document);
       }
+      // Those of the document may use what is in an instance
+      await Promise.all(getUIInstances(document.root).map((instance) => this._attachScripts(instance)));
       await this._engine._attachDeclaredScripts(document);
       if (document.modal && showFocus && !document.disposed) {
         // Without a mouse the player has to see where the interface begins
@@ -211,6 +225,10 @@ export class UIManager {
       encoding: 'utf8',
       create: true
     });
+  }
+  /** @internal */
+  async _attachScripts(instance: UIInstance): Promise<void> {
+    await this._engine._attachDeclaredScripts(instance);
   }
   /** @internal */
   _loadSceneDocuments(scene: Scene): Promise<UIDocument[]> {

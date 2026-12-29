@@ -1,19 +1,22 @@
 import type { Nullable, VFS } from '@zephyr3d/base';
 import { ImGui } from '@zephyr3d/imgui';
 import type { Texture2D } from '@zephyr3d/device';
-import type { PropertyAccessor, PropertyValue, UIElement, UIStack } from '@zephyr3d/scene';
-import { UICanvasSlot, UIPanel, getEngine, isImageAtlasPath } from '@zephyr3d/scene';
+import type { PropertyAccessor, PropertyValue, UIElement, UIPanel, UIStack } from '@zephyr3d/scene';
+import { UICanvasSlot, UIInstance, getEngine, isImageAtlasPath, isUIThemePath } from '@zephyr3d/scene';
 import { PropertyEditor } from '../../components/grid';
 import { renderRegionGrid } from '../../components/regionpicker';
+import { renderEditableCombo } from '../../components/editablecombo';
 import { customTextInput } from '../../components/textinput';
 import { UICanvasView } from '../../components/uicanvasview';
 import { UISlotView } from '../../components/uislotview';
 import type { UIDropPlace } from '../../components/uitree';
 import { UIElementTree, UI_CLASS_PAYLOAD } from '../../components/uitree';
+import { eventBus } from '../../core/eventbus';
 import { ProjectService } from '../../core/services/project';
 import type { UIAlignment } from '../../core/services/uieditactions';
 import {
   addImages,
+  addInstances,
   addNewElement,
   alignSelected,
   copySelected,
@@ -33,11 +36,21 @@ import {
   UI_CLASS_NAMES,
   findElementByPath,
   findScriptElements,
+  getChildElements,
   getClassLabel,
   getElementClassLabel,
-  getElementPath
+  getElementPath,
+  isContainer
 } from '../../core/services/uielements';
 import { UISessions } from '../../core/services/uisessions';
+import {
+  canHaveStyle,
+  extractSelected,
+  getThemePath,
+  hasOwnStyle,
+  saveStyleToTheme
+} from '../../core/services/uithemes';
+import { DlgSaveFile } from './savefiledlg';
 import { SessionDialog } from './sessiondialog';
 
 const CLASS_HINTS: Record<string, string> = {
@@ -54,7 +67,8 @@ const CLASS_HINTS: Record<string, string> = {
   UITextInput: 'A field to type text into',
   UIText: 'Text of one or more lines',
   UIImage: 'An image',
-  UIProgressBar: 'A bar that fills up with its value'
+  UIProgressBar: 'A bar that fills up with its value',
+  UIInstance: 'Shows another interface file. Drop one onto the canvas to add it.'
 };
 
 const LABELS: Record<string, string> = {
@@ -62,7 +76,8 @@ const LABELS: Record<string, string> = {
   UIVBox: 'Column (VBox)',
   UIScrollView: 'Scroll View',
   UITextInput: 'Text Input',
-  UIProgressBar: 'Progress Bar'
+  UIProgressBar: 'Progress Bar',
+  UIInstance: 'Instance (.zui)'
 };
 const WRAPPERS = ['UICanvas', 'UIOverlay', 'UIHBox', 'UIVBox', 'UIGrid', 'UIScrollView', 'UIBox', 'UIButton'];
 
@@ -93,7 +108,7 @@ const NUDGE: Record<string, [number, number]> = {
   ArrowDown: [0, 1]
 };
 
-/** Edits a user interface file */
+/** Edits a user interface, or the samples of a theme */
 export class DlgUIEditor extends SessionDialog<UIEditSession> {
   /** What was copied, also for the windows of other files */
   private static _clipboard: UIElementSpec[] = [];
@@ -110,6 +125,8 @@ export class DlgUIEditor extends SessionDialog<UIEditSession> {
   /** An atlas that was dropped, of which a region is to be chosen */
   private _dropped: Nullable<{ path: string; container: string; x: number; y: number }> = null;
   private _customScreen: [number, number];
+  /** Name of the style the look of the selected element is about to be saved as */
+  private _styleName: Nullable<[string]> = null;
 
   /** Shows the window for a file. The file is loaded if it is not being edited already. */
   static async editUI(path: string, width = 1200, height = 760) {
@@ -122,7 +139,7 @@ export class DlgUIEditor extends SessionDialog<UIEditSession> {
   }
 
   private constructor(id: string, width: number, height: number, session: UIEditSession) {
-    super(id, width, height, session, 'User Interface');
+    super(id, width, height, session, session.isTheme ? 'Theme' : 'User Interface');
     this._vfs = ProjectService.VFS;
     this._tree = new UIElementTree(session);
     this._tree.on('drop_element', (path, { container, index }) =>
@@ -145,7 +162,8 @@ export class DlgUIEditor extends SessionDialog<UIEditSession> {
       onReorder: (element: UIElement, stack: UIStack, index: number) => {
         this.run(moveElements(session, getElementPath(element), stack, index));
       },
-      onContextMenu: () => (this._openMenu = true)
+      onContextMenu: () => (this._openMenu = true),
+      onOpen: (path) => eventBus.dispatchEvent('edit_ui', path)
     });
     this._customScreen = [this._view.screen.width, this._view.screen.height];
     this._slotView = new UISlotView(session, (desc) => this.changed(desc));
@@ -248,6 +266,18 @@ export class DlgUIEditor extends SessionDialog<UIEditSession> {
       this._dropped = { path: atlas, container: getElementPath(container), x, y };
       return;
     }
+    const theme = paths.find(isUIThemePath);
+    if (theme && paths.length === 1 && !this._session.isTheme) {
+      await this._session.edit('Change Theme', 'user', (document) => {
+        document.theme = theme;
+      });
+      return;
+    }
+    const interfaces = paths.filter((path) => /\.zui$/i.test(path));
+    if (interfaces.length > 0) {
+      await addInstances(this._session, interfaces, container, { x, y });
+      return;
+    }
     const images: { path: string; width: number; height: number }[] = [];
     for (const path of paths.filter((path) => IMAGE_PATTERN.test(path))) {
       const texture = await getEngine().resourceManager.fetchTexture<Texture2D>(path);
@@ -258,7 +288,7 @@ export class DlgUIEditor extends SessionDialog<UIEditSession> {
     if (images.length > 0) {
       await addImages(this._session, images, container, { x, y });
     } else {
-      throw new Error('Only images can be dropped here');
+      throw new Error('Only images, image atlases, themes and other user interfaces can be dropped here');
     }
   }
   private copy() {
@@ -314,7 +344,7 @@ export class DlgUIEditor extends SessionDialog<UIEditSession> {
         case 'a': {
           const { root } = session.document;
           const container = session.selection[0]?.parent ?? root;
-          session.select(container instanceof UIPanel ? container.children : []);
+          session.select(getChildElements(container));
           return true;
         }
         default:
@@ -377,6 +407,57 @@ export class DlgUIEditor extends SessionDialog<UIEditSession> {
       ImGui.EndPopup();
     }
     this.renderRegionPopup();
+    this.renderStylePopup();
+  }
+  /** Asks for the name of the style the look of the selected element is saved as */
+  private renderStylePopup() {
+    const id = '##UIStylePopup';
+    const { document, selection } = this._session;
+    const [element] = selection;
+    if (!this._styleName || !element) {
+      this._styleName = null;
+      return;
+    }
+    if (!ImGui.IsPopupOpen(id)) {
+      ImGui.OpenPopup(id);
+    }
+    if (ImGui.BeginPopup(id)) {
+      const path = getThemePath(document);
+      const label = getElementClassLabel(element);
+      if (path) {
+        ImGui.Text(`Move the look of this ${label} into ${path}`);
+        ImGui.TextDisabled(`All of class ${label} look like it when the style has no name.`);
+        const names = document.currentTheme?.getStyleNames(element) ?? [];
+        renderEditableCombo('##UIStyleName', this._styleName, names, 260, false, 'No name');
+        ImGui.SameLine();
+        if (ImGui.Button('Save')) {
+          this.run(saveStyleToTheme(this._session, this._styleName[0].trim()));
+          this._styleName = null;
+          ImGui.CloseCurrentPopup();
+        }
+      } else {
+        ImGui.Text('There is no theme.');
+        ImGui.TextDisabled(
+          'Make one with Create > UI Theme in the assets, then set it as the Theme\nof this document or of the project (Project Settings).'
+        );
+      }
+      ImGui.EndPopup();
+    } else {
+      this._styleName = null;
+    }
+  }
+  private async extract() {
+    const path = await DlgSaveFile.saveFile(
+      'Extract to File',
+      this._vfs,
+      '/assets',
+      'User Interface (*.zui)|*.zui',
+      500,
+      400
+    );
+    if (path) {
+      await extractSelected(this._session, /\.zui$/i.test(path) ? path : `${path}.zui`);
+    }
   }
   /** Lets a region of the atlas that was dropped be chosen */
   private renderRegionPopup() {
@@ -393,7 +474,7 @@ export class DlgUIEditor extends SessionDialog<UIEditSession> {
       if (name !== null) {
         const { document } = this._session;
         const container = findElementByPath(document, dropped.container);
-        const target = container instanceof UIPanel ? container : document.root;
+        const target = isContainer(container) ? container : document.root;
         this.run(this.dropRegion(dropped.path, name, target as UIPanel, dropped.x, dropped.y));
         this._dropped = null;
         ImGui.CloseCurrentPopup();
@@ -598,6 +679,21 @@ export class DlgUIEditor extends SessionDialog<UIEditSession> {
       }
       ImGui.EndMenu();
     }
+    const single = selection.length === 1;
+    if (first instanceof UIInstance && single && first.source) {
+      ImGui.Separator();
+      if (ImGui.MenuItem(`Open ${first.source.slice(first.source.lastIndexOf('/') + 1)}`)) {
+        eventBus.dispatchEvent('edit_ui', first.source);
+      }
+    } else if (!session.isTheme) {
+      ImGui.Separator();
+      if (ImGui.MenuItem('Extract to File...', null, false, enabled && single)) {
+        this.run(this.extract());
+      }
+      if (ImGui.MenuItem('Save Style to Theme...', null, false, single && hasOwnStyle(first))) {
+        this._styleName = [first.styleName];
+      }
+    }
   }
 
   protected override renderRight() {
@@ -614,20 +710,56 @@ export class DlgUIEditor extends SessionDialog<UIEditSession> {
           this._tree.refreshStructure();
           this.changed('Rename', true);
         }
+        if (canHaveStyle(element)) {
+          this.renderStyle(element);
+        }
         this._slotView.render(element);
       } else {
         ImGui.TextDisabled(`Showing ${element.name || getElementClassLabel(element)}, changing all of them`);
         ImGui.Separator();
       }
     } else {
-      ImGui.Text('Document');
-      ImGui.TextDisabled(`Made for ${document.designWidth} x ${document.designHeight}`);
+      ImGui.Text(this._session.isTheme ? 'Theme' : 'Document');
+      if (this._session.isTheme) {
+        ImGui.PushStyleColor(ImGui.Col.Text, ImGui.GetStyle().Colors[ImGui.Col.TextDisabled]);
+        ImGui.TextWrapped(
+          'Each element is a sample: the look that is set on it is that of all elements of its class, or of those with the same Style Name. What is in a box or a button only shows how it looks.'
+        );
+        ImGui.PopStyleColor();
+      } else {
+        ImGui.TextDisabled(`Made for ${document.designWidth} x ${document.designHeight}`);
+      }
       ImGui.Separator();
     }
     if (ImGui.BeginChild('##UIProperties', new ImGui.ImVec2(0, 0), false)) {
       this._props.render();
     }
     ImGui.EndChild();
+  }
+  /** The style name, and what puts the look of the element into the theme */
+  private renderStyle(element: UIElement) {
+    const { document, isTheme } = this._session;
+    ImGui.AlignTextToFramePadding();
+    ImGui.TextDisabled('Style');
+    ImGui.SameLine();
+    const canSave = !isTheme && hasOwnStyle(element);
+    const width = ImGui.GetContentRegionAvail().x - (canSave ? ImGui.GetFrameHeight() + 8 : 0);
+    const name: [string] = [element.styleName];
+    const names = document.currentTheme?.getStyleNames(element) ?? [];
+    const hint = isTheme ? 'For all of the class' : 'That of the class';
+    if (renderEditableCombo('##UIStyle', name, names, width, false, hint)) {
+      element.styleName = name[0];
+      this._props.refresh();
+      this._tree.refreshStructure();
+      this.changed('Change StyleName', true);
+    }
+    if (canSave) {
+      ImGui.SameLine();
+      if (this.iconButton('export', 'Move the look set on this element into the theme')) {
+        this._styleName = [element.styleName];
+      }
+      ImGui.NewLine();
+    }
   }
   protected override getStatus() {
     const { selection } = this._session;

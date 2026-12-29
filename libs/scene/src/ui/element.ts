@@ -9,6 +9,7 @@ import type { UIDocument } from './document';
 import type { UIElementEventMap, UINavigationDirection, UINavigationEvent, UIPointerEvent } from './events';
 import type { UIPainter } from './painter';
 import type { UIShader } from './shader';
+import type { UIThemeStyles } from './theme';
 import { UIOverlaySlot, UIScriptSlot, UISlot } from './slot';
 import type { UIImagePart, UIImageSource, UIProps, UIRect, UISize, UIVisibility } from './types';
 import { parseUIVector2, UITransform } from './types';
@@ -55,6 +56,9 @@ export class UIElement extends Observable<UIElementEventMap> implements IDisposa
   private _shader: Nullable<UIShader> = null;
   /** Values of style properties that were set, by name */
   private readonly _style: Map<string, unknown> = new Map();
+  private _styleName = '';
+  /** What the theme has for this element, null when it has to be asked again */
+  private _themeStyles: Nullable<UIThemeStyles> = null;
   private _styleTextures: Nullable<Map<string, DRef<Texture2D>>> = null;
   private _measured = false;
   private _measuredWidth = -1;
@@ -77,6 +81,20 @@ export class UIElement extends Observable<UIElementEventMap> implements IDisposa
   }
   set name(value: string) {
     this._name = value ?? '';
+  }
+  /**
+   * Name of the style the element gets from the theme, see {@link UITheme}. When empty, or for what that
+   * style does not set, the element gets the style for all elements of its class.
+   */
+  get styleName() {
+    return this._styleName;
+  }
+  set styleName(value: string) {
+    value ??= '';
+    if (value !== this._styleName) {
+      this._styleName = value;
+      this._themeChanged();
+    }
   }
   /** The container the element is in */
   get parent() {
@@ -455,13 +473,50 @@ export class UIElement extends Observable<UIElementEventMap> implements IDisposa
     this._document?._requestUpdate(this);
   }
   /**
-   * Reads a style property: the value set on this element, or else the default.
+   * Reads a style property: the value set on this element, or else that of the theme, or else the default.
    *
-   * Style properties remember whether they were set. Those that were not can get their value from
-   * somewhere else and are not saved.
+   * Style properties remember whether they were set. Only those that were are saved.
    */
   getStyle<T>(name: string, defaultValue: T): T {
-    return this._style.has(name) ? (this._style.get(name) as T) : defaultValue;
+    const { _style: style } = this;
+    if (style.has(name)) {
+      return style.get(name) as T;
+    }
+    for (const sample of this.getThemeStyles()?.samples ?? []) {
+      if (sample._style.has(name)) {
+        return sample._style.get(name) as T;
+      }
+    }
+    return defaultValue;
+  }
+  /**
+   * Reads a style property that belongs to others, such as the region to the image it is in. It counts as
+   * not set when one of those is set closer to this element: a button with an image of its own shows neither
+   * the region nor the image for the pressed state that the theme has for all buttons.
+   *
+   * @param owners - The style properties it belongs to
+   * @param keepNamed - Whether to use it all the same when it comes from the style with the
+   * {@link UIElement.styleName}, for what is chosen independently of the owners, such as a tint
+   */
+  protected getPartStyle<T>(name: string, owners: readonly string[], defaultValue: T, keepNamed = false): T {
+    let distance = this.getStyleDistance(name);
+    if (keepNamed && distance <= (this._themeStyles?.named ?? 0)) {
+      distance = 0;
+    }
+    return owners.some((owner) => this.getStyleDistance(owner) < distance)
+      ? defaultValue
+      : this.getStyle(name, defaultValue);
+  }
+  /** 0 for a style property set on this element, more for one of the theme, Infinity when it is not set */
+  private getStyleDistance(name: string) {
+    if (this._style.has(name)) {
+      return 0;
+    }
+    const index = this.getThemeStyles()?.samples.findIndex((sample) => sample._style.has(name)) ?? -1;
+    return index < 0 ? Infinity : index + 1;
+  }
+  private getThemeStyles() {
+    return (this._themeStyles ??= this._document?._getThemeStyles(this) ?? null);
   }
   /** Sets a style property */
   setStyle(name: string, value: unknown, affects: 'paint' | 'layout' = 'paint') {
@@ -539,10 +594,24 @@ export class UIElement extends Observable<UIElementEventMap> implements IDisposa
         this._hovered = this._pressed = false;
       }
       this._document = document;
+      this._themeStyles = null;
       if (document && !document.designMode) {
         this.onAttached();
       }
     }
+  }
+  /** @internal */
+  _themeChanged() {
+    this._themeStyles = null;
+    this.invalidateLayout();
+  }
+  /**
+   * Loads what the element made of a file again
+   * @returns Whether it uses the file
+   * @internal
+   */
+  _reloadAsset(_path: string): boolean {
+    return false;
   }
   /** @internal */
   _setState(state: 'hovered' | 'pressed', on: boolean) {
@@ -748,10 +817,11 @@ export class UIPanel<S extends UISlot = UISlot> extends UIElement {
       child.dispose();
     }
   }
-  /** Finds the first element with a name in this one */
+  /** Finds the first element with a name in this one, but not in {@link UIPanel.isolated} containers in it */
   find(name: string): Nullable<UIElement> {
     for (const child of this._children) {
-      const found = child.name === name ? child : child instanceof UIPanel ? child.find(name) : null;
+      const found =
+        child.name === name ? child : child instanceof UIPanel && !child.isolated ? child.find(name) : null;
       if (found) {
         return found;
       }
@@ -761,6 +831,13 @@ export class UIPanel<S extends UISlot = UISlot> extends UIElement {
 
   // To override
 
+  /**
+   * Whether what is in the container is kept apart from what is outside: names are only found through the
+   * container itself, and toggles with the same group on both sides have nothing to do with each other.
+   */
+  get isolated() {
+    return false;
+  }
   /** The children in the order they are drawn, the last on top */
   get paintOrder(): readonly UIElement[] {
     return this._children;
@@ -845,6 +922,18 @@ export class UIPanel<S extends UISlot = UISlot> extends UIElement {
     this.clearChildren();
     super.onDispose();
   }
+}
+
+/**
+ * The innermost {@link UIPanel.isolated} container an element is in, null if there is none
+ * @internal
+ */
+export function getIsolatedContainer(element: UIElement): Nullable<UIPanel> {
+  let panel = element.parent;
+  while (panel && !panel.isolated) {
+    panel = panel.parent;
+  }
+  return panel;
 }
 
 /** Sets the properties a class declares with {@link scriptProp} */

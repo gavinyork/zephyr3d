@@ -1,15 +1,18 @@
 import type { GenericConstructor, Nullable } from '@zephyr3d/base';
 import { mimeTypeOf } from '@zephyr3d/base';
+import { getEngine } from '../../app/api';
 import { getRuntimeScriptProperties } from '../../app/runtimescript';
 import { IMAGE_ATLAS_EXTENSION, isImageAtlasPath } from '../../asset/image_atlas';
 import { ScriptAttachment } from '../../scene/script_attachment';
 import { UIDocument } from '../../ui/document';
 import { UIElement, UIPanel } from '../../ui/element';
+import { UIInstance } from '../../ui/instance';
 import { UISlider, UIToggle } from '../../ui/controls';
 import { UICanvas, UIGrid, UIHBox, UIOverlay, UIStack, UIVBox } from '../../ui/panels';
 import { UIScrollView } from '../../ui/scroll_view';
 import { UICanvasSlot, UIGridSlot, UIOverlaySlot, UIScriptSlot, UISlot, UIStackSlot } from '../../ui/slot';
 import { UITextInput } from '../../ui/text_input';
+import { UITheme, UI_THEME_EXTENSION } from '../../ui/theme';
 import { UIBox, UIButton, UIControl, UIImage, UIProgressBar, UIText } from '../../ui/widgets';
 import { JSONData } from './json';
 import type { PropertyAccessor, PropertyAccessorOptions, SerializableClass } from './types';
@@ -75,7 +78,6 @@ function prop(name: string, type: ScalarType, description: string, options: Prop
       if (type === 'bool') {
         value.bool[0] = current;
       } else if (type === 'asset') {
-        // Textures made by code have no path and can not be saved
         value.str[0] = typeof current === 'string' ? current : '';
       } else if (type === 'string') {
         value.str[0] = current;
@@ -87,10 +89,12 @@ function prop(name: string, type: ScalarType, description: string, options: Prop
     },
     set(value) {
       if (!value) {
-        // An asset that was taken away
+        // An asset that was taken away. When the theme has one, that is not to be used either.
+        const element = this as unknown as UIElement;
         if (style) {
-          (this as unknown as UIElement).resetStyle(key);
-        } else {
+          element.resetStyle(key);
+        }
+        if (!style || element.getStyle(key, '')) {
           this[key] = '';
         }
         return;
@@ -110,7 +114,9 @@ function prop(name: string, type: ScalarType, description: string, options: Prop
   }
   if (style) {
     accessor.isSet = function (this: UIElement) {
-      return this.isStyleSet(key);
+      // Textures made by code have no path and can not be saved
+      const { [key]: current } = this as unknown as Record<string, unknown>;
+      return this.isStyleSet(key) && !(type === 'asset' && current && typeof current !== 'string');
     };
     accessor.unset = function (this: UIElement) {
       this.resetStyle(key);
@@ -182,6 +188,12 @@ function getElementProps(): PropertyAccessor[] {
   const transform = { group: 'Transform' };
   return [
     prop('Name', 'string', 'Name that scripts find the element by.'),
+    prop(
+      'StyleName',
+      'string',
+      'The style of the theme this element gets, such as title or danger. In a theme, the name of the style the sample stands for. When empty, the style for all elements of the class.',
+      { suggestions: (element: UIElement) => element.document?.currentTheme?.getStyleNames(element) ?? [] }
+    ),
     {
       name: 'Slot',
       description:
@@ -289,7 +301,7 @@ function getElementProps(): PropertyAccessor[] {
   ];
 }
 
-function getPanelProps(): PropertyAccessor[] {
+function getContainerProps(): PropertyAccessor[] {
   return [
     prop('Clipping', 'bool', 'Cuts off what sticks out of the element.', { group: 'Layout' }),
     prop(
@@ -297,7 +309,31 @@ function getPanelProps(): PropertyAccessor[] {
       'string',
       'Where keys and gamepads go at the last element: Leave goes on to what is outside, Stop stays, Wrap starts again on the other side.',
       { group: 'Input', values: ['leave', 'stop', 'wrap'] }
+    )
+  ];
+}
+
+function getInstanceProps(): PropertyAccessor[] {
+  return [
+    prop(
+      'Source',
+      'asset',
+      'The interface to show here, a .zui file. Change that file to change all places it is shown at.',
+      { mimeTypes: [mimeTypeOf('.zui')] }
     ),
+    prop(
+      'FitContent',
+      'bool',
+      'As large as what is in it, instead of the size of the screen the interface is made for.',
+      { group: 'Layout' }
+    ),
+    ...getContainerProps()
+  ];
+}
+
+function getPanelProps(): PropertyAccessor[] {
+  return [
+    ...getContainerProps(),
     {
       name: 'Children',
       description: 'Elements in this one, drawn in this order.',
@@ -823,6 +859,12 @@ function getDocumentProps(): PropertyAccessor[] {
     prop('Modal', 'bool', 'While it is open, the game and what is below get no input. For menus.'),
     prop('ZOrder', 'int', 'Documents with a higher value cover those with a lower one.'),
     prop('DefaultFocus', 'string', 'Name of the element that keys and gamepads choose first.'),
+    prop(
+      'Theme',
+      'asset',
+      'How elements look where they do not set it themselves, a .ztheme file. That of the project when not set.',
+      { mimeTypes: [mimeTypeOf(UI_THEME_EXTENSION)] }
+    ),
     prop('Font', 'asset', 'Font file for text that has none of its own.', { mimeTypes: FONT_TYPES }),
     prop('FontFamily', 'string', 'System font for text that has none of its own, as in CSS.'),
     {
@@ -871,6 +913,27 @@ function getDocumentProps(): PropertyAccessor[] {
   ];
 }
 
+/** A theme has the properties of a document that say something about how it looks, and its samples */
+function getThemeProps(): PropertyAccessor[] {
+  const names = ['DesignWidth', 'DesignHeight', 'Font', 'FontFamily', 'Root'];
+  return getDocumentProps().filter(({ name }) => names.includes(name));
+}
+
+/** What documents are made with */
+type UIDocumentContext = {
+  /** See {@link UIDocument.designMode} */
+  designMode?: boolean;
+  /** The file it is in, which has to be known before what is in it is loaded */
+  path?: string;
+};
+
+function setPath<T extends UIDocument>(document: T, ctx?: UIDocumentContext) {
+  if (ctx?.path) {
+    getEngine().resourceManager.setAssetId(document, ctx.path);
+  }
+  return document;
+}
+
 const SLOT_CLASSES = new Set<unknown>([UICanvasSlot, UIOverlaySlot, UIStackSlot, UIGridSlot]);
 
 /** @internal */
@@ -891,10 +954,20 @@ export function getUIClasses(): SerializableClass[] {
   return [
     {
       ...define(UIDocument, 'UIDocument', null, getDocumentProps),
-      createFunc: (ctx?: { designMode?: boolean }) => ({ obj: new UIDocument(null, !!ctx?.designMode) })
+      createFunc: (ctx?: UIDocumentContext) => ({
+        obj: setPath(new UIDocument(null, !!ctx?.designMode), ctx)
+      })
+    },
+    {
+      ...define(UITheme, 'UITheme', null, getThemeProps),
+      createFunc: (ctx?: UIDocumentContext) => ({
+        obj: setPath(new UITheme(null, ctx?.designMode ?? true), ctx)
+      })
     },
     define(UIElement, 'UIElement', null, getElementProps),
     define(UIPanel, 'UIPanel', UIElement, getPanelProps),
+    // What is in it belongs to the other file
+    define(UIInstance, 'UIInstance', UIElement, getInstanceProps),
     define(UICanvas, 'UICanvas', UIPanel),
     define(UIOverlay, 'UIOverlay', UIPanel),
     define(UIStack, 'UIStack', UIPanel, () => [

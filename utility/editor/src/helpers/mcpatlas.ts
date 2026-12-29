@@ -59,7 +59,7 @@ type Edit = {
 };
 
 const requirePath = (params: any, isNew = false) =>
-  requireAssetPath(params, '.zatlas', '/assets/ui/icons.zatlas', isNew);
+  requireAssetPath(params, ['.zatlas'], '/assets/ui/icons.zatlas', isNew);
 
 export async function openAtlas(params: any) {
   const path = requirePath(params);

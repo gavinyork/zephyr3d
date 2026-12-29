@@ -1,10 +1,17 @@
 /**
- * The ui_* tools of the editor MCP bridge: in-game user interfaces kept in .zui files. They work on the
- * same edit sessions as the editor window, so that the user sees what an assistant does and can undo it.
+ * The ui_* tools of the editor MCP bridge: in-game user interfaces kept in .zui files and their themes in
+ * .ztheme files. They work on the same edit sessions as the editor window, so that the user sees what an assistant does and can undo it.
  */
 import type { Texture2D } from '@zephyr3d/device';
-import type { UIElement } from '@zephyr3d/scene';
-import { UIDocument, UIPanel, getEngine, isImageAtlasPath } from '@zephyr3d/scene';
+import type { UIElement, UIPanel } from '@zephyr3d/scene';
+import {
+  UIDocument,
+  UITheme,
+  UI_THEME_EXTENSION,
+  getEngine,
+  isImageAtlasPath,
+  isUIThemePath
+} from '@zephyr3d/scene';
 import { ProjectService } from '../core/services/project';
 import type { UIIssue } from '../core/services/uicheck';
 import { checkUIDocument } from '../core/services/uicheck';
@@ -19,12 +26,15 @@ import {
   createElement,
   describeDocument,
   describeElementClass,
+  describeTheme,
   findScriptElements,
+  getChildElements,
   getDocumentValues,
   getElementClass,
   getElementPath,
   getElementValues,
   getSlotValues,
+  isContainer,
   listElements,
   requireElement,
   setDocumentProperties,
@@ -34,6 +44,7 @@ import {
 import { moveToContainer } from '../core/services/uicanvas';
 import { renderUIDocument } from '../core/services/uirender';
 import { UISessions } from '../core/services/uisessions';
+import { createStarterTheme, getThemePath } from '../core/services/uithemes';
 import { ATLAS_TOOLS, openAtlas } from './mcpatlas';
 import { pixelsToCanvas } from './mcpcapture';
 import {
@@ -69,7 +80,9 @@ const CLASS_DESCRIPTIONS: Record<string, string> = {
     'A field to type text into, with kind password, number and others, or multiline. With a gamepad it opens a keyboard on the screen.',
   UIText: 'Text of one or more lines.',
   UIImage: 'An image, also nine-slice, tiled or uncovered in part.',
-  UIProgressBar: 'A bar that is filled as far as its value, for health and loading.'
+  UIProgressBar: 'A bar that is filled as far as its value, for health and loading.',
+  UIInstance:
+    'Shows another .zui file, its source, as a part of this one: for what is used many times, such as the slots of an inventory. As large as the design screen of that file, or as its content with fitContent.'
 };
 
 type Edit = {
@@ -84,7 +97,7 @@ type Edit = {
 };
 
 const requirePath = (params: any, isNew = false) =>
-  requireAssetPath(params, '.zui', '/assets/ui/hud.zui', isNew);
+  requireAssetPath(params, ['.zui', UI_THEME_EXTENSION], '/assets/ui/hud.zui', isNew);
 
 async function openSession(params: any) {
   const path = requirePath(params);
@@ -98,7 +111,7 @@ async function openSession(params: any) {
 /** An element as ui_create takes it, with where it is on the design screen */
 function describe(element: UIElement, depth: number): Record<string, unknown> {
   const { x, y, width, height } = element.documentBounds;
-  const children = element instanceof UIPanel ? element.children : [];
+  const children = getChildElements(element);
   return {
     path: getElementPath(element),
     ...getOwnSpec(element),
@@ -145,19 +158,29 @@ async function checkDesignSize(session: UIEditSession) {
   return limitIssues(await checkUIDocument(document, [[designWidth, designHeight]], ProjectService.VFS));
 }
 
+async function makeDocument({ root: spec, children }: any, isTheme: boolean): Promise<UIDocument> {
+  if (isTheme && !spec && !children) {
+    return createStarterTheme();
+  }
+  // Samples follow one another, so that nobody has to place them
+  const container: UIElementSpec = isTheme
+    ? { class: 'UIVBox', properties: { spacing: 24 } }
+    : { class: 'UICanvas' };
+  const root = await createElement(spec ?? { ...container, children: children ?? [] });
+  if (!isContainer(root)) {
+    root.dispose();
+    throw new Error('The root must be a container, such as a Canvas');
+  }
+  return isTheme ? new UITheme(root) : new UIDocument(root, true);
+}
+
 async function create(params: any) {
   const path = requirePath(params, true);
   const existed = await checkNewPath(path, params.overwrite === true, 'ui_edit');
   if (params.root !== undefined && params.children !== undefined) {
     throw new Error('Give either root, or children for a Canvas as the root');
   }
-  const spec: UIElementSpec = params.root ?? { class: 'UICanvas', children: params.children ?? [] };
-  const root = await createElement(spec);
-  if (!(root instanceof UIPanel)) {
-    root.dispose();
-    throw new Error('The root must be a container, such as a Canvas');
-  }
-  const document = new UIDocument(root, true);
+  const document = await makeDocument(params, isUIThemePath(path));
   try {
     if (params.document !== undefined) {
       setDocumentProperties(document, params.document);
@@ -183,8 +206,21 @@ async function create(params: any) {
     replaced: existed,
     element_count: listElements(session.document).length,
     ...(await checkDesignSize(session)),
-    next: `Look at it with ui_screenshot. It is shown when a script opens it, getEngine().ui.open('${path}'), or with a scene that lists it: scene_set_properties UIFiles.`
+    ...(session.document instanceof UITheme ? { styles: getStyles(session.document) } : {}),
+    next: session.isTheme
+      ? `Look at it with ui_screenshot. It is used by documents with { theme: '${path}' }, and by all others when it is the ui_theme of the project (project_set_settings).`
+      : `Look at it with ui_screenshot. It is shown when a script opens it, getEngine().ui.open('${path}'), or with a scene that lists it: scene_set_properties UIFiles.`
   };
+}
+
+/** What a theme has a look for: the names of the styles by class, '' for all elements of the class */
+function getStyles(theme: UITheme) {
+  const styles = new Map<string, Set<string>>();
+  for (const sample of theme.samples) {
+    const { name } = getElementClass(sample);
+    styles.set(name, (styles.get(name) ?? new Set()).add(sample.styleName));
+  }
+  return [...styles].map(([name, names]) => ({ class: name, names: [...names] }));
 }
 
 async function getTree(params: any) {
@@ -197,9 +233,12 @@ async function getTree(params: any) {
       ? document.root
       : requireElement(document, params.element);
   const depth = Number.isInteger(params.depth) && params.depth >= 0 ? params.depth : 32;
+  const theme = getThemePath(document);
   return {
     path: session.path,
     document: getDocumentValues(document),
+    ...(theme ? { theme } : {}),
+    ...(document instanceof UITheme ? { styles: getStyles(document) } : {}),
     root: describe(element, depth),
     unsaved_changes: session.dirty,
     selected: session.selection.map(getElementPath)
@@ -210,7 +249,7 @@ async function getTree(params: any) {
 async function applyEdit(document: UIDocument, edit: Edit): Promise<UIElement | null> {
   const requireContainer = (ref: unknown): UIPanel => {
     const container = ref === undefined ? document.root : requireElement(document, ref);
-    if (!(container instanceof UIPanel)) {
+    if (!isContainer(container)) {
       throw new Error(
         `${String(ref)} is no container; put it into a Canvas, an Overlay, an HBox or the like`
       );
@@ -287,7 +326,7 @@ async function applyEdit(document: UIDocument, edit: Edit): Promise<UIElement | 
       const { parent } = element;
       if (!parent) {
         const root = await createElement(edit.spec);
-        if (!(root instanceof UIPanel)) {
+        if (!isContainer(root)) {
           throw new Error('The root must be a container, such as a Canvas');
         }
         document.root = root;
@@ -366,8 +405,11 @@ async function getClasses(params: any) {
   }
   const classes: unknown[] = [];
   for (const name of names.slice(0, 20)) {
-    if (typeof name === 'string' && name.toLowerCase().replace(/^ui/, '') === 'document') {
+    const wanted = String(name).toLowerCase().replace(/^ui/, '');
+    if (wanted === 'document') {
       classes.push({ name: 'UIDocument', properties: describeDocument() });
+    } else if (wanted === 'theme') {
+      classes.push({ name: 'UITheme', properties: describeTheme() });
     } else {
       classes.push(await describeElementClass(name as string));
     }
@@ -408,7 +450,7 @@ async function screenshot(params: any) {
           .map((element) => ({
             bounds: element.documentBounds,
             label: element.name || getElementPath(element),
-            isContainer: element instanceof UIPanel
+            isContainer: isContainer(element)
           }))
       : [];
   const pixels = new Uint8Array(imageWidth * imageHeight * 4);
@@ -492,6 +534,12 @@ export async function getUIInfo(path: string) {
   for (const element of listElements(document)) {
     const { name } = getElementClass(element);
     classes[name] = (classes[name] ?? 0) + 1;
+  }
+  if (document instanceof UITheme) {
+    return {
+      styles: getStyles(document),
+      note: 'styles are the style names it has for each class, an empty one for all elements of the class. Look at it with ui_screenshot, change it with ui_edit'
+    };
   }
   return {
     design_size: [document.designWidth, document.designHeight],

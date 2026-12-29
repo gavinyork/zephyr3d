@@ -1,6 +1,6 @@
 ---
 name: user-interface
-description: Make in-game user interfaces (HUDs, menus, dialogs) as .zui files, check them on several screens, connect them to scripts, write element classes of your own, and test clicks and keys in a play session; read before adding any UI to a game.
+description: Make in-game user interfaces (HUDs, menus, dialogs) as .zui files with a common theme, reuse parts such as item slots, check them on several screens, connect them to scripts, write element classes of your own, and test clicks and keys in a play session; read before adding any UI to a game.
 ---
 
 # User interfaces of the game
@@ -9,11 +9,12 @@ A user interface is a `.zui` asset: a document with a tree of elements, drawn ov
 
 ## Workflow
 1. `ui_get_classes` for the elements, then `ui_get_classes { classes: ["Button", "Text", "document"] }` for the properties of those you use.
-2. `ui_create { path: "/assets/ui/hud.zui", children: [...] }`. One file for each thing that opens and closes on its own: a HUD, a pause menu, a dialog.
-3. `ui_screenshot`, with `outlines: true` when something is not where you expect it. Repeat with a narrow and a wide screen (`width`, `height`).
-4. `ui_check`, with the phone sizes if the game runs there. Fix what it lists.
-5. `ui_edit` to change it: many edits in one call are one undo step. `ui_undo` takes them back; `editor_undo` is for the scene only.
-6. Show it (below), then test it with `play_start`.
+2. More than one interface, or more than a few buttons: make a theme first (below), so that they look alike.
+3. `ui_create { path: "/assets/ui/hud.zui", children: [...] }`. One file for each thing that opens and closes on its own: a HUD, a pause menu, a dialog.
+4. `ui_screenshot`, with `outlines: true` when something is not where you expect it. Repeat with a narrow and a wide screen (`width`, `height`).
+5. `ui_check`, with the phone sizes if the game runs there. Fix what it lists.
+6. `ui_edit` to change it: many edits in one call are one undo step. `ui_undo` takes them back; `editor_undo` is for the scene only.
+7. Show it (below), then test it with `play_start`.
 
 The user sees your changes at once if they have the file open. While they have unsaved changes of their own the file is not written (`saved: false`): tell them.
 
@@ -43,6 +44,40 @@ A label in the middle of a button: `{ class: "Button", name: "start", children: 
 - Several pictures that belong together, such as the frames of a button and icons, go into an image atlas (below).
 - Text uses the fonts of the system unless `font` names a font asset. System fonts differ between devices: leave some room, or set a font.
 
+## Themes
+A theme says once how the elements of all interfaces look: a `.ztheme` file with sample elements. The look set on a sample (`color`, `image`, `cornerRadius`, `fontSize`, `hoverColor` and the like) is that of all elements of its class where they do not set it themselves.
+
+1. `ui_create { path: "/assets/ui/game.ztheme" }` makes one with a sample of each class to start from; or give your own: `children: [{ class: "Button", properties: { color: "#2b3240", cornerRadius: 10 }, children: [{ class: "Text", properties: { text: "Button" } }] }]`.
+2. For more than one look of a class, samples with a `styleName`: `{ class: "Button", properties: { styleName: "danger", color: "#dc2626" } }`. An element with the same `styleName` gets that look, and what the sample does not set from the one without a name.
+3. Use it: for the whole project `project_set_settings { ui_theme: "/assets/ui/game.ztheme" }`, or for one interface `theme` in its `document`.
+4. In the interfaces set no colors or fonts of the kind the theme has, only `styleName` where it differs. What is set on an element wins over the theme.
+5. `ui_edit`, `ui_screenshot` and `ui_check` work on the theme as on an interface. All that use it change at once.
+
+- Only what is set on a sample itself counts. Its size, its text and what is in it are there to look at. Samples stand in a VBox, HBox, Grid or Canvas; what is in a Box is no sample.
+- A `Text` in a button is a Text like any other: a sample of Text without a name changes it too.
+- An element with an image of its own does not get the region, the borders or the images for the states that the theme has, which belong to the image of the theme.
+- `image: ""` says that there is no image where the theme has one, on an element or on a sample with a `styleName`, such as a flat button in a theme with a frame for buttons. For the image of a state it means the normal one. `null` returns to what the theme says.
+- `getEngine().ui.theme = '/assets/ui/dark.ztheme'` changes the look of the whole interface while the game runs; `menu.theme` that of one document.
+- `ui_check` reports `missing_style` for a style name the theme does not have.
+
+## Parts used many times
+An `Instance` shows another `.zui` as a part of this one: the slot of an inventory, a row of a list, a health bar with its icon.
+
+1. Make the part as a file of its own, with `designWidth` and `designHeight` as large as the part: `ui_create { path: "/assets/ui/item_slot.zui", document: { designWidth: 96, designHeight: 96 }, children: [...] }`. Let what is in it follow the size: `anchor: "fill"` for the background, corners for the rest.
+2. Put it where it is needed: `{ class: "Instance", name: "slot_1", properties: { source: "/assets/ui/item_slot.zui" } }`. It asks for the design size of the file, or with `fitContent: true` for the size of its content.
+3. Its names are its own. `hud.get('count')` does not find what is in an instance:
+
+```ts
+const slot = hud.get('slot_1', UIInstance);
+slot.get('count', UIText).text = '3';
+```
+
+- Any number of them from a script: `const slot = await UIInstance.create('/assets/ui/item_slot.zui'); hud.get('inventory', UIGrid).addChild(slot);`. Remove one with `slot.dispose()`.
+- A script of the part gets the instance it is attached to as its host: `RuntimeScript<UIInstance>`, once for each instance. It has the same `get`, `find` and `on`. Tell the outside with `slot.dispatchEvent('change')`, or let the outside listen to the button in it.
+- The theme is that of the document it is in, and so is the font.
+- To let instances differ, set what is in them from the script; the file with the instance keeps only `source`.
+- `play_query { ui: ["slot_3/count"] }` and `play_input` with `element: "slot_3/use"` reach what is in one of several.
+
 ## Image atlases
 A `.zatlas` file names the pictures, called regions, in one image. An element shows one with two properties: `image: "/assets/ui/kit.zatlas"` and `imageRegion: "panel"`. One image for many pictures loads and draws faster, and the borders for `imageMode: "slice"` are kept with the region, so elements need no `slice` of their own.
 
@@ -54,7 +89,7 @@ A `.zatlas` file names the pictures, called regions, in one image. An element sh
 2. `atlas_get { path, picture: true }` shows the regions with their names. After slicing, name those you use: `atlas_edit { edits: [{ op: "set", region: "region_0", name: "panel", border: [12, 12, 12, 12] }] }`. For a closer look at a border: `atlas_get { regions: ["panel"], picture: true }`.
 3. After single images were changed, `atlas_edit { edits: [{ op: "pack" }] }` packs them again with the names and borders there were.
 
-The states of a button: `{ class: "Button", properties: { image: "/assets/ui/kit.zatlas", imageRegion: "button/normal", hoverImageRegion: "button/hover", pressedImageRegion: "button/pressed", imageMode: "slice" } }`. Names are what interfaces refer to: `ui_check` reports `missing_region` for one the atlas no longer has.
+The states of a button: `{ class: "Button", properties: { image: "/assets/ui/kit.zatlas", imageRegion: "button/normal", hoverImageRegion: "button/hover", pressedImageRegion: "button/pressed", imageMode: "slice" } }`. Names are what interfaces refer to: `ui_check` reports `missing_region` for one the atlas no longer has. To give all buttons this frame, set these properties on the sample of a theme.
 
 ## Show it
 - With a scene, without code: `scene_set_properties { properties: [{ property_name: "UIFiles", value: [{ class: "SceneUIFile", properties: { File: "/assets/ui/hud.zui" } }] }] }`. It is there while the scene is shown. The list replaces the former one.

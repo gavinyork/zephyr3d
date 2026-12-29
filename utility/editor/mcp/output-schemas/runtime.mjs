@@ -182,6 +182,9 @@ export default {
           obj({
             name: str('Name of the element'),
             path: str('Path of the element in the document, such as /0/2'),
+            instance: str(
+              'Name of the instance of another interface it is in; slot_3/count means the element count in slot_3'
+            ),
             class: str('Class of the element'),
             rect: vec('[x, y, width, height] in canvas pixels, as play_input takes them'),
             shown: bool('Whether it and all it is in are visible'),

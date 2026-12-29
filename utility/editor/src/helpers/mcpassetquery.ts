@@ -39,6 +39,7 @@ const ASSET_TYPES: Record<string, string[]> = {
   scene: ['.zscn'],
   ui: ['.zui'],
   atlas: ['.zatlas'],
+  theme: ['.ztheme'],
   script: ['.ts', '.js', '.mjs'],
   hair: ['.hair', '.zhair', '.abc', '.zabc'],
   font: ['.ttf', '.otf'],
@@ -369,7 +370,7 @@ export async function getAssetInfo(params: any) {
       Object.assign(info, await materialInfo(path));
     } else if (type === 'prefab') {
       Object.assign(info, await prefabInfo(path));
-    } else if (type === 'ui') {
+    } else if (type === 'ui' || type === 'theme') {
       Object.assign(info, await getUIInfo(path));
     } else if (type === 'atlas') {
       Object.assign(info, await getAtlasInfo(path));

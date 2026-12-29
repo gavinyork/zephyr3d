@@ -493,7 +493,7 @@ export async function buildForEndUser(options: {
 
   const settings = await ProjectService.getCurrentProjectSettings();
   // The page and the loading screen use these before the redirects are read
-  for (const key of ['favicon', 'startupScene', 'startupScript'] as const) {
+  for (const key of ['favicon', 'startupScene', 'startupScript', 'uiTheme'] as const) {
     if (settings[key]) {
       settings[key] = vfs.resolvePath(settings[key]);
     }

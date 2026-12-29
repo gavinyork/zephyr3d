@@ -8,13 +8,12 @@ const isScript = (path: string) => /\.[jt]s$/i.test(path);
 
 class UISessionList extends AssetSessionList<UIEditSession> {
   /**
-   * Writes a new file with an empty document
+   * Writes a new file with a document, an empty one unless it is given
    * @throws If the path is the old path of a moved asset
    */
   async create(path: string, document = new UIDocument()) {
     try {
-      const data = await getEngine().resourceManager.serializeObject(document);
-      await writeAsset(path, formatUIFile(data));
+      await writeAsset(path, formatUIFile(await getEngine().resourceManager.serializeObject(document)));
     } finally {
       document.dispose();
     }
@@ -43,5 +42,5 @@ class UISessionList extends AssetSessionList<UIEditSession> {
   }
 }
 
-/** The user interface files of the project that are being edited, by the editor window or by tools */
+/** The user interfaces and themes of the project that are being edited, by the editor window or by tools */
 export const UISessions = new UISessionList();

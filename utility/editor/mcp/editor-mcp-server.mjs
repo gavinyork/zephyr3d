@@ -953,6 +953,7 @@ const ASSET_TYPE_NAMES = [
   'font',
   'ui',
   'atlas',
+  'theme',
   'audio',
   'video',
   'data',
@@ -2043,7 +2044,7 @@ const BASE_TOOLS = [
   {
     name: 'project_get_settings',
     description:
-      'Get the settings of the open project that its builds use: page title, favicon, startup scene and script, splash screen, rendering backends (preferred_rhi), MSAA, render scale, pipeline precompiling, morph target and skin influence limits, build options (minify, debug_overlay_hotkey) and installed packages. Returns { settings, err }.',
+      'Get the settings of the open project that its builds use: page title, favicon, startup scene and script, theme of the user interfaces, splash screen, rendering backends (preferred_rhi), MSAA, render scale, pipeline precompiling, morph target and skin influence limits, build options (minify, debug_overlay_hotkey) and installed packages. Returns { settings, err }.',
     inputSchema: { type: 'object', properties: {} }
   },
   {
@@ -2063,6 +2064,11 @@ const BASE_TOOLS = [
           type: 'string',
           description:
             "Script (.ts or .js under /assets) the build runs before loading the startup scene, for game-wide logic; '' for none."
+        },
+        ui_theme: {
+          type: 'string',
+          description:
+            "Theme (.ztheme under /assets) of the user interfaces that have none of their own, also in play; '' for none."
         },
         default_splash: {
           type: 'boolean',
@@ -2164,7 +2170,7 @@ const BASE_TOOLS = [
   {
     name: 'asset_search',
     description:
-      "Find project assets. query: words that must all appear in the path (name or folder), case-insensitive, best name matches first. type: one or more of texture, model (source .glb/.gltf/.fbx/.obj/.vrm to import), animation, prefab (placeable .zprefab), mesh (.zmsh), material (.zmtl), blueprint, scene, script, hair, font, ui (user interfaces, .zui), atlas (image atlases, .zatlas), audio, video, data, other. path: directory to search (default /assets; built-in assets only when it is under /assets/@builtins). referencing: an asset path; only assets whose content names it (scenes, prefabs, materials, blueprints): who uses this texture/material/mesh. Returns { total, assets: [{ path, type, bytes, modified }], err }; use asset_info for details.",
+      "Find project assets. query: words that must all appear in the path (name or folder), case-insensitive, best name matches first. type: one or more of texture, model (source .glb/.gltf/.fbx/.obj/.vrm to import), animation, prefab (placeable .zprefab), mesh (.zmsh), material (.zmtl), blueprint, scene, script, hair, font, ui (user interfaces, .zui), atlas (image atlases, .zatlas), theme (looks of user interfaces, .ztheme), audio, video, data, other. path: directory to search (default /assets; built-in assets only when it is under /assets/@builtins). referencing: an asset path; only assets whose content names it (scenes, prefabs, materials, blueprints): who uses this texture/material/mesh. Returns { total, assets: [{ path, type, bytes, modified }], err }; use asset_info for details.",
     inputSchema: {
       type: 'object',
       properties: {
@@ -2186,7 +2192,7 @@ const BASE_TOOLS = [
   {
     name: 'asset_info',
     description:
-      'Describe a project asset: type, bytes, modified, and by type: texture width, height, format, mip levels, import settings (.zmeta); mesh vertex and triangle counts, LODs and bounds; prefab node count and classes, mesh, triangle and material counts, bounds (size in meters, before any scaling: use it to scale and place the prefab) and animation names; material class; image, size and region names of an image atlas; script line count. For scenes, prefabs, materials and blueprints, dependencies lists the asset paths it references, each with exists (missing ones are broken references). referencers: true also lists the assets that reference this one (slower: reads every scene, prefab and material). Returns { info, err }.',
+      'Describe a project asset: type, bytes, modified, and by type: texture width, height, format, mip levels, import settings (.zmeta); mesh vertex and triangle counts, LODs and bounds; prefab node count and classes, mesh, triangle and material counts, bounds (size in meters, before any scaling: use it to scale and place the prefab) and animation names; material class; image, size and region names of an image atlas; style names of a user interface theme; script line count. For scenes, prefabs, materials and blueprints, dependencies lists the asset paths it references, each with exists (missing ones are broken references). referencers: true also lists the assets that reference this one (slower: reads every scene, prefab and material). Returns { info, err }.',
     inputSchema: {
       type: 'object',
       required: ['path'],
@@ -2307,12 +2313,12 @@ const BASE_TOOLS = [
   {
     name: 'ui_create',
     description:
-      'Make an in-game user interface: a .zui file with a tree of elements, such as a HUD, a menu or a dialog. The root is a Canvas unless root is given; children go into it. An element is { class, name, properties, slot, children }: class Canvas, Overlay, HBox, VBox, Grid, ScrollView, Box, Button, Toggle, Slider, TextInput, Text, Image, ProgressBar or the path of a script of the project; name is what scripts find it by, so give one to everything that is changed or clicked; properties describe it (Text: text, fontSize, color, align; Box and Button: color, cornerRadius, image; ProgressBar and Slider: value, min, max, fillColor; Toggle: value, kind, group; TextInput: value, placeholder), ui_get_classes lists them all; slot is how its container places it. Slot in a Canvas: anchor (top_left, top, top_right, left, center, right, bottom_left, bottom, bottom_right, stretch_top, stretch_bottom, stretch_left, stretch_right, fill), position [x, y] from there to the right and down, size [width, height]; a stretch anchor covers its side without gaps, or takes offsets [left or x, top or y, right or width, bottom or height] instead of these two. Slot in the other containers: padding, hAlign, vAlign (start, center, end, fill), and fill in an HBox or VBox, the share of the free space; in a Grid also column, row, columnSpan and rowSpan. Colors are "#rrggbb" or "#rrggbbaa". Units are those of the design screen (document.designWidth x designHeight, 1920 x 1080 by default), scaled to the real one. Returns { path, element_count, issues, err }: issues are layout problems found on the design screen.',
+      'Make an in-game user interface: a .zui file with a tree of elements, such as a HUD, a menu or a dialog. The root is a Canvas unless root is given; children go into it. An element is { class, name, properties, slot, children }: class Canvas, Overlay, HBox, VBox, Grid, ScrollView, Box, Button, Toggle, Slider, TextInput, Text, Image, ProgressBar, Instance (another .zui, its source, shown as a part of this one) or the path of a script of the project; name is what scripts find it by, so give one to everything that is changed or clicked; properties describe it (Text: text, fontSize, color, align; Box and Button: color, cornerRadius, image; ProgressBar and Slider: value, min, max, fillColor; Toggle: value, kind, group; TextInput: value, placeholder), ui_get_classes lists them all; slot is how its container places it. Slot in a Canvas: anchor (top_left, top, top_right, left, center, right, bottom_left, bottom, bottom_right, stretch_top, stretch_bottom, stretch_left, stretch_right, fill), position [x, y] from there to the right and down, size [width, height]; a stretch anchor covers its side without gaps, or takes offsets [left or x, top or y, right or width, bottom or height] instead of these two. Slot in the other containers: padding, hAlign, vAlign (start, center, end, fill), and fill in an HBox or VBox, the share of the free space; in a Grid also column, row, columnSpan and rowSpan. Colors are "#rrggbb" or "#rrggbbaa". Units are those of the design screen (document.designWidth x designHeight, 1920 x 1080 by default), scaled to the real one. A path ending with .ztheme makes a theme instead: its elements are samples, whose look (colors, images, fonts, borders) is that of all elements of their class, or with the property styleName of those with the same styleName; without children it starts with a sample of each class. Returns { path, element_count, issues, err }: issues are layout problems found on the design screen.',
     inputSchema: {
       type: 'object',
       required: ['path'],
       properties: {
-        path: { type: 'string', description: 'Where to write the .zui, under /assets, e.g. /assets/ui/hud.zui.' },
+        path: { type: 'string', description: 'Where to write the .zui, or the .ztheme, under /assets, e.g. /assets/ui/hud.zui.' },
         children: {
           type: 'array',
           items: { type: 'object' },
@@ -2323,7 +2329,7 @@ const BASE_TOOLS = [
         document: {
           type: 'object',
           description:
-            'Properties of the document: designWidth, designHeight, scaleMode, modal (true for menus: the game gets no input), zOrder, defaultFocus (name of the element keys choose first), font, scripts ([{ script, config }]). ui_get_classes with classes ["document"] lists them.'
+            'Properties of the document: designWidth, designHeight, scaleMode, modal (true for menus: the game gets no input), zOrder, defaultFocus (name of the element keys choose first), theme (path of a .ztheme; the ui_theme of the project when not given), font, scripts ([{ script, config }]). ui_get_classes with classes ["document"] lists them.'
         },
         overwrite: { type: 'boolean', default: false, description: 'Replace the file when it exists.' },
         timeout_ms: { type: 'number', default: 30000 }
@@ -2333,12 +2339,12 @@ const BASE_TOOLS = [
   {
     name: 'ui_get_tree',
     description:
-      'Read a user interface (.zui): its document properties and the tree of elements, each with path (its place, such as /0/2), class, name, the properties and slot values that are not at their defaults, and rect, where it is on the design screen as [x, y, width, height]. Shows changes the user made in the editor window that are not saved yet, and which elements the user has selected.',
+      'Read a user interface (.zui) or a theme (.ztheme): its document properties and the tree of elements, each with path (its place, such as /0/2), class, name, the properties and slot values that are not at their defaults (what comes from the theme is not among them), and rect, where it is on the design screen as [x, y, width, height]. Shows changes the user made in the editor window that are not saved yet, and which elements the user has selected.',
     inputSchema: {
       type: 'object',
       required: ['path'],
       properties: {
-        path: { type: 'string', description: 'The .zui file.' },
+        path: { type: 'string', description: 'The .zui or .ztheme file.' },
         element: { type: 'string', description: 'Name or path of the element to start from; the root by default.' },
         depth: { type: 'integer', minimum: 0, default: 32, description: 'Levels below it to list.' },
         timeout_ms: { type: 'number', default: 30000 }
@@ -2348,12 +2354,12 @@ const BASE_TOOLS = [
   {
     name: 'ui_edit',
     description:
-      'Change a user interface (.zui) with one or more edits, applied in order as one undo step: if any of them fails nothing is changed. Ops: add { parent, index, spec } puts a new element, described as for ui_create, into a container (the root by default); set { element, name, properties, slot } changes only what is given, null returns a property to its default; move { element, parent, index, slot } puts it into another container, where it stays in place if that is a Canvas, or to another index; replace { element, spec } puts another element at its place; remove { element }; document { properties } changes the document. element and parent take a name or a path from ui_get_tree; paths change as elements come and go, so prefer names. The file is saved unless the user has unsaved changes in it (saved: false says so); an open editor window shows the changes at once. Returns where the elements are now and the layout issues on the design screen.',
+      'Change a user interface (.zui) or a theme (.ztheme) with one or more edits, applied in order as one undo step: if any of them fails nothing is changed. Ops: add { parent, index, spec } puts a new element, described as for ui_create, into a container (the root by default); set { element, name, properties, slot } changes only what is given, null returns a property to its default; move { element, parent, index, slot } puts it into another container, where it stays in place if that is a Canvas, or to another index; replace { element, spec } puts another element at its place; remove { element }; document { properties } changes the document. element and parent take a name or a path from ui_get_tree; paths change as elements come and go, so prefer names. The file is saved unless the user has unsaved changes in it (saved: false says so); an open editor window shows the changes at once. Returns where the elements are now and the layout issues on the design screen.',
     inputSchema: {
       type: 'object',
       required: ['path', 'edits'],
       properties: {
-        path: { type: 'string', description: 'The .zui file.' },
+        path: { type: 'string', description: 'The .zui or .ztheme file.' },
         edits: {
           type: 'array',
           minItems: 1,
@@ -2386,7 +2392,7 @@ const BASE_TOOLS = [
       type: 'object',
       required: ['path'],
       properties: {
-        path: { type: 'string', description: 'The .zui or .zatlas file.' },
+        path: { type: 'string', description: 'The .zui, .ztheme or .zatlas file.' },
         steps: { type: 'integer', minimum: 1, default: 1 },
         redo: { type: 'boolean', default: false },
         timeout_ms: { type: 'number', default: 30000 }
@@ -2396,7 +2402,7 @@ const BASE_TOOLS = [
   {
     name: 'ui_get_classes',
     description:
-      'The element classes of user interfaces. Without classes: all of them with what they are for, those defined by scripts of the project, and the anchor names. With classes: every property of these with type, default, values and description, and for containers the slot properties each child has. "document" describes the document.',
+      'The element classes of user interfaces. Without classes: all of them with what they are for, those defined by scripts of the project, and the anchor names. With classes: every property of these with type, default, values and description, and for containers the slot properties each child has. "document" describes the document, "theme" a theme.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -2404,7 +2410,7 @@ const BASE_TOOLS = [
           type: 'array',
           maxItems: 20,
           items: { type: 'string' },
-          description: 'Class names, such as Text or Button, script paths, or document.'
+          description: 'Class names, such as Text or Button, script paths, document or theme.'
         },
         timeout_ms: { type: 'number', default: 30000 }
       }
@@ -2418,7 +2424,7 @@ const BASE_TOOLS = [
       type: 'object',
       required: ['path'],
       properties: {
-        path: { type: 'string', description: 'The .zui file.' },
+        path: { type: 'string', description: 'The .zui or .ztheme file.' },
         width: { type: 'integer', minimum: 16, maximum: 8192, description: 'Width of the screen in pixels.' },
         height: { type: 'integer', minimum: 16, maximum: 8192, description: 'Height of the screen in pixels.' },
         outlines: { type: 'boolean', default: false },
@@ -2430,12 +2436,12 @@ const BASE_TOOLS = [
   {
     name: 'ui_check',
     description:
-      'Look for layout problems of a user interface on several screens: elements that stick out of the screen (outside), text that is cut off (truncated) or sticks out of its element (overflow), buttons on top of one another (overlap), elements without a size (empty), text below 10 or buttons below 24 pixels (small), files that do not exist (missing_asset), regions an image atlas does not have (missing_region), and names of elements to focus that do not exist (missing_element). sizes defaults to the design screen, 1280x720, 2560x1080 and 1024x768; add phones such as [844, 390] or [390, 844] if the game runs there.',
+      'Look for layout problems of a user interface on several screens: elements that stick out of the screen (outside), text that is cut off (truncated) or sticks out of its element (overflow), buttons on top of one another (overlap), elements without a size (empty), text below 10 or buttons below 24 pixels (small), files that do not exist (missing_asset), regions an image atlas does not have (missing_region), names of elements to focus that do not exist (missing_element), style names the theme does not have (missing_style), samples of a theme that are not used for there is another one (duplicate_style), and instances that can not show their source (not_loaded). What is wrong in an instance is told of the instance. sizes defaults to the design screen, 1280x720, 2560x1080 and 1024x768; add phones such as [844, 390] or [390, 844] if the game runs there.',
     inputSchema: {
       type: 'object',
       required: ['path'],
       properties: {
-        path: { type: 'string', description: 'The .zui file.' },
+        path: { type: 'string', description: 'The .zui or .ztheme file.' },
         sizes: {
           type: 'array',
           minItems: 1,
@@ -7196,6 +7202,7 @@ const handlers = {
       'favicon',
       'startup_scene',
       'startup_script',
+      'ui_theme',
       'default_splash',
       'splash_background',
       'preferred_rhi',

@@ -21,6 +21,8 @@ const WHITE: Immutable<Vector4> = new Vector4(1, 1, 1, 1);
 const BLACK: Immutable<Vector4> = new Vector4(0, 0, 0, 1);
 const TRANSPARENT: Immutable<Vector4> = new Vector4(0, 0, 0, 0);
 const ZERO: Immutable<Vector4> = new Vector4(0, 0, 0, 0);
+/** The style properties that say which image an element shows */
+const IMAGE = ['image', 'imageRegion'];
 
 /**
  * A rectangle with a color, an image, rounded corners and a border, with other elements in it.
@@ -30,12 +32,15 @@ const ZERO: Immutable<Vector4> = new Vector4(0, 0, 0, 0);
 export class UIBox extends UIOverlay {
   /** Fill color, multiplied with the image if there is one */
   get color(): Immutable<Vector4> {
-    return this.getStyle('color', WHITE);
+    return this.getFillColor(WHITE);
   }
   set color(value: UIColorSource) {
     this.setStyle('color', parseUIColor(value));
   }
-  /** An image, or an image atlas of which {@link UIBox.imageRegion} is shown */
+  /**
+   * An image, or an image atlas of which {@link UIBox.imageRegion} is shown. Empty for no image, also where
+   * the theme has one.
+   */
   get image(): UIImageSource {
     return this.getStyle<UIImageSource>('image', null);
   }
@@ -44,14 +49,14 @@ export class UIBox extends UIOverlay {
   }
   /** Name of the region to show when the image is an image atlas, all of the atlas when empty */
   get imageRegion() {
-    return this.getStyle('imageRegion', '');
+    return this.getPartStyle('imageRegion', ['image'], '');
   }
   set imageRegion(value: string) {
     this.setStyle('imageRegion', value ?? '');
   }
   /** How the image fills the rectangle; `slice` by default for a region with borders, else `stretch` */
   get imageMode() {
-    return this.getStyle<UIImageMode>('imageMode', getDefaultMode(this.getOwnImage()));
+    return this.getFillStyle().mode ?? getDefaultMode(this.getOwnImage());
   }
   set imageMode(value: UIImageMode) {
     this.setStyle('imageMode', value);
@@ -61,14 +66,14 @@ export class UIBox extends UIOverlay {
    * image: left, top, right, bottom. Those of the region by default.
    */
   get slice(): Immutable<Vector4> {
-    return this.getStyle('slice', getDefaultSlice(this.getOwnImage()));
+    return this.getPartStyle('slice', IMAGE, getDefaultSlice(this.getOwnImage()));
   }
   set slice(value: UIMarginSource) {
     this.setStyle('slice', parseUIMargin(value));
   }
   /** Size of a pixel of the image in the `slice` and `tile` modes */
   get imageScale() {
-    return this.getStyle('imageScale', 1);
+    return this.getPartStyle('imageScale', ['image'], 1, true);
   }
   set imageScale(value: number) {
     this.setStyle('imageScale', value);
@@ -110,10 +115,26 @@ export class UIBox extends UIOverlay {
   /** How images fill what they are drawn in. What is not set depends on the image. */
   protected getFillStyle(): Pick<UIBoxStyle, 'mode' | 'slice' | 'imageScale'> {
     return {
-      mode: this.getStyle<UIImageMode | undefined>('imageMode', undefined),
-      slice: this.getStyle<Immutable<Vector4> | undefined>('slice', undefined),
+      mode: this.getPartStyle<UIImageMode | undefined>('imageMode', IMAGE, undefined, true),
+      slice: this.getPartStyle<Immutable<Vector4> | undefined>('slice', IMAGE, undefined),
       imageScale: this.imageScale
     };
+  }
+  /** The fill color. One the theme has for all elements of the class does not tint an image chosen here. */
+  protected getFillColor(defaultValue: Immutable<Vector4>): Immutable<Vector4> {
+    return this.getPartStyle('color', this.getImageOwners(['image']), defaultValue, true);
+  }
+  /**
+   * The style properties of some images, for what tints them, see getPartStyle. Without those that are set
+   * to no image, where the color is not a tint but that of the rectangle.
+   */
+  private getImageOwners(images: readonly string[]) {
+    return images
+      .filter((image) => {
+        const value = this.getStyle<UIImageSource | undefined>(image, undefined);
+        return value === undefined || !!value;
+      })
+      .flatMap((image) => [image, `${image}Region`]);
   }
   protected getImageStyle(
     image: UIImageSource,
@@ -126,11 +147,45 @@ export class UIBox extends UIOverlay {
    * Gets the image of a part of the element, such as the mark of a toggle, from the style properties with a
    * name and with the name followed by `Region`. When only the region is set, it is one of
    * {@link UIBox.image}, so that the path of an atlas needs to be given only once.
+   *
+   * @param isState - Whether it is shown instead of the image of the element, for a state it is in. That of
+   * the theme is not used then when the element has another image.
    */
-  protected getPartImage(name: string): UIImageRef {
-    const region = this.getStyle(`${name}Region`, '');
-    const image = this.getStyle<UIImageSource>(name, null) ?? (region ? this.image : null);
-    return { image, region };
+  protected getPartImage(name: string, isState = false): UIImageRef {
+    const owners = isState ? IMAGE : [];
+    const image = this.getPartStyle<UIImageSource | undefined>(name, owners, undefined);
+    // One that is set to no image has no region of the theme either
+    const from = image === undefined ? 'image' : name;
+    const region = this.getPartStyle(`${name}Region`, [from, ...owners], '');
+    return { image: image || (region ? this.image : null), region };
+  }
+  /** The color of a part of the element: white by default when there is an image for it, see getPartImage */
+  protected getPartColor(
+    name: string,
+    image: string,
+    defaultValue: Immutable<Vector4>,
+    isState = false
+  ): Immutable<Vector4> {
+    const owners = this.getImageOwners(isState ? [image, 'image'] : [image]);
+    const color = this.getPartImage(image, isState).image ? WHITE : defaultValue;
+    return this.getPartStyle(name, owners, color, true);
+  }
+  /**
+   * A color that follows from another one when it is not set, such as that of a state from the normal one
+   *
+   * @param base - Name of the other one. When it is set closer to this element, this one follows it.
+   * @param images - Names of the images it tints
+   */
+  protected getVariantColor(
+    name: string,
+    base: string,
+    images: readonly string[]
+  ): Nullable<Immutable<Vector4>> {
+    const owners = this.getImageOwners(images);
+    return (
+      this.getPartStyle<Nullable<Immutable<Vector4>>>(name, [base], null) &&
+      this.getPartStyle<Nullable<Immutable<Vector4>>>(name, owners, null, true)
+    );
   }
   private getOwnImage() {
     return this.getImage(this.image, this.imageRegion);
@@ -175,7 +230,7 @@ export class UIControl extends UIBox {
   }
   /** Fill color; white by default when there is an image, which is shown as it is then */
   get color(): Immutable<Vector4> {
-    return this.getStyle('color', this.image ? WHITE : CONTROL_COLOR);
+    return this.getFillColor(this.image ? WHITE : CONTROL_COLOR);
   }
   set color(value: UIColorSource) {
     super.color = value;
@@ -191,10 +246,7 @@ export class UIControl extends UIBox {
    * normal one when there is an image for this state.
    */
   get hoverColor(): Immutable<Vector4> {
-    return (
-      this.getStyle<Immutable<Vector4> | null>('hoverColor', null) ??
-      (this.hasOwnImage('hover') ? this.color : lighten(this.color))
-    );
+    return this.getStateVariant('hover') ?? (this.hasOwnImage('hover') ? this.color : lighten(this.color));
   }
   set hoverColor(value: UIColorSource) {
     this.setStyle('hoverColor', parseUIColor(value));
@@ -204,10 +256,7 @@ export class UIControl extends UIBox {
    * there is an image for this state.
    */
   get pressedColor(): Immutable<Vector4> {
-    return (
-      this.getStyle<Immutable<Vector4> | null>('pressedColor', null) ??
-      (this.hasOwnImage('pressed') ? this.color : darken(this.color))
-    );
+    return this.getStateVariant('pressed') ?? (this.hasOwnImage('pressed') ? this.color : darken(this.color));
   }
   set pressedColor(value: UIColorSource) {
     this.setStyle('pressedColor', parseUIColor(value));
@@ -217,21 +266,21 @@ export class UIControl extends UIBox {
    * normal one when there is an image for this state.
    */
   get focusedColor(): Immutable<Vector4> {
-    return this.getStyle('focusedColor', this.hasOwnImage('focused') ? this.color : this.hoverColor);
+    return this.getStateVariant('focused') ?? (this.hasOwnImage('focused') ? this.color : this.hoverColor);
   }
   set focusedColor(value: UIColorSource) {
     this.setStyle('focusedColor', parseUIColor(value));
   }
   /** Color while the control is not enabled; the normal one by default */
   get disabledColor(): Immutable<Vector4> {
-    return this.getStyle('disabledColor', this.color);
+    return this.getStateVariant('disabled') ?? this.color;
   }
   set disabledColor(value: UIColorSource) {
     this.setStyle('disabledColor', parseUIColor(value));
   }
-  /** Image while a mouse is over the control; the normal one by default, as for the other states */
+  /** Image while a mouse is over the control; the normal one by default or when empty, as for the other states */
   get hoverImage(): UIImageSource {
-    return this.getStyle('hoverImage', this.image);
+    return this.getPartStyle<UIImageSource>('hoverImage', IMAGE, null) || this.image;
   }
   set hoverImage(value: UIImageSource) {
     this.setStyle('hoverImage', value ?? null);
@@ -247,7 +296,7 @@ export class UIControl extends UIBox {
     this.setStyle('hoverImageRegion', value ?? '');
   }
   get pressedImage(): UIImageSource {
-    return this.getStyle('pressedImage', this.image);
+    return this.getPartStyle<UIImageSource>('pressedImage', IMAGE, null) || this.image;
   }
   set pressedImage(value: UIImageSource) {
     this.setStyle('pressedImage', value ?? null);
@@ -259,7 +308,7 @@ export class UIControl extends UIBox {
     this.setStyle('pressedImageRegion', value ?? '');
   }
   get focusedImage(): UIImageSource {
-    return this.getStyle('focusedImage', this.image);
+    return this.getPartStyle<UIImageSource>('focusedImage', IMAGE, null) || this.image;
   }
   set focusedImage(value: UIImageSource) {
     this.setStyle('focusedImage', value ?? null);
@@ -271,7 +320,7 @@ export class UIControl extends UIBox {
     this.setStyle('focusedImageRegion', value ?? '');
   }
   get disabledImage(): UIImageSource {
-    return this.getStyle('disabledImage', this.image);
+    return this.getPartStyle<UIImageSource>('disabledImage', IMAGE, null) || this.image;
   }
   set disabledImage(value: UIImageSource) {
     this.setStyle('disabledImage', value ?? null);
@@ -351,12 +400,18 @@ export class UIControl extends UIBox {
       ? { image: this.image, region: this.imageRegion }
       : { image: this[`${state}Image`], region: this[`${state}ImageRegion`] };
   }
+  /** The color that is set for a state, null if it follows from the normal one */
+  protected getStateVariant(state: Exclude<UIControlState, 'normal'>) {
+    return this.getVariantColor(`${state}Color`, 'color', ['image', `${state}Image`]);
+  }
   private hasOwnImage(state: Exclude<UIControlState, 'normal'>) {
-    return !!this.getPartImage(`${state}Image`).image;
+    return !!this.getPartImage(`${state}Image`, true).image;
   }
   private getStateRegion(state: Exclude<UIControlState, 'normal'>) {
+    const name = `${state}Image`;
+    const region = this.getPartStyle(`${name}Region`, [name, ...IMAGE], '');
     // Another image has other regions
-    return this.getStyle(`${state}ImageRegion`, this.isStyleSet(`${state}Image`) ? '' : this.imageRegion);
+    return region || (this.getPartStyle<UIImageSource>(name, IMAGE, null) ? '' : this.imageRegion);
   }
   /** Blends from the colors shown now to those of the current state. To call when these change. */
   protected startTransition() {
@@ -465,7 +520,7 @@ export class UIImage extends UIElement {
   }
   /** Name of the region to show when the image is an image atlas, all of the atlas when empty */
   get imageRegion() {
-    return this.getStyle('imageRegion', '');
+    return this.getPartStyle('imageRegion', ['image'], '');
   }
   set imageRegion(value: string) {
     this.setStyle('imageRegion', value ?? '', 'layout');
@@ -841,14 +896,14 @@ export class UIProgressBar extends UIBox {
     this.invalidatePaint();
   }
   get color(): Immutable<Vector4> {
-    return this.getStyle('color', this.image ? WHITE : TRACK_COLOR);
+    return this.getFillColor(this.image ? WHITE : TRACK_COLOR);
   }
   set color(value: UIColorSource) {
     super.color = value;
   }
   /** Color of the full part, multiplied with its image if there is one */
   get fillColor(): Immutable<Vector4> {
-    return this.getStyle('fillColor', this.getPartImage('fillImage').image ? WHITE : FILL_COLOR);
+    return this.getPartColor('fillColor', 'fillImage', FILL_COLOR);
   }
   set fillColor(value: UIColorSource) {
     this.setStyle('fillColor', parseUIColor(value));
@@ -862,7 +917,7 @@ export class UIProgressBar extends UIBox {
   }
   /** Region of {@link UIProgressBar.fillImage}, or of {@link UIBox.image} when only this is set */
   get fillImageRegion() {
-    return this.getStyle('fillImageRegion', '');
+    return this.getPartImage('fillImage').region;
   }
   set fillImageRegion(value: string) {
     this.setStyle('fillImageRegion', value ?? '');

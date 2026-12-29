@@ -29,6 +29,7 @@ export const REFERENCING_EXTENSIONS = new Set([
   '.zmf',
   '.zui',
   '.zatlas',
+  '.ztheme',
   '.json'
 ]);
 const SCRIPT_EXTENSIONS = ['.ts', '.js', '.mjs'];

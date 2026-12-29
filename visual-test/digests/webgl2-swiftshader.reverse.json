@@ -782,6 +782,14 @@
       },
       "size": 512
     },
+    "ui-theme": {
+      "accepted": {
+        "win32-x64": [
+          "cfc7327b5cc65e5ef7f91e592fd8ebd8"
+        ]
+      },
+      "size": 512
+    },
     "unlit-textured": {
       "accepted": {
         "linux-x64": [

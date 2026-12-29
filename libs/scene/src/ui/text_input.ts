@@ -132,7 +132,7 @@ export class UITextInput extends UIControl {
     this._maxLength = Math.max(0, Math.floor(value || 0));
   }
   get color(): Immutable<Vector4> {
-    return this.getStyle('color', this.image ? WHITE : FIELD_COLOR);
+    return this.getFillColor(this.image ? WHITE : FIELD_COLOR);
   }
   set color(value: UIColorSource) {
     super.color = value;
@@ -158,7 +158,7 @@ export class UITextInput extends UIControl {
   }
   /** Color while the field has the focus or is edited, the normal one by default */
   get focusedColor(): Immutable<Vector4> {
-    return this.getStyle('focusedColor', this.color);
+    return this.getStateVariant('focused') ?? this.color;
   }
   set focusedColor(value: UIColorSource) {
     super.focusedColor = value;
@@ -218,7 +218,7 @@ export class UITextInput extends UIControl {
   }
   /** Color of the text cursor, that of the text by default */
   get caretColor(): Immutable<Vector4> {
-    return this.getStyle('caretColor', this.textColor);
+    return this.getPartStyle('caretColor', ['textColor'], this.textColor);
   }
   set caretColor(value: UIColorSource) {
     this.setStyle('caretColor', parseUIColor(value));
