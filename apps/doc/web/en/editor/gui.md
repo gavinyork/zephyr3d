@@ -105,7 +105,7 @@ The menu is modal, so the script gets no keys while it is open and does not open
 | Put into a container | Right click → **Wrap In** |
 | Add images | Drag an image, an atlas or another `.zui` from the asset view onto the canvas |
 
-**At the right** are the name, the style, the place in the container, and the properties of the element. Elements that a container arranges (in a column, a row or a grid) have no X and Y. Dragging them changes their order.
+**At the right** are the name, the style, the place in the container, the [bindings to data](en/gui-data.md), and the properties of the element. A property with a chain beside its name is bound, and what you see is only a sample. Elements that a container arranges (in a column, a row or a grid) have no X and Y. Dragging them changes their order.
 
 The toolbar also has:
 
@@ -128,5 +128,6 @@ The toolbar also has:
 
 - One look for several interfaces, and images for buttons and windows: [Themes, Atlases and Reuse](en/editor/gui-theme-atlas.md).
 - Events of sliders, text fields and tabs: [Controls and Appearance](en/gui-controls.md).
+- Gold, health and bags that follow the data by themselves: [Data Binding](en/gui-data.md).
 - Moving things between slots: [Drag and Drop](en/gui-drag.md); sticks on a phone: [Playing on a Touch Screen](en/gui-touch.md).
 - Health bars and name tags: [Following Objects in the Scene](en/gui-scene.md).

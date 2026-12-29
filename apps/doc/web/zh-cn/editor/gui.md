@@ -105,7 +105,7 @@ export default class extends RuntimeScript<Scene> {
 | 套上容器 | 右键 → **Wrap In** |
 | 添加图片 | 从资产视图把图片、图集或另一个 `.zui` 拖到画布上 |
 
-**右侧**依次是名字、样式、在容器中的位置和元素的属性。被容器排列的元素（在一列、一行、网格中）没有 X 和 Y，拖动它改变的是次序。
+**右侧**依次是名字、样式、在容器中的位置、[数据绑定](zh-cn/gui-data.md)和元素的属性。属性名旁有链条图标的已经绑定，这里填的只是样例。被容器排列的元素（在一列、一行、网格中）没有 X 和 Y，拖动它改变的是次序。
 
 工具栏上还有：
 
@@ -128,5 +128,6 @@ export default class extends RuntimeScript<Scene> {
 
 - 多个界面共用一套外观，按钮和窗口使用图片：[主题、图集与复用](zh-cn/editor/gui-theme-atlas.md)。
 - 滑块、输入框、标签页的事件：[控件与外观](zh-cn/gui-controls.md)。
+- 金币、血量、背包自动跟着数据变：[数据绑定](zh-cn/gui-data.md)。
 - 背包的拖放：[拖放](zh-cn/gui-drag.md)；手机上的摇杆：[触摸屏上的操作](zh-cn/gui-touch.md)。
 - 血条和名字标签：[跟随场景物体](zh-cn/gui-scene.md)。

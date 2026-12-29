@@ -124,6 +124,7 @@ A scene can also bring its interfaces along: list the paths in `scene.uiFiles` (
 | --- | --- |
 | Put things in the right place on all screens, clear of the notch of a phone | [Layout and Screen Sizes](en/gui-layout.md) |
 | Settings, text fields, sliders, images with borders, fonts | [Controls and Appearance](en/gui-controls.md) |
+| Let texts, bars, shops and bags follow the data by themselves | [Data Binding](en/gui-data.md) |
 | Move things between slots, drag them into the scene | [Drag and Drop](en/gui-drag.md) |
 | Sticks and buttons on a phone | [Playing on a Touch Screen](en/gui-touch.md) |
 | Health bars over enemies, damage numbers, markers | [Following Objects in the Scene](en/gui-scene.md) |

@@ -24,7 +24,8 @@ The engine takes care of the dragging. **What happens to the things is up to the
 <<< @/../src/tut-102/main.js#move
 
 - `dragstart` goes to the element that is dragged. Put any value into `ev.data`; targets read it in the events that follow. For an empty slot call `ev.cancel()`, and the press can still become a click.
-- `drop` goes to the target. A target that takes it has to call `ev.accept()`. If it does not, the target around it is asked next, such as the window of the inventory behind the slot. Call `accept()` right in the handler; after an `await` it is too late.
+- `drop` goes to the target. A target that takes it has to call `ev.accept()`. If it does not, the element around it is asked next, such as the window of the inventory behind the slot. Call `accept()` right in the handler; after an `await` it is too late.
+- Like clicks, these events go on to the containers around, with the slot as `ev.target`. When the slots are made by [data binding](en/gui-data.md), one listener on the container is enough. `dragenter` and `dragleave` only go to the target itself.
 
 An element can be both clicked and dragged. A drag begins when the mouse has moved more than 5 pixels, or a finger more than 10, and there is no `click` after that.
 
