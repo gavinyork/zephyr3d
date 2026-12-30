@@ -74,6 +74,8 @@ export class DlgLanguageEditor extends SessionDialog<LanguageEditSession> {
   private _newLanguage: [string] = [''];
   /** Row to scroll to */
   private _reveal = '';
+  /** The selected row, which stays in the list when it is edited so that the filter would hide it */
+  private _kept = '';
   /** What is listed, null after something changed */
   private _rows: Nullable<LanguageRow[]> = null;
   /** What is wrong with texts, by key and language */
@@ -125,6 +127,8 @@ export class DlgLanguageEditor extends SessionDialog<LanguageEditSession> {
   }
   private onSelectionChanged() {
     this._reveal = this._session.selection;
+    this._kept = this._session.selection;
+    this._rows = null;
   }
   protected override onSessionChanged() {
     super.onSessionChanged();
@@ -259,22 +263,24 @@ export class DlgLanguageEditor extends SessionDialog<LanguageEditSession> {
 
   private getRows(): LanguageRow[] {
     if (!this._rows) {
-      const { languages, rows } = this.table;
-      const wanted = this._filter[0].trim().toLowerCase();
-      const { selection } = this._session;
-      this._rows = rows
-        .filter(({ id, key, texts }) => {
-          if (id === selection) {
-            // It stays while it is being edited
-            return true;
-          }
-          const isFound =
-            !wanted || [key, ...Object.values(texts)].some((text) => text.toLowerCase().includes(wanted));
-          return isFound && (!this._untranslated[0] || languages.some(({ language }) => !texts[language]));
-        })
+      this._rows = this.table.rows
+        .filter((row) => row.id === this._kept || this.isWanted(row))
         .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
     }
     return this._rows;
+  }
+  /** Whether the filter lets a row through */
+  private isWanted({ key, texts }: LanguageRow) {
+    const wanted = this._filter[0].trim().toLowerCase();
+    return (
+      (!wanted || [key, ...Object.values(texts)].some((text) => text.toLowerCase().includes(wanted))) &&
+      (!this._untranslated[0] || this.table.languages.some(({ language }) => !texts[language]))
+    );
+  }
+  private filterChanged() {
+    const { row } = this;
+    this._kept = row && this.isWanted(row) ? row.id : '';
+    this._rows = null;
   }
   private getIssue(key: string, language: string) {
     this._issues ??= new Map(
@@ -367,11 +373,11 @@ export class DlgLanguageEditor extends SessionDialog<LanguageEditSession> {
       spacing.x * 3;
     const width = Math.min(Math.max(ImGui.GetContentRegionAvail().x - rest, 80), 260);
     if (customTextInput('##LanguageFilter', this._filter, 'Find a key or a text', 0, width)) {
-      this._rows = null;
+      this.filterChanged();
     }
     ImGui.SameLine();
     if (ImGui.Checkbox(check, this._untranslated)) {
-      this._rows = null;
+      this.filterChanged();
     }
     if (ImGui.IsItemHovered()) {
       ImGui.SetTooltip('Only texts that one of the languages does not have');

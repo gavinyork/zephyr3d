@@ -3413,24 +3413,42 @@ async function languageWindowChecks() {
     [typed, kept, undone]
   );
   const filtered = await act(`
-    dialog._untranslated[0] = true;
-    dialog._rows = null;
+    const list = () => dialog.getRows().map(({ key }) => key);
+    // The box is clicked while a text is selected that all languages have
+    const toggle = async () => { await window.__mouse.click(435, 90); await window.__frames(4); };
+    const { row } = dialog;
+    await toggle();
+    const missing = [row.key, ...list()];
+    session.select(session.findRow('note').id);
+    await run(session.edit('Translate', 'user', () => {
+      session.findRow('note').texts['zh-CN'] = 'This is {language}';
+    }));
+    const edited = list();
     session.select('');
-    dialog.onSessionChanged();
-    const missing = dialog.getRows().map(({ key }) => key);
-    dialog._untranslated[0] = false;
+    const left = list();
+    await run(session.undo());
+    const undone = list();
+    await toggle();
+    const all = list().length;
     dialog._filter[0] = 'coin';
-    dialog._rows = null;
-    const found = dialog.getRows().map(({ key }) => key);
+    dialog.filterChanged();
+    const found = list();
     dialog._filter[0] = '';
-    dialog._rows = null;
+    dialog.filterChanged();
     dialog.showLanguage('de');
     await window.__frames(8);
-    return { missing, found };`);
+    return { missing, edited, left, undone, all, found };`);
   keep('languages-window-language', await must('editor_screenshot'));
   check(
-    'W3 the list shows what is not translated, or has something in it',
-    same(filtered, { missing: ['note'], found: ['title.coins'] }),
+    'W3 the list shows what is not translated, where a text stays until another one is selected, or has something in it',
+    same(filtered, {
+      missing: ['title.start', 'note'],
+      edited: ['note'],
+      left: [],
+      undone: ['note'],
+      all: 5,
+      found: ['title.coins']
+    }),
     filtered
   );
   const moved = await act(`
