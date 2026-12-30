@@ -3,6 +3,8 @@ import type {
   CharacterController,
   CharacterMoveResult,
   Collider,
+  ColliderGeometry,
+  ColliderGeometrySource,
   ColliderOutline,
   Joint,
   NodePhysics,
@@ -18,9 +20,17 @@ import type {
   Wheel
 } from '@zephyr3d/scene';
 import {
+  buildColliderShape,
+  COLLIDER_CONVEX_HULL_ERROR,
+  colliderGeometryMatches,
+  colliderNeedsGeometry,
+  fetchColliderGeometry,
+  getColliderGeometrySource,
+  getColliderWorldPose,
   getDevice,
   PhysicsContactEvent,
   PhysicsTriggerEvent,
+  sameColliderGeometrySource,
   SceneNode,
   ScenePhysicsSettings,
   tryGetApp
@@ -37,9 +47,6 @@ import type {
   QueryPredicate,
   ShapeDesc
 } from './backend';
-import type { ColliderGeometry, GeometrySource } from './geometry';
-import { buildColliderShape, colliderWorldPose, CONVEX_HULL_ERROR } from './shapes';
-import { fetchGeometry, geometryMatches, geometrySource, needsGeometry, sameSource } from './geometry';
 import { getColliderOutline, getColliderOutlineKey } from './outline';
 
 /** A vehicle in the backend, and how its wheel nodes are placed. */
@@ -326,10 +333,10 @@ export class PhysicsSimulation
   /** Object pairs touching at the end of the last frame that took a step. */
   private _lastPairs: Map<string, ObjectPair>;
   /** Colliders waiting for their geometry, and which request is the latest. */
-  private readonly _pending: Map<Collider, { source: GeometrySource; generation: number }>;
+  private readonly _pending: Map<Collider, { source: ColliderGeometrySource; generation: number }>;
   private readonly _pendingPromises: Set<Promise<void>>;
   /** Colliders whose geometry failed, and for which source, so it is not retried every frame. */
-  private readonly _failed: Map<Collider, GeometrySource | null>;
+  private readonly _failed: Map<Collider, ColliderGeometrySource | null>;
   private _geometryGeneration: number;
   private _enablementDirty: boolean;
   private _waitForCollidersOnStart: boolean;
@@ -1615,7 +1622,7 @@ export class PhysicsSimulation
     const backend = this._backend!;
     const host = component.node!;
     let geometry: ColliderGeometry | null = null;
-    if (needsGeometry(component)) {
+    if (colliderNeedsGeometry(component)) {
       geometry = this._geometryFor(component);
       if (!geometry) {
         return;
@@ -1683,7 +1690,7 @@ export class PhysicsSimulation
       if (implicitBody) {
         backend.removeBody(implicitBody);
       }
-      this._fail(component, null, CONVEX_HULL_ERROR);
+      this._fail(component, null, COLLIDER_CONVEX_HULL_ERROR);
       return;
     }
     const lastMatrix = new Float32Array(16);
@@ -1713,23 +1720,23 @@ export class PhysicsSimulation
    * read or if it cannot be had.
    */
   private _geometryFor(component: Collider): ColliderGeometry | null {
-    let source: GeometrySource;
+    let source: ColliderGeometrySource;
     try {
-      source = geometrySource(component);
+      source = getColliderGeometrySource(component);
     } catch (err) {
       this._fail(component, null, err);
       return null;
     }
-    if (geometryMatches(component._geometry as ColliderGeometry | null, source)) {
+    if (colliderGeometryMatches(component._geometry as ColliderGeometry | null, source)) {
       return component._geometry as ColliderGeometry;
     }
     const pending = this._pending.get(component);
-    if (pending && sameSource(pending.source, source)) {
+    if (pending && sameColliderGeometrySource(pending.source, source)) {
       return null;
     }
     let result: ColliderGeometry | Promise<ColliderGeometry>;
     try {
-      result = fetchGeometry(component, source);
+      result = fetchColliderGeometry(component, source);
     } catch (err) {
       this._fail(component, source, err);
       return null;
@@ -1768,7 +1775,7 @@ export class PhysicsSimulation
     return null;
   }
 
-  private _fail(component: Collider, source: GeometrySource | null, err: unknown) {
+  private _fail(component: Collider, source: ColliderGeometrySource | null, err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
     if (component.error !== message) {
       console.error(`Collider on '${component.node?.name ?? ''}': ${message}`);
@@ -1782,22 +1789,26 @@ export class PhysicsSimulation
   /** Rebuilds colliders whose mesh or terrain changed since they were built. */
   private _checkGeometry() {
     for (const component of this._registeredColliders) {
-      if (!needsGeometry(component) || this._pending.has(component) || this._dirtyColliders.has(component)) {
+      if (
+        !colliderNeedsGeometry(component) ||
+        this._pending.has(component) ||
+        this._dirtyColliders.has(component)
+      ) {
         continue;
       }
-      let source: GeometrySource | null;
+      let source: ColliderGeometrySource | null;
       try {
-        source = geometrySource(component);
+        source = getColliderGeometrySource(component);
       } catch {
         source = null;
       }
       if (this._failed.has(component)) {
         const failed = this._failed.get(component)!;
-        if (source === null || failed === null || sameSource(failed, source)) {
+        if (source === null || failed === null || sameColliderGeometrySource(failed, source)) {
           // Still failing for the same reason; a property change retries it.
           continue;
         }
-      } else if (source && geometryMatches(component._geometry as ColliderGeometry | null, source)) {
+      } else if (source && colliderGeometryMatches(component._geometry as ColliderGeometry | null, source)) {
         continue;
       }
       this._dirtyColliders.add(component);
@@ -1877,7 +1888,7 @@ export class PhysicsSimulation
       }
       if (this._follow(entry)) {
         if (snap) {
-          colliderWorldPose(entry.component, tmpPose.position, tmpPose.rotation, tmpScale);
+          getColliderWorldPose(entry.component, tmpPose.position, tmpPose.rotation, tmpScale);
           entry.implicitBody.setPose(tmpPose.position, tmpPose.rotation);
           copyPose(entry.followFrom!, tmpPose);
           snapped = true;
@@ -1984,7 +1995,7 @@ export class PhysicsSimulation
     }
     for (const entry of this._following) {
       const target = tmpPose;
-      colliderWorldPose(entry.component, target.position, target.rotation, tmpScale);
+      getColliderWorldPose(entry.component, target.position, target.rotation, tmpScale);
       const from = entry.followFrom!;
       const p = Vector3.combine(from.position, target.position, 1 - t, t, tmpVec);
       const q = Quaternion.slerp(from.rotation, target.rotation, t, tmpQuat);

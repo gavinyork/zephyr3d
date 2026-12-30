@@ -1,5 +1,10 @@
 import { SceneNode } from '../../../scene/scene_node';
-import type { SceneNodeVisible, SerializedMorphTargetGroup, ShadowMobility } from '../../../scene/scene_node';
+import type {
+  NodeWalkability,
+  SceneNodeVisible,
+  SerializedMorphTargetGroup,
+  ShadowMobility
+} from '../../../scene/scene_node';
 import { Scene } from '../../../scene/scene';
 import { defineProps, type SerializableClass } from '../types';
 import type { DiffPatch, DiffValue } from '@zephyr3d/base';
@@ -430,6 +435,34 @@ export function getSceneNodeClass(manager: ResourceManager): SerializableClass {
               this.isHair() ||
               this.isClipmapTerrain() ||
               this.isMSDFText()
+            );
+          }
+        },
+        {
+          name: 'Walkability',
+          description:
+            'What characters finding their way make of this object and everything below it, once the nav mesh is built again. Walkable: they walk on it where it is flat enough and go around the rest. Unwalkable: they go around it and never stand on it, as with water or lava. Ignored: they walk through it, as with grass, curtains or things that get out of the way. Inherit does as the parent does, and Walkable at the top',
+          type: 'string',
+          default: 'inherit',
+          options: {
+            enum: {
+              labels: ['Inherit', 'Walkable', 'Unwalkable', 'Ignored'],
+              values: ['inherit', 'walkable', 'unwalkable', 'ignored']
+            }
+          },
+          get(this: SceneNode, value) {
+            value.str[0] = this.walkability;
+          },
+          set(this: SceneNode, value) {
+            this.walkability = value.str[0] as NodeWalkability;
+          },
+          isValid(this: SceneNode) {
+            return !(
+              this.isCamera() ||
+              this.isLight() ||
+              this.isLocalFogVolume() ||
+              this.isNavMeshVolume() ||
+              this === this.scene?.rootNode
             );
           }
         },

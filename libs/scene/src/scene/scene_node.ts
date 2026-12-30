@@ -25,6 +25,7 @@ import { AnimationSet } from '../animation/animationset';
 import type { SharedModel } from '../asset';
 import type { Water } from './water';
 import type { LocalFogVolume } from './local_fog_volume';
+import type { NavMeshVolume } from '../navigation/navmesh_volume';
 import type { HairNode } from './hair';
 import type { ClipmapTerrain } from './terrain-cm/terrain-cm';
 import type { Metadata } from 'draco3d';
@@ -78,6 +79,18 @@ export type SceneNodeVisible = 'visible' | 'inherit' | 'hidden';
  * @public
  */
 export type ShadowMobility = 'auto' | 'static' | 'movable';
+
+/**
+ * How a node counts where characters can walk, see {@link NavMeshVolume}.
+ *
+ * - 'inherit': as its parent does; at the top of the scene, 'walkable'.
+ * - 'walkable': characters stand on it where it is flat enough, and go around it elsewhere.
+ * - 'unwalkable': characters go around it and never stand on it.
+ * - 'ignored': as if it was not there, for things that move out of the way or can be walked through.
+ *
+ * @public
+ */
+export type NodeWalkability = 'inherit' | 'walkable' | 'unwalkable' | 'ignored';
 
 /** @internal */
 export interface SceneMeshAssetBinding {
@@ -241,6 +254,8 @@ export class SceneNode
   protected _gpuPickable: boolean;
   /** @internal How the node takes part in cached shadow maps. */
   protected _shadowMobility: ShadowMobility;
+  /** Whether characters can walk on it, see {@link SceneNode.walkability}. @internal */
+  protected _walkability: NodeWalkability;
   /** @internal Friendly name for debugging/UI. */
   protected _name: string;
   /** @internal Owning scene. */
@@ -338,6 +353,7 @@ export class SceneNode
     this._pickable = false;
     this._gpuPickable = true;
     this._shadowMobility = 'auto';
+    this._walkability = 'inherit';
     this._placeToOctree = true;
     this._sealed = false;
     this._children = [];
@@ -755,6 +771,10 @@ export class SceneNode
   isLocalFogVolume(): this is LocalFogVolume {
     return false;
   }
+  /** Type guard: true if this node is a nav mesh volume. */
+  isNavMeshVolume(): this is NavMeshVolume {
+    return false;
+  }
   /** Type guard: true if this node is a mesh. */
   isMesh(): this is Mesh {
     return false;
@@ -1022,6 +1042,16 @@ export class SceneNode
       this._shadowMobility = val;
       this._scene?.notifyShadowCasterChanged(this);
     }
+  }
+  /**
+   * How this node and those below it count where characters can walk, when a nav mesh is built, see
+   * {@link NodeWalkability}. Default 'inherit'.
+   */
+  get walkability(): NodeWalkability {
+    return this._walkability;
+  }
+  set walkability(val: NodeWalkability) {
+    this._walkability = val;
   }
   /**
    * Finds a scene node by its persistent ID.

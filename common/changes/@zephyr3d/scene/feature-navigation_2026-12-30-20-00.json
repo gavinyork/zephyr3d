@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Add nav meshes: a NavMeshVolume node says where characters find their way and how large they are, SceneNode.walkability tells what they can not walk on or walk through, .znav files keep the nav mesh (readZnav, writeZnav, ResourceManager.fetchNavMesh), and Scene.navigation finds paths, the nearest and random points on it and how far one can walk straight ahead. Needs the new package @zephyr3d/navigation.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}

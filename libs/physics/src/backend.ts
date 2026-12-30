@@ -1,22 +1,12 @@
 import type { Quaternion, Vector3 } from '@zephyr3d/base';
-import type { CharacterSettings, MotionType, PhysicsContactInfo } from '@zephyr3d/scene';
+import type {
+  CharacterSettings,
+  ColliderShapeDesc as ShapeDesc,
+  MotionType,
+  PhysicsContactInfo
+} from '@zephyr3d/scene';
 
-/** A collision shape in body-relative units, already scaled. @public */
-export type ShapeDesc =
-  | { type: 'box'; halfExtents: Vector3 }
-  | { type: 'sphere'; radius: number }
-  | { type: 'capsule'; halfHeight: number; radius: number }
-  | { type: 'cylinder'; halfHeight: number; radius: number }
-  /** Triangles, vertices already scaled, xyz per vertex. */
-  | { type: 'trimesh'; vertices: Float32Array; indices: Uint32Array }
-  /** The convex hull of points, already scaled. */
-  | { type: 'convex'; points: Float32Array }
-  /**
-   * A height grid centred on the collider, `rows` samples along Z and `cols`
-   * along X; `heights[x * rows + z]`. `scale.x` and `scale.z` are the full
-   * extents, `scale.y` multiplies the heights.
-   */
-  | { type: 'heightfield'; rows: number; cols: number; heights: Float32Array; scale: Vector3 };
+export type { ShapeDesc };
 
 /** Surface response and filtering of a collider. @public */
 export interface ColliderMaterialDesc {

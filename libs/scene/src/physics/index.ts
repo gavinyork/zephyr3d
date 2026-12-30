@@ -4,6 +4,8 @@ export * from './part';
 export * from './node_physics';
 export * from './rigid_body';
 export * from './collider';
+export * from './geometry';
+export * from './shapes';
 export * from './joint';
 export * from './character';
 export * from './vehicle';

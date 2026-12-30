@@ -10,6 +10,7 @@ export * from './asset_manifest';
 export * from './asset_preload';
 export * from './zmsh_binary';
 export * from './zsdf_binary';
+export * from './znav_binary';
 export * from './impostor_asset';
 export * from './image_atlas';
 export * from './meshopt_decoder';

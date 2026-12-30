@@ -28,6 +28,9 @@ import type { VirtualTextureClient } from '../render/virtualtexture/virtual_text
 import type { ClipmapTerrain } from './terrain-cm/terrain-cm';
 import type { PunctualLight } from './light';
 import type { LocalFogVolume } from './local_fog_volume';
+import type { NavMeshVolume } from '../navigation/navmesh_volume';
+import type { NavigationWorld } from '../navigation/world';
+import { getNavigationWorldFactory } from '../navigation/world';
 import { SceneSDF } from '../render/sdf/scene_sdf';
 import { SceneGI } from '../render/gi/scene_gi';
 import { RenderGraphExecutor } from '../render/rendergraph/executor';
@@ -136,6 +139,10 @@ export class Scene
   private _lights: PunctualLight[];
   /** @internal Local fog volumes attached under the root, in the order they were attached. */
   private _localFogVolumes: LocalFogVolume[];
+  /** @internal Nav mesh volumes attached under the root, in the order they were attached. */
+  private _navMeshVolumes: NavMeshVolume[];
+  /** @internal */
+  private _navigation: Nullable<NavigationWorld>;
   /** @internal Assets nodes are loading for themselves; see whenAssetsLoaded. */
   private _assetLoads: Set<Promise<unknown>>;
   /**
@@ -186,6 +193,8 @@ export class Scene
     this._terrains = [];
     this._lights = [];
     this._localFogVolumes = [];
+    this._navMeshVolumes = [];
+    this._navigation = null;
     this._assetLoads = new Set();
     this._mainCamera = new DRef();
   }
@@ -335,6 +344,23 @@ export class Scene
     const index = this._localFogVolumes.indexOf(volume);
     if (index >= 0) {
       this._localFogVolumes.splice(index, 1);
+    }
+  }
+  /** Nav mesh volumes attached under the root, in the order they were attached. */
+  get navMeshVolumes(): readonly NavMeshVolume[] {
+    return this._navMeshVolumes;
+  }
+  /** @internal Called by a nav mesh volume as it is attached under the root. */
+  _addNavMeshVolume(volume: NavMeshVolume) {
+    if (!this._navMeshVolumes.includes(volume)) {
+      this._navMeshVolumes.push(volume);
+    }
+  }
+  /** @internal Called by a nav mesh volume as it is detached. */
+  _removeNavMeshVolume(volume: NavMeshVolume) {
+    const index = this._navMeshVolumes.indexOf(volume);
+    if (index >= 0) {
+      this._navMeshVolumes.splice(index, 1);
     }
   }
   /**
@@ -500,6 +526,20 @@ export class Scene
         node.physics?._hostAttached();
       });
     }
+  }
+  /**
+   * Finds ways through this scene on the nav meshes of its {@link NavMeshVolume} nodes, or null when
+   * the navigation package is not loaded.
+   *
+   * @remarks
+   * Created the first time it is read, by the implementation loaded with `initNavigation` of
+   * `@zephyr3d/navigation`.
+   */
+  get navigation(): Nullable<NavigationWorld> {
+    if (!this._navigation && !this.disposed) {
+      this._navigation = getNavigationWorldFactory()?.(this) ?? null;
+    }
+    return this._navigation;
   }
   /**
    * Attached script filename or identifier (engine-specific).
@@ -948,5 +988,7 @@ export class Scene
     this._mainCamera.dispose();
     this._physicsWorld?.dispose();
     this._physicsWorld = null;
+    this._navigation?.dispose();
+    this._navigation = null;
   }
 }
