@@ -45,6 +45,7 @@ const mimeTypes: Record<string, string> = {
   '.zui': 'application/vnd.zephyr3d.ui+json',
   '.zatlas': 'application/vnd.zephyr3d.atlas+json',
   '.ztheme': 'application/vnd.zephyr3d.ui-theme+json',
+  '.zlang': 'application/vnd.zephyr3d.language+json',
   // Binary rather than JSON: a groom is millions of control points, and the
   // "+json" suffix would also make the editor file list treat it as text.
   '.zhair': 'application/vnd.zephyr3d.hair'

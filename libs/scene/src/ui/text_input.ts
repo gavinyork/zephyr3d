@@ -1,6 +1,7 @@
 import type { Immutable, Nullable } from '@zephyr3d/base';
 import { Vector4 } from '@zephyr3d/base';
 import { getApp } from '../app/api';
+import type { Locale } from '../text/locale';
 import { findWord, splitGraphemes } from '../text/runtime/line_break';
 import type { ParagraphLayout, ParagraphLine } from '../text/runtime/paragraph';
 import { layoutParagraph } from '../text/runtime/paragraph';
@@ -8,6 +9,7 @@ import type { UIDocument } from './document';
 import type { DOMTextState } from './dom_text_input';
 import { DOMTextInput } from './dom_text_input';
 import type { UIPointerEvent } from './events';
+import { UIKeyedText } from './keyed_text';
 import type { UIKeyboardFactory } from './manager';
 import type { UIPainter } from './painter';
 import type { UIColorSource, UIMarginSource, UIRect, UISize } from './types';
@@ -54,6 +56,7 @@ const MULTI_CLICK_DISTANCE = 6;
 export class UITextInput extends UIControl {
   private _value = '';
   private _placeholder = '';
+  private _placeholderKeyed: Nullable<UIKeyedText> = null;
   private _kind: UITextInputKind = 'text';
   private _multiline = false;
   private _maxLength = 0;
@@ -105,8 +108,22 @@ export class UITextInput extends UIControl {
     return this._placeholder;
   }
   set placeholder(value: string) {
-    this._placeholder = String(value ?? '');
-    this.textChanged();
+    this.placeholderKey = '';
+    this.setPlaceholder(String(value ?? ''));
+  }
+  /** Key of the {@link UITextInput.placeholder} in the language files, see {@link UIText.textKey} */
+  get placeholderKey() {
+    return this._placeholderKeyed?.key ?? '';
+  }
+  set placeholderKey(value: string) {
+    value ??= '';
+    if (value !== this.placeholderKey) {
+      this._placeholderKeyed = value ? new UIKeyedText(value) : null;
+      if (!value) {
+        this.setPlaceholder('');
+      }
+      this.document?._bindingsChanged();
+    }
   }
   /** What is typed into the field */
   get kind() {
@@ -747,6 +764,23 @@ export class UITextInput extends UIControl {
 
   // Layout
 
+  /** @internal */
+  override get _usesData() {
+    return super._usesData || !!this._placeholderKeyed;
+  }
+  /** @internal */
+  override _updateTexts(locale: Locale, isEdited: boolean) {
+    const text = this._placeholderKeyed?.update(this, null, locale, isEdited);
+    if (typeof text === 'string') {
+      this.setPlaceholder(text);
+    }
+  }
+  private setPlaceholder(text: string) {
+    if (text !== this._placeholder) {
+      this._placeholder = text;
+      this.textChanged();
+    }
+  }
   private textChanged() {
     this._layout = null;
     if (this._multiline) {
@@ -791,7 +825,8 @@ export class UITextInput extends UIControl {
       maxWidth: Math.max(width, 0),
       wrap: this._multiline,
       align: this.align,
-      stops: true
+      stops: true,
+      language: this.document?.currentLocale.language
     };
     const layout = layoutParagraph(text, options);
     // Text that does not fit is scrolled, and starts at the left side

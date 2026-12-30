@@ -143,9 +143,11 @@ function write(
     } else {
       const value = get(part.name);
       if (part.type === 'value') {
-        result += part.style
-          ? writeNumber(Number(value ?? NaN) * part.style.factor, language, part.style.options)
-          : writeValue(value, language);
+        const number = Number(value ?? NaN);
+        result +=
+          part.style && !Number.isNaN(number)
+            ? writeNumber(number * part.style.factor, language, part.style.options)
+            : writeValue(value, language);
       } else if (part.type === 'select') {
         const form = part.forms.get(String(value)) ?? part.forms.get('other')!;
         result += write(form, get, language, count);
@@ -158,7 +160,8 @@ function write(
             Number.isNaN(number) ? 'other' : getPluralRules(language, part.ordinal).select(rest)
           ) ??
           part.forms.get('other')!;
-        result += write(form, get, language, writeNumber(rest, language));
+        const shown = Number.isNaN(number) ? writeValue(value, language) : writeNumber(rest, language);
+        result += write(form, get, language, shown);
       }
     }
   }

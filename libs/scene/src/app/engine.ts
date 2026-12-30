@@ -30,6 +30,7 @@ import { HairMaterial } from '../material/hair';
 import { ScreenAdapter } from './screen';
 import { PipelineCacheManager } from './pipelinecache';
 import { AssetPreloader } from '../asset/asset_preload';
+import { LocaleManager } from '../text/locale';
 import { MSDFTextAtlasManager } from '../text/runtime';
 import { UIManager } from '../ui/manager';
 import type { AssetSourceResolver } from '../asset/assetmanager';
@@ -95,6 +96,7 @@ export class Engine {
   private _screen: ScreenAdapter;
   private readonly _pipelineCache: PipelineCacheManager;
   private readonly _assetPreloader: AssetPreloader;
+  private readonly _locale: LocaleManager;
   private readonly _ui: UIManager;
   /** Resolver this engine installed from a build's asset manifest */
   private _manifestResolver: Nullable<AssetSourceResolver> = null;
@@ -127,6 +129,7 @@ export class Engine {
       () => this.VFS,
       () => this._resourceManager.assetManager
     );
+    this._locale = new LocaleManager(() => this.VFS);
     this._ui = new UIManager(this);
   }
   /**
@@ -285,6 +288,12 @@ export class Engine {
    */
   get ui() {
     return this._ui;
+  }
+  /**
+   * The languages of the project, and the texts in the one that is used.
+   */
+  get locale() {
+    return this._locale;
   }
   /** @internal */
   async init() {

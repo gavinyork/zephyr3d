@@ -148,6 +148,16 @@ function prop(name: string, type: ScalarType, description: string, options: Prop
   return accessor as PropertyAccessor<any>;
 }
 
+/** A text that comes from the language files when the element has a key for it, and is not saved then */
+function unlessKeyed(accessor: PropertyAccessor<any>, key: string) {
+  accessor.isPersistent = function (this: Record<string, unknown>) {
+    return !this[key];
+  };
+  return accessor;
+}
+
+const getTextKeys = () => [...getEngine().locale.current.keys];
+
 /** @param test - Whether an object has no use for the property */
 function hiddenIf(accessor: PropertyAccessor<any>, test: (obj: any) => boolean) {
   accessor.isHidden = function () {
@@ -628,7 +638,13 @@ function getTextProps(): PropertyAccessor[] {
   const paragraph = { group: 'Paragraph' };
   const effects = { group: 'Effects' };
   return [
-    prop('Text', 'string', 'The text to show.', { multiline: true }),
+    unlessKeyed(prop('Text', 'string', 'The text to show.', { multiline: true }), 'textKey'),
+    prop(
+      'TextKey',
+      'string',
+      'Name of the text in the language files, for a text that is different in each language.',
+      { suggestions: getTextKeys }
+    ),
     style('Color', 'rgba', 'Color of the text.', { animatable: true }),
     style('FontSize', 'float', 'Height of a line of text, about.', { ...font, minValue: 1 }),
     style(
@@ -860,7 +876,16 @@ function getTextInputProps(): PropertyAccessor[] {
   const text = { group: 'Text' };
   return [
     prop('Value', 'string', 'The text in the field.'),
-    prop('Placeholder', 'string', 'Faint text that is shown while the field is empty.'),
+    unlessKeyed(
+      prop('Placeholder', 'string', 'Faint text that is shown while the field is empty.'),
+      'placeholderKey'
+    ),
+    prop(
+      'PlaceholderKey',
+      'string',
+      'Name of that text in the language files, when it is different in each language.',
+      { suggestions: getTextKeys }
+    ),
     prop(
       'Kind',
       'string',

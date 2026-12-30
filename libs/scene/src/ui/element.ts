@@ -3,10 +3,12 @@ import { DRef, Observable, Vector2 } from '@zephyr3d/base';
 import type { Texture2D } from '@zephyr3d/device';
 import type { RuntimeScriptConfig } from '../app/runtimescript';
 import { getRuntimeScriptProperties } from '../app/runtimescript';
+import type { Locale } from '../text/locale';
 import type { GlyphFont } from '../text/runtime/glyph_font';
 import { SystemFont } from '../text/runtime/system_font';
 import type { UIBindingInit } from './binding';
 import { UIBinding } from './binding';
+import { getUIDataScope } from './data_scope';
 import type { UIDocument } from './document';
 import type { UIElementEventMap, UINavigationDirection, UINavigationEvent, UIPointerEvent } from './events';
 import type { UIInstance } from './instance';
@@ -799,6 +801,27 @@ export class UIElement extends Observable<UIElementEventMap> implements IDisposa
    */
   get _usesData() {
     return this._bindings.length > 0;
+  }
+  /**
+   * Brings texts that are in the language files up to date
+   *
+   * @param isEdited - Whether to show the names of the values in them, for there are no data
+   * @internal
+   */
+  _updateTexts(_locale: Locale, _isEdited: boolean) {}
+  /**
+   * Whether it shows nothing before a script gives any data
+   * @internal
+   */
+  get _isWaitingForData() {
+    return this._bindings.length > 0 && !getUIDataScope(this).hasData;
+  }
+  /**
+   * Everything is shown in another language
+   * @internal
+   */
+  _localeChanged() {
+    this._themeChanged();
   }
   /** @internal */
   _bindingsChanged() {

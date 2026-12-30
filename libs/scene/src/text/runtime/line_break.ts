@@ -239,10 +239,12 @@ function canBreakBetween(a: LineBreakClass, b: LineBreakClass, spaces: boolean):
  * Finds where lines of a text may end.
  *
  * @param graphemes - The text, split into grapheme clusters.
+ * @param language - Its language as in `th`, for scripts written without spaces between words. That of the
+ * browser when omitted.
  * @returns For each cluster, whether a line may end before it.
  * @public
  */
-export function findLineBreaks(graphemes: readonly string[]): Uint8Array {
+export function findLineBreaks(graphemes: readonly string[], language = ''): Uint8Array {
   const result = new Uint8Array(graphemes.length);
   /** Class of the last character that is not a space */
   let last: LineBreakClass | null = null;
@@ -275,14 +277,14 @@ export function findLineBreaks(graphemes: readonly string[]): Uint8Array {
     }
   }
   if (hasUnspacedScript) {
-    addDictionaryBreaks(graphemes, result);
+    addDictionaryBreaks(graphemes, result, language);
   }
   return result;
 }
 
 /** Adds the word boundaries inside runs of scripts written without spaces */
-function addDictionaryBreaks(graphemes: readonly string[], result: Uint8Array) {
-  const segmenter = getSegmenter('word');
+function addDictionaryBreaks(graphemes: readonly string[], result: Uint8Array, language: string) {
+  const segmenter = getSegmenter('word', language);
   if (!segmenter) {
     return;
   }
@@ -310,16 +312,18 @@ function addDictionaryBreaks(graphemes: readonly string[], result: Uint8Array) {
 
 type Segmenter = { segment(text: string): Iterable<{ segment: string; index: number }> };
 
-const segmenters: Partial<Record<'word' | 'grapheme', Segmenter | null>> = {};
+const segmenters: Partial<Record<string, Segmenter | null>> = {};
 
 /** `Intl.Segmenter`, which the ES2020 typings do not know and Firefox only has since version 125 */
-function getSegmenter(granularity: 'word' | 'grapheme'): Segmenter | null {
-  let segmenter = segmenters[granularity];
+function getSegmenter(granularity: 'word' | 'grapheme', language = ''): Segmenter | null {
+  const key = `${granularity} ${language}`;
+  let segmenter = segmenters[key];
   if (segmenter === undefined) {
-    const ctor = (Intl as unknown as { Segmenter?: new (locale: undefined, options: object) => Segmenter })
-      .Segmenter;
-    segmenter = ctor ? new ctor(undefined, { granularity }) : null;
-    segmenters[granularity] = segmenter;
+    const { Segmenter: ctor } = Intl as unknown as {
+      Segmenter?: new (locale: string | undefined, options: object) => Segmenter;
+    };
+    segmenter = ctor ? new ctor(language || undefined, { granularity }) : null;
+    segmenters[key] = segmenter;
   }
   return segmenter;
 }

@@ -1,32 +1,26 @@
 import type { Nullable } from '@zephyr3d/base';
 import { getEngine } from '../app/api';
 import { MessageFormat } from '../text/message_format';
-import type { UIElement, UIPanel } from './element';
+import type { UIDataPath, UIDataScope } from './data_scope';
+import {
+  MISSING,
+  copyData,
+  describeMissing,
+  getUIDataScope,
+  isSameData,
+  parsePath,
+  readPath
+} from './data_scope';
+import type { UIElement } from './element';
 
 /** What a {@link UIBinding} is made of. @public */
 export type UIBindingInit = Readonly<{ property: string; source: string; twoWay?: boolean }>;
 
-/** Reads as nothing, because there is no such name in the data */
-const MISSING = Symbol('missing');
 const NO_PROPERTY = 'there is no such property';
 /** What is shown of these before there is any data would be taken for real */
 const TEXTS = ['text', 'placeholder', 'value'];
-
-/**
- * Where the bindings of an element get their values from
- * @internal
- */
-export type UIDataScope = {
-  data: unknown;
-  /** False until there is any data. An entry of a list always has some, even if it is null. */
-  hasData: boolean;
-  /** Of the entry of a list the element is in, -1 for none */
-  index: number;
-  root: unknown;
-};
-
-/** A name in the source, and the parts between its dots */
-type Path = { name: string; keys: string[] };
+/** The texts that are found by a key, by the property that has it */
+const KEYED_TEXTS: Record<string, string> = { textKey: 'text', placeholderKey: 'placeholder' };
 
 /**
  * Keeps a property of an element the same as something in the {@link UIDocument.data} of its document.
@@ -48,7 +42,9 @@ export class UIBinding {
   /** @internal */
   _element: Nullable<UIElement> = null;
   private _format: Nullable<MessageFormat> = null;
-  private _paths: Path[] = [];
+  private _paths: UIDataPath[] = [];
+  /** The language the text was made for */
+  private _language = '';
   /** Whether the property gets a value as it is, and not a text with values in it */
   private _isSingle = false;
   /** Whether it gets the opposite of that value */
@@ -159,7 +155,7 @@ export class UIBinding {
       const { single } = format;
       this._isSingle = !!single;
       this._isNegated = !!single && single[0] === '!';
-      this._paths = format.names.map((name) => ({ name, keys: name.split('.') }));
+      this._paths = format.names.map(parsePath);
       if (this._twoWay && (!single || lastOf(this._paths[0].keys)[0] === '$')) {
         throw new Error(`nothing can be written to '${this._source}', it has to be one name in braces`);
       }
@@ -172,9 +168,11 @@ export class UIBinding {
   }
   /**
    * Sets the property if there is something new
+   *
+   * @param language - The language numbers and plurals are written in
    * @internal
    */
-  _update(element: UIElement, scope: UIDataScope) {
+  _update(element: UIElement, scope: UIDataScope, language: string) {
     const format = this.parse();
     if (!format) {
       this.report(element, this._error!);
@@ -196,12 +194,13 @@ export class UIBinding {
       return;
     }
     try {
-      let isNew = this._shown !== 'data';
+      let isNew = this._shown !== 'data' || language !== this._language;
+      this._language = language;
       for (let i = 0; i < this._paths.length; i++) {
         const found = readPath(scope, this._paths[i].keys);
         const value = found === MISSING ? undefined : found;
-        if (!isSame(value, this._last[i])) {
-          this._last[i] = copy(value);
+        if (!isSameData(value, this._last[i])) {
+          this._last[i] = copyData(value);
           isNew = true;
           // An empty place in a list has nothing, and that is all right
           if (found === MISSING && hasNames(scope.data)) {
@@ -222,7 +221,10 @@ export class UIBinding {
     if (this._isSingle) {
       return this._isNegated ? !this._last[0] : this._last[0];
     }
-    return format.format((name) => this._last[this._paths.findIndex((path) => path.name === name)]);
+    return format.format(
+      (name) => this._last[this._paths.findIndex((path) => path.name === name)],
+      this._language
+    );
   }
   /**
    * Writes what the player did to the data
@@ -252,7 +254,7 @@ export class UIBinding {
       }
       data[key] = value;
       // If the data made something else of it, that is shown
-      this._last[0] = copy(value);
+      this._last[0] = copyData(value);
     } catch (err) {
       this.report(element, `can not write '${name}': ${getMessage(err)}`);
     }
@@ -271,7 +273,8 @@ export class UIBinding {
       return;
     }
     this.restore(element);
-    if (typeof this._initial!.value === 'string' && TEXTS.includes(this._property)) {
+    const isText = TEXTS.includes(this._property) || this._property in KEYED_TEXTS;
+    if (typeof this._initial!.value === 'string' && isText) {
       this.set(element, '');
     }
     this._shown = 'nothing';
@@ -295,7 +298,7 @@ export class UIBinding {
         if (typeof value !== 'object' || isNothing) {
           value =
             this._isSingle && !this._twoWay && typeof value === 'number'
-              ? this._format!.format(() => value)
+              ? this._format!.format(() => value, this._language)
               : String(value ?? '');
         }
         break;
@@ -317,106 +320,26 @@ export class UIBinding {
     this.set(element, value);
   }
   private set(element: UIElement, value: unknown) {
-    (element as unknown as Record<string, unknown>)[this._property] = value;
+    const properties = element as unknown as Record<string, unknown>;
+    const text = KEYED_TEXTS[this._property];
+    if (text && !value) {
+      // Or the sample would be taken for real
+      properties[text] = '';
+    }
+    properties[this._property] = value;
     if (Object.prototype.hasOwnProperty.call(element, this._property)) {
       // A field of a class of the project, which does not tell that it was changed
       element.invalidateLayout();
     }
   }
   private report(element: UIElement, message: string) {
-    element.document?._reportBinding(element, this, message);
+    element.document?._report(element, `${this._property || '?'} bound to '${this._source}'`, message);
   }
-}
-
-/**
- * Finds out which data an element shows: those of the innermost interface around it that has any
- * @internal
- */
-export function getUIDataScope(element: UIElement): UIDataScope {
-  const root: unknown = element.document?.data ?? null;
-  const scope: UIDataScope = { data: root, hasData: root !== null, index: -1, root };
-  let isFound = false;
-  for (let panel: Nullable<UIPanel> = element.parent; panel; panel = panel.parent) {
-    const isEntry = panel._itemIndex >= 0;
-    if (!isFound && (isEntry || (panel._ownData !== null && panel._ownData !== undefined))) {
-      isFound = true;
-      scope.data = panel._ownData;
-      scope.hasData = true;
-    }
-    if (isEntry) {
-      scope.index = panel._itemIndex;
-      break;
-    }
-  }
-  return scope;
-}
-
-function readPath(scope: UIDataScope, keys: readonly string[]): unknown {
-  let value = scope.data;
-  let i = 0;
-  if (keys[0] === '$root') {
-    value = scope.root;
-    i = 1;
-  } else if (keys[0] === '$item') {
-    i = 1;
-  } else if (keys[0] === '$index') {
-    return scope.index < 0 ? MISSING : scope.index;
-  }
-  for (; i < keys.length; i++) {
-    if (value === null || value === undefined) {
-      return undefined;
-    }
-    const next = (value as Record<string, unknown>)[keys[i]];
-    if (next === undefined && !(keys[i] in Object(value))) {
-      return MISSING;
-    }
-    value = next;
-  }
-  return value;
 }
 
 const lastOf = (keys: readonly string[]) => keys[keys.length - 1];
-
-/** Vectors and colors are changed in place, so that it takes a look at what is in them */
-function isVector(value: unknown): value is ArrayLike<number> {
-  return typeof value === 'object' && value instanceof Float32Array && value.length <= 16;
-}
-
-function isSame(value: unknown, last: unknown) {
-  return (
-    Object.is(value, last) ||
-    (isVector(value) &&
-      isVector(last) &&
-      value.length === last.length &&
-      Array.prototype.every.call(value, (item, i) => item === last[i]))
-  );
-}
-
-function copy(value: unknown) {
-  return isVector(value) ? Float32Array.from(value) : value;
-}
-
 const getMessage = (err: unknown) => (err instanceof Error ? err.message : String(err));
 const hasNames = (data: unknown) => data !== null && data !== undefined;
-
-/** Tells which names there are too, for the one that was not found may be a slip */
-function describeMissing({ name, keys }: Path, scope: UIDataScope) {
-  if (keys[0] === '$index') {
-    return `there is no '$index' outside of a list`;
-  }
-  // What was found last on the way
-  let data = scope.data;
-  for (let i = 1; i < keys.length; i++) {
-    const value = readPath(scope, keys.slice(0, i));
-    if (value === MISSING) {
-      break;
-    }
-    data = value;
-  }
-  const names = data && typeof data === 'object' && !Array.isArray(data) ? Object.keys(data) : [];
-  const shown = names.filter((name) => name[0] !== '_').slice(0, 12);
-  return `the data have no '${name}'${shown.length > 0 ? `, there are ${shown.join(', ')}` : ''}`;
-}
 
 /** What can be bound to data without being saved */
 const DATA_PROPERTIES = ['data', 'items'];

@@ -7,10 +7,10 @@ import { isImageAtlasPath } from '../asset/image_atlas';
 import type { Camera } from '../camera/camera';
 import { normalizeScriptAttachments, type ScriptAttachment } from '../scene/script_attachment';
 import type { FontAsset } from '../text/font';
+import { Locale } from '../text/locale';
 import type { GlyphFont } from '../text/runtime/glyph_font';
 import { SystemFont } from '../text/runtime/system_font';
-import type { UIBinding } from './binding';
-import { getUIDataScope } from './binding';
+import { getUIDataScope } from './data_scope';
 import { DRAG_DISTANCE } from './controls';
 import { UIDrag } from './drag';
 import type { UIElement } from './element';
@@ -43,6 +43,8 @@ export type UIDocumentEventMap = {
 const MAX_DATA_PASSES = 8;
 /** Seconds an open document may have bindings and no data before that is told */
 const DATA_TIMEOUT = 2;
+/** For a document that is not open and has no engine around it */
+const NO_LOCALE = new Locale();
 
 type PointerState = {
   /** Whether it is only there while it is pressed, as fingers are */
@@ -139,6 +141,9 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
   private readonly _safePixels: UIInsets = { left: 0, top: 0, right: 0, bottom: 0 };
   private _safeInsets: Readonly<UIInsets> = { left: 0, top: 0, right: 0, bottom: 0 };
   private readonly _nodeLayers: Set<UINodeLayer> = new Set();
+  private _locale: Nullable<Locale> = null;
+  /** The one the elements were told about last */
+  private _shownLocale: Nullable<Locale> = null;
   private _data: any = null;
   /** The elements that show something of the data, the ones containing others before those */
   private _dataElements: UIElement[] = [];
@@ -146,8 +151,8 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
   private _updatingData = false;
   /** Seconds the document has bindings and no data */
   private _dataTime = 0;
-  /** What was told about bindings, so that it is told only once */
-  private readonly _bindingReports: Set<string> = new Set();
+  /** What was told about bindings and texts, so that it is told only once */
+  private readonly _reports: Set<string> = new Set();
   /**
    * Whether the document is being edited: elements are shown as they are set up. {@link UIElement.update}
    * and what is called when an element becomes part of a document are left out, for these start animations.
@@ -301,6 +306,20 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
   }
   set data(value: any) {
     this._data = value ?? null;
+  }
+  /**
+   * The language it is shown in, when that is not the one of {@link Engine.locale}. To see what it looks like
+   * in another language, which {@link LocaleManager.load} gets.
+   */
+  get locale(): Nullable<Locale> {
+    return this._locale;
+  }
+  set locale(value: Nullable<Locale>) {
+    this._locale = value ?? null;
+  }
+  /** The language it is shown in */
+  get currentLocale(): Locale {
+    return this._locale ?? getApp()?.engine?.locale?.current ?? NO_LOCALE;
   }
   /** Pixels for each unit of the document */
   get scale() {
@@ -1376,7 +1395,7 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
   }
   /** @returns undefined if there is none, null while it is loading */
   private getTheme(element: UIElement): Nullable<UITheme> | undefined {
-    const path = this._theme || this.uiManager?.theme;
+    const path = this.currentLocale.asset(this._theme || (this.uiManager?.theme ?? ''));
     return path
       ? this.getResource(this._themes, path, element, () => getEngine().resourceManager.fetchUITheme(path))
       : undefined;
@@ -1386,23 +1405,32 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
     this._dataElementsDirty = true;
   }
   /**
-   * Tells what is wrong with a binding, once
+   * Tells what is wrong with something an element has, once
    * @internal
    */
-  _reportBinding(element: UIElement, binding: UIBinding, message: string) {
+  _report(element: UIElement, what: string, message: string) {
     const file = getInterface(element, this);
     const label = element.name ? `'${element.name}'` : `a ${getClassLabel(element)}`;
-    const text = `UI: ${file ? `${file}: ` : ''}${label} has ${binding.property || '?'} bound to '${binding.source}': ${message}`;
-    if (!this._bindingReports.has(text)) {
-      this._bindingReports.add(text);
+    const text = `UI: ${file ? `${file}: ` : ''}${label} has ${what}: ${message}`;
+    if (!this._reports.has(text)) {
+      this._reports.add(text);
       console.warn(text);
     }
   }
-  /** Brings what is bound to the data and the entries of lists up to date */
+  /** Brings what is bound to the data, texts in the language files and the entries of lists up to date */
   private updateData() {
-    if (this._updatingData || this._disposed || !(this._dataElementsDirty || this._dataElements.length > 0)) {
+    if (this._updatingData || this._disposed) {
       return;
     }
+    const locale = this.currentLocale;
+    if (locale !== this._shownLocale) {
+      this._shownLocale = locale;
+      forEach(this._root, (element) => element._localeChanged());
+    }
+    if (!this._dataElementsDirty && this._dataElements.length === 0) {
+      return;
+    }
+    const language = locale.language || 'en';
     const isEdited = this.designMode && this._data === null;
     this._updatingData = true;
     try {
@@ -1422,9 +1450,10 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
             if (!isEdited && bindings.length > 0) {
               const scope = getUIDataScope(element);
               for (const binding of bindings) {
-                binding._update(element, scope);
+                binding._update(element, scope, language);
               }
             }
+            element._updateTexts(locale, isEdited);
             if (element instanceof UIPanel) {
               updateEntries(element, isEdited);
             }
@@ -1440,13 +1469,14 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
   }
   private checkData(deltaTime: number) {
     if (this._data === null && this._dataTime >= 0 && this._manager) {
-      const element = this._dataElements.find((e) => e.bindings.length > 0 && !getUIDataScope(e).hasData);
+      const element = this._dataElements.find((e) => e._isWaitingForData);
       this._dataTime = element ? this._dataTime + deltaTime : 0;
       if (this._dataTime > DATA_TIMEOUT) {
         this._dataTime = -1;
-        this._reportBinding(
+        const [binding] = element!.bindings;
+        this._report(
           element!,
-          element!.bindings[0],
+          binding ? `${binding.property || '?'} bound to '${binding.source}'` : 'a text with values in it',
           'there are no data yet, a script has to set the data of the document'
         );
       }
@@ -1457,6 +1487,7 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
   }
   /** @internal */
   _getAtlas(path: string, element: UIElement): Nullable<ImageAtlas> {
+    path = this.currentLocale.asset(path);
     return isImageAtlasPath(path)
       ? this.getResource(this._atlases, path, element, () =>
           getEngine().resourceManager.fetchImageAtlas(path)
@@ -1465,6 +1496,7 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
   }
   /** @internal */
   _getImage(path: string, regionName: string, element: UIElement): Nullable<UIImagePart> {
+    path = this.currentLocale.asset(path);
     if (!isImageAtlasPath(path)) {
       const texture = this.getTexture(path, element);
       return texture && { texture, region: null };
@@ -1500,16 +1532,24 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
   _getFonts(font: string, family: string, weight: number, italic: boolean, element: UIElement): GlyphFont[] {
     const manager = this.uiManager;
     const theme = this.getTheme(element);
-    const path = font || this._font || theme?.font || manager?.font;
-    const asset = path
-      ? this.getResource(this._fonts, path, element, () => getEngine().resourceManager.fetchFontAsset(path))
-      : null;
+    const locale = this.currentLocale;
+    const own = locale.asset(font || this._font || theme?.font || (manager?.font ?? ''));
+    const assets = [...new Set([own, locale.font])]
+      .filter((path) => !!path)
+      .map((path) =>
+        this.getResource(this._fonts, path, element, () => getEngine().resourceManager.fetchFontAsset(path))
+      )
+      .filter((asset) => !!asset);
+    const families = [
+      family || this._fontFamily || theme?.fontFamily || manager?.fontFamily,
+      locale.fontFamily
+    ];
     const system = SystemFont.get({
-      family: family || this._fontFamily || theme?.fontFamily || manager?.fontFamily,
+      family: families.filter((name) => !!name).join(', '),
       weight,
       italic
     });
-    return asset ? [asset, system] : [system];
+    return [...assets, system];
   }
   private getResource<T>(
     resources: Map<string, Resource<T>>,

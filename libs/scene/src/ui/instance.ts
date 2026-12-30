@@ -35,6 +35,8 @@ export class UIInstance extends UIPanel {
   private _loading: Nullable<Promise<void>> = null;
   /** The source that was loaded last, or that could not be */
   private _loaded = '';
+  /** The file that was loaded for it, which depends on the language */
+  private _loadedPath = '';
   private _error = '';
   /**
    * Makes an instance with everything in it.
@@ -121,7 +123,8 @@ export class UIInstance extends UIPanel {
   }
   /** Loads the interface if it is not there yet. What went wrong is in {@link UIInstance.error}. */
   load(): Promise<void> {
-    return this._loaded === this._source ? (this._loading ?? Promise.resolve()) : this.startLoading();
+    const isLoaded = this._loaded === this._source && this._loadedPath === this.getPath(this._source);
+    return isLoaded ? (this._loading ?? Promise.resolve()) : this.startLoading();
   }
   measure(availableWidth: number, availableHeight: number): UISize {
     if (!this._content) {
@@ -160,16 +163,27 @@ export class UIInstance extends UIPanel {
     }
   }
   /** @internal */
+  override _localeChanged() {
+    super._localeChanged();
+    void this.load();
+  }
+  /** @internal */
   override _reloadAsset(path: string) {
-    const used = !!this._source && resolve(this._source) === path;
+    const used = !!this._source && resolve(this.getPath(this._source)) === path;
     if (used) {
       void this.startLoading();
     }
     return used;
   }
+  /** The file to show in the language of the document */
+  private getPath(source: string) {
+    const locale = this.document?.currentLocale ?? getEngine().locale?.current;
+    return locale?.asset(source) ?? source;
+  }
   private startLoading() {
     const source = (this._loaded = this._source);
-    const loading: Promise<void> = this.loadContent(source, () => this._loading === loading)
+    const path = (this._loadedPath = this.getPath(source));
+    const loading: Promise<void> = this.loadContent(path, () => this._loading === loading)
       .catch((err) => {
         if (this._loading === loading) {
           this._error = `Can not show '${source}': ${err instanceof Error ? err.message : err}`;
@@ -186,12 +200,12 @@ export class UIInstance extends UIPanel {
     this.document?._waitFor(loading);
     return loading;
   }
-  private async loadContent(source: string, isWanted: () => boolean) {
+  private async loadContent(path: string, isWanted: () => boolean) {
     // Not before what is waited for is known
     await Promise.resolve();
-    this.checkSource(source);
+    this.checkSource(path);
     const { resourceManager } = getEngine();
-    const loaded = source ? await resourceManager.fetchUIContent(source) : null;
+    const loaded = path ? await resourceManager.fetchUIContent(path) : null;
     if (this.disposed || !isWanted()) {
       loaded?.root.dispose();
       return;

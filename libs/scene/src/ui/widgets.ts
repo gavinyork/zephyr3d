@@ -3,9 +3,12 @@ import { Vector2, Vector4 } from '@zephyr3d/base';
 import type { ParagraphLayout } from '../text/runtime/paragraph';
 import { getApp } from '../app/api';
 import type { GamepadButtonName } from '../app/gamepad';
+import type { Locale } from '../text/locale';
+import type { MessageArguments } from '../text/message_format';
 import { layoutParagraph } from '../text/runtime/paragraph';
 import { UIElement } from './element';
 import type { UIPointerEvent } from './events';
+import { UIKeyedText } from './keyed_text';
 import type { UIBoxStyle, UIImageMode, UIPainter } from './painter';
 import { UIOverlay } from './panels';
 import { UIOverlaySlot, UISlot } from './slot';
@@ -709,16 +712,42 @@ export type UITextOverflow = 'visible' | 'ellipsis' | 'shrink';
  */
 export class UIText extends UIElement {
   private _text = '';
+  private _keyed: Nullable<UIKeyedText> = null;
+  private _textArgs: Nullable<MessageArguments> = null;
   private _layout: Nullable<ParagraphLayout> = null;
+  /** The text to show. With a {@link UIText.textKey} it is the one found by that, until it is set. */
   get text() {
     return this._text;
   }
   set text(value: string) {
-    value = String(value ?? '');
-    if (value !== this._text) {
-      this._text = value;
-      this.invalidateLayout();
+    this.textKey = '';
+    this.setText(String(value ?? ''));
+  }
+  /**
+   * Key of the text in the language files, for a text that is not the same in all languages. It follows the
+   * language of the game, see {@link LocaleManager}. Where the text has values in it, such as
+   * `Gold: {gold}`, they come from {@link UIText.textArgs} or else from the {@link UIDocument.data}, and
+   * the text follows these as well.
+   */
+  get textKey() {
+    return this._keyed?.key ?? '';
+  }
+  set textKey(value: string) {
+    value ??= '';
+    if (value !== this.textKey) {
+      this._keyed = value ? new UIKeyedText(value) : null;
+      if (!value) {
+        this.setText('');
+      }
+      this.document?._bindingsChanged();
     }
+  }
+  /** Values for the braces in the text of {@link UIText.textKey} that are not in the data, by their names */
+  get textArgs(): Nullable<MessageArguments> {
+    return this._textArgs;
+  }
+  set textArgs(value: Nullable<MessageArguments>) {
+    this._textArgs = value ?? null;
   }
   /** Font file. When empty, that of the document or the project, or the system font. */
   get font() {
@@ -870,9 +899,31 @@ export class UIText extends UIElement {
       shadowOffset: this.shadowOffset
     });
   }
+  /** @internal */
+  override get _usesData() {
+    return super._usesData || !!this._keyed;
+  }
+  /** @internal */
+  override get _isWaitingForData() {
+    return super._isWaitingForData || !!this._keyed?.isWaiting;
+  }
+  /** @internal */
+  override _updateTexts(locale: Locale, isEdited: boolean) {
+    const text = this._keyed?.update(this, this._textArgs, locale, isEdited);
+    if (typeof text === 'string') {
+      this.setText(text);
+    }
+  }
+  private setText(text: string) {
+    if (text !== this._text) {
+      this._text = text;
+      this.invalidateLayout();
+    }
+  }
   private layoutText(width: number, height: number) {
     const overflow = this.overflow;
     return layoutParagraph(this._text, {
+      language: this.document?.currentLocale.language,
       fonts: this.getFonts(this.font, this.fontFamily, this.fontWeight, this.italic),
       fontSize: this.fontSize,
       minFontSize: overflow === 'shrink' ? this.minFontSize : undefined,

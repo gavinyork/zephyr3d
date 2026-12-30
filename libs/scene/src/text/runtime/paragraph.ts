@@ -30,6 +30,8 @@ export type ParagraphOptions = {
   align?: 'left' | 'center' | 'right';
   /** Give {@link ParagraphLine.stops}, for text that is edited */
   stops?: boolean;
+  /** The language of the text as in `th`, to find words in scripts that are written without spaces */
+  language?: string;
 };
 
 /**
@@ -131,7 +133,7 @@ export function layoutParagraph(text: string, options: ParagraphOptions): Paragr
   if (options.fonts.length === 0) {
     throw new Error('layoutParagraph(): no fonts');
   }
-  const characters = shape(text, options.fonts);
+  const characters = shape(text, options.fonts, options.language);
   const minSize = Math.min(options.minFontSize ?? options.fontSize, options.fontSize);
   let size = options.fontSize;
   if (minSize < size && !fits(characters, options, size)) {
@@ -151,9 +153,9 @@ export function layoutParagraph(text: string, options: ParagraphOptions): Paragr
   return place(text, characters, options, size);
 }
 
-function shape(text: string, fonts: readonly GlyphFont[]): Character[] {
+function shape(text: string, fonts: readonly GlyphFont[], language?: string): Character[] {
   const graphemes = splitGraphemes(text);
-  const breaks = findLineBreaks(graphemes);
+  const breaks = findLineBreaks(graphemes, language);
   const characters: Character[] = [];
   let textIndex = 0;
   graphemes.forEach((grapheme, i) => {
