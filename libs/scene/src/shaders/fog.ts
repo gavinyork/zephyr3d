@@ -1,3 +1,4 @@
+import type { Nullable } from '@zephyr3d/base';
 import { Vector3, Vector4 } from '@zephyr3d/base';
 import type { PBInsideFunctionScope, PBShaderExp, ProgramBuilder } from '@zephyr3d/device';
 import {
@@ -95,6 +96,32 @@ export function getHeightFogParamsStruct(pb: ProgramBuilder) {
  */
 const NO_EXCLUDE_DISTANCE = -1e30;
 
+/**
+ * Takes a part of the height fog away along a ray, see {@link calculateFog}.
+ * @internal
+ */
+export interface HeightFogClearing {
+  /** Handed on to {@link HeightFogClearing.clearedDepth}, an unsigned integer, null for none */
+  mask: Nullable<PBShaderExp>;
+  /**
+   * Adds to `scope`, inside the function that integrates the height fog, what works out the optical
+   * depth taken away from the ray from `rayPos` along the unit vector `rayDir`, and returns it.
+   * `spanDepth` gives the optical depth of the height fog between two distances along the ray.
+   */
+  clearedDepth(
+    scope: PBInsideFunctionScope,
+    mask: Nullable<PBShaderExp>,
+    rayPos: PBShaderExp,
+    rayDir: PBShaderExp,
+    spanDepth: (scope: PBInsideFunctionScope, start: PBShaderExp, end: PBShaderExp) => PBShaderExp
+  ): PBShaderExp;
+}
+
+/**
+ * The fog between the eye at `cameraPos` and `worldPos`: the light it scatters towards the eye in
+ * rgb and how much of the light from the point gets through it in a. `clearing` takes a part of the
+ * height fog away.
+ */
 export function calculateFog(
   scope: PBInsideFunctionScope,
   aerialperspective: PBShaderExp,
@@ -109,12 +136,14 @@ export function calculateFog(
   apLut: PBShaderExp,
   distantLightLut: PBShaderExp,
   skyLightCubemap: PBShaderExp,
-  excludeDistance: PBShaderExp | number = NO_EXCLUDE_DISTANCE
+  excludeDistance: PBShaderExp | number = NO_EXCLUDE_DISTANCE,
+  clearing: Nullable<HeightFogClearing> = null
 ) {
   const pb = scope.$builder;
   const funcName = 'Z_calculateFog';
   const AtmosphereParams = getAtmosphereParamsStruct(pb);
   const HeightFogParams = getHeightFogParamsStruct(pb);
+  const clearMask = clearing?.mask ?? null;
   pb.func(
     funcName,
     [
@@ -127,7 +156,8 @@ export function calculateFog(
       pb.vec3('cameraPos'),
       pb.vec3('worldPos'),
       pb.int('additive'),
-      pb.float('excludeDistance')
+      pb.float('excludeDistance'),
+      ...(clearMask ? [pb.uint('clearMask')] : [])
     ],
     function () {
       this.$l.fogging = pb.vec4(0, 0, 0, 1);
@@ -176,7 +206,8 @@ export function calculateFog(
           skyLightCubemap,
           this.skyGroundDistance,
           this.skyGroundBlend,
-          this.excludeDistance
+          this.excludeDistance,
+          clearing && { ...clearing, mask: clearMask ? this.clearMask : null }
         );
       });
       this.$if(pb.and(pb.notEqual(this.withAerialPerspective, 0), pb.not(this.isSky)), function () {
@@ -217,7 +248,8 @@ export function calculateFog(
     cameraPos,
     worldPos,
     additive,
-    excludeDistance
+    excludeDistance,
+    ...(clearMask ? [clearMask] : [])
   );
 }
 
@@ -237,7 +269,57 @@ export function combineAerialPerspectiveFog(
 }
 
 /**
- * Exponential height fog calculation.
+ * Optical depth of the height fog, in powers of 2 as calculateHeightFog has it, between the distances
+ * `start` and `end` along a ray starting `height` above the fog height and rising by `slope` per unit
+ * of distance.
+ */
+function heightFogSpanDepth(
+  scope: PBInsideFunctionScope,
+  density: PBShaderExp,
+  falloff: PBShaderExp,
+  height: PBShaderExp,
+  slope: PBShaderExp,
+  start: PBShaderExp,
+  end: PBShaderExp
+) {
+  const pb = scope.$builder;
+  const funcName = 'Z_heightFogSpanDepth';
+  pb.func(
+    funcName,
+    [
+      pb.float('density'),
+      pb.float('falloff'),
+      pb.float('height'),
+      pb.float('slope'),
+      pb.float('start'),
+      pb.float('end')
+    ],
+    function () {
+      this.$l.len = pb.max(pb.sub(this.end, this.start), 0);
+      this.$l.startHeight = pb.add(this.height, pb.mul(this.slope, this.start));
+      this.$l.startDensity = pb.mul(
+        this.density,
+        pb.exp2(pb.neg(pb.max(-127, pb.mul(this.falloff, this.startHeight))))
+      );
+      this.$l.falloffTerm = pb.max(-127, pb.mul(this.falloff, this.slope, this.len));
+      this.$return(
+        pb.mul(
+          this.startDensity,
+          this.len,
+          this.$choice(
+            pb.greaterThan(pb.abs(this.falloffTerm), 0.01),
+            pb.div(pb.sub(1, pb.exp2(pb.neg(this.falloffTerm))), this.falloffTerm),
+            pb.sub(Math.log(2), pb.mul(0.5 * Math.log(2) * Math.log(2), this.falloffTerm))
+          )
+        )
+      );
+    }
+  );
+  return pb.getGlobalScope()[funcName](density, falloff, height, slope, start, end) as PBShaderExp;
+}
+
+/**
+ * Exponential height fog calculation, without what `clearing` takes away.
  *
  * Returns the in-scattered radiance in rgb and the transmittance in a.
  */
@@ -251,11 +333,13 @@ export function calculateHeightFog(
   skyLightCubemap: PBShaderExp,
   skyGroundDistance: PBShaderExp | number = -1,
   skyGroundBlend: PBShaderExp | number = 0,
-  excludeDistance: PBShaderExp | number = NO_EXCLUDE_DISTANCE
+  excludeDistance: PBShaderExp | number = NO_EXCLUDE_DISTANCE,
+  clearing: Nullable<HeightFogClearing> = null
 ) {
   const pb = scope.$builder;
   const funcName = 'Z_calcHeightFog';
   const Params = getHeightFogParamsStruct(pb);
+  const clearMask = clearing?.mask ?? null;
   pb.func(
     funcName,
     [
@@ -265,7 +349,8 @@ export function calculateHeightFog(
       pb.bool('isSky'),
       pb.float('skyGroundDistance'),
       pb.float('skyGroundBlend'),
-      pb.float('excludeDistance')
+      pb.float('excludeDistance'),
+      ...(clearMask ? [pb.uint('clearMask')] : [])
     ],
     function () {
       // A sky pixel that sees the virtual planet ground (skyGroundDistance > 0) is fogged like a
@@ -293,6 +378,10 @@ export function calculateHeightFog(
       // clamped to MAX_FOG_HEIGHT above the fog, so the ray starts from that clamped observer.
       this.$l.observerY = pb.min(this.cameraPosition.y, pb.add(this.fogHeight, MAX_FOG_HEIGHT));
       this.$l.cameraToReceiver = pb.sub(this.receiver, this.cameraPosition);
+      if (clearing) {
+        // Distances along the view ray per unit of the ray that is integrated
+        this.$l.receiverDistance = pb.max(pb.length(this.cameraToReceiver), 1e-4);
+      }
       // End distance: fog stops accumulating beyond this horizontal distance.
       this.$l.lenXZSqr = pb.dot(this.cameraToReceiver.xz, this.cameraToReceiver.xz);
       this.$if(
@@ -301,10 +390,11 @@ export function calculateHeightFog(
           pb.greaterThan(this.lenXZSqr, pb.mul(this.endDistance, this.endDistance))
         ),
         function () {
-          this.cameraToReceiver = pb.mul(
-            this.cameraToReceiver,
-            pb.div(this.endDistance, pb.sqrt(pb.max(1, this.lenXZSqr)))
-          );
+          this.$l.endScale = pb.div(this.endDistance, pb.sqrt(pb.max(1, this.lenXZSqr)));
+          this.cameraToReceiver = pb.mul(this.cameraToReceiver, this.endScale);
+          if (clearing) {
+            this.receiverDistance = pb.mul(this.receiverDistance, this.endScale);
+          }
         }
       );
       // Compensate for the clamped observer height.
@@ -338,6 +428,31 @@ export function calculateHeightFog(
         )
       );
       this.$l.lineIntegral = pb.mul(this.lineIntegralShared, this.rayLength);
+      if (clearing) {
+        this.$l.distanceScale = pb.div(this.cameraToReceiverLength, this.receiverDistance);
+        this.lineIntegral = pb.max(
+          0,
+          pb.sub(
+            this.lineIntegral,
+            clearing.clearedDepth(
+              this,
+              clearMask ? this.clearMask : null,
+              this.cameraPosition,
+              this.skyDir,
+              (scope, start, end) =>
+                heightFogSpanDepth(
+                  scope,
+                  scope.density,
+                  scope.falloff,
+                  pb.sub(scope.observerY, scope.fogHeight),
+                  scope.cameraToReceiverNorm.y,
+                  pb.max(pb.mul(start, scope.distanceScale), pb.max(scope.startDistance, 0)),
+                  pb.min(pb.mul(end, scope.distanceScale), scope.cameraToReceiverLength)
+                )
+            )
+          )
+        );
+      }
       // Ad hoc horizon blend for sky pixels: fully fogged below the horizon.
       this.$l.fading = this.$choice(
         pb.and(this.isSky, pb.not(this.skyHitsGround)),
@@ -356,7 +471,13 @@ export function calculateHeightFog(
       );
       this.$l.dirFogOpacity = pb.sub(
         1,
-        pb.clamp(pb.exp2(pb.neg(pb.mul(this.lineIntegralShared, pb.max(this.rayLength, 0)))), 0, 1)
+        pb.clamp(
+          pb.exp2(
+            pb.neg(clearing ? this.lineIntegral : pb.mul(this.lineIntegralShared, pb.max(this.rayLength, 0)))
+          ),
+          0,
+          1
+        )
       );
       this.$l.directionalInscattering = pb.mul(
         this.directionalLight,
@@ -419,6 +540,7 @@ export function calculateHeightFog(
     isSky,
     skyGroundDistance,
     skyGroundBlend,
-    excludeDistance
+    excludeDistance,
+    ...(clearMask ? [clearMask] : [])
   );
 }

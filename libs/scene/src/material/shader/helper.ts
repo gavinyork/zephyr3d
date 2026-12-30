@@ -62,6 +62,7 @@ import {
   declareLocalFogVolumeUniforms,
   getLocalFogVolumeMaterialSkyMode,
   localFogVolumeContribution,
+  localFogVolumeHeightFogClearing,
   setLocalFogVolumeUniforms
 } from '../../render/local_fog_volume/lfv_shaders';
 import { getDevice } from '../../app/api';
@@ -3339,7 +3340,8 @@ export class ShaderHelper {
             this[UNIFORM_NAME_AERIALPERSPECTIVE_LUT],
             this[UNIFORM_NAME_SKYDISTANTLIGHT_LUT],
             this[UNIFORM_NAME_FOG_SKYLIGHT_CUBEMAP],
-            volumetric ? this.vfExclude : 0
+            volumetric ? this.vfExclude : 0,
+            local ? localFogVolumeHeightFogClearing() : null
           );
         } else {
           this.$l.fogging = pb.vec4(0, 0, 0, 1);

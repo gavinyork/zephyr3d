@@ -376,6 +376,38 @@
       },
       "size": 512
     },
+    "local-fog-clear-analytic": {
+      "accepted": {
+        "win32-x64": [
+          "266ed4b4bebb2d33c0e1384e13a42f36"
+        ]
+      },
+      "size": 512
+    },
+    "local-fog-clear-inside": {
+      "accepted": {
+        "win32-x64": [
+          "d1c1fcec65e226555b96b2635783bd43"
+        ]
+      },
+      "size": 512
+    },
+    "local-fog-clear-partial": {
+      "accepted": {
+        "win32-x64": [
+          "18ebcd9a624c364f0731f16c5d49d1d5"
+        ]
+      },
+      "size": 512
+    },
+    "local-fog-clear-volumetric": {
+      "accepted": {
+        "win32-x64": [
+          "35875343d425cdb47170e757e8155b37"
+        ]
+      },
+      "size": 512
+    },
     "oit-abuffer": {
       "accepted": {
         "linux-x64": [

@@ -9,6 +9,8 @@ import { EnvShIBL } from '../envlight';
 import { getAmbientSkyLinear } from '../volumetric_fog/volumetric_fog';
 import type { LocalFogVolumeSkyMode, LocalFogVolumeViewData } from './lfv_shaders';
 import {
+  LFV_CLEAR_BOX,
+  LFV_CLEAR_SPHERE,
   LOCAL_FOG_VOLUME_INSTANCE_VEC4S,
   LOCAL_FOG_VOLUME_MAX_INSTANCES,
   UNIFORM_NAME_LFV_SKY_LINEAR
@@ -25,11 +27,26 @@ interface ViewVolume {
 const viewDataCache = new WeakMap<Camera, LocalFogVolumeViewData>();
 const viewVolumes: ViewVolume[] = [];
 
+/** Narrowest edge of a volume that clears fog, in world units: divided by in the shaders. */
+const MIN_CLEAR_FADE = 1e-3;
+
+/** Whether the volume does anything to the fog of the scene. */
+function takesPart(volume: LocalFogVolume) {
+  if (volume.hidden) {
+    return false;
+  }
+  return volume.mode === 'clear'
+    ? volume.clearAmount > 0
+    : volume.radialFogExtinction > 0 || volume.heightFogExtinction > 0;
+}
+
 /**
- * The local fog volumes the view of `ctx` draws, null for none: those with any fog that are shown
- * and reach into the view frustum, ordered from back to front, that is by sort priority, the lower
- * first, then by distance from the eye, the farther first. Past
- * {@link LOCAL_FOG_VOLUME_MAX_INSTANCES} the first ones are left out. `sun` lights them.
+ * The local fog volumes the view of `ctx` draws, null for none: those that are shown, do anything
+ * and reach into the view frustum. They are ordered from back to front, that is by sort priority,
+ * the lower first, then by distance from the eye, the farther first; at the same priority those that
+ * clear fog come after all that add it, as each clears the ones before it. Past
+ * {@link LOCAL_FOG_VOLUME_MAX_INSTANCES} the first ones adding fog are left out, then the first ones
+ * clearing it. `sun` lights them.
  * @internal
  */
 export function prepareLocalFogVolumes(
@@ -46,7 +63,7 @@ export function prepareLocalFogVolumes(
   viewVolumes.length = 0;
   for (let i = 0; i < volumes.length; i++) {
     const volume = volumes[i];
-    if ((volume.radialFogExtinction <= 0 && volume.heightFogExtinction <= 0) || volume.hidden) {
+    if (!takesPart(volume)) {
       continue;
     }
     const m = volume.worldMatrix;
@@ -66,14 +83,30 @@ export function prepareLocalFogVolumes(
       });
     }
   }
+  const clears = (v: ViewVolume) => v.volume.mode === 'clear';
+  // Clearing volumes alone have nothing to clear without the height fog
+  if (ctx.scene.env.sky.fogType !== 'height_fog' && viewVolumes.every(clears)) {
+    viewVolumes.length = 0;
+  }
   if (viewVolumes.length === 0) {
     return null;
   }
   viewVolumes.sort(
     (a, b) =>
-      a.volume.fogSortPriority - b.volume.fogSortPriority || b.distance - a.distance || b.index - a.index
+      a.volume.fogSortPriority - b.volume.fogSortPriority ||
+      Number(clears(a)) - Number(clears(b)) ||
+      b.distance - a.distance ||
+      b.index - a.index
   );
-  const skipped = Math.max(0, viewVolumes.length - LOCAL_FOG_VOLUME_MAX_INSTANCES);
+  while (viewVolumes.length > LOCAL_FOG_VOLUME_MAX_INSTANCES) {
+    viewVolumes.splice(
+      Math.max(
+        0,
+        viewVolumes.findIndex((v) => !clears(v))
+      ),
+      1
+    );
+  }
   let data = viewDataCache.get(camera);
   if (!data) {
     data = {
@@ -103,9 +136,10 @@ export function prepareLocalFogVolumes(
   data.tiles = null;
   const inst = data.instances;
   inst.fill(0);
-  data.count = viewVolumes.length - skipped;
+  data.count = viewVolumes.length;
+  let clearCount = 0;
   for (let i = 0; i < data.count; i++) {
-    const volume = viewVolumes[i + skipped].volume;
+    const volume = viewVolumes[i].volume;
     const m = volume.worldMatrix;
     // Unit x and y axes, y made square to x should the node be sheared
     let xx = m[0],
@@ -134,10 +168,22 @@ export function prepareLocalFogVolumes(
     inst[o + 4] = xx;
     inst[o + 5] = xy;
     inst[o + 6] = xz;
-    inst[o + 7] = volume.fogStartDistance;
     inst[o + 8] = yx;
     inst[o + 9] = yy;
     inst[o + 10] = yz;
+    if (volume.mode === 'clear') {
+      const half = volume.halfExtents;
+      const fade = Math.min(volume.clearFade, half.x, half.y, half.z);
+      inst[o + 12] = half.x;
+      inst[o + 13] = half.y;
+      inst[o + 14] = half.z;
+      inst[o + 15] = Math.max(fade, MIN_CLEAR_FADE);
+      inst[o + 16] = volume.clearAmount;
+      inst[o + 23] = volume.isBox ? LFV_CLEAR_BOX : LFV_CLEAR_SPHERE;
+      clearCount++;
+      continue;
+    }
+    inst[o + 7] = volume.fogStartDistance;
     inst[o + 11] = volume.heightFogOffset;
     inst[o + 12] = volume.radialFogExtinction;
     inst[o + 13] = volume.heightFogExtinction;
@@ -157,6 +203,7 @@ export function prepareLocalFogVolumes(
   params.fill(0);
   params[0] = data.count;
   params[1] = metersPerUnit;
+  params[2] = clearCount;
   updateLocalFogVolumeLighting(ctx, data, sun);
   return data;
 }

@@ -89,6 +89,7 @@ import {
   declareLocalFogVolumeUniforms,
   LFV_FOG_PASS_SKY_NAMES,
   localFogVolumeContribution,
+  localFogVolumeHeightFogClearing,
   localFogVolumeTileMask,
   setLocalFogVolumeTiles,
   setLocalFogVolumeUniforms
@@ -2731,6 +2732,9 @@ export class SkyRenderer extends Disposable {
               this.viewDepth
             );
           }
+          if (localTiled) {
+            this.$l.localTileMask = localFogVolumeTileMask(this, this.$inputs.uv);
+          }
           this.$l.color = calculateFog(
             this,
             this.withAerialPerspective,
@@ -2745,7 +2749,8 @@ export class SkyRenderer extends Disposable {
             this.apLut,
             this.skyDistantLightLut,
             this.skyLightCubemap,
-            volumetric ? this.excludeDistance : 0
+            volumetric ? this.excludeDistance : 0,
+            localSkyMode ? localFogVolumeHeightFogClearing(localTiled ? this.localTileMask : null) : null
           );
           if (localSkyMode) {
             // In front of the height fog, behind the volumetric fog, which takes in the span of
@@ -2760,7 +2765,7 @@ export class SkyRenderer extends Disposable {
                 this.cameraPosition,
                 this.worldPos,
                 volumetric ? this.excludeDistance : 0,
-                localTiled ? localFogVolumeTileMask(this, this.$inputs.uv) : null
+                localTiled ? this.localTileMask : null
               ),
               this.color
             );
