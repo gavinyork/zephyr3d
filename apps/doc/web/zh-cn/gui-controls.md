@@ -117,6 +117,7 @@ button.set({ image: '/assets/ui/kit.zatlas', imageRegion: 'button/normal', hover
 - 只支持 `.ttf` 和 `.otf`，`.woff`、`.woff2` 需要先转换。
 - 中文字体文件通常有几 MB 到十几 MB，发布前应裁剪出用到的字，或者只用系统字体。
 - emoji 只显示轮廓，没有颜色。需要彩色图标时用图片。
+- 每种语言可以有自己的字体，见[多语言](zh-cn/gui-language.md#图片和字体)。
 
 ---
 

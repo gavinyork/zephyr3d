@@ -117,6 +117,7 @@ To have the same look everywhere, set `font` to a font file, for one element, fo
 - Only `.ttf` and `.otf` files work. Convert `.woff` and `.woff2` first.
 - Fonts with Chinese characters are usually several megabytes large. Reduce them to the characters you use before you publish, or use system fonts.
 - Emoji are shown as shapes in a single color. Use images for icons in color.
+- Each language can have a font of its own, see [Languages](en/gui-language.md#images-and-fonts).
 
 ---
 

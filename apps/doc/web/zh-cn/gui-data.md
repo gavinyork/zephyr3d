@@ -98,7 +98,7 @@
 
 元素自己的 `text` 永远原样显示，不会解析花括号，玩家起名叫 `{gold}` 也没有关系。
 
-在脚本里拼文字时可以直接用同一套写法：
+界面要翻译成几种语言时，句子写在语言文件里，见[多语言](zh-cn/gui-language.md)。在脚本里拼文字时可以直接用同一套写法：
 
 ```js
 import { MessageFormat } from '@zephyr3d/scene';

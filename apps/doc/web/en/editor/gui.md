@@ -110,6 +110,7 @@ The menu is modal, so the script gets no keys while it is open and does not open
 The toolbar also has:
 
 - **The size of the screen**: click it to choose 21:9, 4:3, a phone in landscape or portrait and others, and see whether the layout still works. For phones, the areas taken by the notch and the bar at the bottom are shaded. Put what is at the edges into a **Safe Area** to keep clear of them.
+- **The language**: the one to show the interface in, for a project with [several languages](en/gui-language.md).
 - **The button with a dashed frame** shows the outlines of all elements, which helps to find one that is missing.
 - **The play button** lets you try the interface in the window. Buttons, sliders and text fields react, **but scripts do not run**. Escape goes back. To see everything it does, run the game.
 
@@ -129,5 +130,6 @@ The toolbar also has:
 - One look for several interfaces, and images for buttons and windows: [Themes, Atlases and Reuse](en/editor/gui-theme-atlas.md).
 - Events of sliders, text fields and tabs: [Controls and Appearance](en/gui-controls.md).
 - Gold, health and bags that follow the data by themselves: [Data Binding](en/gui-data.md).
+- Interfaces in several languages: [Languages](en/gui-language.md).
 - Moving things between slots: [Drag and Drop](en/gui-drag.md); sticks on a phone: [Playing on a Touch Screen](en/gui-touch.md).
 - Health bars and name tags: [Following Objects in the Scene](en/gui-scene.md).

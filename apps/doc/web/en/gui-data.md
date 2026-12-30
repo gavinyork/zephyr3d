@@ -98,7 +98,7 @@ A source with anything around the braces becomes a text. It is written in a part
 
 The `text` of an element itself is always shown as it is, braces and all, so a player can be called `{gold}` without doing any harm.
 
-Scripts can use the same format for texts of their own:
+For interfaces in several languages the sentences are in language files, see [Languages](en/gui-language.md). Scripts can use the same format for texts of their own:
 
 ```js
 import { MessageFormat } from '@zephyr3d/scene';

@@ -110,6 +110,7 @@ export default class extends RuntimeScript<Scene> {
 工具栏上还有：
 
 - **屏幕大小**：点开后选择 21:9、4:3、手机横屏和竖屏等，检查布局是否仍然合适。手机屏幕会用阴影标出刘海和底部横条占用的区域，贴边的内容应放在 **Safe Area** 里避开它们。
+- **语言**：项目有[多种语言](zh-cn/gui-language.md)时，选择用哪一种显示。
 - **虚线框按钮**：显示所有元素的轮廓，找不到某个元素时很有用。
 - **播放按钮**：在窗口里试用，按钮、滑块、输入框都会有反应，**但不运行脚本**。按 Esc 返回。完整的行为要运行游戏才能看到。
 
@@ -129,5 +130,6 @@ export default class extends RuntimeScript<Scene> {
 - 多个界面共用一套外观，按钮和窗口使用图片：[主题、图集与复用](zh-cn/editor/gui-theme-atlas.md)。
 - 滑块、输入框、标签页的事件：[控件与外观](zh-cn/gui-controls.md)。
 - 金币、血量、背包自动跟着数据变：[数据绑定](zh-cn/gui-data.md)。
+- 把界面翻译成几种语言：[多语言](zh-cn/gui-language.md)。
 - 背包的拖放：[拖放](zh-cn/gui-drag.md)；手机上的摇杆：[触摸屏上的操作](zh-cn/gui-touch.md)。
 - 血条和名字标签：[跟随场景物体](zh-cn/gui-scene.md)。

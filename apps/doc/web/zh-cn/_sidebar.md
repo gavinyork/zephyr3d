@@ -53,6 +53,7 @@
     - [布局与屏幕适配](zh-cn/gui-layout.md)
     - [控件与外观](zh-cn/gui-controls.md)
     - [数据绑定](zh-cn/gui-data.md)
+    - [多语言](zh-cn/gui-language.md)
     - [拖放](zh-cn/gui-drag.md)
     - [触摸屏上的操作](zh-cn/gui-touch.md)
     - [跟随场景物体](zh-cn/gui-scene.md)

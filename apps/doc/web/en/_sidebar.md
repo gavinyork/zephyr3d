@@ -53,6 +53,7 @@
     - [Layout and Screen Sizes](en/gui-layout.md)
     - [Controls and Appearance](en/gui-controls.md)
     - [Data Binding](en/gui-data.md)
+    - [Languages](en/gui-language.md)
     - [Drag and Drop](en/gui-drag.md)
     - [Playing on a Touch Screen](en/gui-touch.md)
     - [Following Objects in the Scene](en/gui-scene.md)
