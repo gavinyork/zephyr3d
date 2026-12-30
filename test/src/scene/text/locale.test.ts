@@ -28,8 +28,12 @@ function keepWith(getItem: (key: string) => string | null, setItem: (key: string
   Object.defineProperty(globalThis, 'localStorage', { value: { getItem, setItem }, configurable: true });
 }
 
-const speak = (...languages: string[]) =>
-  jest.spyOn(navigator, 'languages', 'get').mockReturnValue(languages);
+const navigatorProperty = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+
+/** Sets the languages of the browser. Not all versions of Node have a navigator. */
+function speak(...languages: string[]) {
+  Object.defineProperty(globalThis, 'navigator', { value: { languages }, configurable: true });
+}
 
 let warn: jest.SpyInstance;
 beforeEach(() => {
@@ -37,6 +41,10 @@ beforeEach(() => {
 });
 afterEach(() => {
   Reflect.deleteProperty(globalThis, 'localStorage');
+  Reflect.deleteProperty(globalThis, 'navigator');
+  if (navigatorProperty) {
+    Object.defineProperty(globalThis, 'navigator', navigatorProperty);
+  }
   jest.restoreAllMocks();
 });
 
