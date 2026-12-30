@@ -143,6 +143,7 @@ import { applyRoadTerrain } from './roadterrain';
 import { findMcpNode, mcpNodeId, mcpNodeIdOrNull } from './mcpnodeid';
 import { findNodes, sceneChildren, sceneOutline } from './mcpoutline';
 import { captureSceneViews } from './mcpcapture';
+import { childrenInBounds } from './misc';
 import {
   AssetFile,
   copyAssetFile,
@@ -5332,7 +5333,7 @@ ${err.stack}`
           max[2] = Math.max(max[2], hi.z);
         }
         if (includeChildren) {
-          for (const child of node.children) {
+          for (const child of childrenInBounds(node)) {
             visit(child);
           }
         }

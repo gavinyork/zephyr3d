@@ -1253,8 +1253,8 @@ export class PostGizmoRenderer extends makeObservable(AbstractPostEffect)<{
       const factor = this._calcScaleFactor(
         p[this._scaleInfo.axis] - this._scaleInfo.lastPlanePos[this._scaleInfo.axis]
       );
-      if (this._node!.isLocalFogVolume()) {
-        // A local fog volume stays a sphere sized by its largest scale, so dragging one axis
+      if (this._node!.isLocalFogVolume() && !this._node!.isBox) {
+        // A local fog volume that is a sphere is sized by its largest scale, so dragging one axis
         // scales all three alike
         const start = this._scaleInfo.scale;
         this._node!.scale.setXYZ(start.x * factor, start.y * factor, start.z * factor);

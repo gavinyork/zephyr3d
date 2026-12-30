@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/editor",
+      "comment": "Add Fog Clearing Volume to the Add menu, drawn as an orange wireframe with the end of its fade inside, a box scaled along each axis with the scale tool.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@zephyr3d/editor"
+}
