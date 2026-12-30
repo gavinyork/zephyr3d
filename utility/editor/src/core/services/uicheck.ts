@@ -1,5 +1,5 @@
 import type { VFS } from '@zephyr3d/base';
-import type { PropertyValue, UIDocument, UIElement } from '@zephyr3d/scene';
+import type { Locale, PropertyValue, UIDocument, UIElement } from '@zephyr3d/scene';
 import {
   UIButton,
   UIGrid,
@@ -12,9 +12,14 @@ import {
   UIText,
   UITheme,
   UIVirtualStick,
+  findSimilarLanguages,
   getEngine,
   isImageAtlasPath
 } from '@zephyr3d/scene';
+import type { LanguageTable } from './languagesession';
+import { findLanguageIssues } from './languagesession';
+import { getTextKey } from './languagetexts';
+import { whenDocumentReady } from './uieditsession';
 import type { UIScreenInsets } from './uielements';
 import {
   NO_INSETS,
@@ -57,7 +62,13 @@ export type UIIssueKind =
   /** Is the same stick or button of a gamepad as another element, so that one lets go what the other holds */
   | 'duplicate_pad'
   /** Is bound to data in a way that can not work */
-  | 'bad_binding';
+  | 'bad_binding'
+  /** Shows a text that is not in the languages of the project */
+  | 'missing_text'
+  /** Shows texts that some languages do not have */
+  | 'untranslated'
+  /** Shows a text whose sentence can not be read in a language, or has other values than in the first one */
+  | 'bad_text';
 
 export type UIIssue = {
   kind: UIIssueKind;
@@ -67,6 +78,16 @@ export type UIIssue = {
   message: string;
   /** The screens it happens on, as [width, height] */
   sizes: [number, number][];
+  /** The languages it happens in, empty if it has nothing to do with them */
+  languages: string[];
+};
+
+/** The languages to look at an interface in */
+export type UICheckLanguages = {
+  /** One for each language, see LocaleManager.load */
+  locales: readonly Locale[];
+  /** All texts of the project */
+  table: LanguageTable;
 };
 
 /** Sizes in pixels of the screen, below which something is called small */
@@ -74,6 +95,7 @@ const MIN_FONT_SIZE = 10;
 const MIN_TARGET_SIZE = 24;
 /** Differences up to this are not seen, in units of the document */
 const TOLERANCE = 1.5;
+const MAX_LISTED_KEYS = 10;
 
 type Bounds = { x: number; y: number; width: number; height: number };
 
@@ -135,7 +157,8 @@ function getShownBy(element: UIElement): UIElement | null {
   return result;
 }
 
-const label = (element: UIElement) => element.name || getElementPath(element);
+const label = (element: UIElement) =>
+  element.name || (element.parent ? getElementPath(element) : 'The interface');
 
 /** All elements that are drawn, those shown by instances too */
 function listAllElements(document: UIDocument) {
@@ -407,6 +430,48 @@ function checkBindings(
   }
 }
 
+/** Finds texts that are not there, not translated, or can not be shown */
+function checkTexts(
+  document: UIDocument,
+  { locales, table }: UICheckLanguages,
+  report: (kind: UIIssueKind, e: UIElement, message: string, language?: string) => void
+) {
+  const users: Map<string, UIElement> = new Map();
+  for (const element of listAllElements(document)) {
+    const key = getTextKey(element);
+    if (key && !users.has(key)) {
+      users.set(key, element);
+    }
+  }
+  const [first] = locales;
+  const known = [...users.keys()].filter((key) => first.has(key));
+  for (const [key, element] of users) {
+    if (!first.has(key)) {
+      report('missing_text', element, `shows the text '${key}', which is in none of the languages`);
+    }
+  }
+  for (const locale of locales) {
+    const missing = known.filter((key) => {
+      const { language } = locale.getMessage(key)!;
+      return findSimilarLanguages(locale.language, [language]).length === 0;
+    });
+    if (missing.length > 0) {
+      const names = missing.slice(0, MAX_LISTED_KEYS).join(', ');
+      const more = missing.length > MAX_LISTED_KEYS ? ', ...' : '';
+      const what = missing.length > 1 ? `${missing.length} texts that are` : 'a text that is';
+      const text = `shows ${what} not translated to ${locale.language}: ${names}${more}`;
+      report('untranslated', document.root, text, locale.language);
+    }
+  }
+  const languages = new Set(locales.map(({ language }) => language));
+  for (const { key, language, message } of findLanguageIssues(table, new Set(known))) {
+    if (languages.has(language)) {
+      const text = `shows '${key}', which can go wrong in ${language}: ${message}`;
+      report('bad_text', users.get(key)!, text, language);
+    }
+  }
+}
+
 /** The instances to look at: those of the document, and one for the entries of each list */
 function listShownInstances(document: UIDocument): UIInstance[] {
   const entries = listElements(document).flatMap((element) =>
@@ -431,16 +496,19 @@ async function getRegionNames(path: string) {
  *
  * @param sizes - Screens as [width, height] in pixels
  * @param insets - What a notch or rounded corners take of all of these screens
+ * @param languages - Those to look at it in, only that it is shown in when omitted
  */
 export async function checkUIDocument(
   document: UIDocument,
   sizes: readonly (readonly [number, number])[],
   vfs: VFS,
-  insets?: UIScreenInsets
+  insets?: UIScreenInsets,
+  languages?: UICheckLanguages
 ): Promise<UIIssue[]> {
   const issues: Map<string, UIIssue> = new Map();
   const addTo =
-    (size: readonly [number, number] | null) => (kind: UIIssueKind, inner: UIElement, text: string) => {
+    (size: readonly [number, number] | null, shownIn = '') =>
+    (kind: UIIssueKind, inner: UIElement, text: string, language = shownIn) => {
       const by = getShownBy(inner);
       const e = by ?? inner;
       const element = getElementPath(e);
@@ -453,20 +521,39 @@ export async function checkUIDocument(
         element,
         name: e.name,
         message: `${label(e)} ${text}`,
-        sizes: []
+        sizes: [],
+        languages: []
       };
+      if (language && !issue.languages.includes(language)) {
+        issue.languages.push(language);
+      }
       // Several entries of a list may have the same problem
       if (size && !issue.sizes.some(([width, height]) => width === size[0] && height === size[1])) {
         issue.sizes.push([size[0], size[1]]);
       }
       issues.set(key, issue);
     };
-  for (const size of sizes) {
-    showOnScreen(document, size[0], size[1], insets);
-    checkSize(document, addTo(size));
+  const { locale: shown } = document;
+  for (const locale of languages?.locales ?? [shown]) {
+    if (locale !== document.locale) {
+      document.locale = locale;
+      // Its fonts and images may be others
+      await whenDocumentReady(document);
+    }
+    for (const size of sizes) {
+      showOnScreen(document, size[0], size[1], insets);
+      checkSize(document, addTo(size, locale?.language));
+    }
+  }
+  if (document.locale !== shown) {
+    document.locale = shown;
+    await whenDocumentReady(document);
   }
   showOnScreen(document);
   const report = addTo(null);
+  if (languages && languages.locales.length > 0) {
+    checkTexts(document, languages, report);
+  }
   if (document.defaultFocus && !document.find(document.defaultFocus)) {
     const name = document.defaultFocus;
     report('missing_element', document.root, `is to focus '${name}' first, which does not exist`);

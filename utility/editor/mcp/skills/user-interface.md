@@ -1,6 +1,6 @@
 ---
 name: user-interface
-description: Make in-game user interfaces (HUDs, menus, dialogs) as .zui files with a common theme, let them follow the data of the game by bindings, show lists such as inventories and shops, reuse parts such as item slots, keep them clear of the notch of phones, let them fade and slide in, put health bars over nodes of the scene, drag things between slots and into the scene, add sticks and buttons for touch screens, check them on several screens, connect them to scripts, write element classes of your own, and test clicks and keys in a play session; read before adding any UI to a game.
+description: Make in-game user interfaces (HUDs, menus, dialogs) as .zui files with a common theme, let them follow the data of the game by bindings, show lists such as inventories and shops, translate them to other languages, reuse parts such as item slots, keep them clear of the notch of phones, let them fade and slide in, put health bars over nodes of the scene, drag things between slots and into the scene, add sticks and buttons for touch screens, check them on several screens, connect them to scripts, write element classes of your own, and test clicks and keys in a play session; read before adding any UI to a game.
 ---
 
 # User interfaces of the game
@@ -84,6 +84,24 @@ An inventory, a shop, a leaderboard: a container makes an entry for each item of
 
 - Entries are used again for other items: keep state in the item, not on elements of the entry.
 - `play_query { ui: ["slots[2]/count"] }` and `play_input` with `element: "slots[2]/use"` reach what is in an entry.
+
+## Several languages
+Do this when the user wants the game in more than one language, or says it will be translated. Otherwise write texts on the elements.
+
+1. `language_edit { edits: [{ op: "language", language: "en", name: "English" }, { op: "language", language: "zh-CN", name: "简体中文" }, { op: "set", texts: { "menu.start": { "en": "Start", "zh-CN": "开始游戏" } } }] }`. The first language is the default: it is shown where another one has no text.
+2. Elements have a key instead of a text: `{ class: "Text", properties: { textKey: "menu.start" } }`, and `placeholderKey` for a TextInput. Everything follows when the language changes.
+3. Values are part of the sentence: `"hud.gold": { "en": "{gold, plural, one {# coin} other {# coins}}", "zh-CN": "{gold} 枚金币" }`. They come from the data of the document by their names, without a binding, or from a script: `text.set({ textKey: 'loot.found', textArgs: { item, n } })`.
+4. `ui_check` looks at all languages at once: `truncated` with the languages it does not fit in, `missing_text`, `untranslated`. `ui_screenshot { path, language: "de" }` shows one. `language_get { untranslated: "de" }` lists what is left to translate.
+5. `play_start { language: "de" }` starts the game in it. Without it the language is the one saved in an earlier session or that of the computer, so name one when you compare texts.
+
+- One key for a whole sentence, never pieces put together: the order of words differs. Plural forms differ too: Chinese has one, Russian `one`, `few`, `many` and `other`.
+- Names of items: keep the key in the data, `{ nameKey: "item.sword" }`, and bind it, `bindings: { textKey: "{nameKey}" }`.
+- A name in a property of a script, such as that above an enemy: keep the key in the property and set `bar.get('title', UIText).textKey = this.title`.
+- In scripts: `const { locale } = getEngine(); locale.text('shop.bought', { item, n: 2 })`, and `locale.on('change', ...)` for texts that are not in an interface. Setting `text` of an element takes its key away.
+- Players get the language of their browser. For a choice in the settings list `locale.languages`, by `name`, and call `await locale.setLanguage(language, true)`. With `true` the game starts in it the next time; do not save it yourself, or it hides the `language` of `play_start`.
+- `op: "rename"` gives a text another key, also in the interfaces. `scripts_with_old_keys` in the result are for you to change.
+- An image with writing on it: `{ op: "language", language: "de", assets: { "/assets/ui/logo.png": "/assets/ui/logo_de.png" } }`. For Japanese set `font_family: "Yu Gothic, Hiragino Sans"`, or some characters look Chinese.
+- Text from right to left, such as Arabic, is not supported.
 
 ## Parts used many times
 An `Instance` shows another `.zui` as a part of this one: a health bar with its icon, a button with a price. For the entries of a list let bindings make them, see above.

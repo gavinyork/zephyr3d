@@ -7,7 +7,10 @@ import {
   getMeshSDFPath,
   IMPOSTOR_DIR,
   formatImageAtlas,
-  isImageAtlasPath
+  formatLanguage,
+  isImageAtlasPath,
+  isLanguagePath,
+  parseLanguage
 } from '@zephyr3d/scene';
 import { eventBus } from '../eventbus';
 import { projectFileName } from '../build/templates';
@@ -30,6 +33,7 @@ export const REFERENCING_EXTENSIONS = new Set([
   '.zui',
   '.zatlas',
   '.ztheme',
+  '.zlang',
   '.json'
 ]);
 const SCRIPT_EXTENSIONS = ['.ts', '.js', '.mjs'];
@@ -142,6 +146,9 @@ function followRedirects(redirects: Pick<PathRedirects, 'has' | 'resolve'>, valu
 
 /** The text of an asset that is kept as JSON */
 export function formatAsset(path: string, content: any) {
+  if (isLanguagePath(path)) {
+    return formatLanguage(parseLanguage(JSON.stringify(content)));
+  }
   return isImageAtlasPath(path) && content?.type === 'ImageAtlas' && Array.isArray(content.data?.regions)
     ? formatImageAtlas(content.data)
     : JSON.stringify(content, null, 2);

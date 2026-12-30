@@ -44,6 +44,7 @@ const projectSettings = obj(
     startup_script: str("Script the build runs before loading the startup scene; '' for none"),
     ui_theme: str("Theme of the user interfaces that have none of their own; '' for none"),
     touch_controls: str('When touch controls are shown: auto, always or never'),
+    languages: arr(str('Path of a .zlang file'), 'Its languages, the default one first; see language_edit'),
     default_splash: bool('Whether the build shows the engine splash screen while starting'),
     splash_background: str("Splash screen color as #rrggbb; '' for the default"),
     preferred_rhi: arr(

@@ -498,6 +498,7 @@ export async function buildForEndUser(options: {
       settings[key] = vfs.resolvePath(settings[key]);
     }
   }
+  settings.languages = settings.languages?.map((path) => vfs.resolvePath(path));
   const info = await ProjectService.getCurrentProjectInfo();
   const favicon = settings.favicon
     ? `<link rel="icon" type="${vfs.guessMIMEType(settings.favicon)}" href=".${settings.favicon}" />`

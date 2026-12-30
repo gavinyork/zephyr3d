@@ -28,6 +28,7 @@ import {
 import { DlgShapeEditor } from './shapeeditordlg';
 import { DlgUIEditor } from './uieditor';
 import { DlgAtlasEditor } from './atlaseditor';
+import { DlgLanguageEditor } from './languageeditor';
 import { SessionDialog, ensureSessionsSaved } from './sessiondialog';
 import { ProjectService } from '../../core/services/project';
 import { assetEditorTitle, currentAssetPath } from '../../core/services/assetfiles';
@@ -116,9 +117,13 @@ export class Dialog {
   public static async editImageAtlas(path: string, width?: number, height?: number) {
     return DlgAtlasEditor.editAtlas(currentAssetPath(path), width, height);
   }
+  /** Edits the languages of the project, with one of them shown by its file, or one of the texts by its key */
+  public static async editLanguages(path?: string, key?: string) {
+    return DlgLanguageEditor.editLanguages(path, key);
+  }
   /**
-   * Asks whether to save user interfaces and image atlases with changes. Returns false if the user
-   * cancels.
+   * Asks whether to save user interfaces, languages and image atlases with changes. Returns false if the
+   * user cancels.
    */
   public static async ensureAssetsSaved() {
     return ensureSessionsSaved();

@@ -64,6 +64,8 @@ export type ProjectSettings = {
   uiTheme?: string;
   /** When sticks and buttons for the touch screen are shown; defaults to auto, see UIManager.touchControls */
   touchControls?: UITouchControlsMode;
+  /** The languages, as .zlang files. The first one is used where something was not translated. */
+  languages?: string[];
   /** Show the engine's splash screen (logo and loading progress) in builds and previews; defaults to true */
   defaultSplash?: boolean;
   /** CSS color of the splash screen */
@@ -135,6 +137,7 @@ function normalizeProjectSettings(settings: ProjectSettings): ProjectSettings {
     activeMorphTargetLimit,
     skinInfluenceLimit,
     // Not in the defaults, which are read-only
+    languages: settings?.languages,
     pipelineRecording: settings?.pipelineRecording
   };
 }

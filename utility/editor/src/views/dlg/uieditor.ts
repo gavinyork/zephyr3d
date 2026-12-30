@@ -13,7 +13,7 @@ import {
 import { PropertyEditor } from '../../components/grid';
 import { renderRegionGrid } from '../../components/regionpicker';
 import { renderEditableCombo } from '../../components/editablecombo';
-import { customTextInput } from '../../components/textinput';
+import { CustomInputTextFlags, customTextInput } from '../../components/textinput';
 import { UICanvasView } from '../../components/uicanvasview';
 import { UISlotView } from '../../components/uislotview';
 import { UIBindingView } from '../../components/uibindingview';
@@ -51,6 +51,10 @@ import {
   isContainer,
   toPropertyKey
 } from '../../core/services/uielements';
+import { getLanguageName } from '../../core/services/languagesession';
+import { LanguageSessions } from '../../core/services/languagesessions';
+import { moveTextToLanguages } from '../../core/services/languageactions';
+import { getOwnMessage, getTextKey, suggestTextKey } from '../../core/services/languagetexts';
 import { UISessions } from '../../core/services/uisessions';
 import {
   canHaveStyle,
@@ -169,6 +173,8 @@ export class DlgUIEditor extends SessionDialog<UIEditSession> {
   private _customScreen: [number, number];
   /** Name of the style the look of the selected element is about to be saved as */
   private _styleName: Nullable<[string]> = null;
+  /** Key the text of the selected element is about to get in the languages */
+  private _textKey: Nullable<[string]> = null;
 
   /** Shows the window for a file. The file is loaded if it is not being edited already. */
   static async editUI(path: string, width = 1200, height = 760) {
@@ -452,6 +458,47 @@ export class DlgUIEditor extends SessionDialog<UIEditSession> {
     }
     this.renderRegionPopup();
     this.renderStylePopup();
+    this.renderTextKeyPopup();
+  }
+  private async askTextKey(element: UIElement) {
+    const { table } = await LanguageSessions.open();
+    this._textKey = [suggestTextKey(element, this._session.path, table)];
+  }
+  /** Asks for the key the text of the selected element gets in the languages */
+  private renderTextKeyPopup() {
+    const id = '##UITextKeyPopup';
+    const [element] = this._session.selection;
+    if (!this._textKey || !element) {
+      this._textKey = null;
+      return;
+    }
+    if (!ImGui.IsPopupOpen(id)) {
+      ImGui.OpenPopup(id);
+    }
+    if (ImGui.BeginPopup(id)) {
+      const [first] = getEngine().locale.languages;
+      if (first) {
+        ImGui.Text(`Move this text into the languages, as that for ${first.language}`);
+        const flags = CustomInputTextFlags.EnterReturnsTrue;
+        const isEntered = customTextInput('##UITextKey', this._textKey, 'Key', flags, 260);
+        ImGui.SameLine();
+        if (ImGui.Button('Move') || isEntered) {
+          this.run(moveTextToLanguages(this._session, this._textKey[0]));
+          this._textKey = null;
+          ImGui.CloseCurrentPopup();
+        }
+      } else {
+        ImGui.Text('The project has no languages yet.');
+        if (ImGui.Button('Add them...')) {
+          eventBus.dispatchEvent('edit_languages');
+          this._textKey = null;
+          ImGui.CloseCurrentPopup();
+        }
+      }
+      ImGui.EndPopup();
+    } else {
+      this._textKey = null;
+    }
   }
   /** Asks for the name of the style the look of the selected element is saved as */
   private renderStylePopup() {
@@ -534,6 +581,7 @@ export class DlgUIEditor extends SessionDialog<UIEditSession> {
     this.renderHistoryButtons();
     this.gap();
     this.renderScreenMenu();
+    this.renderLanguageMenu();
     this.gap();
     this.renderZoomButtons(view, 'Show the whole screen');
     this.gap();
@@ -623,6 +671,33 @@ export class DlgUIEditor extends SessionDialog<UIEditSession> {
         const [width, height] = this._customScreen.map((value) => Math.min(Math.max(value, 64), 8192));
         setScreen(width, height);
         ImGui.CloseCurrentPopup();
+      }
+      ImGui.EndPopup();
+    }
+    ImGui.SameLine();
+  }
+  /** The language interfaces are shown in, in all windows */
+  private renderLanguageMenu() {
+    const { language, languages } = getEngine().locale;
+    if (languages.length === 0) {
+      return;
+    }
+    if (ImGui.Button(`${language}##language`)) {
+      ImGui.OpenPopup('##UILanguages');
+    }
+    if (ImGui.IsItemHovered()) {
+      ImGui.SetTooltip('Language to show interfaces in');
+    }
+    if (ImGui.BeginPopup('##UILanguages')) {
+      for (const { language: other, name } of languages) {
+        const label = `${name || getLanguageName(other)}##${other}`;
+        if (ImGui.MenuItem(label, other, other === language)) {
+          this.run(LanguageSessions.setLanguage(other));
+        }
+      }
+      ImGui.Separator();
+      if (ImGui.MenuItem('Edit Texts...')) {
+        eventBus.dispatchEvent('edit_languages');
       }
       ImGui.EndPopup();
     }
@@ -765,6 +840,7 @@ export class DlgUIEditor extends SessionDialog<UIEditSession> {
         }
         this._slotView.render(element);
         if (!this._session.isTheme) {
+          this.renderTextKey(element);
           this._bindingView.render(element);
         }
       } else {
@@ -788,6 +864,30 @@ export class DlgUIEditor extends SessionDialog<UIEditSession> {
       this._props.render();
     }
     ImGui.EndChild();
+  }
+  /** Where the text of the element comes from if it is in the languages, or what moves it there */
+  private renderTextKey(element: UIElement) {
+    const key = getTextKey(element);
+    if (key) {
+      const { locale } = getEngine();
+      if (locale.languages.length > 0 && !locale.current.has(key)) {
+        ImGui.PushStyleColor(ImGui.Col.Text, new ImGui.ImVec4(1, 0.75, 0.3, 1));
+        ImGui.TextWrapped(`There is no text '${key}' in the languages`);
+        ImGui.PopStyleColor();
+      } else if (ImGui.Button('Edit this text in all languages...')) {
+        eventBus.dispatchEvent('edit_languages', undefined, key);
+      }
+    } else if (key === '' && getOwnMessage(element)) {
+      if (ImGui.Button('Translate this text...')) {
+        this.run(this.askTextKey(element));
+      }
+      if (ImGui.IsItemHovered()) {
+        ImGui.SetTooltip('Moves it into the languages of the project, where it can be different in each');
+      }
+    } else {
+      return;
+    }
+    ImGui.Separator();
   }
   /** The style name, and what puts the look of the element into the theme */
   private renderStyle(element: UIElement) {

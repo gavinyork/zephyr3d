@@ -1,6 +1,7 @@
 /**
  * The ui_* tools of the editor MCP bridge: in-game user interfaces kept in .zui files and their themes in
- * .ztheme files. They work on the same edit sessions as the editor window, so that the user sees what an assistant does and can undo it.
+ * .ztheme files. They work on the same edit sessions as the editor window, so that the user sees what an
+ * assistant does and can undo it.
  */
 import type { Texture2D } from '@zephyr3d/device';
 import type { UIElement, UIPanel } from '@zephyr3d/scene';
@@ -13,7 +14,8 @@ import {
   isUIThemePath
 } from '@zephyr3d/scene';
 import { ProjectService } from '../core/services/project';
-import type { UIIssue } from '../core/services/uicheck';
+import { LanguageSessions } from '../core/services/languagesessions';
+import type { UICheckLanguages, UIIssue } from '../core/services/uicheck';
 import { checkUIDocument } from '../core/services/uicheck';
 import { giveSize } from '../core/services/uieditactions';
 import type { UIEditSession } from '../core/services/uieditsession';
@@ -50,6 +52,7 @@ import { UISessions } from '../core/services/uisessions';
 import { createStarterTheme, getThemePath } from '../core/services/uithemes';
 import { ATLAS_TOOLS, openAtlas } from './mcpatlas';
 import { pixelsToCanvas } from './mcpcapture';
+import { LANGUAGE_TOOLS, isLanguagesPath } from './mcplanguage';
 import {
   checkNewPath,
   getDescription,
@@ -85,7 +88,8 @@ const CLASS_DESCRIPTIONS: Record<string, string> = {
   UISlider: 'A bar with a thumb to choose a value from min to max, in steps if step is set.',
   UITextInput:
     'A field to type text into, with kind password, number and others, or multiline. With a gamepad it opens a keyboard on the screen.',
-  UIText: 'Text of one or more lines.',
+  UIText:
+    'Text of one or more lines: text, or textKey for one that is in the languages of the project, see language_edit.',
   UIImage: 'An image, also nine-slice, tiled or uncovered in part.',
   UIProgressBar: 'A bar that is filled as far as its value, for health and loading.',
   UITouchControls:
@@ -142,9 +146,10 @@ function toDesignSize({ document }: UIEditSession) {
 
 function limitIssues(issues: readonly UIIssue[]) {
   return {
-    issues: issues.slice(0, MAX_ISSUES).map(({ sizes, ...issue }) => ({
+    issues: issues.slice(0, MAX_ISSUES).map(({ sizes, languages, ...issue }) => ({
       ...issue,
-      ...(sizes.length > 0 ? { sizes } : {})
+      ...(sizes.length > 0 ? { sizes } : {}),
+      ...(languages.length > 0 ? { languages } : {})
     })),
     ...(issues.length > MAX_ISSUES ? { issues_total: issues.length } : {})
   };
@@ -392,6 +397,10 @@ async function undo(params: any) {
   if (typeof params?.path === 'string' && isImageAtlasPath(params.path.trim())) {
     return undoSteps(await openAtlas(params), params);
   }
+  if (isLanguagesPath(params?.path)) {
+    await LanguageSessions.settle();
+    return undoSteps(await LanguageSessions.open(), params);
+  }
   return undoSteps(await openSession(params), params);
 }
 
@@ -449,24 +458,39 @@ function getInsets(params: any): UIScreenInsets | undefined {
   return { left, top, right, bottom };
 }
 
+/** @throws If the project does not have the language */
+function requireLanguage(language: unknown) {
+  const { locale } = getEngine();
+  const names = locale.languages.map(({ language }) => language);
+  if (typeof language !== 'string' || !names.includes(language)) {
+    const known =
+      names.length > 0 ? `it has ${names.join(', ')}` : 'it has none, add them with language_edit';
+    throw new Error(`The project does not have the language '${language}'; ${known}`);
+  }
+  return locale.load(language);
+}
+
 /**
  * Shows a document to a function, with the data a tool gave for its bindings if any. Then it is a copy, so that
  * these do not get into the file.
  */
 async function withData<T>(
   session: UIEditSession,
-  { data }: { data?: unknown },
+  { data, language }: { data?: unknown; language?: unknown },
   show: (document: UIDocument) => Promise<T>
 ): Promise<T> {
   await session.commit('Edit');
   if (data !== undefined && data !== null && (typeof data !== 'object' || Array.isArray(data))) {
     throw new Error('`data` takes an object with what the bindings name, such as { gold: 120, items: [] }');
   }
-  const document = data ? await session.copyDocument() : session.document;
+  await LanguageSessions.settle();
+  const locale = language === undefined || language === null ? null : await requireLanguage(language);
+  const document = data || locale ? await session.copyDocument() : session.document;
   try {
     if (data) {
       document.data = data;
     }
+    document.locale = locale;
     await whenDocumentReady(document);
     return await show(document);
   } finally {
@@ -548,10 +572,24 @@ async function takePicture(document: UIDocument, params: any) {
 
 async function check(params: any) {
   const session = await openSession(params);
-  return withData(session, params, async (document) => ({
+  const { languages } = params;
+  if (languages !== undefined && languages !== null && !Array.isArray(languages)) {
+    throw new Error('`languages` takes a list such as ["en", "de"]');
+  }
+  return withData(session, { data: params.data }, async (document) => ({
     path: session.path,
     ...(await checkDocument(document, params))
   }));
+}
+
+/** Those a tool names, or else all of the project */
+async function getCheckedLanguages({ languages }: any): Promise<UICheckLanguages | undefined> {
+  const names = languages ?? getEngine().locale.languages.map(({ language }) => language);
+  if (names.length === 0) {
+    return undefined;
+  }
+  const { table } = await LanguageSessions.open();
+  return { locales: await Promise.all(names.map(requireLanguage)), table };
 }
 
 async function checkDocument(document: UIDocument, params: any) {
@@ -570,8 +608,14 @@ async function checkDocument(document: UIDocument, params: any) {
       return getSize({ width: width ?? NaN, height: height ?? NaN }, document);
     });
   }
-  const issues = await checkUIDocument(document, sizes, ProjectService.VFS, getInsets(params));
-  return { sizes, ok: issues.length === 0, ...limitIssues(issues) };
+  const languages = await getCheckedLanguages(params);
+  const issues = await checkUIDocument(document, sizes, ProjectService.VFS, getInsets(params), languages);
+  return {
+    sizes,
+    ...(languages ? { languages: languages.locales.map(({ language }) => language) } : {}),
+    ok: issues.length === 0,
+    ...limitIssues(issues)
+  };
 }
 
 const TOOLS: Record<string, (params: any) => Promise<Record<string, unknown>>> = {
@@ -582,7 +626,8 @@ const TOOLS: Record<string, (params: any) => Promise<Record<string, unknown>>> =
   ui_get_classes: getClasses,
   ui_screenshot: screenshot,
   ui_check: check,
-  ...ATLAS_TOOLS
+  ...ATLAS_TOOLS,
+  ...LANGUAGE_TOOLS
 };
 
 export async function callUITool(method: string, params: any): Promise<Record<string, unknown>> {

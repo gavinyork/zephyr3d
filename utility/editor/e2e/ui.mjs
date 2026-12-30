@@ -1,8 +1,8 @@
 // End-to-end checks of in-game user interfaces: made, checked, played and built through MCP tools alone,
 // and edited in the window of a headless editor.
 //
-// Usage: node e2e/ui.mjs [tools|controls|atlas|reuse|scene|touch|data|window|mouse ...]   (from utility/editor, after npm run build)
-// Without arguments all groups run, two at a time, each in an editor of its own. Pictures for a look at
+// Usage: node e2e/ui.mjs [tools|controls|atlas|reuse|scene|touch|data|language|window|mouse ...]   (from utility/editor, after npm run build)
+// Without arguments all groups run, one after another, each in an editor of its own. Pictures for a look at
 // the result are written to the directory in ZEPHYR_E2E_SHOTS when it is set.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -27,7 +27,8 @@ const GROUPS = {
   reuse: 47886,
   scene: 47887,
   touch: 47888,
-  data: 47889
+  data: 47889,
+  language: 47890
 };
 const SHOTS = process.env.ZEPHYR_E2E_SHOTS;
 const MENU = '/assets/ui/menu.zui';
@@ -840,6 +841,8 @@ async function watchWindows() {
       for (const item of items) {
         if (item && item._session && item._view) {
           window[item._slotView ? '__ui' : '__atlas'] = item;
+        } else if (item && item._session && item.renderTable) {
+          window.__languages = item;
         }
       }
       return push.apply(this, items);
@@ -3088,6 +3091,389 @@ async function dataWindowChecks() {
   check('E4 without errors', (await editorErrors()).length === 0, await editorErrors());
 }
 
+const TITLE = '/assets/ui/title.zui';
+const TITLE_SCRIPT = `import type { UIDocument } from '@zephyr3d/scene';
+import { getEngine, RuntimeScript, UIButton, UIText } from '@zephyr3d/scene';
+
+export default class Title extends RuntimeScript<UIDocument> {
+  onAttached(document: UIDocument) {
+    const { locale } = getEngine();
+    const player = { coins: 1 };
+    document.data = { player, itemKey: 'item.sword' };
+    const note = document.get('note', UIText);
+    const show = () => (note.text = locale.text('note', { language: locale.current.name }));
+    locale.on('change', show);
+    show();
+    document.get('next', UIButton).on('click', () => {
+      const names = locale.languages.map(({ language }) => language);
+      void locale.setLanguage(names[(names.indexOf(locale.language) + 1) % names.length], true);
+      player.coins += 1000;
+    });
+  }
+}
+`;
+const languageEdit = (...edits) => call('language_edit', { edits });
+
+/** Texts in several languages through tools */
+async function languageChecks() {
+  const none = await must('language_get', {});
+  const made = await languageEdit(
+    { op: 'language', language: 'en', name: 'English' },
+    { op: 'language', language: 'zh-cn', name: '\u7b80\u4f53\u4e2d\u6587' },
+    { op: 'language', language: 'de', name: 'Deutsch' },
+    {
+      op: 'set',
+      texts: {
+        'title.start': { en: 'Start', 'zh-CN': '\u5f00\u59cb', de: 'Das Spiel beginnen' },
+        'title.coins': {
+          en: '{player.coins, plural, one {# coin} other {# coins}}',
+          'zh-CN': '{player.coins} \u679a\u91d1\u5e01',
+          de: '{player.coins, plural, one {# M\u00fcnze} other {# M\u00fcnzen}}'
+        },
+        'item.sword': { en: 'Sword', 'zh-CN': '\u5251', de: 'Schwert' },
+        note: { en: 'This is {language}', de: '{sprache}' },
+        next: { en: 'Next', 'zh-CN': '\u4e0b\u4e00\u4e2a', de: 'Weiter' }
+      }
+    }
+  );
+  const settings = await must('project_get_settings', {});
+  const files = ['en', 'zh-CN', 'de'].map((name) => `/assets/languages/${name}.zlang`);
+  check(
+    'L1 languages with their texts are made, each in a file of the project',
+    none.languages.length === 0 &&
+      !made.err &&
+      made.saved &&
+      made.text_count === 5 &&
+      same(
+        made.languages.map(({ language, untranslated, default: first }) => [language, untranslated, first]),
+        [
+          ['en', 0, true],
+          ['zh-CN', 1, false],
+          ['de', 0, false]
+        ]
+      ) &&
+      same(settings.settings.languages, files) &&
+      JSON.parse(diskText(files[2])).texts.next === 'Weiter',
+    [none, made, settings]
+  );
+  const before = files.map(diskText);
+  const refused = [
+    await languageEdit({ op: 'set', texts: { a: { en: 'A' } } }, { op: 'set', texts: { a: { fr: 'A' } } }),
+    await languageEdit({ op: 'rename', key: 'next', to: 'note' }),
+    await languageEdit({ op: 'language', language: 'en_US' }),
+    await languageEdit({ op: 'remove', keys: ['nothing'] })
+  ];
+  check(
+    'L2 mistakes are told, and then nothing is changed',
+    /Edit 2 of 2: .*language 'fr'/.test(refused[0].err) &&
+      /There is a text 'note' already/.test(refused[1].err) &&
+      /'en_US' is not the name of a language/.test(refused[2].err) &&
+      /no text 'nothing'/.test(refused[3].err) &&
+      same(before, files.map(diskText)) &&
+      (await must('language_get', { keys: ['a'] })).missing?.[0] === 'a',
+    refused
+  );
+  const { info } = await must('asset_info', { path: files[1] });
+  const missing = await must('language_get', { untranslated: 'zh-CN' });
+  const found = await must('language_get', { query: 'schwert' });
+  check(
+    'L3 texts are found by what is in them, or as missing in a language, with what is wrong',
+    same(
+      missing.texts.map(({ key }) => key),
+      ['note']
+    ) &&
+      same(found.texts[0]?.texts?.de, 'Schwert') &&
+      missing.issues.length === 1 &&
+      missing.issues[0].key === 'note' &&
+      /does not have \{language\}/.test(missing.issues[0].message) &&
+      same([info.language, info.text_count, info.untranslated], ['zh-CN', 4, 1]),
+    [missing, found, info]
+  );
+  await must('script_write_source', { path: '/assets/scripts/title.ts', content: TITLE_SCRIPT });
+  const text = (name, y, properties, bindings) => ({
+    class: 'Text',
+    name,
+    properties: { fontSize: 40, overflow: 'ellipsis', wrap: false, ...properties },
+    ...(bindings ? { bindings } : {}),
+    slot: { position: [100, y], size: [500, 60] }
+  });
+  const title = await call('ui_create', {
+    path: TITLE,
+    document: { scripts: ['/assets/scripts/title.ts'] },
+    children: [
+      text('coins', 100, { textKey: 'title.coins' }),
+      text('item', 200, {}, { textKey: '{itemKey}' }),
+      text('note', 300, { text: 'Note' }),
+      {
+        class: 'Button',
+        name: 'next',
+        slot: { position: [100, 400], size: [260, 80] },
+        children: [{ ...label(''), properties: { textKey: 'next', fontSize: 34 } }]
+      },
+      { ...text('start', 500, { textKey: 'title.start' }), slot: { position: [100, 500], size: [220, 60] } }
+    ]
+  });
+  const pictures = {};
+  for (const language of ['en', 'de', 'zh-CN']) {
+    pictures[language] = keep(`title-${language}`, await must('ui_screenshot', { path: TITLE, language }));
+  }
+  const usual = await must('ui_screenshot', { path: TITLE });
+  const unknown = await call('ui_screenshot', { path: TITLE, language: 'fr' });
+  check(
+    'L4 an interface is shown in each language, and in the default one unless told',
+    !title.err &&
+      new Set(Object.values(pictures)).size === 3 &&
+      usual.image === pictures.en &&
+      /it has en, zh-CN, de/.test(unknown.err),
+    [title, unknown]
+  );
+  await edit(TITLE, { op: 'set', element: 'note', properties: { textKey: 'title.gone' } });
+  const checked = await must('ui_check', { path: TITLE, sizes: [[1920, 1080]] });
+  const kinds = checked.issues.map(({ kind, name, languages }) =>
+    [kind, name, ...(languages ?? [])].join(' ')
+  );
+  const english = await must('ui_check', { path: TITLE, sizes: [[1920, 1080]], languages: ['en'] });
+  await must('ui_undo', { path: TITLE });
+  await languageEdit({ op: 'set', texts: { next: { de: null } } });
+  const lost = await must('ui_check', { path: TITLE, sizes: [[1920, 1080]] });
+  await must('ui_undo', { path: 'languages' });
+  check(
+    'L5 the check looks at it in all languages: what does not fit, is not there or not translated',
+    same(checked.languages, ['en', 'zh-CN', 'de']) &&
+      kinds.includes('truncated start de') &&
+      kinds.includes('missing_text note') &&
+      english.issues.length === 1 &&
+      lost.issues.some(
+        ({ kind, message }) =>
+          kind === 'untranslated' &&
+          /^The interface shows a text that is not translated to de: next/.test(message)
+      ),
+    [checked, english, lost]
+  );
+  const renamed = await languageEdit(
+    { op: 'rename', key: 'title.start', to: 'title.play' },
+    { op: 'rename', key: 'note', to: 'title.note' }
+  );
+  const key = (await elements(TITLE)).start.properties.textKey;
+  const back = await must('ui_undo', { path: 'languages' });
+  check(
+    'L6 a new key goes into the interfaces, and scripts that have the old one are told',
+    renamed.saved &&
+      same(renamed.rewritten, [TITLE]) &&
+      same(renamed.scripts_with_old_keys, ['/assets/scripts/title.ts']) &&
+      key === 'title.play' &&
+      back.saved &&
+      (await elements(TITLE)).start.properties.textKey === 'title.start',
+    [renamed, key, back]
+  );
+  await must('asset_move', { moves: [{ from: files[2], to: '/assets/text/german.zlang' }] });
+  await must('asset_sync_references', {});
+  const moved = await must('project_get_settings', {});
+  await languageEdit({ op: 'language', language: 'fr' }, { op: 'language', language: 'ja', default: true });
+  const french = '/assets/languages/fr.zlang';
+  const kept = await call('asset_delete', { paths: [french] });
+  await must('asset_delete', { paths: [french], force: true });
+  const rest = await must('language_get', {});
+  await languageEdit({ op: 'remove_language', language: 'ja' });
+  const end = await must('language_get', {});
+  check(
+    'L7 the project follows files that are moved or deleted, and languages that are taken out',
+    moved.settings.languages[2] === '/assets/text/german.zlang' &&
+      /still use/.test(kept.err) &&
+      same(
+        rest.languages.map(({ language }) => language),
+        ['ja', 'en', 'zh-CN', 'de']
+      ) &&
+      same(
+        end.languages.map(({ file }) => file),
+        [files[0], files[1], '/assets/text/german.zlang']
+      ) &&
+      onDisk('/assets/languages/ja.zlang'),
+    [moved, kept, rest, end]
+  );
+}
+
+async function languagePlayChecks() {
+  await must('scene_create', { path: '/assets/main.zscn' });
+  await must('scene_set_properties', {
+    properties: [{ property_name: 'UIFiles', value: [{ properties: { File: TITLE } }] }]
+  });
+  await must('scene_save', {});
+  await must('project_set_settings', {
+    startup_scene: '/assets/main.zscn',
+    preferred_rhi: ['webgpu', 'WebGL2']
+  });
+  const unknown = await call('play_start', { mode: 'step', language: 'fr' });
+  await must('play_start', { mode: 'step', language: 'de-AT', timeout_ms: 90000 });
+  const step = (frames = 3) => must('play_step', { frames });
+  const query = async () => {
+    const { ui, ui_language: language } = await must('play_query', { ui: true });
+    const texts = Object.fromEntries(
+      ui.flatMap(({ elements }) => elements).map(({ name, text }) => [name, text])
+    );
+    return [language, texts.coins, texts.item, texts.note ?? '', texts.next];
+  };
+  await step(10);
+  const german = await query();
+  await must('play_input', { events: [{ type: 'click', element: 'next' }] });
+  await step(5);
+  const english = await query();
+  await must('play_input', { events: [{ type: 'click', element: 'next' }] });
+  await step(5);
+  const chinese = await query();
+  keep('title-play', await must('play_screenshot'));
+  const { ui } = await must('play_query', { ui: ['coins'] });
+  check(
+    'L8 the game starts in a language and changes to another one, texts with values too',
+    /no language like 'fr', it has en, zh-CN, de/.test(unknown.err) &&
+      same(german, ['de', '1 M\u00fcnze', 'Schwert', '', 'Weiter']) &&
+      same(english, ['en', '1,001 coins', 'Sword', 'This is English', 'Next']) &&
+      same(chinese, [
+        'zh-CN',
+        '2,001 \u679a\u91d1\u5e01',
+        '\u5251',
+        'This is \u7b80\u4f53\u4e2d\u6587',
+        '\u4e0b\u4e00\u4e2a'
+      ]) &&
+      ui[0].elements[0].text_key === 'title.coins',
+    [unknown, german, english, chinese, ui]
+  );
+  const logs = await must('play_logs', { level: 'warning' });
+  await must('play_stop', {});
+  const starts = [];
+  for (const language of [undefined, 'en']) {
+    await must('play_start', { mode: 'step', timeout_ms: 90000, ...(language ? { language } : {}) });
+    await step(5);
+    starts.push((await query())[0]);
+    await must('play_stop', {});
+  }
+  check(
+    'L9 without warnings, and the next time in the language that was chosen, unless told otherwise',
+    logs.entries.length === 0 && same(starts, ['zh-CN', 'en']),
+    [logs, starts]
+  );
+  const built = await call('project_build', { check_timeout_ms: 90000, timeout_ms: 240000 });
+  const dist = built.dist_path ?? '';
+  const index = fs.existsSync(path.join(dist, 'index.js'))
+    ? fs.readFileSync(path.join(dist, 'index.js'), 'utf8')
+    : '';
+  check(
+    'L10 the built game knows its languages and has their files',
+    !built.err &&
+      built.check?.ok === true &&
+      (built.check?.missing_files ?? []).length === 0 &&
+      index.includes('/assets/text/german.zlang') &&
+      fs.existsSync(path.join(dist, 'assets', 'text', 'german.zlang')),
+    built
+  );
+}
+
+/** Uses the window of the languages, and that of an interface beside it */
+async function languageWindowChecks() {
+  await watchWindows();
+  await addMouse();
+  const opened = await openWindow(TITLE);
+  const act = (script) =>
+    evaluate(`
+      const ui = window.__ui, dialog = window.__languages, session = dialog?._session;
+      const get = (name) => ui._session.document.find(name);
+      const run = async (task) => { const result = await task; await window.__frames(8); return result; };
+      return (await (async () => { ${script} })()) ?? true;`);
+  await evaluate(`
+    controller.view.editLanguages(undefined, 'title.start');
+    for (let i = 0; i < 100 && !window.__languages; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    await window.__frames(10);
+    return true;`);
+  const row = await act(`return { key: dialog.row?.key, rows: dialog.getRows().length };`);
+  keep('languages-window', await must('editor_screenshot'));
+  check(
+    'W1 the window shows all texts, with the one it was opened for selected',
+    opened === TITLE && same(row, { key: 'title.start', rows: 5 }) && (await editorErrors()).length === 0,
+    [opened, row, await editorErrors()]
+  );
+  const typed = await act(`
+    const { row } = dialog;
+    row.texts.en = 'Play now';
+    dialog.changed('Change title.start', true);
+    dialog.commitPending();
+    await run(session.commit(''));
+    return { shown: get('start').text, dirty: session.dirty };`);
+  const kept = await languageEdit({ op: 'set', texts: { more: { en: 'More' } } });
+  const undone = await act(`
+    await run(session.undo());
+    await run(session.undo());
+    return { shown: get('start').text, dirty: session.dirty, more: !!session.findRow('more') };`);
+  check(
+    'W2 interfaces show a text while it is changed, which no tool saves, and it can be undone',
+    same(typed, { shown: 'Play now', dirty: true }) &&
+      kept.saved === false &&
+      same(undone, { shown: 'Start', dirty: false, more: false }),
+    [typed, kept, undone]
+  );
+  const filtered = await act(`
+    dialog._untranslated[0] = true;
+    dialog._rows = null;
+    session.select('');
+    dialog.onSessionChanged();
+    const missing = dialog.getRows().map(({ key }) => key);
+    dialog._untranslated[0] = false;
+    dialog._filter[0] = 'coin';
+    dialog._rows = null;
+    const found = dialog.getRows().map(({ key }) => key);
+    dialog._filter[0] = '';
+    dialog._rows = null;
+    dialog.showLanguage('de');
+    await window.__frames(8);
+    return { missing, found };`);
+  keep('languages-window-language', await must('editor_screenshot'));
+  check(
+    'W3 the list shows what is not translated, or has something in it',
+    same(filtered, { missing: ['note'], found: ['title.coins'] }),
+    filtered
+  );
+  const moved = await act(`
+    dialog.close(null);
+    await window.__frames(4);
+    ui._session.select([get('note')]);
+    // The popup opens there
+    await window.__mouse.move(300, 200);
+    await run(ui.askTextKey(get('note')));
+    const suggested = ui._textKey?.[0];
+    await window.__frames(4);
+    return { suggested };`);
+  keep('languages-window-move', await must('editor_screenshot'));
+  Object.assign(
+    moved,
+    await act(`
+      await window.__mouse.click(300 + 292, 200 + 34);
+      await window.__frames(20);
+      return { key: get('note').textKey, open: !!ui._textKey };`)
+  );
+  const [entry] = (await must('language_get', { keys: ['title.note'] })).texts;
+  check(
+    'W4 a text of an interface moves into the languages, with a key made of its names',
+    moved.suggested === 'title.note' &&
+      moved.key === 'title.note' &&
+      !moved.open &&
+      same(entry?.texts, { en: 'Note' }) &&
+      (await editorErrors()).length === 0,
+    [moved, entry, await editorErrors()]
+  );
+  // The menu beside the size of the screen
+  await act(`
+    await window.__mouse.click(232, 67);
+    await window.__frames(4);`);
+  keep('languages-window-menu', await must('editor_screenshot'));
+  await act(`
+    await window.__mouse.click(232 + 40, 67 + 50);
+    await window.__frames(20);`);
+  keep('languages-window-german', await must('editor_screenshot'));
+  const german = await act(`return get('start').text;`);
+  check('W5 the interface is shown in another language', german === 'Das Spiel beginnen', german);
+}
+
 const RUN = {
   tools: [toolChecks, playChecks],
   controls: [controlChecks],
@@ -3096,6 +3482,7 @@ const RUN = {
   scene: [sceneChecks, sceneWindowChecks],
   touch: [touchChecks, dragChecks],
   data: [dataChecks, dataPlayChecks, dataWindowChecks],
+  language: [languageChecks, languagePlayChecks, languageWindowChecks],
   window: [windowChecks],
   mouse: [mouseChecks]
 };
@@ -3170,16 +3557,13 @@ if (groups.length === 1 && RUN[groups[0]]) {
   }
   process.exit(failures ? 1 : 0);
 } else {
-  // An editor each: a group does not see the files of another. Two at a time, since more of them can take
-  // so much of a small graphics card that its driver is reset.
-  const waiting = groups.length > 0 ? groups : Object.keys(RUN);
-  const codes = [];
-  const runNext = async () => {
-    for (let group = waiting.shift(); group; group = waiting.shift()) {
-      const child = spawn(process.execPath, [fileURLToPath(import.meta.url), group], { stdio: 'inherit' });
-      codes.push(await new Promise((resolve) => child.on('exit', resolve)));
-    }
-  };
-  await Promise.all([runNext(), runNext()]);
-  process.exit(codes.some((code) => code !== 0) ? 1 : 0);
+  // An editor each: a group does not see the files of another. Never two at once, which can take so much
+  // of a small graphics card that its driver is reset.
+  let failed = false;
+  for (const group of groups.length > 0 ? groups : Object.keys(RUN)) {
+    const child = spawn(process.execPath, [fileURLToPath(import.meta.url), group], { stdio: 'inherit' });
+    const code = await new Promise((resolve) => child.on('exit', resolve));
+    failed ||= code !== 0;
+  }
+  process.exit(failed ? 1 : 0);
 }

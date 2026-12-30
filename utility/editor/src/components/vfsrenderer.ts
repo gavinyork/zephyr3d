@@ -48,9 +48,11 @@ import {
   FoliageSystem,
   getEngine,
   IMAGE_ATLAS_EXTENSION,
+  LANGUAGE_EXTENSION,
   UI_THEME_EXTENSION,
   isAssetMetaPath,
   isImageAtlasPath,
+  isLanguagePath,
   PBRBlockNode,
   PBRBluePrintMaterial,
   PBRMetallicRoughnessMaterial,
@@ -78,6 +80,7 @@ import { UISessions } from '../core/services/uisessions';
 import { createStarterTheme } from '../core/services/uithemes';
 import { isAtlasImagePath } from '../core/services/atlasimages';
 import { AtlasSessions, createAtlasFrom } from '../core/services/atlassessions';
+import { LanguageSessions } from '../core/services/languagesessions';
 import { getDesktopAPI, isDesktopApp } from '../core/services/desktop';
 import { ElectronFS } from '../core/services/electronfs';
 import { rewritePathString, type PathRewriteRule } from '../helpers/assetreference';
@@ -430,6 +433,17 @@ export class ContentListView extends ListView<{}, FileInfo | DirectoryInfo> {
                 eventBus.dispatchEvent('edit_image_atlas', path);
               },
               { extensions: [IMAGE_ATLAS_EXTENSION], overwrite: false }
+            );
+          }
+          if (ImGui.MenuItem('Language...')) {
+            this.renderer.createNewFile(
+              'Create Language',
+              'Such as en, pt-BR or zh-CN',
+              async (path) => {
+                await LanguageSessions.createFile(path, PathUtils.basename(path, LANGUAGE_EXTENSION));
+                eventBus.dispatchEvent('edit_languages', path);
+              },
+              { extensions: [LANGUAGE_EXTENSION], overwrite: false }
             );
           }
           ImGui.Separator();
@@ -1746,6 +1760,8 @@ export class VFSRenderer extends makeObservable(Disposable)<{
         eventBus.dispatchEvent('edit_ui', file.meta.path);
       } else if (isImageAtlasPath(file.meta.path)) {
         eventBus.dispatchEvent('edit_image_atlas', file.meta.path);
+      } else if (isLanguagePath(file.meta.path)) {
+        eventBus.dispatchEvent('edit_languages', file.meta.path);
       } else {
         const mimeType = this._vfs.guessMIMEType(file.meta.path);
         this.openFile(file.meta.path, mimeType);

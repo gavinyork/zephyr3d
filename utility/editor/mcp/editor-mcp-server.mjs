@@ -954,6 +954,7 @@ const ASSET_TYPE_NAMES = [
   'ui',
   'atlas',
   'theme',
+  'language',
   'audio',
   'video',
   'data',
@@ -2198,7 +2199,7 @@ const BASE_TOOLS = [
   {
     name: 'asset_info',
     description:
-      'Describe a project asset: type, bytes, modified, and by type: texture width, height, format, mip levels, import settings (.zmeta); mesh vertex and triangle counts, LODs and bounds; prefab node count and classes, mesh, triangle and material counts, bounds (size in meters, before any scaling: use it to scale and place the prefab) and animation names; material class; image, size and region names of an image atlas; style names of a user interface theme; script line count. For scenes, prefabs, materials and blueprints, dependencies lists the asset paths it references, each with exists (missing ones are broken references). referencers: true also lists the assets that reference this one (slower: reads every scene, prefab and material). Returns { info, err }.',
+      'Describe a project asset: type, bytes, modified, and by type: texture width, height, format, mip levels, import settings (.zmeta); mesh vertex and triangle counts, LODs and bounds; prefab node count and classes, mesh, triangle and material counts, bounds (size in meters, before any scaling: use it to scale and place the prefab) and animation names; material class; image, size and region names of an image atlas; style names of a user interface theme; language, number of texts and of missing ones of a language file; script line count. For scenes, prefabs, materials and blueprints, dependencies lists the asset paths it references, each with exists (missing ones are broken references). referencers: true also lists the assets that reference this one (slower: reads every scene, prefab and material). Returns { info, err }.',
     inputSchema: {
       type: 'object',
       required: ['path'],
@@ -2398,12 +2399,12 @@ const BASE_TOOLS = [
   {
     name: 'ui_undo',
     description:
-      'Undo or redo changes of a user interface file or an image atlas. Each file has a history of its own, apart from that of the scene (editor_undo), with the steps of the user and of agents; the steps undone are returned with who made them. The file is saved afterwards as with ui_edit.',
+      'Undo or redo changes of a user interface file, an image atlas or the languages. Each file has a history of its own, apart from that of the scene (editor_undo), with the steps of the user and of agents; the steps undone are returned with who made them. The file is saved afterwards as with ui_edit.',
     inputSchema: {
       type: 'object',
       required: ['path'],
       properties: {
-        path: { type: 'string', description: 'The .zui, .ztheme or .zatlas file.' },
+        path: { type: 'string', description: 'The .zui, .ztheme or .zatlas file, or languages for the texts of language_edit.' },
         steps: { type: 'integer', minimum: 1, default: 1 },
         redo: { type: 'boolean', default: false },
         timeout_ms: { type: 'number', default: 30000 }
@@ -2451,6 +2452,7 @@ const BASE_TOOLS = [
           description:
             'What a script would set as the data of the document, such as { "gold": 1250, "items": [{ "name": "Sword" }] }. Nothing of it is saved. Without it the texts of the file are shown, and empty entries for lists.'
         },
+        language: { type: 'string', description: 'Language of the project to show it in, such as de; the one chosen in the editor by default.' },
         max_size: { type: 'integer', default: 1280, description: 'Longest side of the picture in pixels, up to 2560.' },
         timeout_ms: { type: 'number', default: 30000 }
       }
@@ -2459,7 +2461,7 @@ const BASE_TOOLS = [
   {
     name: 'ui_check',
     description:
-      'Look for layout problems of a user interface on several screens: elements that stick out of the screen (outside), text that is cut off (truncated), text that sticks out of its element or elements that stick out of the box, row, column or grid they are in (overflow), text and buttons under the notch of a phone (unsafe, only with safe_insets), buttons on top of one another (overlap), elements without a size (empty), text below 10 or buttons below 24 pixels (small), files that do not exist (missing_asset), regions an image atlas does not have (missing_region), names of elements to focus that do not exist (missing_element), style names the theme does not have (missing_style), samples of a theme that are not used for there is another one (duplicate_style), instances that can not show their source (not_loaded), two virtual sticks or buttons for the same one of the gamepad (duplicate_pad), and bindings that can not work (bad_binding); with data also names these do not have. What is wrong in an instance is told of the instance. sizes defaults to the design screen, 1280x720, 2560x1080 and 1024x768; add phones such as [844, 390] or [390, 844] if the game runs there.',
+      'Look for layout problems of a user interface on several screens: elements that stick out of the screen (outside), text that is cut off (truncated), text that sticks out of its element or elements that stick out of the box, row, column or grid they are in (overflow), text and buttons under the notch of a phone (unsafe, only with safe_insets), buttons on top of one another (overlap), elements without a size (empty), text below 10 or buttons below 24 pixels (small), files that do not exist (missing_asset), regions an image atlas does not have (missing_region), names of elements to focus that do not exist (missing_element), style names the theme does not have (missing_style), samples of a theme that are not used for there is another one (duplicate_style), instances that can not show their source (not_loaded), two virtual sticks or buttons for the same one of the gamepad (duplicate_pad), and bindings that can not work (bad_binding); with data also names these do not have. In a project with languages it looks at the interface in all of them, and for texts that are in none (missing_text), not translated (untranslated), or have other values than in the default one (bad_text). What is wrong in an instance is told of the instance. sizes defaults to the design screen, 1280x720, 2560x1080 and 1024x768; add phones such as [844, 390] or [390, 844] if the game runs there.',
     inputSchema: {
       type: 'object',
       required: ['path'],
@@ -2484,6 +2486,70 @@ const BASE_TOOLS = [
           description:
             'Values for its bindings, see ui_screenshot. Give long names and large numbers to see whether they fit.'
         },
+        languages: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Languages of the project to look at it in, all by default.'
+        },
+        timeout_ms: { type: 'number', default: 30000 }
+      }
+    }
+  },
+  {
+    name: 'language_get',
+    description:
+      'Read the texts of the project in its languages (.zlang files): the languages with how many texts are not translated, the texts by key, and issues: sentences that can not be read, or that have other values than in the default language. Without arguments all texts are listed, up to 200; query finds those with something in the key or in any language, keys gets these, untranslated: true or a language those that are missing there. An interface shows one with textKey instead of text, see language_edit.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Part of a key or of a text.' },
+        keys: { type: 'array', items: { type: 'string' }, minItems: 1, description: 'Keys of the texts to get.' },
+        untranslated: {
+          anyOf: [{ type: 'boolean' }, { type: 'string' }],
+          description: 'true for texts missing in any language, or a language such as de.'
+        },
+        timeout_ms: { type: 'number', default: 30000 }
+      }
+    }
+  },
+  {
+    name: 'language_edit',
+    description:
+      'Change the languages of the project and their texts with one or more edits, applied in order as one undo step (ui_undo with path languages takes it back): if any of them fails nothing is changed. Ops: language { language, name, font, font_family, assets, default } adds a language such as en, pt-BR or zh-CN, or changes it; the first one is the default, which is shown where another has no text. set { texts } adds or changes texts by key, only the languages given: { "menu.start": { "en": "Start", "de": "Starten" } }, null takes one away. rename { key, to } changes a key, also in the interfaces that use it; scripts_with_old_keys lists scripts to change by hand. remove { keys }. remove_language { language } takes it out of the project, its file stays. A text is a sentence with values between braces, {gold}, which come from the data an interface is bound to; numbers and plurals: {n, plural, one {# coin} other {# coins}}, choices: {who, select, girl {her} other {his}}, a brace itself is written as \'{\'. In an interface give a Text textKey: "menu.start" instead of text, a TextInput placeholderKey (ui_edit set). In a script use getEngine().locale.text("shop.bought", { n: 2 }), and locale.setLanguage("de") to change the language. Then ui_check finds texts that do not fit in any of the languages.',
+    inputSchema: {
+      type: 'object',
+      required: ['edits'],
+      properties: {
+        edits: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 200,
+          items: {
+            type: 'object',
+            required: ['op'],
+            properties: {
+              op: { type: 'string', enum: ['set', 'rename', 'remove', 'language', 'remove_language'] },
+              texts: { type: 'object', description: 'set: by key, a text for each language.' },
+              key: { type: 'string', description: 'rename: the key it has now.' },
+              to: { type: 'string', description: 'rename: the new key.' },
+              keys: { type: 'array', items: { type: 'string' }, description: 'remove: the keys.' },
+              language: { type: 'string', description: 'language, remove_language: such as en or zh-CN.' },
+              file: {
+                type: 'string',
+                description: 'language: the .zlang file of a new one, beside the others by default; it is used as it is when it exists.'
+              },
+              name: { type: 'string', description: 'language: what those who speak it call it, for players to choose.' },
+              font: { type: 'string', description: 'language: font file for characters the fonts of the interfaces do not have.' },
+              font_family: { type: 'string', description: 'language: fonts of the system for them, such as Yu Gothic.' },
+              assets: {
+                type: 'object',
+                description: 'language: files to use instead of others, such as { "/assets/ui/logo.png": "/assets/ui/logo_de.png" }.'
+              },
+              default: { type: 'boolean', description: 'language: true makes it the default.' }
+            }
+          }
+        },
+        description: { type: 'string', description: 'What the edits do, shown in the undo history.' },
         timeout_ms: { type: 'number', default: 30000 }
       }
     }
@@ -3747,6 +3813,10 @@ const BASE_TOOLS = [
         },
         width: { type: 'number', default: 960, description: 'Canvas width in pixels.' },
         height: { type: 'number', default: 540, description: 'Canvas height in pixels.' },
+        language: {
+          type: 'string',
+          description: 'Language of the project to play in, such as de. By default as for players: the one that was chosen and saved in an earlier session, or else that of the browser.'
+        },
         settle_timeout_ms: {
           type: 'number',
           default: 30000,
@@ -5410,6 +5480,7 @@ const READONLY_TOOL_NAMES = new Set([
   'ui_screenshot',
   'ui_check',
   'atlas_get',
+  'language_get',
   'material_get_classes',
   'material_get_property_list',
   'material_get_properties',
@@ -5609,7 +5680,7 @@ const TOOLSETS = [
   {
     name: 'ui',
     description:
-      'In-game user interfaces (.zui files): HUDs, menus, dialogs, buttons, text, images and progress bars. Make one from a description, read and change its elements, undo, picture of it on any screen size, layout checks. Image atlases (.zatlas files) for its pictures, frames and icons: pack single images, cut up a sheet, set nine-slice borders. Test it running with the play toolset.',
+      'In-game user interfaces (.zui files): HUDs, menus, dialogs, buttons, text, images and progress bars. Make one from a description, read and change its elements, undo, picture of it on any screen size, layout checks. Image atlases (.zatlas files) for its pictures, frames and icons: pack single images, cut up a sheet, set nine-slice borders. Translations (.zlang files): the texts of the project in several languages, and which are missing. Test it running with the play toolset.',
     tools: [
       'ui_create',
       'ui_get_tree',
@@ -5620,7 +5691,9 @@ const TOOLSETS = [
       'ui_check',
       'atlas_create',
       'atlas_get',
-      'atlas_edit'
+      'atlas_edit',
+      'language_get',
+      'language_edit'
     ]
   },
   {
@@ -6616,6 +6689,7 @@ const NOT_UNDOABLE_TOOLS = new Set([
   'ui_undo',
   'atlas_create',
   'atlas_edit',
+  'language_edit',
   'asset_import_from_url',
   'asset_import_model',
   'material_create',
@@ -7345,10 +7419,10 @@ const handlers = {
     return sendUITool('ui_get_classes', args, ['classes']);
   },
   async ui_screenshot(args) {
-    return sendUITool('ui_screenshot', args, ['path', 'width', 'height', 'outlines', 'safe_insets', 'data', 'max_size']);
+    return sendUITool('ui_screenshot', args, ['path', 'width', 'height', 'outlines', 'safe_insets', 'data', 'language', 'max_size']);
   },
   async ui_check(args) {
-    return sendUITool('ui_check', args, ['path', 'sizes', 'safe_insets', 'data']);
+    return sendUITool('ui_check', args, ['path', 'sizes', 'safe_insets', 'data', 'languages']);
   },
   async atlas_create(args) {
     return sendUITool('atlas_create', args, [
@@ -7366,6 +7440,12 @@ const handlers = {
   },
   async atlas_edit(args) {
     return sendUITool('atlas_edit', args, ['path', 'edits', 'description']);
+  },
+  async language_get(args) {
+    return sendUITool('language_get', args, ['query', 'keys', 'untranslated']);
+  },
+  async language_edit(args) {
+    return sendUITool('language_edit', args, ['edits', 'description']);
   },
   async asset_read_directory(args) {
     const path = typeof args.path === 'string' ? args.path.trim() : '';
@@ -8567,6 +8647,7 @@ const handlers = {
         fixed_dt_ms: args.fixed_dt_ms,
         width: args.width,
         height: args.height,
+        language: args.language,
         settle_timeout_ms: settleTimeoutMs,
         play_token: token,
         play_port: bridge.port

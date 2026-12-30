@@ -1,6 +1,13 @@
 import { ImGui } from '@zephyr3d/imgui';
 import { CustomInputTextFlags, customTextInput } from './textinput';
 
+/** Those with what is being typed in them, or all when nothing is or it is one of them already */
+function getMatching(items: string[], typed: string) {
+  const wanted = typed.toLowerCase();
+  const found = items.includes(typed) ? [] : items.filter((item) => item.toLowerCase().includes(wanted));
+  return found.length > 0 ? found : items;
+}
+
 export function renderEditableCombo(
   label: string,
   value: [string],
@@ -37,6 +44,7 @@ export function renderEditableCombo(
         //ImGui.TextDisabled('Or select:');
       }
     }
+    items = getMatching(items, value[0]);
     for (let i = 0; i < items.length; i++) {
       ImGui.PushID(i);
       const isSelected = value[0] === items[i];

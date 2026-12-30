@@ -190,6 +190,7 @@ export default {
             rect: vec('[x, y, width, height] in canvas pixels, as play_input takes them'),
             shown: bool('Whether it and all it is in are visible'),
             text: str('The text it shows'),
+            text_key: str('Key of that text in the languages of the project'),
             value: any('How full a bar or slider is, the text in a text field, or whether a toggle is on'),
             enabled: bool('Whether it can be clicked or dragged, or something can be dropped on it'),
             bindings: arr(
@@ -210,6 +211,7 @@ export default {
       }),
       'The open user interfaces, the topmost last; only with ui'
     ),
+    ui_language: str('The language it is shown in, if the project has any; only with ui'),
     ui_missing: arr(str('Name or path'), 'Elements asked for in ui that no open user interface has'),
     ui_drag: obj(
       {

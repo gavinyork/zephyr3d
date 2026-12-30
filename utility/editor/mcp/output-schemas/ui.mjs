@@ -21,14 +21,18 @@ const ISSUES = {
           'duplicate_style',
           'not_loaded',
           'duplicate_pad',
-          'bad_binding'
+          'bad_binding',
+          'missing_text',
+          'untranslated',
+          'bad_text'
         ],
         'What kind of problem it is'
       ),
       element: str('Path of the element'),
       name: str('Name of the element'),
       message: str('What is wrong, in units of the document unless it says pixels'),
-      sizes: arr(vec('[width, height] in pixels'), 'Screens it happens on')
+      sizes: arr(vec('[width, height] in pixels'), 'Screens it happens on'),
+      languages: arr(str('Language'), 'Languages it happens in')
     }),
     'What is likely to be wrong with the layout'
   ),
@@ -105,6 +109,31 @@ const ATLAS = {
   regions_listed: int('How many are listed, when there are more')
 };
 
+const LANGUAGES = {
+  languages: arr(
+    obj({
+      language: str('Such as en or zh-CN'),
+      name: str('What those who speak it call it'),
+      file: str('Path of its .zlang file'),
+      default: bool('Whether it is shown where another one has no text'),
+      untranslated: int('Texts it does not have'),
+      font: str('Font file for characters the fonts of the interfaces do not have'),
+      font_family: str('Fonts of the system for them'),
+      assets: map(str('File to use instead'), 'Files that are different in this language, by path')
+    }),
+    'The languages of the project, the default one first'
+  ),
+  text_count: int('Texts of the project')
+};
+
+const LANGUAGE_ISSUES = {
+  issues: arr(
+    obj({ key: str('Key of the text'), language: str('Language'), message: str('What is wrong') }),
+    'Sentences that can not be read, or that have other values than in the default language'
+  ),
+  issues_total: int('All issues, when more were found than are listed')
+};
+
 export default {
   ui_create: result({
     path: str('Path of the file'),
@@ -174,6 +203,7 @@ export default {
   ui_check: result({
     path: str('Path of the file'),
     sizes: arr(vec('[width, height] in pixels'), 'The screens that were checked'),
+    languages: arr(str('Language'), 'The languages that were checked, if the project has any'),
     ok: bool('Whether nothing was found'),
     ...ISSUES
   }),
@@ -189,5 +219,24 @@ export default {
     picture_size: vec('[width, height] of the picture in pixels'),
     picture_area: vec('[x, y, width, height] of the part of the image it shows')
   }),
-  atlas_edit: result({ ...ATLAS, applied: int('Edits made'), ...SAVED })
+  atlas_edit: result({ ...ATLAS, applied: int('Edits made'), ...SAVED }),
+  language_get: result({
+    ...LANGUAGES,
+    texts: arr(
+      obj({ key: str('Key of the text'), texts: map(str('Text'), 'By language, without those that are missing') }),
+      'The texts asked for'
+    ),
+    texts_found: int('How many were found, when more than are listed'),
+    missing: arr(str('Key'), 'Keys asked for that there are no texts for'),
+    ...LANGUAGE_ISSUES,
+    unsaved_changes: bool('Whether there are changes that are not in the files yet')
+  }),
+  language_edit: result({
+    applied: int('Edits made'),
+    ...LANGUAGES,
+    ...LANGUAGE_ISSUES,
+    rewritten: arr(str('Path'), 'Interfaces that use the new keys now'),
+    scripts_with_old_keys: arr(str('Path'), 'Scripts that have an old key in quotes and were not changed'),
+    ...SAVED
+  })
 };

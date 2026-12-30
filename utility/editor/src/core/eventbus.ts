@@ -28,6 +28,8 @@ type EventBusEventMap = {
   edit_primitive: [label: string, path: string];
   edit_ui: [path: string];
   edit_image_atlas: [path: string];
+  /** The languages of the project, with one of them shown by its file, or one of the texts by its key */
+  edit_languages: [path?: string, key?: string];
   reveal_asset: [path: string];
   assets_deleting: [paths: string[]];
   scripts_rewritten: [paths: string[]];

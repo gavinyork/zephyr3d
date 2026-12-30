@@ -1,9 +1,10 @@
 import type { AssetSession } from './assetsession';
 import { AtlasSessions } from './atlassessions';
+import { LanguageSessions } from './languagesessions';
 import { UISessions } from './uisessions';
 
-/** All kinds of files that are edited in sessions. Interfaces show atlases, which are saved before them. */
-const LISTS = [AtlasSessions, UISessions];
+/** All kinds of files that are edited in sessions. Interfaces use the other ones, which are saved first. */
+const LISTS = [AtlasSessions, LanguageSessions, UISessions];
 
 /** The sessions with changes that are not saved */
 export async function getDirtySessions(): Promise<AssetSession[]> {

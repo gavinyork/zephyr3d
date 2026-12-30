@@ -23,6 +23,7 @@ function describeSettings(settings: ProjectSettings) {
     startup_script: settings.startupScript ?? '',
     ui_theme: settings.uiTheme ?? '',
     touch_controls: settings.touchControls ?? 'auto',
+    languages: [...(settings.languages ?? [])],
     default_splash: settings.defaultSplash !== false,
     splash_background: settings.splashBackground ?? '',
     preferred_rhi: [...(settings.preferredRHI ?? [])],

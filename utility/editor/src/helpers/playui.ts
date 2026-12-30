@@ -17,6 +17,7 @@ import {
   getDevice,
   getEngine
 } from '@zephyr3d/scene';
+import { getTextKey } from '../core/services/languagetexts';
 
 const MAX_ELEMENTS = 200;
 
@@ -118,6 +119,7 @@ function describeElement(document: UIDocument, element: UIElement) {
   const hasValue =
     element instanceof UIProgressBar || element instanceof UIToggle || element instanceof UITextInput;
   const instance = getInstance(element);
+  const textKey = getTextKey(element);
   return {
     name: element.name,
     path: getPath(element),
@@ -126,6 +128,7 @@ function describeElement(document: UIDocument, element: UIElement) {
     rect: [x, y, width, height].map((value) => Math.round(value * 10) / 10),
     shown: element.visibleInTree,
     ...(text ? { text } : {}),
+    ...(textKey ? { text_key: textKey } : {}),
     ...(hasValue ? { value: element.value } : {}),
     ...(element instanceof UIVirtualStick ? { value: [element.value.x, element.value.y] } : {}),
     ...(element.interactive || element.draggable || element.dropTarget
@@ -141,11 +144,16 @@ function describeElement(document: UIDocument, element: UIElement) {
  *
  * @param filter - true for the elements that have a name or show something, or names and paths
  */
-export function queryUI(filter: unknown): { ui?: unknown[]; ui_missing?: string[]; ui_drag?: unknown } {
+export function queryUI(filter: unknown): {
+  ui?: unknown[];
+  ui_language?: string;
+  ui_missing?: string[];
+  ui_drag?: unknown;
+} {
   if (filter !== true && !Array.isArray(filter)) {
     return {};
   }
-  const { ui, resourceManager } = getEngine();
+  const { ui, resourceManager, locale } = getEngine();
   const wanted = Array.isArray(filter) ? filter.map(String) : null;
   const missing = new Set(wanted ?? []);
   let count = 0;
@@ -177,6 +185,7 @@ export function queryUI(filter: unknown): { ui?: unknown[]; ui_missing?: string[
   const { drag } = ui;
   return {
     ui: documents,
+    ...(locale.language ? { ui_language: locale.language } : {}),
     ...(missing.size > 0 ? { ui_missing: [...missing] } : {}),
     ...(drag
       ? {

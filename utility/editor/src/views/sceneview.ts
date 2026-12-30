@@ -112,6 +112,7 @@ import type {
   VFSRendererSceneNodeDropPayload
 } from '../components/vfsrenderer';
 import { ProjectService } from '../core/services/project';
+import { LanguageSessions } from '../core/services/languagesessions';
 import {
   isPipelineWarmupCamera,
   readPipelineCache,
@@ -500,6 +501,13 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
               label: 'Project Settings...',
               action: () => {
                 eventBus.dispatchEvent('action', 'PROJECT_SETTINGS');
+                return true;
+              }
+            },
+            {
+              label: 'Languages...',
+              action: () => {
+                eventBus.dispatchEvent('edit_languages');
                 return true;
               }
             },
@@ -1676,6 +1684,9 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
     if (ProjectService.VFS instanceof HttpFS) {
       url.searchParams.append('remote', '');
     }
+    if (LanguageSessions.language) {
+      url.searchParams.append('language', LanguageSessions.language);
+    }
     const a = document.createElement('a');
     a.href = url.href;
     a.target = '_blank';
@@ -2134,6 +2145,7 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
     eventBus.on('edit_material_function', this.editMaterialFunction, this);
     eventBus.on('edit_ui', this.editUI, this);
     eventBus.on('edit_image_atlas', this.editImageAtlas, this);
+    eventBus.on('edit_languages', this.editLanguages, this);
     this.reset();
     this._sceneHierarchy!.selectNode(this.controller.model.scene.rootNode);
   }
@@ -2172,6 +2184,7 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
     eventBus.off('edit_material_function', this.editMaterialFunction, this);
     eventBus.off('edit_ui', this.editUI, this);
     eventBus.off('edit_image_atlas', this.editImageAtlas, this);
+    eventBus.off('edit_languages', this.editLanguages, this);
     eventBus.off('edit_primitive', this.editPrimitive, this);
     this.endEditAll();
     this.sceneFinialize();
@@ -3439,6 +3452,11 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
   private editImageAtlas(path: string) {
     Dialog.editImageAtlas(path).catch((err) => {
       void DlgMessage.messageBox('Error', `Open image atlas failed: ${err}`);
+    });
+  }
+  private editLanguages(path?: string, key?: string) {
+    Dialog.editLanguages(path, key).catch((err) => {
+      void DlgMessage.messageBox('Error', `Open languages failed: ${err}`);
     });
   }
   private editPrimitive(label: string, path: string) {
