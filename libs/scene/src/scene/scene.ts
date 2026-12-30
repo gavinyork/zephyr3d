@@ -28,6 +28,7 @@ import type { VirtualTextureClient } from '../render/virtualtexture/virtual_text
 import type { ClipmapTerrain } from './terrain-cm/terrain-cm';
 import type { PunctualLight } from './light';
 import type { LocalFogVolume } from './local_fog_volume';
+import type { NavAgent } from '../navigation/nav_agent';
 import type { NavMeshVolume } from '../navigation/navmesh_volume';
 import type { NavigationWorld } from '../navigation/world';
 import { getNavigationWorldFactory } from '../navigation/world';
@@ -141,6 +142,8 @@ export class Scene
   private _localFogVolumes: LocalFogVolume[];
   /** @internal Nav mesh volumes attached under the root, in the order they were attached. */
   private _navMeshVolumes: NavMeshVolume[];
+  /** @internal Nav agents of nodes attached under the root, in the order they were attached. */
+  private _navAgents: NavAgent[];
   /** @internal */
   private _navigation: Nullable<NavigationWorld>;
   /** @internal Assets nodes are loading for themselves; see whenAssetsLoaded. */
@@ -194,6 +197,7 @@ export class Scene
     this._lights = [];
     this._localFogVolumes = [];
     this._navMeshVolumes = [];
+    this._navAgents = [];
     this._navigation = null;
     this._assetLoads = new Set();
     this._mainCamera = new DRef();
@@ -363,6 +367,25 @@ export class Scene
       this._navMeshVolumes.splice(index, 1);
     }
   }
+  /** Nav agents of the nodes attached under the root, in the order they were attached. */
+  get navAgents(): readonly NavAgent[] {
+    return this._navAgents;
+  }
+  /** @internal Called by a nav agent as its node is attached under the root. */
+  _addNavAgent(agent: NavAgent) {
+    if (!this._navAgents.includes(agent)) {
+      this._navAgents.push(agent);
+      // The agents are moved by it, also those nothing is asked of
+      void this.navigation;
+    }
+  }
+  /** @internal Called by a nav agent as its node is detached. */
+  _removeNavAgent(agent: NavAgent) {
+    const index = this._navAgents.indexOf(agent);
+    if (index >= 0) {
+      this._navAgents.splice(index, 1);
+    }
+  }
   /**
    * Gets the unique identifier of the scene.
    */
@@ -528,8 +551,8 @@ export class Scene
     }
   }
   /**
-   * Finds ways through this scene on the nav meshes of its {@link NavMeshVolume} nodes, or null when
-   * the navigation package is not loaded.
+   * Finds ways through this scene on the nav meshes of its {@link NavMeshVolume} nodes and walks its
+   * {@link NavAgent}s along them, or null when the navigation package is not loaded.
    *
    * @remarks
    * Created the first time it is read, by the implementation loaded with `initNavigation` of

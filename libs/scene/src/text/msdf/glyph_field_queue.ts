@@ -1,6 +1,7 @@
 import type { GlyphFieldJob } from './kernel';
 import { createGlyphFieldKernel } from './kernel';
 import { runGlyphFieldJob } from './generator';
+import { postTask } from '../../utility/post_task';
 
 type Texels = Uint8Array<ArrayBuffer>;
 
@@ -165,16 +166,6 @@ export class GlyphFieldQueue {
 
 function toError(err: unknown) {
   return err instanceof Error ? err : new Error(String(err));
-}
-
-/** Runs a function as a task of its own. Unlike timers, messages are not slowed down in hidden pages */
-function postTask(task: () => void) {
-  const channel = new MessageChannel();
-  channel.port1.onmessage = () => {
-    channel.port1.close();
-    task();
-  };
-  channel.port2.postMessage(null);
 }
 
 /**

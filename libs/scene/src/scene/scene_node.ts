@@ -21,6 +21,7 @@ import type { ParticleEmitter } from './particle/particle_emitter';
 import type { SkeletonRig, SkinBinding } from '../animation';
 import type { GPUClothComponent } from '../animation/cloth/gpu_cloth_component';
 import type { NodePhysics } from '../physics/node_physics';
+import type { NavAgent } from '../navigation/nav_agent';
 import { AnimationSet } from '../animation/animationset';
 import type { SharedModel } from '../asset';
 import type { Water } from './water';
@@ -322,6 +323,7 @@ export class SceneNode
   private _gpuClothComponents: GPUClothComponent[];
   /** @internal Physics data of this node. */
   private _physics: Nullable<NodePhysics>;
+  private _navAgent: Nullable<NavAgent>;
   /**
    * Construct a scene node.
    *
@@ -376,6 +378,7 @@ export class SceneNode
     this._scripts = [];
     this._gpuClothComponents = [];
     this._physics = null;
+    this._navAgent = null;
     this._metaData = null;
     this._parent = null;
     this.reparent(scene?.rootNode ?? null);
@@ -560,6 +563,30 @@ export class SceneNode
     }
     value?._setNode(this);
     this.invalidateAncestry();
+  }
+  /**
+   * Walks this node through the scene on its nav meshes, or null.
+   *
+   * @remarks
+   * Replacing it disposes the previous one.
+   */
+  get navAgent(): Nullable<NavAgent> {
+    return this._navAgent;
+  }
+  set navAgent(value: Nullable<NavAgent>) {
+    const current = this._navAgent;
+    if (current === (value ?? null)) {
+      return;
+    }
+    if (value?.node && value.node !== this) {
+      throw new Error('Nav agent already belongs to another scene node.');
+    }
+    this._navAgent = value ?? null;
+    if (current) {
+      current._setNode(null);
+      current.dispose();
+    }
+    value?._setNode(this);
   }
   /** Adds a GPU cloth component to this node. */
   addGPUClothComponent(component: GPUClothComponent) {
@@ -1345,6 +1372,7 @@ export class SceneNode
       component.dispose();
     }
     this.physics = null;
+    this.navAgent = null;
     this.remove();
     this.removeChildren();
     this._animationSet.dispose();
@@ -1442,6 +1470,7 @@ export class SceneNode
         component.hostAttached();
       }
       child._physics?._hostAttached();
+      child._navAgent?._hostAttached();
     });
   }
   /** @internal */
@@ -1451,6 +1480,7 @@ export class SceneNode
         component.hostDetached();
       }
       child._physics?._hostDetached();
+      child._navAgent?._hostDetached();
       child._onDetached();
     });
   }

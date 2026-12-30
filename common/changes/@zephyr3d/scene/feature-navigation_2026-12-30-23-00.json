@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Add NavAgent, set as SceneNode.navAgent: it walks a character to a place or after another node, around obstacles and other characters, and tells how that ended. It moves the CharacterController of the node, if there is one, and applies gravity to it.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}

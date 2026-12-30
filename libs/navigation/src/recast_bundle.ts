@@ -14,6 +14,7 @@ export {
   buildRegions,
   createHeightfield,
   createNavMeshData,
+  Crowd,
   Detour,
   erodeWalkableArea,
   filterLedgeSpans,

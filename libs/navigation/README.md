@@ -18,7 +18,7 @@ npm install --save @zephyr3d/navigation
 
 ```ts
 import { Vector3 } from '@zephyr3d/base';
-import { NavMeshVolume } from '@zephyr3d/scene';
+import { NavAgent, NavMeshVolume } from '@zephyr3d/scene';
 import { buildNavMesh, initNavigation } from '@zephyr3d/navigation';
 
 await initNavigation();
@@ -28,6 +28,10 @@ volume.size = new Vector3(80, 10, 80);
 volume.navMesh = await buildNavMesh(volume);
 
 const path = scene.navigation.findPath(from, to);
+
+// Walks around obstacles and others, also after something that moves
+enemy.navAgent = new NavAgent();
+const result = await enemy.navAgent.moveTo(player);
 ```
 
 ## Links

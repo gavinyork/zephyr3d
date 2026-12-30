@@ -2,7 +2,7 @@
   "changes": [
     {
       "packageName": "@zephyr3d/navigation",
-      "comment": "New package: works out where characters can walk in a scene, from its colliders or its visible meshes and with several workers at once, and finds their way, with Recast and Detour.",
+      "comment": "New package: works out where characters can walk in a scene, from its colliders or its visible meshes and with several workers at once, finds their way, and walks those with a NavAgent past each other, with Recast and Detour.",
       "type": "minor"
     }
   ],

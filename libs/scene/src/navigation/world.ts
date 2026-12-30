@@ -58,7 +58,8 @@ export interface NavRaycastResult {
 }
 
 /**
- * Finds ways through a scene on its nav meshes: {@link Scene.navigation}.
+ * Finds ways through a scene on its nav meshes, and walks the {@link NavAgent}s on them: {@link
+ * Scene.navigation}.
  *
  * @remarks
  * Made by `@zephyr3d/navigation` once it is loaded with `initNavigation`. It uses the nav meshes
@@ -76,6 +77,13 @@ export interface NavigationWorld {
   readonly scene: Scene;
   /** Whether it has been disposed. */
   readonly disposed: boolean;
+  /** Whether the agents of the scene move with each frame. Turn it off to pause them. Default true. */
+  enabled: boolean;
+  /**
+   * Moves the agents of the scene on by some seconds. Called with each frame while {@link
+   * NavigationWorld.enabled}. Those with a character controller walk with the steps of the physics.
+   */
+  update(dt: number): void;
   /**
    * Finds the shortest way from one point to another.
    *

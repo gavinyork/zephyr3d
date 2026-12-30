@@ -24,6 +24,7 @@ import type { ResourceManager } from '../manager';
 import { AnimationClip, JointDynamicsModifier, SpringModifier, GPUClothComponent } from '../../../animation';
 import { JSONArray, JSONData } from '../json';
 import { NodePhysics } from '../../../physics/node_physics';
+import { NavAgent } from '../../../navigation/nav_agent';
 import { ScriptAttachment, normalizeScriptAttachmentConfig } from '../../../scene/script_attachment';
 import { parseZABCBlob, attachZABCAnimationsToSceneNode } from '../../../asset/loaders/zabc/zabc_loader';
 import { restoreGeometryCacheMeshBinding } from '../../../animation/geometry_cache_utils';
@@ -1027,6 +1028,28 @@ export function getSceneNodeClass(manager: ResourceManager): SerializableClass {
           set(this: SceneNode, value) {
             const physics = value?.object[0];
             this.physics = physics instanceof NodePhysics ? physics : null;
+          }
+        },
+        {
+          name: 'NavAgent',
+          description:
+            'Lets the object walk by itself to where scripts send it: around obstacles, on a nav mesh, keeping clear of others',
+          type: 'object',
+          phase: 4,
+          default: null,
+          options: { objectTypes: [NavAgent] },
+          isNullable() {
+            return true;
+          },
+          isPersistent(this: SceneNode) {
+            return !this._prefabId || guessMimeType(this._prefabId) === mimeTypeOf('.zprefab');
+          },
+          get(this: SceneNode, value) {
+            value.object[0] = this.navAgent;
+          },
+          set(this: SceneNode, value) {
+            const agent = value?.object[0];
+            this.navAgent = agent instanceof NavAgent ? agent : null;
           }
         },
         {

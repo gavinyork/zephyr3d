@@ -93,6 +93,7 @@ import {
 } from './scene/water';
 import { getHairNodeClass } from './scene/hair';
 import { getLocalFogVolumeClass } from './scene/local_fog_volume';
+import { getNavAgentClass } from './scene/nav_agent';
 import { getNavMeshVolumeClass } from './scene/navmesh_volume';
 import { getMSDFTextClass, getMSDFTextSpriteClass, getTextSpriteClass } from './scene/text';
 import {
@@ -356,6 +357,7 @@ export class ResourceManager {
         getAABBClass(),
         getScenePhysicsSettingsClass(),
         getNodePhysicsClass(),
+        getNavAgentClass(),
         getRigidBodyClass(),
         getColliderClass(),
         getJointClass(),
