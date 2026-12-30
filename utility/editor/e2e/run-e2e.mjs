@@ -1758,6 +1758,51 @@ async function largeResultChecks() {
   );
 }
 
+async function fogVolumeChecks() {
+  const id = structured(await callTool('node_create', { class: 'LocalFogVolume', name: 'E2EFog' }))?.node_id;
+  await callTool('node_set_local_transform', { id, position: [0, 2, 0], scale: [0.8, 0.4, 0.6] });
+  const size = async () =>
+    structured(await callTool('node_get_world_bounds', { id }))?.bounds?.size?.map((v) => Math.round(v * 100) / 100);
+  // The wireframe the editor draws for it, once the view has been updated
+  const wireframe = async () => {
+    await sleep(500);
+    const result = await evalInEditor(`
+      const node = controller.model.scene.localFogVolumes.find((volume) => volume.name === 'E2EFog');
+      const [proxy] = node.children;
+      const [inner] = proxy.children;
+      const round = (v) => Math.round(v * 100) / 100;
+      return {
+        size: ['x', 'y', 'z'].map((axis) => round(2 * proxy.scale[axis] * node.scale[axis])),
+        fade: !!inner && inner.showState !== 'hidden' && ['x', 'y', 'z'].map((axis) => round(inner.scale[axis]))
+      };`);
+    return result?.result ?? result?.value ?? result;
+  };
+  const added = { size: await size(), wireframe: await wireframe() };
+  await callTool('node_set_properties', {
+    id,
+    properties: [
+      { property_name: 'Mode', value: 'clear' },
+      { property_name: 'ClearFade', value: 1 }
+    ]
+  });
+  const cleared = { size: await size(), wireframe: await wireframe() };
+  check(
+    'B: a local fog volume made to clear fog becomes a box, its wireframe and fade too',
+    JSON.stringify(added) === JSON.stringify({ size: [8, 8, 8], wireframe: { size: [8, 8, 8], fade: false } }) &&
+      JSON.stringify(cleared) ===
+        JSON.stringify({ size: [8, 4, 6], wireframe: { size: [8, 4, 6], fade: [0.75, 0.5, 0.67] } }),
+    JSON.stringify({ added, cleared })
+  );
+  await callTool('editor_undo', {});
+  const undone = { size: await size(), wireframe: await wireframe() };
+  check(
+    'B: undoing that brings the sphere back',
+    JSON.stringify(undone) === JSON.stringify(added),
+    JSON.stringify({ added, undone })
+  );
+  await callTool('node_remove', { id });
+}
+
 async function phaseB() {
   console.log('\n=== Phase B: embedded assistant loop against mock LLM ===');
   const userDataDir = path.join(tmpRoot, 'userdata-b');
@@ -1876,6 +1921,7 @@ async function phaseB() {
     const hasBox = ((children?.sub_nodes ?? children?.subNodes) ?? []).some((node) => /box/i.test(node.name ?? ''));
     check('B: box actually exists in the scene', hasBox, JSON.stringify(children?.sub_nodes ?? children?.subNodes));
 
+    await fogVolumeChecks();
     await pluginToolsetChecks();
     await largeResultChecks();
   } finally {

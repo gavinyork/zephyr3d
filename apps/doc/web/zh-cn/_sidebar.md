@@ -24,6 +24,7 @@
     - [物理光照模式](zh-cn/lighting-physical.md)
   - 环境
     - [天空](zh-cn/sky.md)
+    - [雾](zh-cn/fog.md)
     - [水体](zh-cn/water.md)
     - [地形](zh-cn/terrain-runtime.md)
     - [植被](zh-cn/foliage.md)

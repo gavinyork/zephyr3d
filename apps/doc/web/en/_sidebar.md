@@ -24,6 +24,7 @@
     - [Physical Lighting Mode](en/lighting-physical.md)
   - Environment
     - [Sky](en/sky.md)
+    - [Fog](en/fog.md)
     - [Water](en/water.md)
     - [Terrain](en/terrain-runtime.md)
     - [Foliage](en/foliage.md)

@@ -207,6 +207,9 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
   private _typeToBePlaced: 'shape' | 'asset' | 'mesh' | 'prefab' | 'node' | 'hair' | 'none';
   private _ctorToBePlaced: Nullable<{ new (scene: Scene): SceneNode }>;
   private _descToBePlaced: Nullable<string>;
+  /** Name of the node to be placed, empty for that of its class, and what sets it up */
+  private _nameToBePlaced: string;
+  private _initToBePlaced: Nullable<(node: SceneNode) => void>;
   private _assetToBeAdded: Nullable<string>;
   private _shapeToBeAdded: Nullable<{ cls: string }>;
   private _mousePosX: number;
@@ -285,6 +288,8 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
     this._typeToBePlaced = 'none';
     this._ctorToBePlaced = null;
     this._descToBePlaced = null;
+    this._nameToBePlaced = '';
+    this._initToBePlaced = null;
     this._assetToBeAdded = null;
     this._shapeToBeAdded = null;
     this._clipBoardData = new DRef();
@@ -794,6 +799,20 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
               label: 'Local Fog Volume',
               action: () => {
                 this.handleAddNode(LocalFogVolume, 'Add local fog volume');
+                return true;
+              }
+            },
+            {
+              label: 'Fog Clearing Volume',
+              action: () => {
+                this.handleAddNode(
+                  LocalFogVolume,
+                  'Add fog clearing volume',
+                  'Fog Clearing Volume',
+                  (node) => {
+                    node.mode = 'clear';
+                  }
+                );
                 return true;
               }
             },
@@ -1922,9 +1941,13 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
                 }
                 this._cmdManager
                   .execute(
-                    new AddChildCommand(parent, this._ctorToBePlaced!, position).setDesc(
-                      this._descToBePlaced ?? 'Add node'
-                    )
+                    new AddChildCommand(
+                      parent,
+                      this._ctorToBePlaced!,
+                      position,
+                      this._nameToBePlaced,
+                      this._initToBePlaced
+                    ).setDesc(this._descToBePlaced ?? 'Add node')
                   )
                   .then((node) => {
                     if (node instanceof DirectionalLight) {
@@ -2590,6 +2613,7 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
     if (selectedNode?.isCamera() && selectedNode !== this.controller.model.scene.mainCamera) {
       this._proxy!.updateProxy(selectedNode);
     }
+    this._proxy?.updateFogVolumes();
     this._postGizmoRenderer!.updateHitInfo(this._mousePosX, this._mousePosY);
     const placeNode = this._nodeToBePlaced.get();
     if (this._mousePosX >= 0 && this._mousePosY >= 0) {
@@ -3790,7 +3814,12 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
       this._assetPlacementLoadingCount = Math.max(0, this._assetPlacementLoadingCount - 1);
     }
   }
-  private handleAddNode<T extends SceneNode>(ctor: { new (scene: Scene): T }, desc: string) {
+  private handleAddNode<T extends SceneNode>(
+    ctor: { new (scene: Scene): T },
+    desc: string,
+    name = '',
+    init: Nullable<(node: T) => void> = null
+  ) {
     const placeNode = this._nodeToBePlaced.get();
     if (placeNode) {
       placeNode.remove();
@@ -3798,14 +3827,17 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
       this._typeToBePlaced = 'none';
     }
     const node = new ctor(this.controller.model.scene);
+    init?.(node);
     node.parent = null;
     node.gpuPickable = false;
-    ensureNodeDefaultName(node, getDefaultNodeNameFromCtor(ctor));
+    ensureNodeDefaultName(node, name || getDefaultNodeNameFromCtor(ctor));
     this._proxy!.createProxy(node);
     this._nodeToBePlaced.set(node);
     this._typeToBePlaced = 'node';
     this._ctorToBePlaced = ctor;
     this._descToBePlaced = desc;
+    this._nameToBePlaced = name;
+    this._initToBePlaced = init as Nullable<(node: SceneNode) => void>;
   }
   private handleAddPrefab(prefab: string) {
     const placeNode = this._nodeToBePlaced.get();

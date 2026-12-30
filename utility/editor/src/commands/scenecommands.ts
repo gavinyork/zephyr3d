@@ -482,7 +482,15 @@ export class AddChildCommand<T extends SceneNode = SceneNode> extends Command<Nu
   private _nodeId: string;
   private readonly _ctor: { new (scene: Scene): T };
   private readonly _name: string;
-  constructor(parentNode: SceneNode, ctor: { new (scene: Scene): T }, position?: Vector3, name?: string) {
+  private readonly _init: Nullable<(node: T) => void>;
+  /** `init` sets the new node up, each time the command is run */
+  constructor(
+    parentNode: SceneNode,
+    ctor: { new (scene: Scene): T },
+    position?: Vector3,
+    name?: string,
+    init?: Nullable<(node: T) => void>
+  ) {
     super('Add child node');
     this._scene = parentNode.scene!;
     this._parentId = getNodePath(parentNode);
@@ -490,6 +498,7 @@ export class AddChildCommand<T extends SceneNode = SceneNode> extends Command<Nu
     this._ctor = ctor;
     this._position = position ?? null;
     this._name = name?.trim() ?? '';
+    this._init = init ?? null;
   }
   async execute() {
     const parent = findNodeByPath(this._scene.rootNode, this._parentId);
@@ -499,6 +508,7 @@ export class AddChildCommand<T extends SceneNode = SceneNode> extends Command<Nu
       return null;
     }
     const node = new this._ctor(parent.scene!);
+    this._init?.(node);
     node.parent = parent;
     if (this._position) {
       node.position.set(this._position);

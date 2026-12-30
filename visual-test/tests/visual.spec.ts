@@ -235,6 +235,10 @@ const REGRESSION_SCENE_NAMES = [
   'physics-mesh-ground',
   'physics-joints',
   'physics-vehicle',
+  'local-fog-clear-analytic',
+  'local-fog-clear-volumetric',
+  'local-fog-clear-inside',
+  'local-fog-clear-partial',
   'text-3d',
   'ui-shapes',
   'ui-text',
@@ -379,4 +383,31 @@ for (const sceneName of SCENE_NAMES) {
     }
     expect(outcome.status, `${sceneName}: ${outcome.message}`).toBe('match');
   });
+}
+
+/** Pairs of scenes that must come out alike, see LOCAL_FOG_CHECKS in src/scenes/local-fog.ts. */
+const LOCAL_FOG_CHECKS = ['all', 'half', 'turned', 'walls', 'split', 'mist', 'priority'];
+
+if (process.env.VISUAL_CLOUD_DIAGNOSTICS !== '1') {
+  for (const fogPath of ['analytic', 'volumetric', 'both']) {
+    for (const check of fogPath === 'analytic' ? [...LOCAL_FOG_CHECKS, 'start'] : LOCAL_FOG_CHECKS) {
+      test(`check local fog clearing: ${check}, ${fogPath}`, async ({ harness }) => {
+        const capture = async (variant: string) => {
+          const result = await harness.page.evaluate(
+            (name) => (globalThis as any).__zephyrHarness.runScene(name),
+            `check-local-fog-${check}-${fogPath}-${variant}`
+          );
+          return Buffer.from(result.rgbaBase64, 'base64');
+        };
+        const a = await capture('a');
+        const b = await capture('b');
+        let largest = 0;
+        for (let i = 0; i < a.length; i++) {
+          largest = Math.max(largest, Math.abs(a[i] - b[i]));
+        }
+        // Not the same arithmetic, so apart by rounding
+        expect(largest, 'largest difference of a channel').toBeLessThanOrEqual(2);
+      });
+    }
+  }
 }
