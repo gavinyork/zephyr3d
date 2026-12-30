@@ -3231,9 +3231,9 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
     if (this._suspendMultiPropertySync || !(object instanceof SceneNode) || !prop?.set) {
       return;
     }
-    // Physics data and cloth components belong to one node each; copying them
-    // would hand one instance to several nodes. Add Physics adds one per node.
-    if (prop.name === 'Physics' || prop.name === 'GPUClothComponents') {
+    // Physics data, cloth components and nav agents belong to one node each; copying
+    // them would hand one instance to several nodes. Add Physics adds one per node.
+    if (prop.name === 'Physics' || prop.name === 'GPUClothComponents' || prop.name === 'NavAgent') {
       return;
     }
     if (this._propGrid.object !== object) {

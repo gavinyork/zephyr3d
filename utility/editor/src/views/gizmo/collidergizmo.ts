@@ -3,6 +3,7 @@ import type {
   Collider,
   ColliderOutline,
   Joint,
+  NavAgent,
   PhysicsWorld,
   Scene,
   SceneNode,
@@ -21,6 +22,7 @@ const COLOR_TRIGGER = new Vector3(1, 0.9, 0.2);
 const COLOR_CHARACTER = new Vector3(0.2, 0.95, 0.95);
 const COLOR_JOINT = new Vector4(1, 0.35, 0.85, 1);
 const COLOR_WHEEL = new Vector4(0.95, 0.95, 0.95, 1);
+const COLOR_AGENT = new Vector4(0.2, 0.95, 0.95, 1);
 function forwardVector(forward: string) {
   switch (forward) {
     case '-z':
@@ -35,6 +37,8 @@ function forwardVector(forward: string) {
 }
 /** Segments per wheel circle. */
 const WHEEL_SEGMENTS = 32;
+/** Segments per circle of a nav agent, a multiple of 4. */
+const AGENT_SEGMENTS = 32;
 /** Size of a joint's pivot cross and axis, in world units. */
 const JOINT_MARK_SIZE = 0.15;
 /**
@@ -126,8 +130,9 @@ function isVisible(
 }
 
 /**
- * Draws physics colliders, character capsules and joints in the scene view:
- * those on the selected nodes and below them. Select the root to draw the scene.
+ * Draws physics colliders, character capsules and joints in the scene view, and
+ * the size of nav agents without a character capsule: those on the selected nodes
+ * and below them. Select the root to draw the scene.
  * Outlines come from the scene's physics world, so they are the shapes the
  * simulation builds; they are rebuilt only when a collider's shape changes.
  */
@@ -136,6 +141,7 @@ export class ColliderGizmo {
   private readonly _entries: Map<OutlineTarget, OutlineEntry>;
   private readonly _jointGizmo: LineGizmo;
   private readonly _wheelGizmo: LineGizmo;
+  private readonly _agentGizmo: LineGizmo;
   private readonly _onErrorChanged: Nullable<() => void>;
   /**
    * @param onErrorChanged - Called when a collider's outline fails to build, or
@@ -147,15 +153,18 @@ export class ColliderGizmo {
     this._entries = new Map();
     this._jointGizmo = { lines: [], width: 1.5, color: COLOR_JOINT };
     this._wheelGizmo = { lines: [], width: 1.5, color: COLOR_WHEEL };
+    this._agentGizmo = { lines: [], width: 1.5, color: COLOR_AGENT };
     renderer.addLineGizmo(this._jointGizmo);
     renderer.addLineGizmo(this._wheelGizmo);
+    renderer.addLineGizmo(this._agentGizmo);
   }
   /** Whether anything is drawn, so the gizmo renderer has to run. */
   get active() {
     return (
       this._renderer.hasAALineBatches ||
       this._jointGizmo.lines.length > 0 ||
-      this._wheelGizmo.lines.length > 0
+      this._wheelGizmo.lines.length > 0 ||
+      this._agentGizmo.lines.length > 0
     );
   }
   /** Why a collider has no outline, for the inspector; null if it has one or is not drawn. */
@@ -166,9 +175,14 @@ export class ColliderGizmo {
     const targets = new Set<OutlineTarget>();
     const joints: Joint[] = [];
     const wheels: Wheel[] = [];
+    const agents: NavAgent[] = [];
     const visit = (node: SceneNode) => {
       node.iterate((child) => {
         const physics = child.physics;
+        const agent = child.navAgent;
+        if (agent && !physics?.character && !agents.includes(agent)) {
+          agents.push(agent);
+        }
         if (!physics) {
           return false;
         }
@@ -238,6 +252,7 @@ export class ColliderGizmo {
     }
     this.updateJoints(joints, camera);
     this.updateWheels(wheels, camera);
+    this.updateAgents(agents, camera);
   }
   dispose() {
     for (const entry of this._entries.values()) {
@@ -246,6 +261,7 @@ export class ColliderGizmo {
     this._entries.clear();
     this._renderer.removeLineGizmo(this._jointGizmo);
     this._renderer.removeLineGizmo(this._wheelGizmo);
+    this._renderer.removeLineGizmo(this._agentGizmo);
   }
   private ensureOutline(world: PhysicsWorld, target: OutlineTarget) {
     let entry = this._entries.get(target);
@@ -409,6 +425,34 @@ export class ColliderGizmo {
       }
     }
     this._wheelGizmo.lines = lines;
+  }
+  /** The room each agent needs: an upright cylinder that stands at its node, whatever the node's scale. */
+  private updateAgents(agents: NavAgent[], camera: Nullable<Camera>) {
+    const lines: Vector4[][] = [];
+    if (camera) {
+      const vp = camera.viewProjectionMatrix;
+      const eye = camera.getWorldPosition();
+      for (const { node, radius, height } of agents) {
+        const feet = node!.getWorldPosition();
+        if (Vector3.distance(feet, eye) - radius - height > MAX_OUTLINE_DISTANCE) {
+          continue;
+        }
+        const bottom: Vector4[] = [];
+        const top: Vector4[] = [];
+        for (let i = 0; i <= AGENT_SEGMENTS; i++) {
+          const a = (i / AGENT_SEGMENTS) * Math.PI * 2;
+          const p = new Vector3(feet.x + Math.cos(a) * radius, feet.y, feet.z + Math.sin(a) * radius);
+          bottom.push(vp.transformPoint(p, new Vector4()));
+          p.y += height;
+          top.push(vp.transformPoint(p, new Vector4()));
+        }
+        lines.push(bottom, top);
+        for (let i = 0; i < AGENT_SEGMENTS; i += AGENT_SEGMENTS / 4) {
+          lines.push([bottom[i], top[i]]);
+        }
+      }
+    }
+    this._agentGizmo.lines = lines;
   }
   /** Pivot crosses, hinge and slider axes, and lines to the connected end. */
   private updateJoints(joints: Joint[], camera: Nullable<Camera>) {

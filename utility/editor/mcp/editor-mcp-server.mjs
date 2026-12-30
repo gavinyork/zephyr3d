@@ -3896,6 +3896,27 @@ const BASE_TOOLS = [
     }
   },
   {
+    name: 'play_walk_to',
+    description:
+      'Walk a character of the running game to a place or after another node, around obstacles on the nav mesh, and return once it is there: gets the player or an enemy to where something is to be tested without steering it with keys. Uses the NavAgent of the node, or gives it one until it has arrived; that needs a CharacterController or a node that scripts do not place every frame, and leaves its rotation alone. In step mode it steps as many frames as that takes, during which everything else goes on as with play_step; in realtime mode it waits. result: reached; unreachable, when no way leads there and it went as near as it can; blocked, when it did not get ahead for some seconds; interrupted, when a script sent it elsewhere or its goal was removed; timeout after max_seconds. Returns { result, note, seconds, stepped_frames, position, distance_left, new_errors, err } and the session status.',
+    inputSchema: {
+      type: 'object',
+      required: ['node', 'to'],
+      properties: {
+        node: { type: 'string', description: 'Persistent id or name of the node that walks.' },
+        to: { description: 'World position [x, y, z], or the persistent id or name of the node to go after.' },
+        stop_distance: {
+          type: 'number',
+          description:
+            'How near is near enough, in world units, by default that of its NavAgent, or 0.1. Going after a character, the gap between the two.'
+        },
+        max_seconds: { type: 'number', default: 30, description: 'Longest walk, in seconds of the game.' },
+        screenshot: { type: 'boolean', default: false, description: 'Return a picture of the end, one frame later.' },
+        timeout_ms: { type: 'number', default: 120000 }
+      }
+    }
+  },
+  {
     name: 'play_query',
     description:
       'Read nodes of the running scene: id, name, class, local position, rotation (quaternion x, y, z, w) and scale, world position, world rotation and world forward (the -Z axis), whether it is hidden, and its parent_id. nodes takes persistent ids or names (a name matches every node with it); without nodes every named node is listed, up to 200. properties reads node properties by their node_get_property_list names, returned under the properties of each node by those names. ui reads the open user interfaces instead: true lists the elements with a name, text or bindings, an array of names or paths only those (slots[2]/count is the element count in the entry 2 of the list slots), each with its text, value, whether it is shown and enabled, its bindings with what the data have for them, and rect in canvas pixels, and ui_drag: what is being dragged and the element it is over; with ui and without nodes no nodes are returned. Returns { frame, time, nodes, missing, truncated, ui, ui_drag, err }: truncated when the 200 nodes did not cover every match.',
@@ -5498,6 +5519,7 @@ const READONLY_TOOL_NAMES = new Set([
   'play_status',
   'play_step',
   'play_input',
+  'play_walk_to',
   'play_query',
   'play_screenshot',
   'play_logs',
@@ -5947,13 +5969,14 @@ const TOOLSETS = [
   {
     name: 'play',
     description:
-      'Play mode: run the saved scene with its scripts, physics and animation in a play window, step frames on a fixed clock, send keyboard and pointer input, read the running nodes, take screenshots and read the game log to verify game logic.',
+      'Play mode: run the saved scene with its scripts, physics and animation in a play window, step frames on a fixed clock, send keyboard and pointer input, walk a character somewhere, read the running nodes, take screenshots and read the game log to verify game logic.',
     tools: [
       'play_start',
       'play_stop',
       'play_status',
       'play_step',
       'play_input',
+      'play_walk_to',
       'play_query',
       'play_screenshot',
       'play_logs'
@@ -8787,6 +8810,20 @@ const handlers = {
   async play_input(args) {
     return bridge.send('play_input', { events: args.events }, 10000, 'play');
   },
+  async play_walk_to(args) {
+    return bridge.send(
+      'play_walk_to',
+      {
+        node: args.node,
+        to: args.to,
+        stop_distance: args.stop_distance,
+        max_seconds: args.max_seconds,
+        screenshot: !!args.screenshot
+      },
+      Number(args.timeout_ms ?? 120000),
+      'play'
+    );
+  },
   async play_query(args) {
     return bridge.send('play_query', { nodes: args.nodes, properties: args.properties, ui: args.ui }, 10000, 'play');
   },
@@ -8824,6 +8861,7 @@ function formatToolResultText(result) {
 const IMAGE_RESULT_TOOLS = new Set([
   'editor_screenshot',
   'play_step',
+  'play_walk_to',
   'play_screenshot',
   'scene_capture_view',
   'ui_screenshot'

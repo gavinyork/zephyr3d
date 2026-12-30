@@ -1,13 +1,13 @@
 ---
 name: navigation
-description: Nav meshes and pathfinding through MCP - the box characters find their way in, building it, checking that places can be reached, and scripts that walk along a path; read before making enemies, companions or crowds move around obstacles.
+description: Nav meshes, pathfinding and characters that walk by themselves through MCP - the box characters find their way in, building it, checking that places can be reached, NavAgent for enemies, companions and crowds that walk around obstacles and each other; read before making anything walk somewhere.
 ---
 
 # Navigation
 
 ## Basics
-- A `NavMeshVolume` node is a box and the size of one kind of character. `nav_build` works out where such characters can walk inside it and keeps that, the nav mesh, in a `.znav` file. In the game, scripts ask `scene.navigation` for paths on it.
-- Nothing moves by itself: a script walks the character along the path (example below). Play sessions and builds load the navigation library when the project uses it; scripts need no setup.
+- A `NavMeshVolume` node is a box and the size of one kind of character. `nav_build` works out where such characters can walk inside it and keeps that, the nav mesh, in a `.znav` file. In the game, a `NavAgent` walks a character on it to where a script sends it.
+- Nothing sets out by itself: a script calls `node.navAgent.moveTo(goal)` (example below). Play sessions and builds load the navigation library when the project uses it; scripts need no setup.
 - The nav mesh does not follow changes of the scene. Run `nav_build` again after moving, adding or removing anything on the ground, then `scene_save`.
 - Tools (toolset `navigation`, run with call_tool): `nav_build`, `nav_query`.
 
@@ -18,7 +18,8 @@ description: Nav meshes and pathfinding through MCP - the box characters find th
 4. Agent properties: `AgentRadius` (0.3) and `AgentHeight` (1.8) as those of the character controller, `StepHeight` (0.3) and `MaxSlope` (45) no more than its `stepHeight` and `slopeLimit`, or paths lead where it can not climb.
 5. `nav_build`. Look at `area` and `warnings`: an area far smaller than the floor means a missing collider, a box that is too small, or a passage that is closed.
 6. `nav_query { from, to }` between the places that matter: `path.complete` must be true. `from` and `to` are positions or node ids.
-7. `scene_save`. `editor_screenshot` with the volume selected shows the nav mesh: green, orange once it is out of date.
+7. Give the characters a `NavAgent` and a script (below).
+8. `scene_save`. `editor_screenshot` with the volume selected shows the nav mesh: green, orange once it is out of date.
 
 ## What counts as ground
 - Not part of it: nodes with a dynamic or kinematic body and what hangs on them, characters, triggers, hidden nodes. Doors and lifts that move are therefore open ground.
@@ -32,55 +33,61 @@ description: Nav meshes and pathfinding through MCP - the box characters find th
 - `nav_query { from: [x, y, z] }`: the nearest point one can stand on, to place something on the ground where characters get to.
 - Null `start` or `end`: more than twice the radius sideways, or one and a half times the height up or down, from the nav mesh; `search_extent` looks further.
 
-## Walking along a path
+## Characters that walk
+- `node_set_physics { node_id, preset: "character" }`, then `node_set_properties { id, properties: [{ property_name: "NavAgent", value: { class: "NavAgent", properties: { Speed: 2.5 } } }] }`. Null takes it off. The origin of the node must be at the feet.
+- The agent moves the character controller, gravity included, turns it and keeps clear of other agents. Do not call `move()` on that controller as well. For a jump or a knockback set `agent.enabled = false`, move it in the script, and turn it on again: it goes on from there.
+- Without a controller the node glides over the nav mesh, which is cheaper: fit for crowds in the distance and scenes without physics. `Radius` and `Height` are its size then.
+- `Forward`: the side of the model that is its front, `+z` by default. Change it when the character walks sideways or backwards.
+- `Speed` 3.5 is a jog, 1.4 a walk. `TurnSpeed` in degrees per second. `Avoidance`: `low` for large crowds.
+- The player, moved by its own script, gets a `NavAgent` with `MovesNode` false, so that others walk around it.
+
 ```ts
-import type { SceneNode, CharacterController } from '@zephyr3d/scene';
+import type { SceneNode } from '@zephyr3d/scene';
 import { RuntimeScript } from '@zephyr3d/scene';
 import { Vector3 } from '@zephyr3d/base';
 
-const SPEED = 3;
+const PLACES = [new Vector3(5, 0, 0), new Vector3(-5, 0, 0)];
+const SIGHT = 6;
 
+/** Goes from place to place, and after the player while that is near */
 export default class extends RuntimeScript<SceneNode> {
   private node: SceneNode | null = null;
-  private cc: CharacterController | null = null;
-  private corners: Vector3[] = [];
-  private vy = 0;
+  private next = 0;
+  private isChasing = false;
   onAttached(host: SceneNode) {
     this.node = host;
-    this.cc = host.physics?.character ?? null;
   }
-  /** Sets out for a place; false when no way leads there, then it goes as near as it can */
-  walkTo(target: Vector3) {
-    const path = this.node?.scene?.navigation?.findPath(this.node.getWorldPosition(), target);
-    this.corners = path ? path.points.slice(1) : [];
-    return !!path?.complete;
-  }
-  onFixedUpdate(dt: number) {
-    if (!this.node || !this.cc) return;
-    const at = this.node.getWorldPosition();
-    const step = new Vector3();
-    while (this.corners.length > 0) {
-      step.setXYZ(this.corners[0].x - at.x, 0, this.corners[0].z - at.z);
-      if (step.magnitude > 0.05) break;
-      this.corners.shift();
-      step.setXYZ(0, 0, 0);
+  onUpdate() {
+    const agent = this.node?.navAgent;
+    if (!agent) return;
+    const player = this.node!.scene?.findNodeByName('Player');
+    const wasChasing = this.isChasing;
+    this.isChasing =
+      !!player && Vector3.distance(player.getWorldPosition(), this.node!.getWorldPosition()) < SIGHT;
+    if (this.isChasing) {
+      // Sent again to where it is going already, it just goes on
+      void agent.moveTo(player!, { stopDistance: 0.5 });
+    } else if (wasChasing || !agent.isMoving) {
+      void agent.moveTo(PLACES[this.next]);
+      this.next = (this.next + 1) % PLACES.length;
     }
-    const left = step.magnitude;
-    if (left > 0) step.scaleBy(Math.min(SPEED * dt, left) / left);
-    this.vy = this.cc.isGrounded ? -1 : this.vy - 9.81 * dt;
-    this.cc.move(new Vector3(step.x, this.vy * dt, step.z));
   }
 }
 ```
-- Look for a new path when the target has moved by a metre or so, or every half second, not every frame.
-- The origin of the character must be at its feet, or no more than one and a half times its height above the ground.
-- Others: `findNearestPoint(p)`, `raycast(a, b)` (how far one can walk straight; it tells nothing about sight), `findRandomPoint(center, radius)`. All return null off the nav mesh, and `scene.navigation` is null where the library is not loaded.
+- `moveTo(goal, { stopDistance, partial })` takes a position or a node, which it follows as that moves. It returns a promise that never rejects: `reached`; `unreachable` (it went as near as it can, or stayed with `partial: false`); `blocked` (no progress for about five seconds, such as around a goal others have taken); `interrupted` (sent elsewhere, stopped, or it or its goal is gone).
+- In a sequence with `await`, end it on `interrupted`: `if ((await agent.moveTo(door)) === 'interrupted') return;`. The same as an event: `agent.on('moveend', (result) => ...)`.
+- `agent.stop()`, `agent.isMoving`, `agent.velocity` (its length chooses between idle, walk and run animations), `agent.path`.
+
+## Asking for ways in scripts
+`scene.navigation` has `findPath(from, to)` (`points`, `length`, `complete`), `findNearestPoint(p)`, `raycast(a, b)` (how far one can walk straight; it tells nothing about sight) and `findRandomPoint(center, radius)`, such as for the next place to roam to. All return null off the nav mesh, and `scene.navigation` is null where the library is not loaded. A path is expensive next to the rest: not every frame for every character.
 
 ## When a path is wrong
 - `path.complete` false: compare the end of `points` with the target. The gap there is too narrow, the step too high, the slope too steep, or the parts have no ground between them.
 - A path through an object: it has no static collider, or the nav mesh is out of date (`outdated_volumes`).
 - The character stops at a corner: its controller is wider than `AgentRadius`.
+- It does not move at all: no script calls `moveTo`, its feet are off the nav mesh (`nav_query { from: <its id> }`), or it is hidden.
 - No ground at all: the box of the volume does not reach the floor, or the floor has no collider.
 
 ## Verify in a play session
-`play_start`, `play_step { seconds: 5 }`, then `play_query` the character: it must get nearer to its target around the obstacles, and `errors` stay empty.
+- `play_start`, `play_step { seconds: 5 }`, then `play_query` the character: it must get nearer to its target around the obstacles, and `errors` stay empty.
+- `play_walk_to { node: "Player", to: "Door" }` walks a character through the running game, around obstacles, until it is there, also one without a `NavAgent`. Use it to get the player to what is to be tested (doors, triggers, pickups, enemies that see it) instead of steering with keys; test the controls themselves with `play_input`. `result` and `note` tell when it did not get there.

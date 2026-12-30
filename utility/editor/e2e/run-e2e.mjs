@@ -1439,34 +1439,75 @@ async function navigationChecks() {
   await callTool('node_remove', { id: copyId });
   await callTool('nav_build', {});
 
-  // The script of the skill walks a character to the other side, in a play session and in a build
+  // The script of the skill walks a character back and forth and after the player, in play and in a build
   const skill = fs.readFileSync(path.join(editorRoot, 'mcp/skills/navigation.md'), 'utf8');
   const script = /```ts\r?\n([\s\S]*?)```/.exec(skill)[1].replace(
-    'onFixedUpdate(dt: number) {',
-    `private started = false;
-  onFixedUpdate(dt: number) {
-    if (!this.started) {
-      this.started = true;
-      if (!this.walkTo(new Vector3(5, 0, 0))) throw new Error('No way found');
-    }`
+    'this.node = host;',
+    `this.node = host;
+    host.navAgent!.on('moveend', (result) => {
+      if (result === 'unreachable') console.error('No way found');
+    });`
   );
   await callTool('script_write_source', { path: '/assets/scripts/e2e_walk.ts', content: script });
-  const walker = structured(await callTool('node_create', { class: 'SceneNode', name: 'Walker', position: [-5, 0.05, 0] }));
-  await callTool('node_set_physics', { node_id: walker?.node_id, preset: 'character' });
-  await callTool('node_attach_script', { node_id: walker?.node_id, script_path: '/assets/scripts/e2e_walk.ts' });
-  const started = structured(await callTool('play_start', { mode: 'step', timeout_ms: 90000 }));
-  const where = async (seconds) => {
-    await callTool('play_step', { seconds });
-    return structured(await callTool('play_query', { nodes: ['Walker'] }))?.nodes?.[0]?.world_position;
+  const character = async (name, position) => {
+    const id = structured(await callTool('node_create', { class: 'SceneNode', name, position }))?.node_id;
+    await callTool('node_set_physics', { node_id: id, preset: 'character' });
+    return id;
   };
-  const half = await where(3);
-  const end = await where(4);
+  const walker = await character('Walker', [-5, 0.05, 0]);
+  await callTool('node_set_properties', {
+    id: walker,
+    properties: [{ property_name: 'NavAgent', value: { class: 'NavAgent', properties: { Speed: 4 } } }]
+  });
+  await callTool('node_attach_script', { node_id: walker, script_path: '/assets/scripts/e2e_walk.ts' });
+  await character('Player', [8, 0.05, 8]);
+  const agent = structured(await callTool('node_get_properties', { id: walker, properties: ['NavAgent'] }))?.values?.[0];
+  check(
+    'N: a node gets an agent with a property',
+    agent?.class === 'NavAgent' && agent.properties?.Speed === 4 && agent.properties?.Avoidance === 'good',
+    JSON.stringify(agent)
+  );
+  // Agents do nothing in the editor, where no script runs
+  const inEditor = structured(await callTool('node_get_local_transform', { id: walker }))?.transform?.position;
+  const started = structured(await callTool('play_start', { mode: 'step', timeout_ms: 90000 }));
+  const where = async () =>
+    (structured(await callTool('play_query', { nodes: ['Walker', 'Player'] }))?.nodes ?? []).map((n) => n.world_position);
+  await callTool('play_step', { seconds: 2.5 });
+  const [half] = await where();
+  // The player has no agent of its own, and is seen on its way
+  const walked = structured(await callTool('play_walk_to', { node: 'Player', to: [5, 0, -4] }));
+  await callTool('play_step', { seconds: 4 });
+  const [hunter, prey] = await where();
+  const nowhere = structured(await callTool('play_walk_to', { node: 'Player', to: [0, 0, 30] }));
+  const sent = structured(await callTool('play_walk_to', { node: 'Walker', to: [-5, 0, 0], screenshot: true }));
+  const nobody = structured(await callTool('play_walk_to', { node: 'Nobody', to: 'Player' }));
   const logs = structured(await callTool('play_logs', { level: 'error' }));
   await callTool('play_stop', {});
   check(
-    'N: in play a character walks along a path around the wall',
-    !started?.err && half?.[2] > 5 && near(end, [5, 0.02, 0], 0.1) && (logs?.entries ?? []).length === 0,
-    JSON.stringify({ started, half, end, logs }).slice(0, 1200)
+    'N: in play an agent walks around the wall and goes after the player',
+    !started?.err &&
+      near(inEditor, [-5, 0.05, 0], 0.001) &&
+      half?.[2] > 5 &&
+      near(prey, [5, 0.02, -4], 0.2) &&
+      // Half a metre between their outsides
+      Math.abs(Math.hypot(hunter[0] - prey[0], hunter[2] - prey[2]) - 1.1) < 0.2 &&
+      (logs?.entries ?? []).length === 0,
+    JSON.stringify({ started, half, hunter, prey, logs }).slice(0, 1200)
+  );
+  check(
+    'N: play_walk_to brings a character to a place, or tells why it does not get there',
+    walked?.result === 'reached' &&
+      walked.note === null &&
+      near(walked.position, [5, 0.02, -4], 0.2) &&
+      walked.stepped_frames > 120 &&
+      Math.abs(walked.seconds - walked.stepped_frames / 60) < 0.01 &&
+      nowhere?.result === 'unreachable' &&
+      /not on a nav mesh/.test(nowhere.note) &&
+      sent?.result === 'interrupted' &&
+      /script/.test(sent.note) &&
+      sent.width > 0 &&
+      /no node "Nobody"/.test(nobody?.err ?? ''),
+    JSON.stringify({ walked, nowhere, sent, nobody }).slice(0, 2500)
   );
 
   await callTool('project_set_settings', { startup_scene: '/assets/nav/nav_e2e.zscn' });
