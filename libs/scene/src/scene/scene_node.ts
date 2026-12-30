@@ -890,6 +890,21 @@ export class SceneNode
     }
     return this._hiddenState === 1;
   }
+  /** @internal Whether the node or anything below it is shown */
+  _isAnyShown(): boolean {
+    return !this.hidden || this._children.some((child) => child.get()!._isAnyShown());
+  }
+  /**
+   * Tells the physics of this node and those above it, as far as they are hidden, that something
+   * below them was hidden, shown, added or removed
+   */
+  private notifyShownBelowChanged() {
+    let node: Nullable<SceneNode> = this;
+    while (node?.hidden) {
+      node._physics?._hostShownChanged();
+      node = node._parent;
+    }
+  }
   /** Has {@link SceneNode.hidden} computed again for the node and its descendants */
   private invalidateHidden() {
     if (this._hiddenState < 0) {
@@ -975,6 +990,7 @@ export class SceneNode
           parent = parent.parent;
         }
         this.notifyHiddenChanged();
+        this._parent?.notifyShownBelowChanged();
       }
     }
   }
@@ -1337,6 +1353,8 @@ export class SceneNode
         // Moved under a parent that is hidden while the old one was not, or the other way.
         this.notifyHiddenChanged();
       }
+      lastParent?.notifyShownBelowChanged();
+      newParent?.notifyShownBelowChanged();
       while (lastParent) {
         lastParent.dispatchEvent('noderemoved', this);
         lastParent = lastParent.parent;
@@ -1409,7 +1427,7 @@ export class SceneNode
   /** @internal */
   notifyHiddenChanged() {
     this._visibleChanged();
-    this._physics?._hostHiddenChanged();
+    this._physics?._hostShownChanged();
     for (const child of this._children) {
       if (child.get()!.showState === 'inherit') {
         child.get()!.notifyHiddenChanged();

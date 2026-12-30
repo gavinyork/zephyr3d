@@ -1,4 +1,5 @@
 import { Vector3 } from '@zephyr3d/base';
+import type { SceneNode } from '../scene/scene_node';
 import { PhysicsPart } from './part';
 import type { PhysicsWorld } from './world';
 
@@ -240,6 +241,10 @@ export class Collider extends PhysicsPart {
   }
   private _changed() {
     this.world?._markColliderDirty(this);
+  }
+  /** It moves nothing, so it goes with its own node. */
+  protected _isShown(node: SceneNode) {
+    return !node.hidden;
   }
   protected _join(world: PhysicsWorld) {
     world._registerCollider(this);

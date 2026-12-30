@@ -41,6 +41,10 @@ export interface NodePhysicsInit {
  * - {@link NodePhysics.vehicle}: drives the node's dynamic rigid body as a vehicle.
  * - {@link NodePhysics.wheel}: a wheel of the vehicle above.
  *
+ * Hiding a node takes its colliders out of the simulation. The rest, which moves the node and
+ * everything below it, goes too unless something below the node is still shown. All of it comes back
+ * where the node is when it is shown again.
+ *
  * Collision and trigger events are raised on the physics data of the node that
  * has the rigid body or character, or of a node with static colliders; see
  * {@link PhysicsEventMap}.
@@ -245,15 +249,10 @@ export class NodePhysics extends makeObservable(Disposable)<PhysicsEventMap>() {
       part._leaveWorld();
     }
   }
-  /** The node was hidden or shown: a hidden node takes no part in the simulation. */
-  _hostHiddenChanged() {
-    const hidden = !!this._node?.hidden;
+  /** The node, or while it is hidden something below it, was hidden or shown. */
+  _hostShownChanged() {
     for (const part of this.parts) {
-      if (hidden) {
-        part._leaveWorld();
-      } else {
-        part._enterWorld();
-      }
+      part._shownChanged();
     }
   }
   private _check(part: Nullable<PhysicsPart>) {
