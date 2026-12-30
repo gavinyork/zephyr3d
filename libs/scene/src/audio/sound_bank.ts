@@ -99,6 +99,48 @@ export class SoundBank {
 }
 
 /**
+ * Extension of sound bank files.
+ * @public
+ */
+export const SOUND_BANK_EXTENSION = '.zsnd';
+
+/**
+ * Whether a path is that of a sound bank file.
+ * @public
+ */
+export function isSoundBankPath(path: string) {
+  return path.toLowerCase().endsWith(SOUND_BANK_EXTENSION);
+}
+
+/**
+ * What a sound bank file holds, see {@link SoundBank}.
+ * @public
+ */
+export interface SoundBankData {
+  /** VFS path of the audio file holding the sounds */
+  source: string;
+  /** The parts of the audio file, by name */
+  cues: Record<string, SoundCue>;
+}
+
+/**
+ * The text of a sound bank file.
+ * @param data - What it holds
+ * @public
+ */
+export function formatSoundBank(data: SoundBankData) {
+  // One line for each cue, so that changes can be read in version control
+  const head = JSON.stringify({ type: 'SoundBank', data: { source: data.source, cues: {} } }, null, 2);
+  const names = Object.keys(data.cues);
+  if (names.length === 0) {
+    return head;
+  }
+  const lines = names.map((name) => `      ${JSON.stringify(name)}: ${JSON.stringify(data.cues[name])}`);
+  const at = head.lastIndexOf('{}');
+  return `${head.slice(0, at)}{\n${lines.join(',\n')}\n    }${head.slice(at + 2)}`;
+}
+
+/**
  * Reads the contents of a sound bank file.
  * @param json - The parsed file
  * @param path - Path of the file, for messages

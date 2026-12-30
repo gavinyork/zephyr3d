@@ -1,6 +1,7 @@
 import type { HttpDirectoryReader, Immutable, VFS } from '@zephyr3d/base';
 import type { DeviceProfile } from '@zephyr3d/device';
 import type { UITouchControlsMode } from '@zephyr3d/scene';
+import { AudioAssets } from './audioassets';
 import { DerivedAssetService } from './derivedassets';
 import { CheckpointJournal } from './checkpoints';
 import { HttpFS, MemoryFS, PathUtils, randomUUID } from '@zephyr3d/base';
@@ -213,9 +214,13 @@ export class ProjectService {
       this.attachDerivedData();
     }
   }
-  /** Points the derived texture cache at the open project, also needed once the engine exists */
+  /**
+   * Points the derived texture cache and the decoded audio at the open project, also needed once the
+   * engine exists
+   */
   static attachDerivedData() {
     DerivedAssetService.attach(projectVFS !== metaVFS ? projectVFS : null);
+    AudioAssets.attach(projectVFS !== metaVFS ? projectVFS : null);
   }
   static get assetDir() {
     return '/assets';

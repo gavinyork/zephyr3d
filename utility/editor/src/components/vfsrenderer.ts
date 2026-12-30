@@ -49,10 +49,12 @@ import {
   getEngine,
   IMAGE_ATLAS_EXTENSION,
   LANGUAGE_EXTENSION,
+  SOUND_BANK_EXTENSION,
   UI_THEME_EXTENSION,
   isAssetMetaPath,
   isImageAtlasPath,
   isLanguagePath,
+  isSoundBankPath,
   PBRBlockNode,
   PBRBluePrintMaterial,
   PBRMetallicRoughnessMaterial,
@@ -80,6 +82,9 @@ import { UISessions } from '../core/services/uisessions';
 import { createStarterTheme } from '../core/services/uithemes';
 import { isAtlasImagePath } from '../core/services/atlasimages';
 import { AtlasSessions, createAtlasFrom } from '../core/services/atlassessions';
+import { isAudioPath } from '../core/services/audioassets';
+import { createSoundBankFrom, SoundBankSessions } from '../core/services/soundbanksessions';
+import { DlgAudioPreview } from '../views/dlg/audiopreviewdlg';
 import { LanguageSessions } from '../core/services/languagesessions';
 import { getDesktopAPI, isDesktopApp } from '../core/services/desktop';
 import { ElectronFS } from '../core/services/electronfs';
@@ -446,6 +451,17 @@ export class ContentListView extends ListView<{}, FileInfo | DirectoryInfo> {
               { extensions: [LANGUAGE_EXTENSION], overwrite: false }
             );
           }
+          if (ImGui.MenuItem('Sound Bank...')) {
+            this.renderer.createNewFile(
+              'Create Sound Bank',
+              'Name',
+              async (path) => {
+                await SoundBankSessions.create(path);
+                eventBus.dispatchEvent('edit_sound_bank', path);
+              },
+              { extensions: [SOUND_BANK_EXTENSION], overwrite: false }
+            );
+          }
           ImGui.Separator();
           if (ImGui.MenuItem('Typescript...')) {
             this.renderer.createNewFile(
@@ -593,6 +609,21 @@ export class ContentListView extends ListView<{}, FileInfo | DirectoryInfo> {
           createAtlasFrom(atlasSources).then(
             (path) => eventBus.dispatchEvent('edit_image_atlas', path),
             (err) => DlgMessage.messageBox('Image Atlas', err instanceof Error ? err.message : `${err}`)
+          );
+        }
+      }
+      const audioPath =
+        selectedItems.length === 1 &&
+        !('subDir' in selectedItems[0]) &&
+        isAudioPath(selectedItems[0].meta.path)
+          ? selectedItems[0].meta.path
+          : '';
+      if (audioPath && !this.renderer.VFS.readOnly) {
+        ImGui.Separator();
+        if (ImGui.MenuItem('Create Sound Bank')) {
+          createSoundBankFrom(audioPath).then(
+            (path) => eventBus.dispatchEvent('edit_sound_bank', path),
+            (err) => DlgMessage.messageBox('Sound Bank', err instanceof Error ? err.message : `${err}`)
           );
         }
       }
@@ -1762,6 +1793,10 @@ export class VFSRenderer extends makeObservable(Disposable)<{
         eventBus.dispatchEvent('edit_image_atlas', file.meta.path);
       } else if (isLanguagePath(file.meta.path)) {
         eventBus.dispatchEvent('edit_languages', file.meta.path);
+      } else if (isSoundBankPath(file.meta.path)) {
+        eventBus.dispatchEvent('edit_sound_bank', file.meta.path);
+      } else if (isAudioPath(file.meta.path)) {
+        DlgAudioPreview.preview(file.meta.path);
       } else {
         const mimeType = this._vfs.guessMIMEType(file.meta.path);
         this.openFile(file.meta.path, mimeType);
@@ -1844,6 +1879,9 @@ export class VFSRenderer extends makeObservable(Disposable)<{
   }
 
   getFileEmoji(meta: FileMetadata): string {
+    if (isSoundBankPath(meta.name)) {
+      return '🎼';
+    }
     const mimeType = guessMimeType(meta.name);
     if (mimeType.startsWith('image/')) {
       return '🖼️';

@@ -2189,6 +2189,7 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
     eventBus.on('edit_material_function', this.editMaterialFunction, this);
     eventBus.on('edit_ui', this.editUI, this);
     eventBus.on('edit_image_atlas', this.editImageAtlas, this);
+    eventBus.on('edit_sound_bank', this.editSoundBank, this);
     eventBus.on('edit_languages', this.editLanguages, this);
     this.reset();
     this._sceneHierarchy!.selectNode(this.controller.model.scene.rootNode);
@@ -2228,6 +2229,7 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
     eventBus.off('edit_material_function', this.editMaterialFunction, this);
     eventBus.off('edit_ui', this.editUI, this);
     eventBus.off('edit_image_atlas', this.editImageAtlas, this);
+    eventBus.off('edit_sound_bank', this.editSoundBank, this);
     eventBus.off('edit_languages', this.editLanguages, this);
     eventBus.off('edit_primitive', this.editPrimitive, this);
     this.endEditAll();
@@ -3512,6 +3514,11 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
   private editImageAtlas(path: string) {
     Dialog.editImageAtlas(path).catch((err) => {
       void DlgMessage.messageBox('Error', `Open image atlas failed: ${err}`);
+    });
+  }
+  private editSoundBank(path: string) {
+    Dialog.editSoundBank(path).catch((err) => {
+      void DlgMessage.messageBox('Error', `Open sound bank failed: ${err}`);
     });
   }
   private editLanguages(path?: string, key?: string) {

@@ -29,6 +29,7 @@ import { DlgShapeEditor } from './shapeeditordlg';
 import { DlgUIEditor } from './uieditor';
 import { DlgAtlasEditor } from './atlaseditor';
 import { DlgLanguageEditor } from './languageeditor';
+import { DlgSoundBankEditor } from './soundbankeditor';
 import { SessionDialog, ensureSessionsSaved } from './sessiondialog';
 import { ProjectService } from '../../core/services/project';
 import { assetEditorTitle, currentAssetPath } from '../../core/services/assetfiles';
@@ -116,6 +117,9 @@ export class Dialog {
   }
   public static async editImageAtlas(path: string, width?: number, height?: number) {
     return DlgAtlasEditor.editAtlas(currentAssetPath(path), width, height);
+  }
+  public static async editSoundBank(path: string, width?: number, height?: number) {
+    return DlgSoundBankEditor.editSoundBank(currentAssetPath(path), width, height);
   }
   /** Edits the languages of the project, with one of them shown by its file, or one of the texts by its key */
   public static async editLanguages(path?: string, key?: string) {

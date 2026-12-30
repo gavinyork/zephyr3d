@@ -11,7 +11,7 @@ import { AudioListener } from './listener';
 import { SpatialVoice, resolveSpatialSettings } from './spatial_voice';
 import type { ConcurrencySettings, ResolvedConcurrency } from './concurrency';
 import { decideConcurrency, resolveConcurrency } from './concurrency';
-import { SoundBank, applyCue, parseSoundBank } from './sound_bank';
+import { SoundBank, applyCue, isSoundBankPath, parseSoundBank } from './sound_bank';
 import type {
   AudioOptions,
   AudioState,
@@ -52,11 +52,6 @@ type ConcurrencyDefinition = {
   shared: ConcurrencyGroupState;
   byOwner: WeakMap<object, ConcurrencyGroupState>;
 };
-
-/** Whether a path is that of a sound bank */
-function isBankPath(path: string) {
-  return /\.zsnd$/i.test(path);
-}
 
 type ResolvedAudioOptions = {
   enabled: boolean;
@@ -301,12 +296,29 @@ export class AudioSystem extends Observable<AudioSystemEventMap> {
     return this._getAssetManager().getAudioClip(path);
   }
   /**
-   * Drops a clip from the cache, so its memory can be freed once no sound plays it.
+   * Drops a clip from the cache, so its memory can be freed once no sound plays it. Sound banks
+   * holding it are dropped as well.
    * @param path - VFS path of an audio file
    * @returns true if it was in the cache
    */
   releaseClip(path: string) {
+    for (const [bankPath, bank] of this._banks) {
+      if (bank.source === path) {
+        this._banks.delete(bankPath);
+      }
+    }
     return this._getAssetManager().releaseAudioClip(path);
+  }
+  /**
+   * Drops a sound bank from the cache, so that it is read again the next time it is played, as
+   * after its file was changed. Sounds playing from it go on; its audio file stays loaded.
+   * @param path - VFS path of the bank
+   * @returns true if it was in the cache
+   */
+  releaseBank(path: string) {
+    this._bankWarned.delete(path);
+    this._getAssetManager().invalidateAsset(path);
+    return this._banks.delete(path);
   }
   /**
    * Loads clips ahead, so they play at once when asked to.
@@ -316,7 +328,7 @@ export class AudioSystem extends Observable<AudioSystemEventMap> {
   async preload(paths: string[]): Promise<Nullable<AudioClip>[]> {
     return Promise.all(
       paths.map(async (path) =>
-        isBankPath(path) ? ((await this.loadBank(path))?.clip ?? null) : this.loadClip(path)
+        isSoundBankPath(path) ? ((await this.loadBank(path))?.clip ?? null) : this.loadClip(path)
       )
     );
   }
@@ -420,7 +432,7 @@ export class AudioSystem extends Observable<AudioSystemEventMap> {
    */
   play(source: AudioClip | SoundBank | string, options?: PlayOptions): SoundHandle {
     const opts = options ?? {};
-    if (source instanceof SoundBank || (typeof source === 'string' && isBankPath(source))) {
+    if (source instanceof SoundBank || (typeof source === 'string' && isSoundBankPath(source))) {
       return this.playBank(source, opts);
     }
     const bus = this.resolveBus(opts.bus);

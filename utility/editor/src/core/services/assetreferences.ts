@@ -8,8 +8,10 @@ import {
   IMPOSTOR_DIR,
   formatImageAtlas,
   formatLanguage,
+  formatSoundBank,
   isImageAtlasPath,
   isLanguagePath,
+  isSoundBankPath,
   parseLanguage
 } from '@zephyr3d/scene';
 import { eventBus } from '../eventbus';
@@ -34,6 +36,7 @@ export const REFERENCING_EXTENSIONS = new Set([
   '.zatlas',
   '.ztheme',
   '.zlang',
+  '.zsnd',
   '.json'
 ]);
 const SCRIPT_EXTENSIONS = ['.ts', '.js', '.mjs'];
@@ -148,6 +151,9 @@ function followRedirects(redirects: Pick<PathRedirects, 'has' | 'resolve'>, valu
 export function formatAsset(path: string, content: any) {
   if (isLanguagePath(path)) {
     return formatLanguage(parseLanguage(JSON.stringify(content)));
+  }
+  if (isSoundBankPath(path) && content?.type === 'SoundBank' && typeof content.data?.source === 'string') {
+    return formatSoundBank({ source: content.data.source, cues: content.data.cues ?? {} });
   }
   return isImageAtlasPath(path) && content?.type === 'ImageAtlas' && Array.isArray(content.data?.regions)
     ? formatImageAtlas(content.data)
