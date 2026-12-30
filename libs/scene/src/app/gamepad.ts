@@ -65,7 +65,7 @@ export class GamepadState {
   private readonly _down: Uint8Array;
   private readonly _prevDown: Uint8Array;
   private readonly _sticks: Float32Array;
-  private _raw: Nullable<Gamepad>;
+  private _raw: Nullable<Pick<Gamepad, 'id' | 'connected' | 'axes' | 'buttons'>>;
   /** @internal */
   constructor(index: number) {
     this._index = index;
@@ -178,7 +178,7 @@ export class GamepadState {
     return false;
   }
   /** @internal */
-  _update(pad: Nullable<Gamepad>) {
+  _update(pad: Nullable<Pick<Gamepad, 'id' | 'connected' | 'axes' | 'buttons'>>) {
     this._prevDown.set(this._down);
     this._raw = pad;
     this._connected = !!pad?.connected;
@@ -205,7 +205,7 @@ export class GamepadState {
     this._down.fill(0);
     this._sticks.fill(0);
   }
-  private _readStick(pad: Gamepad, axis: number) {
+  private _readStick(pad: Pick<Gamepad, 'axes'>, axis: number) {
     const x = pad.axes[axis] ?? 0;
     const y = -(pad.axes[axis + 1] ?? 0);
     const len = Math.hypot(x, y);
@@ -219,5 +219,71 @@ export class GamepadState {
       this._sticks[axis] = x * scale;
       this._sticks[axis + 1] = y * scale;
     }
+  }
+}
+
+/**
+ * A gamepad on the touch screen. Its sticks and buttons are those of the user interface,
+ * {@link UIVirtualStick} and {@link UIButton.padButton}, or anything else that sets them.
+ *
+ * It takes part in the input like a gamepad that is plugged in: actions with `pad` bindings work with it
+ * without a change, and while it is the one used last, {@link InputManager.gamepad} returns it.
+ *
+ * @public
+ */
+export class VirtualGamepad extends GamepadState {
+  private readonly _axes = [0, 0, 0, 0];
+  private readonly _held = new Array<number>(BUTTON_COUNT).fill(0);
+  /** The most each button was newly pressed since the last frame, so that no short tap gets lost */
+  private readonly _tapped = new Array<number>(BUTTON_COUNT).fill(0);
+  private _used = false;
+  /** @internal */
+  constructor() {
+    super(-1);
+  }
+  /**
+   * Moves a stick, until it is moved again.
+   *
+   * @param stick - Stick name.
+   * @param x - Deflection from -1 to 1, +x is right.
+   * @param y - Deflection from -1 to 1, +y is up.
+   */
+  setStick(stick: GamepadStickName, x: number, y: number) {
+    const i = stick === 'LS' ? 0 : 2;
+    this._axes[i] = x;
+    this._axes[i + 1] = -y;
+    this._used ||= x !== 0 || y !== 0;
+  }
+  /**
+   * Presses or releases a button. It is down for at least one frame, however short the press.
+   *
+   * @param button - Button name.
+   * @param value - 1 for pressed, 0 for released, or anything between for a trigger.
+   */
+  setButton(button: GamepadButtonName, value: number) {
+    const i = GamepadButtons[button];
+    this._held[i] = value;
+    this._tapped[i] = Math.max(this._tapped[i], value);
+    this._used ||= value > 0;
+  }
+  /** Lets go of all sticks and buttons. */
+  release() {
+    this._axes.fill(0);
+    this._held.fill(0);
+    this._tapped.fill(0);
+  }
+  /** @internal */
+  _poll() {
+    const { _held: held, _tapped: tapped } = this;
+    this._update({
+      id: 'virtual',
+      connected: this._used,
+      axes: this._axes,
+      buttons: held.map((now, i) => {
+        const value = Math.max(now, tapped[i]);
+        return { value, pressed: value > PRESS_THRESHOLD, touched: value > 0 };
+      })
+    });
+    tapped.fill(0);
   }
 }

@@ -1,5 +1,6 @@
 import { AABB } from '@zephyr3d/base';
 import type { SceneNode } from '@zephyr3d/scene';
+import { isEditorProxyNode } from './proxy';
 
 /**
  * World bounds of a node and its descendants. A terrain gives its own bounds alone; a batch group
@@ -25,10 +26,18 @@ export function calcHierarchyBoundingBoxWorld(node: SceneNode, bboxOut?: AABB): 
   return bboxOut;
 }
 
+/**
+ * The children that count for the bounds of a node with all below it: not the wireframe of a local
+ * fog volume, which follows the size of the volume only with the next frame.
+ */
+export function childrenInBounds(node: SceneNode) {
+  return node.isLocalFogVolume() ? node.children.filter((child) => !isEditorProxyNode(child)) : node.children;
+}
+
 function extendHierarchyBounds(node: SceneNode, bbox: AABB) {
   extendWorldBounds(node, bbox);
   if (!node.isBatchGroup()) {
-    for (const child of node.children) {
+    for (const child of childrenInBounds(node)) {
       extendHierarchyBounds(child, bbox);
     }
   }

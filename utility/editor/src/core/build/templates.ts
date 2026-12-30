@@ -1,3 +1,4 @@
+import type { LanguageInfo } from '@zephyr3d/scene';
 import type { ProjectSettings } from '../services/project';
 import { generateSplashScreenHTML, SPLASH_SCREEN_GLOBAL } from './splash';
 
@@ -211,8 +212,14 @@ export default plugin;
  *   the project uses it (see projectUsesPhysics), so other builds do not ship it.
  * @param debugOverlayHotkey - Key that toggles the debug overlay, as KeyboardEvent.key; none
  *   leaves it to the debugOverlayHotkey URL parameter.
+ * @param languages - What the project has texts for, the default one first
  */
-export function generateIndexTS(settings: ProjectSettings, physics = false, debugOverlayHotkey = '') {
+export function generateIndexTS(
+  settings: ProjectSettings,
+  physics = false,
+  debugOverlayHotkey = '',
+  languages: readonly LanguageInfo[] = []
+) {
   const rhiList =
     settings.preferredRHI?.map((val) => (val.toLowerCase() === 'webgl' ? 'webgl2' : val.toLowerCase())) ?? [];
   const splash = settings.defaultSplash !== false;
@@ -279,7 +286,13 @@ application.ready().then(async () => {
   getEngine().resourceManager.setModelLoader('model/gltf-binary', new GLTFImporter());
   getEngine().resourceManager.setModelLoader('model/fbx', new FBXImporter());
   getEngine().resourceManager.setModelLoader('model/obj', new OBJImporter());
-  ${physics ? `// Before the startup scene, so it is simulated from its first frame\n  await initPhysics(rapierPhysics);\n  ` : ''}${
+  ${
+    languages.length > 0
+      ? `// Before anything shows a text. Only the files of the language of the player are loaded.
+  await getEngine().locale.setLanguages(${JSON.stringify(languages)});
+  `
+      : ''
+  }${settings.uiTheme ? `getEngine().ui.theme = ${JSON.stringify(settings.uiTheme)};\n  ` : ''}${settings.touchControls ? `getEngine().ui.touchControls = ${JSON.stringify(settings.touchControls)};\n  ` : ''}${physics ? `// Before the startup scene, so it is simulated from its first frame\n  await initPhysics(rapierPhysics);\n  ` : ''}${
     splash
       ? `// The splash screen of index.html shows the loading until the startup scene is drawn
   const splashScreen = (window as any).${SPLASH_SCREEN_GLOBAL};
@@ -387,6 +400,9 @@ application.ready().then(async () => {
   getEngine().resourceManager.setModelLoader('model/gltf-binary', new GLTFImporter());
   getEngine().resourceManager.setModelLoader('model/fbx', new FBXImporter());
   getEngine().resourceManager.setModelLoader('model/obj', new OBJImporter());
+  getEngine().ui.theme = settings.uiTheme ?? '';
+  getEngine().ui.touchControls = settings.touchControls ?? 'auto';
+  await getEngine().locale.setLanguages(settings.languages ?? []);
   application.run();
   await getEngine().startup(settings.startupScene ?? '', settings.startupScript);
   await application.nextFrame();
@@ -418,6 +434,7 @@ export function generateIndexHTML(options: {
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>${escapeHTML(options.title)}</title>
     ${options.head}
     <style>
@@ -434,6 +451,10 @@ export function generateIndexHTML(options: {
       canvas {
         display: block;
         touch-action: none;
+        /* A finger that rests on it would select text */
+        -webkit-touch-callout: none;
+        -webkit-user-select: none;
+        user-select: none;
         overscroll-behavior: contain;
         overflow: hidden;
         outline: none;

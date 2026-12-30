@@ -211,6 +211,38 @@
       },
       "size": 512
     },
+    "local-fog-clear-analytic": {
+      "accepted": {
+        "win32-x64": [
+          "266ed4b4bebb2d33c0e1384e13a42f36"
+        ]
+      },
+      "size": 512
+    },
+    "local-fog-clear-inside": {
+      "accepted": {
+        "win32-x64": [
+          "d1c1fcec65e226555b96b2635783bd43"
+        ]
+      },
+      "size": 512
+    },
+    "local-fog-clear-partial": {
+      "accepted": {
+        "win32-x64": [
+          "76523c1b99faa4ad5411f647fbf3e245"
+        ]
+      },
+      "size": 512
+    },
+    "local-fog-clear-volumetric": {
+      "accepted": {
+        "win32-x64": [
+          "35875343d425cdb47170e757e8155b37"
+        ]
+      },
+      "size": 512
+    },
     "oit-abuffer": {
       "accepted": {
         "linux-x64": [
@@ -739,6 +771,17 @@
       },
       "size": 512
     },
+    "text-3d": {
+      "accepted": {
+        "linux-x64": [
+          "868fe679eb327ad0afe3eee81dd23c59"
+        ],
+        "win32-x64": [
+          "868fe679eb327ad0afe3eee81dd23c59"
+        ]
+      },
+      "size": 512
+    },
     "transmission-rect-backlit": {
       "accepted": {
         "linux-x64": [
@@ -746,6 +789,83 @@
         ],
         "win32-x64": [
           "3dd1fe2eb377b265e48b482defb78896"
+        ]
+      },
+      "size": 512
+    },
+    "ui-atlas": {
+      "accepted": {
+        "linux-x64": [
+          "28e9b985aa557daf09fc70ed28c935cd"
+        ],
+        "win32-x64": [
+          "28e9b985aa557daf09fc70ed28c935cd"
+        ]
+      },
+      "size": 512
+    },
+    "ui-controls": {
+      "accepted": {
+        "linux-x64": [
+          "2d87b825b00d8b304c959643b8a2d6c1"
+        ],
+        "win32-x64": [
+          "2d87b825b00d8b304c959643b8a2d6c1"
+        ]
+      },
+      "size": 512
+    },
+    "ui-nodes": {
+      "accepted": {
+        "linux-x64": [
+          "1c90b49563e0f7ee24a55ad6aeed7f11"
+        ],
+        "win32-x64": [
+          "1c90b49563e0f7ee24a55ad6aeed7f11"
+        ]
+      },
+      "size": 512
+    },
+    "ui-shapes": {
+      "accepted": {
+        "linux-x64": [
+          "35f622b3f3522b97bedcc2c58900b8f6"
+        ],
+        "win32-x64": [
+          "fd9dc950e6a72733959d2ff60d4d539f"
+        ]
+      },
+      "size": 512
+    },
+    "ui-text": {
+      "accepted": {
+        "linux-x64": [
+          "296d5d2d46dd26c429591c77611ddb5c"
+        ],
+        "win32-x64": [
+          "296d5d2d46dd26c429591c77611ddb5c"
+        ]
+      },
+      "size": 512
+    },
+    "ui-theme": {
+      "accepted": {
+        "linux-x64": [
+          "cfc7327b5cc65e5ef7f91e592fd8ebd8"
+        ],
+        "win32-x64": [
+          "cfc7327b5cc65e5ef7f91e592fd8ebd8"
+        ]
+      },
+      "size": 512
+    },
+    "ui-touch": {
+      "accepted": {
+        "linux-x64": [
+          "80e005fbc3a678d82eaa6d7250d17774"
+        ],
+        "win32-x64": [
+          "80e005fbc3a678d82eaa6d7250d17774"
         ]
       },
       "size": 512

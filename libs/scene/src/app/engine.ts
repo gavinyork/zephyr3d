@@ -31,7 +31,9 @@ import { HairMaterial } from '../material/hair';
 import { ScreenAdapter } from './screen';
 import { PipelineCacheManager } from './pipelinecache';
 import { AssetPreloader } from '../asset/asset_preload';
+import { LocaleManager } from '../text/locale';
 import { MSDFTextAtlasManager } from '../text/runtime';
+import { UIManager } from '../ui/manager';
 import type { AssetSourceResolver } from '../asset/assetmanager';
 import type { AssetManifest } from '../asset/asset_manifest';
 import { AudioSystem } from '../audio/audio_system';
@@ -97,6 +99,8 @@ export class Engine {
   private readonly _pipelineCache: PipelineCacheManager;
   private readonly _assetPreloader: AssetPreloader;
   private readonly _audio: AudioSystem;
+  private readonly _locale: LocaleManager;
+  private readonly _ui: UIManager;
   /** Resolver this engine installed from a build's asset manifest */
   private _manifestResolver: Nullable<AssetSourceResolver> = null;
   /** The manifest that resolver serves */
@@ -132,6 +136,8 @@ export class Engine {
       () => this._resourceManager.assetManager,
       () => this.findListenerCamera()
     );
+    this._locale = new LocaleManager(() => this.VFS);
+    this._ui = new UIManager(this);
   }
   /**
    * Exposes the instance of {@link ScriptingSystem}.
@@ -240,8 +246,10 @@ export class Engine {
    * @param font - The font asset path to configure the MSDF atlas for.
    * @param pageSize - The size of each atlas page in pixels (e.g., 512, 1024).
    * @param glyphSize - The size of each glyph in pixels (e.g., 32, 64).
-   * @param distanceRange - The distance range for MSDF generation. Defaults to 4.
-   * @param padding - The padding between glyphs in the atlas in pixels. Defaults to 2.
+   * @param distanceRange - The distance in texels up to which the field reaches on each side of the glyph
+   * outlines, which is the widest outline the text can have. Defaults to 8.
+   * @param padding - The free space around each glyph in texels, which should be a little more than the
+   * distance range. Defaults to 9.
    * @returns `true` if the atlas was successfully configured, or `false` if the font asset was not found.
    *
    * @remarks
@@ -259,7 +267,7 @@ export class Engine {
       console.warn(`Font asset '${font}' not found for MSDF atlas configuration.`);
       return false;
     }
-    this._msdfTextAtlasManager.configureAtlas(fontAsset, pageSize, glyphSize, distanceRange, padding);
+    this._msdfTextAtlasManager.configureAtlas(fontAsset, glyphSize, pageSize, distanceRange, padding);
     return true;
   }
   /**
@@ -288,6 +296,18 @@ export class Engine {
    */
   get audio() {
     return this._audio;
+  }
+  /**
+   * The user interface shown over the game, such as menus and HUDs.
+   */
+  get ui() {
+    return this._ui;
+  }
+  /**
+   * The languages of the project, and the texts in the one that is used.
+   */
+  get locale() {
+    return this._locale;
   }
   /** @internal */
   async init() {
@@ -351,7 +371,7 @@ export class Engine {
     root.iterate((node) => {
       nodes.push(node);
     });
-    const results = await Promise.all(nodes.map((node) => this.attachDeclaredScripts(node)));
+    const results = await Promise.all(nodes.map((node) => this._attachDeclaredScripts(node)));
     return results.flat();
   }
   /**
@@ -387,6 +407,7 @@ export class Engine {
    * @param elapsedTime - Total elapsed time in Seconds.
    */
   update(deltaTime: number, elapsedTime: number) {
+    this._ui._update(deltaTime);
     if (this._enabled) {
       this._scriptingSystem.update(deltaTime, elapsedTime);
     }
@@ -476,6 +497,9 @@ export class Engine {
       }
       entry.hook = hook ?? null;
     }
+    this._ui._renderablesChanged(
+      this._activeRenderables.map((info) => (info?.renderable instanceof DRef ? info.renderable.get() : null))
+    );
   }
   /**
    * Gets the renderable of a render layer.
@@ -543,7 +567,7 @@ export class Engine {
     }
   }
   /**
-   * Renders all active render layers.
+   * Renders all active render layers, then the user interface on top of them.
    *
    * Each layer's `beforeRender` hook can return `false` to skip rendering that layer.
    * The `afterRender` hook is invoked after the render attempt.
@@ -571,6 +595,7 @@ export class Engine {
         );
       }
     });
+    this._ui._render();
   }
   /** Main camera of the scene in the lowest render layer holding one, which hears 3D sounds */
   private findListenerCamera(): Nullable<Camera> {
@@ -632,7 +657,11 @@ export class Engine {
     try {
       const scene = await this._resourceManager.loadScene(path);
       if (scene) {
-        await this.attachDeclaredScripts(scene);
+        if (this._enabled) {
+          // Before the scripts, which look for elements in them
+          await this._ui._loadSceneDocuments(scene);
+        }
+        await this._attachDeclaredScripts(scene);
         await this.attachScriptsInSubtree(scene.rootNode);
       }
       return scene;
@@ -641,13 +670,17 @@ export class Engine {
       return null;
     }
   }
-  private async attachDeclaredScripts<
+  /** @internal */
+  async _attachDeclaredScripts<
     T extends Host & {
-      scripts: { script: string; config: unknown }[];
-      script: string;
-      scriptConfig: unknown;
+      scripts: readonly { script: string; config: unknown }[];
+      script?: string;
+      scriptConfig?: unknown;
     }
   >(host: T) {
+    if (!this._enabled) {
+      return [];
+    }
     const attachments =
       host.scripts.length > 0
         ? host.scripts

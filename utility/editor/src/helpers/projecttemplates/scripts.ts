@@ -3,6 +3,61 @@
  * so they are written to be read and changed: plain engine API, comments on what to change.
  */
 
+/** For the games that capture the mouse */
+export const PLAYER_HUD_SCRIPT = `import type { UIDocument } from '@zephyr3d/scene';
+import { getEngine, getInput, RuntimeScript, UIVirtualStick } from '@zephyr3d/scene';
+
+/**
+ * The HUD, attached to hud.zui. Open that file in the editor to change how it looks; elements are found here
+ * by their names. The help is there until the player captures the mouse with a click, or uses a gamepad.
+ *
+ * Who plays by touch sees the stick and the buttons in the element "touch" instead. They are those of a
+ * gamepad, so the player script needs nothing for them.
+ */
+export default class extends RuntimeScript<UIDocument> {
+  private hud: UIDocument = null;
+
+  onAttached(hud: UIDocument) {
+    this.hud = hud;
+  }
+
+  onUpdate() {
+    const input = getInput();
+    const byTouch = getEngine().ui.touchControlsShown;
+    // It fades in and out: that is the ShowEffect of the element
+    this.hud.get('help').visible = !byTouch && !input.pointerLocked && input.lastDevice !== 'gamepad';
+    if (this.hud.get('stick', UIVirtualStick).held) {
+      // No need to tell any more
+      this.hud.get('touchHelp').visible = false;
+    }
+  }
+}
+`;
+
+export const VIEWER_HUD_SCRIPT = `import type { UIDocument } from '@zephyr3d/scene';
+import { getInput, RuntimeScript } from '@zephyr3d/scene';
+
+/**
+ * The text over the model, attached to hud.zui. Open that file in the editor to change it; elements are found
+ * here by their names. The help goes away for good when the view is turned or zoomed for the first time.
+ */
+export default class extends RuntimeScript<UIDocument> {
+  private hud: UIDocument = null;
+
+  onAttached(hud: UIDocument) {
+    this.hud = hud;
+  }
+
+  onUpdate() {
+    const input = getInput();
+    if (input.mousePressed(0) || input.wheelDelta.y !== 0 || input.lastDevice === 'gamepad') {
+      // It fades out: that is the ShowEffect of the element
+      this.hud.get('help').visible = false;
+    }
+  }
+}
+`;
+
 export const THIRD_PERSON_PLAYER_SCRIPT = `import { Quaternion, Vector3 } from '@zephyr3d/base';
 import type { Camera, SceneNode } from '@zephyr3d/scene';
 import {
@@ -20,7 +75,8 @@ import {
  *
  * Keyboard and mouse: click to capture the mouse, WASD or the arrow keys walk, Shift runs,
  * Space jumps, the mouse turns the camera and the wheel zooms. Gamepad: left stick walks,
- * LB runs, A jumps, right stick turns the camera, D-pad zooms.
+ * LB runs, A jumps, right stick turns the camera, D-pad zooms. Touch: the stick and the buttons
+ * of the HUD are those of a gamepad, a finger beside them turns the camera, two fingers zoom.
  */
 export default class extends RuntimeScript<SceneNode> {
   @scriptProp({ type: 'float', label: 'Walk Speed', description: 'Meters per second when walking', default: 3, minValue: 0 })
@@ -47,7 +103,6 @@ export default class extends RuntimeScript<SceneNode> {
   private host: SceneNode = null;
   private camera: Camera = null;
   private follow: FollowCameraController = null;
-  private hint: HTMLElement = null;
   private readonly actions = new InputActionMap('third-person', {
     move: {
       type: 'vector2',
@@ -72,6 +127,7 @@ export default class extends RuntimeScript<SceneNode> {
       unbounded: true,
       bindings: [
         { wheel: 'y', scale: 0.001 },
+        { pointer: 'pinch', scale: -0.005 },
         { pad: 'DPadDown', scale: 1.5, perSecond: true },
         { pad: 'DPadUp', scale: -1.5, perSecond: true }
       ]
@@ -81,10 +137,13 @@ export default class extends RuntimeScript<SceneNode> {
   private jumpRequested = false;
   private facing = 0;
   private readonly start = new Vector3();
-  private readonly onPointerDown = () => {
-    // Mouse look needs the pointer captured, which needs a click
-    if (!getInput().pointerLocked) {
-      void getInput().requestPointerLock();
+  private readonly onPointerDown = (ev: PointerEvent) => {
+    // Mouse look needs the pointer captured, which needs a click; a finger only has to be dragged
+    if (ev.pointerType === 'mouse' && !getInput().pointerLocked) {
+      // Browsers refuse it for a moment after Escape; the next click does it then
+      getInput()
+        .requestPointerLock()
+        .catch(() => {});
     }
   };
 
@@ -109,7 +168,6 @@ export default class extends RuntimeScript<SceneNode> {
       this.follow.yaw = this.facing + Math.PI;
       this.camera.controller = this.follow;
     }
-    this.hint = showHint('Click to capture the mouse - WASD walk, Shift run, Space jump, mouse look, wheel zoom');
   }
 
   onUpdate() {
@@ -120,9 +178,6 @@ export default class extends RuntimeScript<SceneNode> {
     }
     // Kept until the next physics step, which may come in a later frame
     this.jumpRequested ||= this.actions.pressed('jump');
-    if (this.hint) {
-      this.hint.style.opacity = getInput().pointerLocked ? '0' : '1';
-    }
   }
 
   onFixedUpdate(dt: number) {
@@ -167,26 +222,10 @@ export default class extends RuntimeScript<SceneNode> {
     if (this.camera && this.camera.controller === this.follow) {
       this.camera.controller = null;
     }
-    this.hint?.remove();
-    this.hint = null;
     this.follow = null;
     this.camera = null;
     this.host = null;
   }
-}
-
-/** A line of help in the corner of the page, faded out while the mouse is captured */
-function showHint(text: string) {
-  if (typeof document === 'undefined') {
-    return null;
-  }
-  const hint = document.createElement('div');
-  hint.textContent = text;
-  hint.style.cssText =
-    'position:fixed;left:12px;bottom:12px;padding:6px 10px;border-radius:4px;background:rgba(0,0,0,0.5);' +
-    'color:#fff;font:13px system-ui,sans-serif;pointer-events:none;z-index:5;transition:opacity 0.3s';
-  document.body.appendChild(hint);
-  return hint;
 }
 `;
 
@@ -200,7 +239,8 @@ import { getApp, getInput, InputActionMap, RuntimeScript, scriptProp } from '@ze
  *
  * Keyboard and mouse: click to capture the mouse, WASD or the arrow keys walk, Shift runs,
  * Space jumps, the mouse looks around, the left button pushes what is in front of you.
- * Gamepad: left stick walks, LB runs, A jumps, right stick looks, RT pushes.
+ * Gamepad: left stick walks, LB runs, A jumps, right stick looks, RT pushes. Touch: the stick and
+ * the buttons of the HUD are those of a gamepad, a finger beside them looks around.
  */
 export default class extends RuntimeScript<SceneNode> {
   @scriptProp({ type: 'float', label: 'Walk Speed', description: 'Meters per second when walking', default: 3.5, minValue: 0 })
@@ -232,8 +272,6 @@ export default class extends RuntimeScript<SceneNode> {
 
   private host: SceneNode = null;
   private camera: Camera = null;
-  private hint: HTMLElement = null;
-  private crosshair: HTMLElement = null;
   private readonly actions = new InputActionMap('first-person', {
     move: {
       type: 'vector2',
@@ -245,7 +283,8 @@ export default class extends RuntimeScript<SceneNode> {
     },
     run: { type: 'button', bindings: [{ key: 'ShiftLeft' }, { key: 'ShiftRight' }, { pad: 'LB' }] },
     jump: { type: 'button', bindings: [{ key: 'Space' }, { pad: 'A' }] },
-    push: { type: 'button', bindings: [{ mouse: 0 }, { pad: 'RT' }] },
+    push: { type: 'button', bindings: [{ pad: 'RT' }] },
+    click: { type: 'button', bindings: [{ mouse: 0 }] },
     // In radians; bound in onAttached, once the mouse sensitivity is known
     look: { type: 'vector2', unbounded: true, bindings: [] }
   });
@@ -255,10 +294,13 @@ export default class extends RuntimeScript<SceneNode> {
   private jumpRequested = false;
   private pushRequested = false;
   private readonly start = new Vector3();
-  private readonly onPointerDown = () => {
-    // Mouse look needs the pointer captured, which needs a click
-    if (!getInput().pointerLocked) {
-      void getInput().requestPointerLock();
+  private readonly onPointerDown = (ev: PointerEvent) => {
+    // Mouse look needs the pointer captured, which needs a click; a finger only has to be dragged
+    if (ev.pointerType === 'mouse' && !getInput().pointerLocked) {
+      // Browsers refuse it for a moment after Escape; the next click does it then
+      getInput()
+        .requestPointerLock()
+        .catch(() => {});
     }
   };
 
@@ -280,16 +322,6 @@ export default class extends RuntimeScript<SceneNode> {
       // This script places the camera itself
       this.camera.controller = null;
     }
-    this.hint = showOverlay(
-      'position:fixed;left:12px;bottom:12px;padding:6px 10px;border-radius:4px;background:rgba(0,0,0,0.5);' +
-        'color:#fff;font:13px system-ui,sans-serif;pointer-events:none;z-index:5;transition:opacity 0.3s',
-      'Click to capture the mouse - WASD walk, Shift run, Space jump, mouse look, click to push'
-    );
-    this.crosshair = showOverlay(
-      'position:fixed;left:50%;top:50%;width:6px;height:6px;margin:-3px 0 0 -3px;border-radius:50%;' +
-        'background:rgba(255,255,255,0.8);box-shadow:0 0 2px rgba(0,0,0,0.8);pointer-events:none;z-index:5',
-      ''
-    );
   }
 
   onUpdate() {
@@ -298,12 +330,9 @@ export default class extends RuntimeScript<SceneNode> {
     this.yaw -= look.x;
     this.pitch = Math.max(-1.5, Math.min(1.5, this.pitch + look.y));
     this.jumpRequested ||= this.actions.pressed('jump');
-    // A click that captures the mouse does not push
+    // A click that captures the mouse does not push, and neither does a finger that looks around
     this.pushRequested ||=
-      this.actions.pressed('push') && (getInput().lastDevice === 'gamepad' || getInput().pointerLocked);
-    if (this.hint) {
-      this.hint.style.opacity = getInput().pointerLocked ? '0' : '1';
-    }
+      this.actions.pressed('push') || (this.actions.pressed('click') && getInput().pointerLocked);
   }
 
   onFixedUpdate(dt: number) {
@@ -355,10 +384,6 @@ export default class extends RuntimeScript<SceneNode> {
     getApp().off('pointerdown', this.onPointerDown);
     getInput().removeActionMap(this.actions);
     getInput().exitPointerLock();
-    this.hint?.remove();
-    this.crosshair?.remove();
-    this.hint = null;
-    this.crosshair = null;
     this.camera = null;
     this.host = null;
   }
@@ -383,18 +408,6 @@ export default class extends RuntimeScript<SceneNode> {
     }
   }
 }
-
-/** An element over the page, without the mouse reaching it */
-function showOverlay(style: string, text: string) {
-  if (typeof document === 'undefined') {
-    return null;
-  }
-  const element = document.createElement('div');
-  element.textContent = text;
-  element.style.cssText = style;
-  document.body.appendChild(element);
-  return element;
-}
 `;
 
 export const ORBIT_VIEWER_SCRIPT = `import { Vector3 } from '@zephyr3d/base';
@@ -403,8 +416,9 @@ import { getInput, InputActionMap, RuntimeScript, scriptProp } from '@zephyr3d/s
 
 /**
  * Orbit viewer for presenting a model. Attach it to the scene's camera: dragging with the left
- * mouse button turns the view around the target, the wheel zooms, and after a few seconds
- * without input the view turns slowly on its own. Gamepad: right stick turns, D-pad zooms.
+ * mouse button or a finger turns the view around the target, the wheel or two fingers zoom, and
+ * after a few seconds without input the view turns slowly on its own. Gamepad: right stick turns,
+ * D-pad zooms.
  *
  * The view starts from where the camera is placed in the editor.
  */
@@ -443,6 +457,7 @@ export default class extends RuntimeScript<Camera> {
       unbounded: true,
       bindings: [
         { wheel: 'y', scale: 0.001 },
+        { pointer: 'pinch', scale: -0.005 },
         { pad: 'DPadDown', scale: 1, perSecond: true },
         { pad: 'DPadUp', scale: -1, perSecond: true }
       ]

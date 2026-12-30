@@ -1,5 +1,5 @@
 import { Matrix4x4, Quaternion, Vector3, Vector4, DRef, DWeakRef, Disposable } from '@zephyr3d/base';
-import type { Scene, SceneNode } from '@zephyr3d/scene';
+import type { LocalFogVolume, Scene, SceneNode } from '@zephyr3d/scene';
 import { TetrahedronFrameShape } from '@zephyr3d/scene';
 import {
   BoundingBox,
@@ -13,8 +13,12 @@ import type { EditorPluginManager } from '../core/plugin';
 
 const PROXY_NAME = '$__PROXY__$';
 const PROXY_FACTORY_ID_KEY = '$__PROXY_FACTORY_ID__$';
-/** Color of the wireframe sphere drawn for a local fog volume */
+/** Color of the wireframe drawn for a local fog volume that adds fog */
 const FOG_VOLUME_PROXY_COLOR = new Vector4(200 / 255, 1, 1, 1);
+/** Color of the wireframe drawn for one that clears fog */
+const FOG_CLEARING_PROXY_COLOR = new Vector4(1, 0.7, 0.25, 1);
+/** Color of the wireframe inside that one, where its fade ends */
+const FOG_CLEARING_FADE_PROXY_COLOR = new Vector4(0.55, 0.38, 0.14, 1);
 /** Segments of each great circle of the local fog volume's wireframe sphere */
 const FOG_VOLUME_PROXY_SEGMENTS = 48;
 /** Color of the loudspeaker drawn for a sound emitter */
@@ -88,10 +92,10 @@ export class NodeProxy extends Disposable {
   private readonly _rectLightPrimitive: DRef<Primitive>;
   private readonly _perspectiveCameraPrimitive: DRef<TetrahedronFrameShape>;
   private readonly _fogVolumePrimitive: DRef<Primitive>;
+  private readonly _fogBoxPrimitive: DRef<Primitive>;
   private readonly _soundEmitterPrimitive: DRef<Primitive>;
   private readonly _lightProxyMaterial: DRef<UnlitMaterial>;
   private _fogVolumesVisible: boolean;
-  private _fogVolumeSources: DWeakRef<SceneNode>[];
   private _soundEmittersVisible: boolean;
   private _soundEmitterSources: DWeakRef<SceneNode>[];
   private _scene: Scene;
@@ -107,11 +111,11 @@ export class NodeProxy extends Disposable {
     this._rectLightPrimitive = new DRef();
     this._perspectiveCameraPrimitive = new DRef();
     this._fogVolumePrimitive = new DRef();
+    this._fogBoxPrimitive = new DRef();
     this._soundEmitterPrimitive = new DRef();
     this._lightProxyMaterial = new DRef(new UnlitMaterial());
     this._proxyList = [];
     this._fogVolumesVisible = true;
-    this._fogVolumeSources = [];
     this._soundEmittersVisible = true;
     this._soundEmitterSources = [];
   }
@@ -151,7 +155,7 @@ export class NodeProxy extends Disposable {
       });
     }
   }
-  /** Whether the wireframe spheres of local fog volumes are drawn, and so can be clicked */
+  /** Whether the wireframes of local fog volumes are drawn, and so can be clicked */
   get fogVolumesVisible() {
     return this._fogVolumesVisible;
   }
@@ -163,6 +167,18 @@ export class NodeProxy extends Disposable {
         if (proxy) {
           proxy.showState = val ? 'inherit' : 'hidden';
         }
+      }
+    }
+  }
+  /**
+   * Brings the wireframes of the local fog volumes up to date. Their size depends on the world
+   * transform and on properties that also change by undo, by animation and by tools, so the view
+   * does this every frame.
+   */
+  updateFogVolumes() {
+    if (this._fogVolumesVisible) {
+      for (const volume of this._scene?.localFogVolumes ?? []) {
+        this.updateProxy(volume);
       }
     }
   }
@@ -207,13 +223,6 @@ export class NodeProxy extends Disposable {
       }
       this.updateProxy(src);
       this._proxyList.push(new DWeakRef(proxy));
-      if (src.isLocalFogVolume()) {
-        // The sphere keeps its radius along every axis, so the wireframe follows any change of the
-        // world transform, the parents' included, not only the edits made through the inspector
-        src.off('transformchanged', this.onFogVolumeTransformChanged, this);
-        src.on('transformchanged', this.onFogVolumeTransformChanged, this);
-        this._fogVolumeSources.push(new DWeakRef(src));
-      }
       if (src instanceof SoundEmitter && !this._soundEmitterSources.some((ref) => ref.get() === src)) {
         this._soundEmitterSources.push(new DWeakRef(src));
       }
@@ -253,15 +262,7 @@ export class NodeProxy extends Disposable {
             proxy.scale.setXYZ(src.width, src.height, 1);
           }
         } else if (src.isLocalFogVolume()) {
-          (material as UnlitMaterial).albedoColor = FOG_VOLUME_PROXY_COLOR;
-          // A unit sphere scaled against the volume's own world scale, so its world radius is the
-          // radius of the fog along every axis
-          const m = src.worldMatrix;
-          const radius = src.radius;
-          const sx = Math.hypot(m[0], m[1], m[2]);
-          const sy = Math.hypot(m[4], m[5], m[6]);
-          const sz = Math.hypot(m[8], m[9], m[10]);
-          proxy.scale.setXYZ(sx > 0 ? radius / sx : 0, sy > 0 ? radius / sy : 0, sz > 0 ? radius / sz : 0);
+          this.updateFogVolumeProxy(src, proxy);
         } else if (src instanceof SoundEmitter) {
           (material as UnlitMaterial).albedoColor = SOUND_EMITTER_PROXY_COLOR;
         } else if (src instanceof PerspectiveCamera) {
@@ -301,24 +302,73 @@ export class NodeProxy extends Disposable {
     this._rectLightPrimitive.dispose();
     this._perspectiveCameraPrimitive.dispose();
     this._fogVolumePrimitive.dispose();
+    this._fogBoxPrimitive.dispose();
     this._soundEmitterPrimitive.dispose();
     this._lightProxyMaterial.dispose();
     for (const ref of this._proxyList) {
       ref.dispose();
     }
     this._proxyList = [];
-    for (const ref of this._fogVolumeSources) {
-      ref.get()?.off('transformchanged', this.onFogVolumeTransformChanged, this);
-      ref.dispose();
-    }
-    this._fogVolumeSources = [];
     for (const ref of this._soundEmitterSources) {
       ref.dispose();
     }
     this._soundEmitterSources = [];
   }
-  private onFogVolumeTransformChanged(node: SceneNode) {
-    this.updateProxy(node);
+  /** Touches only what has changed, being called every frame */
+  private updateFogVolumeProxy(src: LocalFogVolume, proxy: Mesh) {
+    const clears = src.mode === 'clear';
+    const primitive = src.isBox ? this.getFogBoxPrimitive() : this.getFogSpherePrimitive();
+    const setMesh = (mesh: Mesh, color: Vector4, scale: Vector3) => {
+      if (mesh.primitive !== primitive) {
+        mesh.primitive = primitive;
+      }
+      const material = mesh.material as UnlitMaterial;
+      if (!material.albedoColor.equalsTo(color)) {
+        material.albedoColor = color;
+      }
+      if (!mesh.scale.equalsTo(scale)) {
+        mesh.scale.set(scale);
+      }
+    };
+    // A unit sphere or box scaled against the volume's own world scale, so that its world size is
+    // that of the fog along every axis
+    const m = src.worldMatrix;
+    const half = src.halfExtents;
+    const scales = [
+      Math.hypot(m[0], m[1], m[2]),
+      Math.hypot(m[4], m[5], m[6]),
+      Math.hypot(m[8], m[9], m[10])
+    ];
+    setMesh(
+      proxy,
+      clears ? FOG_CLEARING_PROXY_COLOR : FOG_VOLUME_PROXY_COLOR,
+      new Vector3(
+        scales[0] > 0 ? half.x / scales[0] : 0,
+        scales[1] > 0 ? half.y / scales[1] : 0,
+        scales[2] > 0 ? half.z / scales[2] : 0
+      )
+    );
+    // Where the fade ends, inside of it
+    const fade = clears ? Math.min(src.clearFade, half.x, half.y, half.z) : 0;
+    let inner = proxy.children[0] as Mesh | undefined;
+    if (fade > 0) {
+      if (!inner) {
+        inner = new Mesh(this._scene, primitive, this._lightProxyMaterial.get().createInstance());
+        inner.name = PROXY_NAME;
+        inner.sealed = true;
+        inner.castShadow = false;
+        inner.gpuPickable = false;
+        inner.parent = proxy;
+      }
+      setMesh(
+        inner,
+        FOG_CLEARING_FADE_PROXY_COLOR,
+        new Vector3((half.x - fade) / half.x, (half.y - fade) / half.y, (half.z - fade) / half.z)
+      );
+    }
+    if (inner) {
+      inner.showState = fade > 0 ? 'inherit' : 'hidden';
+    }
   }
   private createBuiltinProxy(src: SceneNode) {
     if (src.isPunctualLight() && src.isDirectionLight()) {
@@ -449,6 +499,26 @@ export class NodeProxy extends Disposable {
     );
   }
   private getLocalFogVolumeProxyMesh() {
+    return new Mesh(
+      this._scene,
+      this.getFogSpherePrimitive(),
+      this._lightProxyMaterial.get().createInstance()
+    );
+  }
+  /** Edges of a box reaching from -1 to 1 */
+  private getFogBoxPrimitive() {
+    if (!this._fogBoxPrimitive.get()) {
+      this._fogBoxPrimitive.set(
+        NodeProxy.createLinePrimitive(
+          [-1, -1, -1, 1, -1, -1, 1, -1, 1, -1, -1, 1, -1, 1, -1, 1, 1, -1, 1, 1, 1, -1, 1, 1],
+          [0, 1, 1, 2, 2, 3, 3, 0, 4, 5, 5, 6, 6, 7, 7, 4, 0, 4, 1, 5, 2, 6, 3, 7],
+          new BoundingBox(new Vector3(-1, -1, -1), new Vector3(1, 1, 1))
+        )
+      );
+    }
+    return this._fogBoxPrimitive.get();
+  }
+  private getFogSpherePrimitive() {
     if (!this._fogVolumePrimitive.get()) {
       // Three great circles of a unit sphere, one about each axis
       const vertices: number[] = [];
@@ -478,11 +548,7 @@ export class NodeProxy extends Disposable {
         )
       );
     }
-    return new Mesh(
-      this._scene,
-      this._fogVolumePrimitive.get(),
-      this._lightProxyMaterial.get().createInstance()
-    );
+    return this._fogVolumePrimitive.get();
   }
   private getSoundEmitterProxyMesh() {
     if (!this._soundEmitterPrimitive.get()) {

@@ -85,6 +85,9 @@ import { getAssetInfo, searchAssets } from './mcpassetquery';
 import { callAssetReferenceTool } from './mcpassetreferences';
 import { AssetReferenceService } from '../core/services/assetreferences';
 import { generateTexture } from './mcptexture';
+import { callUITool } from './mcpui';
+import { saveAllSessions } from '../core/services/editedassets';
+import { LanguageSessions } from '../core/services/languagesessions';
 import { buildProjectTool, getProjectSettingsTool, setProjectSettingsTool } from './mcpproject';
 import { captureOnNextFrame } from './capture';
 import {
@@ -141,6 +144,7 @@ import { applyRoadTerrain } from './roadterrain';
 import { findMcpNode, mcpNodeId, mcpNodeIdOrNull } from './mcpnodeid';
 import { findNodes, sceneChildren, sceneOutline } from './mcpoutline';
 import { captureSceneViews } from './mcpcapture';
+import { childrenInBounds } from './misc';
 import {
   AssetFile,
   copyAssetFile,
@@ -1580,6 +1584,19 @@ async function openPlayWindow(editor: Editor, params: any): Promise<any> {
   if (!(await ProjectService.VFS.exists(scene))) {
     return { err: `Scene file not found: ${scene}` };
   }
+  try {
+    await saveAllSessions();
+  } catch (err) {
+    return { err: `Saving the user interfaces before playing failed: ${err}` };
+  }
+  await LanguageSessions.settle();
+  const language = typeof params.language === 'string' ? params.language.trim() : '';
+  if (language && !getEngine().locale.findLanguage(language)) {
+    const known = getEngine().locale.languages.map(({ language }) => language);
+    return {
+      err: `The project has no language like '${language}', ${known.length > 0 ? `it has ${known.join(', ')}` : 'it has none'}`
+    };
+  }
   const mode = params.mode === 'realtime' ? 'realtime' : 'step';
   const fixedDt = Number(params.fixed_dt_ms) > 0 ? Number(params.fixed_dt_ms) : 1000 / 60;
   const width = Math.round(Math.min(2560, Math.max(320, Number(params.width) || 960)));
@@ -1595,6 +1612,9 @@ async function openPlayWindow(editor: Editor, params: any): Promise<any> {
   url.searchParams.set('playToken', String(params.play_token ?? ''));
   url.searchParams.set('fixedDt', String(fixedDt));
   url.searchParams.set('dpr', '1');
+  if (language) {
+    url.searchParams.set('language', language);
+  }
   url.searchParams.set(
     'device',
     params.device === 'webgl2' || params.device === 'webgpu' ? params.device : getDevice().type
@@ -3510,6 +3530,20 @@ ${err.stack}`
       return await getAssetInfo(params);
     case 'texture_generate':
       return await generateTexture(params);
+    case 'ui_create':
+    case 'ui_get_tree':
+    case 'ui_edit':
+    case 'ui_undo':
+    case 'ui_get_classes':
+    case 'ui_screenshot':
+    case 'ui_check':
+    case 'atlas_create':
+    case 'atlas_get':
+    case 'atlas_edit':
+    case 'language_get':
+    case 'language_edit':
+      // Names of properties are given as the tools take them
+      return new VerbatimJson((await callUITool(method, params)) as JsonValue);
     case 'asset_read_directory': {
       try {
         const info = await ProjectService.getCurrentProjectInfo();
@@ -4602,6 +4636,11 @@ ${err.stack}`
         }
         savedScene = scenePath;
       }
+      try {
+        await saveAllSessions();
+      } catch (err) {
+        return { err: `Saving the user interfaces before building failed: ${err}` };
+      }
       return await buildProjectTool(editor, params, savedScene);
     }
     case 'deleteProject': {
@@ -5300,7 +5339,7 @@ ${err.stack}`
           max[2] = Math.max(max[2], hi.z);
         }
         if (includeChildren) {
-          for (const child of node.children) {
+          for (const child of childrenInBounds(node)) {
             visit(child);
           }
         }

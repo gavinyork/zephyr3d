@@ -10,6 +10,7 @@ import { runHeadlessCapture } from './helpers/headless';
 import { readPlaySessionOptions, runPlaySession } from './helpers/playbridge';
 import type { ProjectSettings } from './core/services/project';
 import { ProjectService } from './core/services/project';
+import { LanguageSessions } from './core/services/languagesessions';
 import { isDesktopApp } from './core/services/desktop';
 import {
   parseDeviceProfile,
@@ -187,6 +188,15 @@ function isEditableShortcutTarget(target: EventTarget | null) {
 
 editorApp.ready().then(async () => {
   ProjectService.attachDerivedData();
+  getEngine().ui.theme = settings?.uiTheme ?? '';
+  getEngine().ui.touchControls = settings?.touchControls ?? 'auto';
+  if (editorMode !== 'editor') {
+    const { locale } = getEngine();
+    // All projects are shown at the same address
+    locale.storageKey = `zephyr3d.language:${project}`;
+    // The language chosen for previews in the editor, or for a play session; else as in the finished game
+    await locale.setLanguages(settings?.languages ?? [], searchParams.get('language') ?? undefined);
+  }
   getEngine().resourceManager.setModelLoader('model/gltf+json', new GLTFImporter());
   getEngine().resourceManager.setModelLoader('model/gltf-binary', new GLTFImporter());
   getEngine().resourceManager.setModelLoader('model/fbx', new FBXImporter());
@@ -282,6 +292,7 @@ editorApp.ready().then(async () => {
     editor.registerModules();
     await editor.loadBuiltinPlugins();
     installEditorMCPBridge(editor);
+    LanguageSessions.start();
     getInput().use(editor.handleEvent.bind(editor));
 
     if (isDesktopApp()) {

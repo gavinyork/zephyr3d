@@ -25,6 +25,8 @@ import type { ProjectBuildOptions, ProjectInfo, ProjectSettings } from './servic
 import { ProjectService } from './services/project';
 import { ElectronFS } from './services/electronfs';
 import { Dialog } from '../views/dlg/dlg';
+import { closeAllSessions } from './services/editedassets';
+import { getLanguageInfos } from './services/languagesessions';
 import { ZipDownloader } from '../helpers/downloader';
 import { CodeEditor } from '../components/codeeditor';
 import { buildForEndUser, projectUsesPhysics } from './build/build';
@@ -760,6 +762,7 @@ export class Editor {
         return;
       }
       this._codeEditor = null;
+      closeAllSessions();
       this.deleteAllDependences();
       this._currentProject.lastEditScene = lastScenePath ?? '';
       await this.saveProject();
@@ -1150,6 +1153,9 @@ export class Editor {
       );
       return;
     }
+    if (!(await Dialog.ensureAssetsSaved())) {
+      return;
+    }
     const options = await this.editBuildOptions('Build', this.isDistOnDisk());
     if (!options) {
       return;
@@ -1242,7 +1248,8 @@ export class Editor {
     }
     options ??= settings.build ?? {};
     const physics = await projectUsesPhysics(ProjectService.VFS);
-    const srcIndexTS = generateIndexTS(settings, physics, options.debugOverlayHotkey);
+    const languages = await getLanguageInfos();
+    const srcIndexTS = generateIndexTS(settings, physics, options.debugOverlayHotkey, languages);
     const srcVFS = new MemoryFS();
     const distVFS = new MemoryFS();
     // eslint-disable-next-line no-restricted-syntax -- not project assets

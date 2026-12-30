@@ -24,6 +24,7 @@
     - [Physical Lighting Mode](en/lighting-physical.md)
   - Environment
     - [Sky](en/sky.md)
+    - [Fog](en/fog.md)
     - [Water](en/water.md)
     - [Terrain](en/terrain-runtime.md)
     - [Foliage](en/foliage.md)
@@ -48,6 +49,16 @@
     - [Character Controller](en/physics-character.md)
     - [Camera Collision](en/physics-camera.md)
     - [Vehicles](en/physics-vehicle.md)
+  - User Interface
+    - [Game Interfaces](en/gui-intro.md)
+    - [Layout and Screen Sizes](en/gui-layout.md)
+    - [Controls and Appearance](en/gui-controls.md)
+    - [Data Binding](en/gui-data.md)
+    - [Languages](en/gui-language.md)
+    - [Drag and Drop](en/gui-drag.md)
+    - [Playing on a Touch Screen](en/gui-touch.md)
+    - [Following Objects in the Scene](en/gui-scene.md)
+    - [Custom Elements](en/gui-custom.md)
   - PostProcessing
     - [Overview](en/posteffect-intro.md)
     - [Tonemapping](en/posteffect-tonemap.md)
@@ -122,6 +133,10 @@
 
   - Physics
     - [Physics in the Editor](en/editor/physics.md)
+
+  - User Interface
+    - [Making an Interface](en/editor/gui.md)
+    - [Themes, Atlases and Reuse](en/editor/gui-theme-atlas.md)
 
   - Animation
     - [Overview](en/editor/animation-overview.md)

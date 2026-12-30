@@ -47,6 +47,8 @@ export class Renderer extends Disposable {
   private readonly _program: GPUProgram;
   /** @internal */
   private readonly _textureSampler: TextureSampler;
+  /** For textures that are to be shown with sharp texels when they are enlarged */
+  private readonly _nearestSampler: TextureSampler;
   /** @internal */
   private readonly _programTexture: GPUProgram;
   /** @internal */
@@ -88,6 +90,11 @@ export class Renderer extends Disposable {
     this._bindGroupTextures = new WeakMap();
     this._textureSampler = this._device.createSampler({
       magFilter: 'linear',
+      minFilter: 'linear',
+      mipFilter: 'none'
+    });
+    this._nearestSampler = this._device.createSampler({
+      magFilter: 'nearest',
       minFilter: 'linear',
       mipFilter: 'none'
     });
@@ -284,7 +291,13 @@ export class Renderer extends Disposable {
           let info = this._bindGroupTextures.get(drawCommand.texture);
           if (!info) {
             info = [this._device.createBindGroup(this._programTexture.bindGroupLayouts[0]), -1];
-            info[0].setTexture('tex', drawCommand.texture, this._textureSampler);
+            info[0].setTexture(
+              'tex',
+              drawCommand.texture,
+              drawCommand.texture.samplerOptions?.magFilter === 'nearest'
+                ? this._nearestSampler
+                : this._textureSampler
+            );
             this._bindGroupTextures.set(drawCommand.texture, info);
           }
           if (info[1] !== this._tag) {
@@ -360,6 +373,7 @@ export class Renderer extends Disposable {
     this._program?.dispose();
     this._programTexture?.dispose();
     this._textureSampler?.dispose();
+    this._nearestSampler?.dispose();
   }
   /** @internal */
   private createStateSet() {
@@ -397,13 +411,7 @@ export class Renderer extends Disposable {
       fragment(pb) {
         this.$outputs.outColor = pb.vec4();
         if (diffuseMap) {
-          this.tex = pb.tex2D().uniform(0).withSampler({
-            minFilter: 'linear',
-            magFilter: 'linear',
-            mipFilter: 'none',
-            addressU: 'clamp',
-            addressV: 'clamp'
-          });
+          this.tex = pb.tex2D().uniform(0);
         }
         pb.main(function () {
           if (diffuseMap) {

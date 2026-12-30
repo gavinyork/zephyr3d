@@ -1,4 +1,8 @@
 import type { VisualScene } from './types';
+import { uiAtlas, uiControls, uiShapes, uiText, uiTheme } from './scenes/ui';
+import { uiNodes } from './scenes/ui-nodes';
+import { uiTouch } from './scenes/ui-touch';
+import { text3d } from './scenes/text';
 import { sanityOrientation } from './scenes/sanity-orientation';
 import {
   hair,
@@ -118,6 +122,13 @@ import {
 } from './scenes/instance-culling';
 import { physicsDrop, physicsJoints, physicsMeshGround, physicsVehicle } from './scenes/physics';
 import { CLOUD_SHAPING_SCENES } from './scenes/volumetric-clouds';
+import {
+  LOCAL_FOG_CHECKS,
+  localFogClearAnalytic,
+  localFogClearInside,
+  localFogClearPartial,
+  localFogClearVolumetric
+} from './scenes/local-fog';
 
 /**
  * Every scene, in a fixed order.
@@ -253,11 +264,26 @@ export const SCENES: VisualScene[] = [
   physicsDrop,
   physicsMeshGround,
   physicsJoints,
-  physicsVehicle
+  physicsVehicle,
+  // Local fog volumes.
+  localFogClearAnalytic,
+  localFogClearVolumetric,
+  localFogClearInside,
+  localFogClearPartial,
+  // Text in the scene.
+  text3d,
+  // User interface.
+  uiShapes,
+  uiText,
+  uiControls,
+  uiAtlas,
+  uiTheme,
+  uiNodes,
+  uiTouch
 ];
 
 export function findScene(name: string): VisualScene | undefined {
-  return SCENES.find((s) => s.name === name) ?? CLOUD_SHAPING_SCENES.find((s) => s.name === name);
+  return [SCENES, LOCAL_FOG_CHECKS, CLOUD_SHAPING_SCENES].flat().find((s) => s.name === name);
 }
 
 /** Candidate cloud scenes remain opt-in until their image baselines are reviewed. */

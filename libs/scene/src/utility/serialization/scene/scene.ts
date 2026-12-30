@@ -14,7 +14,7 @@ import type {
 import { Scene } from '../../../scene/scene';
 import { defineProps, type SerializableClass } from '../types';
 import type { Nullable } from '@zephyr3d/base';
-import { Vector2, Vector3, Vector4 } from '@zephyr3d/base';
+import { mimeTypeOf, Vector2, Vector3, Vector4 } from '@zephyr3d/base';
 import type { ResourceManager } from '../manager';
 import { JSONArray, JSONData } from '../json';
 import type { Camera } from '../../../camera';
@@ -24,6 +24,59 @@ import type { LightingMode } from '../../physical';
 import { ScenePhysicsSettings } from '../../../scene/physics_settings';
 import type { GrassRecoveryMode } from '../../../scene/grass_interaction';
 import { GrassDisturber } from '../../../scene/grass_interaction';
+
+/**
+ * An entry of {@link Scene.uiFiles} as edited and saved. It holds the path the entry had when it was
+ * read; setting it on an entry read from the scene also writes the list of the scene.
+ *
+ * @internal
+ */
+export class SceneUIFile {
+  private readonly _scene: Nullable<Scene>;
+  private readonly _index: number;
+  private _path: string;
+  /** @param scene - The scene the entry was read from, null for one made on its own */
+  constructor(scene: Nullable<Scene> = null, index = -1) {
+    this._scene = scene;
+    this._index = index;
+    this._path = scene?.uiFiles[index] ?? '';
+  }
+  get path() {
+    return this._path;
+  }
+  set path(path: string) {
+    this._path = path;
+    if (this._scene && this._index < this._scene.uiFiles.length) {
+      this._scene.uiFiles = this._scene.uiFiles.map((old, i) => (i === this._index ? path : old));
+    }
+  }
+}
+
+/** @internal */
+export function getSceneUIFileClass(): SerializableClass {
+  return {
+    ctor: SceneUIFile,
+    name: 'SceneUIFile',
+    noTitle: true,
+    getProps() {
+      return defineProps([
+        {
+          name: 'File',
+          description: 'User interface file to show over the scene when it runs',
+          type: 'string',
+          default: '',
+          options: { mimeTypes: [mimeTypeOf('.zui')] },
+          get(this: SceneUIFile, value) {
+            value.str[0] = this.path;
+          },
+          set(this: SceneUIFile, value) {
+            this.path = value.str[0] ?? '';
+          }
+        }
+      ]);
+    }
+  };
+}
 
 /** @internal */
 export function getSceneClass(manager: ResourceManager): SerializableClass {
@@ -2771,6 +2824,43 @@ export function getSceneClass(manager: ResourceManager): SerializableClass {
               attachments.splice(index, 1);
               this.scripts = attachments;
             }
+          }
+        },
+        {
+          name: 'UIFiles',
+          description:
+            'User interfaces shown over the scene when it runs, such as its HUD. Later ones cover earlier ones',
+          type: 'object_array',
+          default: [],
+          options: {
+            group: 'User Interface',
+            label: 'Files',
+            objectTypes: [SceneUIFile],
+            inlineObjectArray: true,
+            elementLabel: 'UI File'
+          },
+          isNullable() {
+            return false;
+          },
+          get(this: Scene, value) {
+            value.object = this.uiFiles.map((_path, index) => new SceneUIFile(this, index));
+          },
+          set(this: Scene, value) {
+            this.uiFiles = ((value.object ?? []) as unknown[])
+              .filter((item): item is SceneUIFile => item instanceof SceneUIFile)
+              .map((item) => item.path);
+          },
+          create() {
+            return new SceneUIFile();
+          },
+          add(this: Scene, value, index) {
+            const item = value?.object?.[0];
+            const paths = [...this.uiFiles];
+            paths.splice(index ?? paths.length, 0, item instanceof SceneUIFile ? item.path : '');
+            this.uiFiles = paths;
+          },
+          delete(this: Scene, index) {
+            this.uiFiles = this.uiFiles.filter((_path, i) => i !== index);
           }
         },
         {

@@ -6,8 +6,9 @@ import core from './core.mjs';
 import nodes from './nodes.mjs';
 import runtime from './runtime.mjs';
 import scene from './scene.mjs';
+import ui from './ui.mjs';
 import world from './world.mjs';
 
-export const TOOL_OUTPUT_SCHEMAS = { ...core, ...scene, ...nodes, ...world, ...runtime };
+export const TOOL_OUTPUT_SCHEMAS = { ...core, ...scene, ...nodes, ...world, ...runtime, ...ui };
 
 export { validateInput, validateOutput } from './schema.mjs';

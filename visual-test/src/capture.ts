@@ -92,6 +92,7 @@ export class SceneCapturer {
           return true;
         },
         afterRender: () => {
+          def.overlay?.(this._framebuffer);
           if (activeTimestampQuery !== null) {
             device.endTimestampQuery(activeTimestampQuery);
             activeTimestampQuery = null;

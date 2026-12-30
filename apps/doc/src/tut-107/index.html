@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Zephyr3d Audio</title>
+    <style>
+      * {
+        margin: 0;
+        padding: 0;
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+      }
+      canvas {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        z-index: 0;
+      }
+      .panel {
+        position: absolute;
+        top: 8px;
+        z-index: 10;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        max-width: calc(100vw - 16px);
+        max-height: calc(100vh - 16px);
+        overflow-y: auto;
+        padding: 8px;
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        border-radius: 6px;
+        background: rgba(15, 20, 28, 0.78);
+        color: #f4f7fb;
+        color-scheme: dark;
+        font:
+          12px/1.25 system-ui,
+          -apple-system,
+          BlinkMacSystemFont,
+          'Segoe UI',
+          sans-serif;
+        backdrop-filter: blur(8px);
+      }
+      #ui {
+        left: 8px;
+        width: 280px;
+      }
+      #log-panel {
+        right: 8px;
+        width: 300px;
+      }
+      .panel label {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        white-space: nowrap;
+      }
+      .panel label > span:first-child {
+        min-width: 64px;
+      }
+      .panel select,
+      .panel input[type='range'] {
+        flex: 1;
+        min-width: 0;
+      }
+      .panel select {
+        min-height: 22px;
+        padding: 0 4px;
+        border: 1px solid rgba(255, 255, 255, 0.2);
+        border-radius: 4px;
+        background: #222b36;
+        color: inherit;
+        font: inherit;
+        cursor: pointer;
+      }
+      .panel input[type='url'] {
+        flex: 3;
+        min-width: 0;
+        min-height: 22px;
+        padding: 0 4px;
+        border: 1px solid rgba(255, 255, 255, 0.2);
+        border-radius: 4px;
+        background: #222b36;
+        color: inherit;
+        font: inherit;
+      }
+      .panel option {
+        background: #1b2430;
+        color: #f4f7fb;
+      }
+      .panel input[type='range'],
+      .panel input[type='checkbox'] {
+        accent-color: #7fb2ff;
+        cursor: pointer;
+      }
+      .panel .value {
+        min-width: 36px;
+        text-align: right;
+        font-variant-numeric: tabular-nums;
+      }
+      .panel .buttons {
+        display: flex;
+        gap: 4px;
+      }
+      .panel button {
+        flex: 1;
+        min-height: 24px;
+        border: 1px solid rgba(255, 255, 255, 0.2);
+        border-radius: 4px;
+        background: #222b36;
+        color: inherit;
+        font: inherit;
+        cursor: pointer;
+      }
+      .panel button:hover {
+        background: #2f3b4a;
+      }
+      .panel h2 {
+        margin-top: 2px;
+        font-size: 12px;
+        font-weight: 600;
+        opacity: 0.85;
+      }
+      .panel .note {
+        opacity: 0.7;
+        white-space: normal;
+      }
+      #status {
+        font-variant-numeric: tabular-nums;
+        white-space: pre;
+      }
+      #log {
+        font:
+          11px/1.35 ui-monospace,
+          SFMono-Regular,
+          Consolas,
+          monospace;
+        white-space: pre;
+        overflow: hidden;
+      }
+      #hint {
+        position: absolute;
+        left: 50%;
+        bottom: 24px;
+        z-index: 10;
+        transform: translateX(-50%);
+        padding: 8px 14px;
+        border-radius: 6px;
+        background: rgba(255, 210, 127, 0.92);
+        color: #1b2430;
+        font:
+          600 13px/1.25 system-ui,
+          sans-serif;
+        pointer-events: none;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="my-canvas"></canvas>
+    <div id="ui" class="panel" aria-label="Audio options">
+      <div id="status"></div>
+      <h2>Music</h2>
+      <label>
+        <span>Track</span>
+        <select id="track-select">
+          <option value="a" selected>A</option>
+          <option value="b">B</option>
+          <option value="old">A (old path)</option>
+        </select>
+      </label>
+      <label>
+        <span>Stream</span>
+        <input id="stream-check" type="checkbox" checked />
+      </label>
+      <div class="buttons">
+        <button type="button" id="music-play">Play</button>
+        <button type="button" id="music-pause">Pause</button>
+        <button type="button" id="music-stop">Stop</button>
+      </div>
+      <label>
+        <span>Fade curve</span>
+        <select id="curve-select">
+          <option value="linear">Linear</option>
+          <option value="logarithmic" selected>Logarithmic</option>
+          <option value="scurve">S-curve</option>
+          <option value="sin">Sine (equal power)</option>
+        </select>
+      </label>
+      <label>
+        <span>Crossfade</span>
+        <input id="fade-range" type="range" min="0" max="4" step="0.1" value="1.5" />
+        <span id="fade-value" class="value"></span>
+      </label>
+      <label>
+        <span>Pitch</span>
+        <input id="pitch-range" type="range" min="0.5" max="2" step="0.01" value="1" />
+        <span id="pitch-value" class="value"></span>
+      </label>
+      <label>
+        <span>Loop</span>
+        <input id="loop-check" type="checkbox" checked />
+      </label>
+      <label>
+        <span>Own file</span>
+        <input id="file-input" type="file" accept="audio/*,.ogg,.opus,.m4a,.flac" />
+      </label>
+      <label>
+        <span>URL</span>
+        <input id="url-input" type="url" placeholder="https://… (needs CORS)" />
+        <button type="button" id="url-play">Play</button>
+      </label>
+      <h2>Effects</h2>
+      <div class="buttons">
+        <button type="button" id="blip">Blip</button>
+        <button type="button" id="burst">Burst ×48</button>
+        <button type="button" id="ambient">Ambient</button>
+      </div>
+      <div class="buttons">
+        <button type="button" data-region="0">Coin</button>
+        <button type="button" data-region="1">Laser</button>
+        <button type="button" data-region="2">Jump</button>
+        <button type="button" data-region="3">Boom</button>
+      </div>
+      <h2>Buses</h2>
+      <div id="buses"></div>
+      <div class="note">
+        Music starts on the first click or key press: browsers keep pages silent until the user interacts.
+        Choosing a track crossfades to it. Streamed, a track repeats whole, intro included; decoded, its intro
+        plays once.
+      </div>
+    </div>
+    <div id="log-panel" class="panel" aria-label="Audio events">
+      <h2>Events</h2>
+      <div id="log"></div>
+    </div>
+    <div id="hint" hidden>Click anywhere to enable sound</div>
+    <script type="module" src="js/tut-107.js"></script>
+  </body>
+</html>

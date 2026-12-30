@@ -1,6 +1,7 @@
 import { Vector3 } from '@zephyr3d/base';
 import type { SceneNode } from '../../../scene';
 import { GraphNode } from '../../../scene';
+import type { LocalFogVolumeClearShape, LocalFogVolumeMode } from '../../../scene/local_fog_volume';
 import { LocalFogVolume } from '../../../scene/local_fog_volume';
 import { defineProps, type SerializableClass } from '../types';
 
@@ -18,12 +19,80 @@ export function getLocalFogVolumeClass(): SerializableClass {
     getProps() {
       return defineProps([
         {
+          name: 'Mode',
+          description:
+            'Add Fog puts a sphere of fog into the scene. Clear Fog takes fog away instead, such as from a room the fog outside should not reach into',
+          type: 'string',
+          default: 'add',
+          options: { enum: { labels: ['Add Fog', 'Clear Fog'], values: ['add', 'clear'] } },
+          get(this: LocalFogVolume, value) {
+            value.str[0] = this.mode;
+          },
+          set(this: LocalFogVolume, value) {
+            this.mode = value.str[0] as LocalFogVolumeMode;
+          }
+        },
+        {
+          name: 'ClearAmount',
+          description:
+            'How much of the fog is taken away inside the volume: 1 leaves the air clear, lower values leave a thin haze. Local fog volumes with a higher sort priority keep their fog',
+          type: 'float',
+          default: 1,
+          options: { animatable: true, minValue: 0, maxValue: 1 },
+          isValid(this: LocalFogVolume) {
+            return this.mode === 'clear';
+          },
+          get(this: LocalFogVolume, value) {
+            value.num[0] = this.clearAmount;
+          },
+          set(this: LocalFogVolume, value) {
+            this.clearAmount = value.num[0];
+          }
+        },
+        {
+          name: 'ClearShape',
+          description:
+            'Shape of the cleared space. A box follows the scale of the node along each axis and fits rooms; a sphere keeps the same radius all round',
+          type: 'string',
+          default: 'box',
+          options: { enum: { labels: ['Box', 'Sphere'], values: ['box', 'sphere'] } },
+          isValid(this: LocalFogVolume) {
+            return this.mode === 'clear';
+          },
+          get(this: LocalFogVolume, value) {
+            value.str[0] = this.clearShape;
+          },
+          set(this: LocalFogVolume, value) {
+            this.clearShape = value.str[0] as LocalFogVolumeClearShape;
+          }
+        },
+        {
+          name: 'ClearFade',
+          description:
+            'Distance from the edge of the volume inwards, in world units, over which the fog thins out. Small values keep the transition hidden inside walls; larger ones hide the edge where the volume ends in the open',
+          type: 'float',
+          default: 0.2,
+          options: { animatable: true, minValue: 0 },
+          isValid(this: LocalFogVolume) {
+            return this.mode === 'clear';
+          },
+          get(this: LocalFogVolume, value) {
+            value.num[0] = this.clearFade;
+          },
+          set(this: LocalFogVolume, value) {
+            this.clearFade = value.num[0];
+          }
+        },
+        {
           name: 'RadialFogDensity',
           description:
             'Thickness of the fog that fills the sphere, densest at its centre and fading out towards its edge. Higher values hide more of what lies behind it. The volume only shows while this and the height fog density are both above 0',
           type: 'float',
           default: 1,
           options: { animatable: true, minValue: 0, maxValue: 2 },
+          isValid(this: LocalFogVolume) {
+            return this.mode === 'add';
+          },
           get(this: LocalFogVolume, value) {
             value.num[0] = this.radialFogExtinction;
           },
@@ -38,6 +107,9 @@ export function getLocalFogVolumeClass(): SerializableClass {
           type: 'float',
           default: 1,
           options: { animatable: true, minValue: 0, maxValue: 2 },
+          isValid(this: LocalFogVolume) {
+            return this.mode === 'add';
+          },
           get(this: LocalFogVolume, value) {
             value.num[0] = this.heightFogExtinction;
           },
@@ -53,7 +125,7 @@ export function getLocalFogVolumeClass(): SerializableClass {
           default: 1000,
           options: { animatable: true, minValue: 1, maxValue: 5000 },
           isValid(this: LocalFogVolume) {
-            return this.heightFogExtinction > 0;
+            return this.mode === 'add' && this.heightFogExtinction > 0;
           },
           get(this: LocalFogVolume, value) {
             value.num[0] = this.heightFogFalloff;
@@ -70,7 +142,7 @@ export function getLocalFogVolumeClass(): SerializableClass {
           default: 0,
           options: { animatable: true, minValue: -2, maxValue: 2 },
           isValid(this: LocalFogVolume) {
-            return this.heightFogExtinction > 0;
+            return this.mode === 'add' && this.heightFogExtinction > 0;
           },
           get(this: LocalFogVolume, value) {
             value.num[0] = this.heightFogOffset;
@@ -86,6 +158,9 @@ export function getLocalFogVolumeClass(): SerializableClass {
           type: 'float',
           default: 0.2,
           options: { animatable: true, minValue: 0, maxValue: 0.999 },
+          isValid(this: LocalFogVolume) {
+            return this.mode === 'add';
+          },
           get(this: LocalFogVolume, value) {
             value.num[0] = this.fogPhaseG;
           },
@@ -100,6 +175,9 @@ export function getLocalFogVolumeClass(): SerializableClass {
           type: 'rgb',
           default: [1, 1, 1],
           options: { animatable: true, minValue: 0, maxValue: 1 },
+          isValid(this: LocalFogVolume) {
+            return this.mode === 'add';
+          },
           get(this: LocalFogVolume, value) {
             const c = this.fogAlbedo;
             value.num[0] = c.x;
@@ -117,6 +195,9 @@ export function getLocalFogVolumeClass(): SerializableClass {
           type: 'rgb',
           default: [0, 0, 0],
           options: { animatable: true, minValue: 0 },
+          isValid(this: LocalFogVolume) {
+            return this.mode === 'add';
+          },
           get(this: LocalFogVolume, value) {
             const c = this.fogEmissive;
             value.num[0] = c.x;
@@ -134,6 +215,9 @@ export function getLocalFogVolumeClass(): SerializableClass {
           type: 'float',
           default: 0,
           options: { animatable: true, minValue: 0 },
+          isValid(this: LocalFogVolume) {
+            return this.mode === 'add';
+          },
           get(this: LocalFogVolume, value) {
             value.num[0] = this.fogStartDistance;
           },
@@ -144,7 +228,7 @@ export function getLocalFogVolumeClass(): SerializableClass {
         {
           name: 'SortPriority',
           description:
-            'Where volumes overlap, decides which is drawn in front regardless of their distance: higher values are drawn in front of lower ones',
+            'Where volumes overlap, decides which is drawn in front regardless of their distance: higher values are drawn in front of lower ones. A volume that clears fog leaves those with a higher value alone, so smoke can stay in a cleared room',
           type: 'int',
           default: 0,
           options: { minValue: -127, maxValue: 127 },

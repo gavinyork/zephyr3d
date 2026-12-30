@@ -3,26 +3,58 @@ import { GraphNode } from './graph_node';
 import type { Scene } from './scene';
 import { BoundingBox } from '../utility/bounding_volume';
 
-/** Radius in meters of a local fog volume at scale 1 */
+/** Radius in meters of a local fog volume at scale 1, half the size of one that is a box */
 const LOCAL_FOG_VOLUME_BASE_RADIUS_METERS = 5;
 
 /**
- * A sphere of fog placed in the scene: a patch of mist over a pond, smoke in a valley, haze in a
- * room.
+ * What a {@link LocalFogVolume} does.
+ *
+ * - `add`: puts a sphere of fog into the scene.
+ * - `clear`: takes fog away within it, all or a part of it.
+ *
+ * @public
+ */
+export type LocalFogVolumeMode = 'add' | 'clear';
+
+/**
+ * Shape of the space a {@link LocalFogVolume} clears of fog.
+ *
+ * @public
+ */
+export type LocalFogVolumeClearShape = 'box' | 'sphere';
+
+/**
+ * Fog placed in the scene - a patch of mist over a pond, smoke in a valley, haze in a room - or a
+ * space cleared of it, such as a room that the fog outside does not reach into.
  *
  * @remarks
- * The sphere is centred on the node and its radius is 5 meters times the largest scale of the
- * node's world transform; scaling the node unevenly keeps it a sphere. The fog inside it adds two
- * densities: one thickest at the centre and thinning out towards the surface (radial), and one
- * falling off exponentially upwards along the node's local Y axis (height), so rotating the node
- * tilts the height falloff. Both have to be above zero for the volume to show.
+ * In the `add` {@link LocalFogVolume.mode | mode} it is a sphere centred on the node, its radius 5
+ * meters times the largest scale of the node's world transform; scaling the node unevenly keeps it
+ * a sphere. The fog inside it adds two densities: one thickest at the centre and thinning out
+ * towards the surface (radial), and one falling off exponentially upwards along the node's local Y
+ * axis (height), so rotating the node tilts the height falloff. Both have to be above zero for the
+ * volume to show.
+ *
+ * In the `clear` mode it is a box or a sphere centred on the node. The box is 10 meters across at
+ * scale 1, follows the scale of each axis and turns with the node. It thins the height fog of the
+ * scene, volumetric or not, and the local fog volumes whose sort priority is not above its own, by
+ * {@link LocalFogVolume.clearAmount}. The haze of the atmosphere, clouds and the water's murk stay
+ * as they are.
  *
  * Volumes are drawn from back to front, nearest last, with the sort priority overriding the
- * distance; at most 32 are drawn per view.
+ * distance; at most 32 take part in a view.
  *
  * @public
  */
 export class LocalFogVolume extends GraphNode {
+  /** @internal */
+  private _mode: LocalFogVolumeMode;
+  /** @internal */
+  private _clearShape: LocalFogVolumeClearShape;
+  /** @internal */
+  private _clearAmount: number;
+  /** @internal */
+  private _clearFade: number;
   /** @internal */
   private _radialFogExtinction: number;
   /** @internal */
@@ -47,6 +79,10 @@ export class LocalFogVolume extends GraphNode {
    */
   constructor(scene: Scene) {
     super(scene);
+    this._mode = 'add';
+    this._clearShape = 'box';
+    this._clearAmount = 1;
+    this._clearFade = 0.2;
     this._radialFogExtinction = 1;
     this._heightFogExtinction = 1;
     this._heightFogFalloff = 1000;
@@ -57,6 +93,47 @@ export class LocalFogVolume extends GraphNode {
     this._fogStartDistance = 0;
     this._fogSortPriority = 0;
     this.invalidateBoundingVolume();
+  }
+  /** Whether the volume puts fog into the scene or takes it away. Default `add`. */
+  get mode() {
+    return this._mode;
+  }
+  set mode(val: LocalFogVolumeMode) {
+    if (val !== this._mode) {
+      this._mode = val;
+      this.invalidateBoundingVolume();
+    }
+  }
+  /** Shape of the space cleared of fog, in the `clear` mode. Default `box`. */
+  get clearShape() {
+    return this._clearShape;
+  }
+  set clearShape(val: LocalFogVolumeClearShape) {
+    if (val !== this._clearShape) {
+      this._clearShape = val;
+      this.invalidateBoundingVolume();
+    }
+  }
+  /**
+   * How much of the fog the `clear` mode takes away: 1 leaves none, 0.7 leaves three tenths of it.
+   * Default 1.
+   */
+  get clearAmount() {
+    return this._clearAmount;
+  }
+  set clearAmount(val: number) {
+    this._clearAmount = Math.min(Math.max(val, 0), 1);
+  }
+  /**
+   * Distance inwards from the edge of the volume over which the `clear` mode goes from the fog
+   * outside to {@link LocalFogVolume.clearAmount}, in world units, at most half the size of the
+   * volume along its shortest axis. Default 0.2.
+   */
+  get clearFade() {
+    return this._clearFade;
+  }
+  set clearFade(val: number) {
+    this._clearFade = Math.max(0, val);
   }
   /**
    * Density of the fog at the centre of the sphere, thinning out to nothing at its surface
@@ -143,7 +220,7 @@ export class LocalFogVolume extends GraphNode {
   set fogSortPriority(val: number) {
     this._fogSortPriority = Math.min(Math.max(Math.round(val), -127), 127);
   }
-  /** Radius of the volume at scale 1, in world units */
+  /** Radius of the volume at scale 1, or half the size of one that is a box, in world units */
   get baseRadius() {
     return LOCAL_FOG_VOLUME_BASE_RADIUS_METERS / (this.scene?.metersPerUnit || 1);
   }
@@ -155,9 +232,27 @@ export class LocalFogVolume extends GraphNode {
     const sz = Math.hypot(m[8], m[9], m[10]);
     return Math.max(sx, sy, sz);
   }
-  /** Radius of the sphere in world units */
+  /** Whether the volume is a box, which it can only be in the `clear` mode */
+  get isBox() {
+    return this._mode === 'clear' && this._clearShape === 'box';
+  }
+  /** Radius of the sphere in world units, or that of the sphere around the box */
   get radius() {
-    return this.baseRadius * this.worldScale;
+    return this.isBox ? this.halfExtents.magnitude : this.baseRadius * this.worldScale;
+  }
+  /** Half the size of the volume along each of its axes, in world units: the radius if it is a sphere */
+  get halfExtents(): Vector3 {
+    const r = this.baseRadius;
+    if (!this.isBox) {
+      const s = r * this.worldScale;
+      return new Vector3(s, s, s);
+    }
+    const m = this.worldMatrix;
+    return new Vector3(
+      r * Math.hypot(m[0], m[1], m[2]),
+      r * Math.hypot(m[4], m[5], m[6]),
+      r * Math.hypot(m[8], m[9], m[10])
+    );
   }
   /**
    * {@inheritDoc SceneNode.isLocalFogVolume}
@@ -167,11 +262,18 @@ export class LocalFogVolume extends GraphNode {
     return true;
   }
   /**
-   * The local box that the world transform maps onto a box holding the sphere, as the sphere keeps
-   * its radius along the axes the transform scales less
+   * The local box that the world transform maps onto a box holding the volume: a sphere keeps its
+   * radius along the axes the transform scales less
    * @internal
    */
   computeBoundingVolume() {
+    if (this.isBox) {
+      const half = this.baseRadius;
+      const box = new BoundingBox();
+      box.minPoint = new Vector3(-half, -half, -half);
+      box.maxPoint = new Vector3(half, half, half);
+      return box;
+    }
     const m = this.worldMatrix;
     const sx = Math.hypot(m[0], m[1], m[2]);
     const sy = Math.hypot(m[4], m[5], m[6]);

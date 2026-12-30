@@ -143,24 +143,12 @@ export class TextureAtlasManager {
    * @returns The atals info or null if insert failed
    */
   pushCanvas(key: string, ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number) {
-    const rc = this._packer.insert(w + 2 * this._rectBorderWidth, h + 2 * this._rectBorderWidth);
-    if (rc) {
-      const atlasX = rc.x + this._rectBorderWidth;
-      const atlasY = rc.y + this._rectBorderWidth;
-      this._updateAtlasTextureCanvas(rc.binIndex, ctx, atlasX, atlasY, w, h, x, y);
-      const info: AtlasInfo = {
-        atlasIndex: rc.binIndex,
-        uMin: atlasX / this._binWidth,
-        vMin: atlasY / this._binHeight,
-        uMax: (atlasX + w) / this._binWidth,
-        vMax: (atlasY + h) / this._binHeight,
-        width: w,
-        height: h
-      };
-      this._atlasInfoMap[key] = info;
-      return info;
+    const info = this.reserve(key, w, h);
+    if (info) {
+      const [atlasX, atlasY] = this._getRegionOrigin(info);
+      this.getAtlasTexture(info.atlasIndex)!.updateFromElement(ctx.canvas, atlasX, atlasY, x, y, w, h);
     }
-    return null;
+    return info;
   }
   /**
    * Inserts a bitmap to the atlas texture
@@ -169,27 +157,63 @@ export class TextureAtlasManager {
    * @returns The atals info or null if insert failed
    */
   pushBitmap(key: string, bitmap: ImageData | ImageBitmap) {
-    const rc = this._packer.insert(
-      bitmap.width + 2 * this._rectBorderWidth,
-      bitmap.height + 2 * this._rectBorderWidth
-    );
-    if (rc) {
-      const atlasX = rc.x + this._rectBorderWidth;
-      const atlasY = rc.y + this._rectBorderWidth;
-      this._updateAtlasTexture(rc.binIndex, bitmap, atlasX, atlasY);
-      const info: AtlasInfo = {
-        atlasIndex: rc.binIndex,
-        uMin: atlasX / this._binWidth,
-        vMin: atlasY / this._binHeight,
-        uMax: (atlasX + bitmap.width) / this._binWidth,
-        vMax: (atlasY + bitmap.height) / this._binHeight,
-        width: bitmap.width,
-        height: bitmap.height
-      };
-      this._atlasInfoMap[key] = info;
-      return info;
+    const info = this.reserve(key, bitmap.width, bitmap.height);
+    if (info) {
+      const [atlasX, atlasY] = this._getRegionOrigin(info);
+      const texture = this.getAtlasTexture(info.atlasIndex)!;
+      if (bitmap instanceof ImageBitmap) {
+        texture.updateFromElement(bitmap, atlasX, atlasY, 0, 0, bitmap.width, bitmap.height);
+      } else {
+        texture.update(new Uint8Array(bitmap.data.buffer), atlasX, atlasY, bitmap.width, bitmap.height);
+      }
     }
-    return null;
+    return info;
+  }
+  /**
+   * Reserves a rectangle whose texels are supplied later by {@link TextureAtlasManager.updateRegion}.
+   * Until then they are transparent black.
+   * @param key - Key of the atlas
+   * @param w - width of the rectangle
+   * @param h - height of the rectangle
+   * @returns The atlas info or null if the rectangle does not fit
+   */
+  reserve(key: string, w: number, h: number): Nullable<AtlasInfo> {
+    const rc = this._packer.insert(w + 2 * this._rectBorderWidth, h + 2 * this._rectBorderWidth);
+    if (!rc) {
+      return null;
+    }
+    if (rc.binIndex === this._atlasList.length) {
+      this._atlasList.push(new DRef(this._createAtlasTexture()));
+    }
+    const atlasX = rc.x + this._rectBorderWidth;
+    const atlasY = rc.y + this._rectBorderWidth;
+    const info: AtlasInfo = {
+      atlasIndex: rc.binIndex,
+      uMin: atlasX / this._binWidth,
+      vMin: atlasY / this._binHeight,
+      uMax: (atlasX + w) / this._binWidth,
+      vMax: (atlasY + h) / this._binHeight,
+      width: w,
+      height: h
+    };
+    this._atlasInfoMap[key] = info;
+    return info;
+  }
+  /**
+   * Replaces the texels of an inserted or reserved rectangle
+   * @param key - Key of the atlas
+   * @param texels - RGBA8 texels of the whole rectangle
+   * @returns false if there is no such rectangle
+   */
+  updateRegion(key: string, texels: Uint8Array<ArrayBuffer>) {
+    const info = this.getAtlasInfo(key);
+    const texture = info && this.getAtlasTexture(info.atlasIndex);
+    if (!texture) {
+      return false;
+    }
+    const [atlasX, atlasY] = this._getRegionOrigin(info);
+    texture.update(texels, atlasX, atlasY, info.width, info.height);
+    return true;
   }
   /** @internal */
   protected _createAtlasTexture() {
@@ -208,39 +232,7 @@ export class TextureAtlasManager {
     return tex;
   }
   /** @internal */
-  private _updateAtlasTextureCanvas(
-    atlasIndex: number,
-    ctx: CanvasRenderingContext2D,
-    x: number,
-    y: number,
-    w: number,
-    h: number,
-    xOffset: number,
-    yOffset: number
-  ) {
-    let textureAtlas: Texture2D;
-    if (atlasIndex === this._atlasList.length) {
-      textureAtlas = this._createAtlasTexture();
-      this._atlasList.push(new DRef(textureAtlas));
-    } else {
-      textureAtlas = this._atlasList[atlasIndex]!.get()!;
-    }
-    textureAtlas.updateFromElement(ctx.canvas, x, y, xOffset, yOffset, w, h);
-  }
-  /** @internal */
-  private _updateAtlasTexture(atlasIndex: number, bitmap: ImageData | ImageBitmap, x: number, y: number) {
-    let textureAtlas: Texture2D;
-    if (atlasIndex === this._atlasList.length) {
-      textureAtlas = this._createAtlasTexture();
-      this._atlasList.push(new DRef(textureAtlas));
-    } else {
-      textureAtlas = this._atlasList[atlasIndex]!.get()!;
-    }
-    if (bitmap instanceof ImageBitmap) {
-      textureAtlas.updateFromElement(bitmap, x, y, 0, 0, bitmap.width, bitmap.height);
-    } else {
-      const originValues = new Uint8Array(bitmap.data.buffer);
-      textureAtlas.update(originValues, x, y, bitmap.width, bitmap.height);
-    }
+  private _getRegionOrigin(info: AtlasInfo) {
+    return [Math.round(info.uMin * this._binWidth), Math.round(info.vMin * this._binHeight)] as const;
   }
 }

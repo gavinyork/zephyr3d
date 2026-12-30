@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Let a LocalFogVolume clear fog instead of adding it, such as to keep the fog of the scene out of a room: a box or a sphere that takes away all or a share of the height fog, volumetric or not, and of the local fog volumes whose sort priority is not higher.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}

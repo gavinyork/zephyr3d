@@ -54,9 +54,10 @@ import {
 } from './fog_lights';
 import { declareFogProbes, fogProbeLighting, getFogProbeVolume, setFogProbes } from './fog_gi';
 import {
-  addLocalFogVolumesToMedium,
+  applyLocalFogVolumesToMedium,
   declareLocalFogVolumeTiles,
   declareLocalFogVolumeUniforms,
+  localFogVolumesClear,
   localFogVolumeTileMask,
   setLocalFogVolumeTiles,
   setLocalFogVolumeUniforms
@@ -772,9 +773,8 @@ export class VolumetricFogRenderer {
             declareLocalFogVolumeTiles(this);
           }
         }
-        // Moves `offset`, a point of froxel `cell`, in front of the scene depth where it is no more
-        // than a slice behind it, so a lit surface does not leak into the fog in front of it
-        pb.func('Z_fogDepthConstraint', [pb.vec3('cell'), pb.vec3('offset')], function () {
+        // Slice coordinate of the scene depth behind `offset`, a point of froxel `cell`
+        pb.func('Z_fogSceneSlice', [pb.vec3('cell'), pb.vec3('offset')], function () {
           this.$l.p = fogCellPosition(this, this.grid, this.cell, this.offset).xyz;
           this.$l.clip = pb.mul(this.depthVP, pb.vec4(this.p, 1));
           this.$l.uv = pb.add(pb.mul(pb.div(this.clip.xy, this.clip.w), 0.5), pb.vec2(0.5));
@@ -789,8 +789,13 @@ export class VolumetricFogRenderer {
             pb.textureLoad(this.sceneDepth, this.pixel, 0).r,
             this.grid.nearFar.xy
           );
+          this.$return(fogSliceFromDepth(this, this.grid.zParams, this.depth));
+        });
+        // Moves `offset`, a point of froxel `cell`, in front of the scene depth where it is no more
+        // than a slice behind it, so a lit surface does not leak into the fog in front of it
+        pb.func('Z_fogDepthConstraint', [pb.vec3('cell'), pb.vec3('offset')], function () {
           this.$l.toDepth = pb.sub(
-            pb.sub(fogSliceFromDepth(this, this.grid.zParams, this.depth), DEPTH_CONSTRAINT_OFFSET),
+            pb.sub(this.Z_fogSceneSlice(this.cell, this.offset), DEPTH_CONSTRAINT_OFFSET),
             pb.add(this.cell.z, this.offset.z)
           );
           this.$l.result = this.offset;
@@ -805,6 +810,44 @@ export class VolumetricFogRenderer {
           );
           this.$return(this.result);
         });
+        if (localFog !== 'none') {
+          // The point of froxel `cell` to clear the fog of: its center, `offset`, in front of the
+          // scene. Where a surface hides the center by more, the trilinear filtering of the composite
+          // still shows the froxel, half a slice behind that surface and as far aside as the centers
+          // of the next froxels: then the point in front of the farthest scene depth there, on the
+          // side of the walls the froxel is seen from.
+          pb.func('Z_fogClearingOffset', [pb.vec3('cell'), pb.vec3('offset')], function () {
+            this.$l.result = this.offset;
+            this.$if(
+              pb.and(
+                localFogVolumesClear(this),
+                pb.lessThanEqual(this.Z_fogSceneSlice(this.cell, pb.vec3(0.5)), this.cell.z)
+              ),
+              function () {
+                this.$l.farthest = pb.sub(this.cell.z, 0.5);
+                this.$for(pb.int('i'), 0, 5, function () {
+                  // The center, then the corners
+                  this.$l.corner = pb.vec2(0.5);
+                  this.$if(pb.greaterThan(this.i, 0), function () {
+                    this.corner = pb.vec2(
+                      this.$choice(pb.equal(pb.compAnd(this.i, 1), 0), pb.float(-0.5), pb.float(1.5)),
+                      this.$choice(pb.lessThan(this.i, 3), pb.float(-0.5), pb.float(1.5))
+                    );
+                  });
+                  this.$l.sceneSlice = this.Z_fogSceneSlice(this.cell, pb.vec3(this.corner, 0.5));
+                  this.$if(pb.greaterThan(this.sceneSlice, this.farthest), function () {
+                    this.farthest = this.sceneSlice;
+                    this.result = pb.vec3(
+                      this.corner,
+                      pb.min(pb.sub(pb.sub(this.sceneSlice, DEPTH_CONSTRAINT_OFFSET), this.cell.z), 0.5)
+                    );
+                  });
+                });
+              }
+            );
+            this.$return(this.result);
+          });
+        }
         // Moves `uv` within the last frame's grid onto the froxels the scene did not hide last
         // frame, among the four its trilinear lookup reads, for the front of a froxel at view
         // depth `prevDepth` then. (uv, 1), or (uv, 0) if the scene hid all four.
@@ -974,12 +1017,8 @@ export class VolumetricFogRenderer {
             });
             this.lighting = pb.div(this.lighting, pb.float(this.numSamples));
             // The medium at the center of the froxel, kept in front of the scene the same way
-            this.$l.mediumPos = fogCellPosition(
-              this,
-              this.grid,
-              this.cell,
-              this.Z_fogDepthConstraint(this.cell, pb.vec3(0.5))
-            ).xyz;
+            this.$l.mediumOffset = this.Z_fogDepthConstraint(this.cell, pb.vec3(0.5));
+            this.$l.mediumPos = fogCellPosition(this, this.grid, this.cell, this.mediumOffset).xyz;
             this.$l.density = pb.mul(
               this.medium.x,
               pb.exp2(pb.neg(pb.max(-127, pb.mul(this.medium.y, pb.sub(this.mediumPos.y, this.medium.z)))))
@@ -989,8 +1028,7 @@ export class VolumetricFogRenderer {
             this.$l.totalEmissive = this.emissive.rgb;
             if (localFog !== 'none') {
               // The local fog volumes there, from the froxel's distance range along its center ray
-              this.$l.localMedium = pb.vec4(0);
-              this.$l.localEmissive = pb.vec3(0);
+              this.$l.localMedium = pb.vec4(this.scattering, this.extinction);
               this.$l.cellFront = pb.length(
                 pb.sub(
                   fogCellPosition(this, this.grid, this.cell, pb.vec3(0.5, 0.5, 0)).xyz,
@@ -1003,13 +1041,19 @@ export class VolumetricFogRenderer {
                   this.grid.eye.xyz
                 )
               );
-              addLocalFogVolumesToMedium(
+              applyLocalFogVolumesToMedium(
                 this,
                 this.mediumPos,
+                fogCellPosition(
+                  this,
+                  this.grid,
+                  this.cell,
+                  this.Z_fogClearingOffset(this.cell, this.mediumOffset)
+                ).xyz,
                 this.cellFront,
                 this.cellBack,
                 this.localMedium,
-                this.localEmissive,
+                this.totalEmissive,
                 localFog === 'tiled'
                   ? localFogVolumeTileMask(
                       this,
@@ -1017,9 +1061,8 @@ export class VolumetricFogRenderer {
                     )
                   : null
               );
-              this.scattering = pb.add(this.scattering, this.localMedium.rgb);
-              this.extinction = pb.add(this.extinction, this.localMedium.a);
-              this.totalEmissive = pb.add(this.totalEmissive, this.localEmissive);
+              this.scattering = this.localMedium.rgb;
+              this.extinction = this.localMedium.a;
             }
             this.$l.value = pb.vec4(
               pb.add(pb.mul(this.lighting, this.scattering), this.totalEmissive),

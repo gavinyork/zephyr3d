@@ -121,7 +121,7 @@ export class VertexData {
       for (const attrib of vertexType.structMembers) {
         const loc = getVertexAttribByName(attrib.name as VertexSemantic);
         this.internalSetVertexBuffer(loc!, buffer, offset, stepMode);
-        offset += attrib.size;
+        offset += (attrib.type as PBPrimitiveTypeInfo).getSize();
       }
     } else {
       const loc = getVertexAttribByName(buffer.structure.structMembers[0].name as VertexSemantic);
