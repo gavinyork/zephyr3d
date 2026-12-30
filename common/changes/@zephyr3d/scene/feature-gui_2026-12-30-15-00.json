@@ -1,0 +1,45 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Add in-game user interfaces: HUDs, menus and dialogs, kept in .zui files or built by scripts, opened with getEngine().ui or together with a scene. Anchors, rows, columns, grids, scroll views and safe areas lay them out on any screen. There are texts, images with nine-slice borders and image atlases, buttons, toggles, sliders, text fields and progress bars, and scripts can define elements of their own. They work with mouse, touch, keyboard and gamepad.",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "User interfaces take their look from .ztheme themes, show other .zui files as parts, fade, slide or zoom in and out, and follow nodes of the scene for health bars and names.",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Drag UI elements with the mouse or a finger between slots, from one interface to another and into the scene.",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Add sticks and buttons for touch screens. To the game they are a gamepad, and only players who touch the screen see them. Action maps can bind the pinch of two fingers with { pointer: 'pinch' }.",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Bind properties of UI elements to the data of the game, so that texts, bars and buttons follow it and sliders, toggles and text fields write to it, and let containers make an entry for each item of an array. MessageFormat writes sentences with numbers, plurals and choices in the ICU message format.",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Add languages: .zlang files hold the texts, fonts and images of each language, UI elements name a text by its key, and getEngine().locale starts with the language of the player, switches it while the game runs and remembers the choice.",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "The characters of text in the scene are made 10 to 20 times faster and in the background, so that new text no longer holds up the game.",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Text in the scene has sharp edges from any distance and side, and its outline is as wide as set. In existing scenes outlines are half as wide as before: double the width to keep their look.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}

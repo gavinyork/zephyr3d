@@ -8,6 +8,8 @@ Zephyr3D provides three scene nodes for text rendering:
 
 Use `TextSprite` for small labels that change infrequently or need browser canvas font behavior. Use the MSDF nodes when the text must stay sharp under scaling, perspective, or large on-screen size.
 
+These nodes are part of the scene: other objects can cover them, and lighting and post effects change them. For text at a fixed place on the screen, such as scores and menus, use a [game interface](en/gui-intro.md); for names and health bars of characters, see [Following Objects in the Scene](en/gui-scene.md).
+
 ## TextSprite
 
 `TextSprite` uses `device.drawText()` internally. When `text`, `font`, `resolutionX`, `resolutionY`, or `textColor` changes, the node redraws its offscreen texture.

@@ -27,7 +27,7 @@ Other tools: `script_read_source { path }`; `script_list_attachments { target, n
 - An ES module whose default export is a class extending `RuntimeScript<Host>` from `@zephyr3d/scene`: `SceneNode` for node attachments, `Scene` for scene attachments. In the template, replace `type HostType = IDisposable` and delete the example fields you do not use (every `@scriptProp` appears in the Inspector).
 - Import from `@zephyr3d/scene` and `@zephyr3d/base`, and from other project scripts by relative path (`./utils/math`, extension optional).
 - Use field initializers instead of a constructor. A constructor of your own takes no parameters and calls `super()` first.
-- Keep the host in a plain field and clear it in `onDetached`; do not hold it with a `DRef`.
+- Keep the host in a plain field and clear it in `onDetached`. It is the exception to the rule in "Keeping engine objects".
 
 Lifecycle hooks, all optional (times in seconds):
 - `onCreated(): void | Promise<void>`: once, after config is applied, before any host. A returned Promise is awaited.
@@ -45,12 +45,47 @@ An exception in a hook is caught and logged; other scripts keep running.
 - Per attachment: `config: { "speed": 4, "offset": [0, 1, 0] }`. Vector and color values arrive as plain number arrays (convert with `new Vector3(...)`); `asset` is a VFS path; `node` is the node's persistent id: resolve it with `host.scene?.findNodeById(id)` (on a `Scene` host, `findNodeById(id)`).
 - `description` is shown as a tooltip: say what changing the value does.
 
+## Keeping engine objects
+Nodes, scenes, primitives, materials, textures, models and animation clips are reference counted. What uses one holds it: a mesh its `primitive` and `material`, a material its textures, a parent its children. One whose count falls to 0 is destroyed at the start of the next frame.
+
+**The rule: whatever you keep beyond the current frame, hold with a strong reference, `new DRef(obj)` or `retainObject(obj)` from `@zephyr3d/base`.** A plain variable or field does not hold it. "Beyond the current frame" is any field or closure used by a later `onUpdate`, an event handler or a timer, and also a local variable used after an `await`.
+
+Within one frame nothing has to be held. An object may fall to 0 and be used again before the next frame starts, such as a node that is taken from one parent and added to another.
+
+```ts
+private shapes: DRef<Primitive>[] = [];
+
+onAttached(host: Mesh) {
+  this.host = host;
+  this.shapes = [new DRef<Primitive>(new BoxShape()), new DRef<Primitive>(new SphereShape())];
+}
+show(i: number) {
+  this.host!.primitive = this.shapes[i].get();
+}
+onDetached() {
+  this.shapes.forEach((shape) => shape.dispose());
+  this.shapes = [];
+  this.host = null;
+}
+```
+
+Without the `DRef`s, the box is destroyed when the mesh shows the sphere, and showing the box again draws nothing. **There is no error message**: when something that was there before is not drawn, check `disposed` of its primitive, material and textures first. Where this goes wrong:
+- Switching `mesh.primitive`, `mesh.material` or a texture between several and back, as for a highlight.
+- One shape or material shared by things that come and go, such as bullets or enemies: it is destroyed together with the last of them, and new ones are invisible.
+- Something loaded ahead of time. `getEngine().resourceManager` does not hold what it returns; its cache lets go of what nobody uses.
+- A node taken out with `remove()` to be put back later, as in a pool, or a scene that is replaced and shown again.
+
+Letting go:
+- `ref.dispose()`, or `releaseObject(obj)` once for each `retainObject(obj)`, in `onDetached`. The object itself is destroyed when nothing else holds it.
+- Do not call `obj.dispose()` on what you gave to the engine or hold with a reference: it destroys the object for everything that uses it.
+- To watch something without keeping it alive, such as an enemy that others may remove, use a `DWeakRef`; its `get()` returns null once the object is destroyed. The host needs neither: the script is detached when the host is destroyed, and holding it with a `DRef` would keep that from happening.
+
 ## Input
 `getInput()` from `@zephyr3d/scene`, polled in `onUpdate`:
 - `isKeyDown(code)` while held; `keyPressed(code)` / `keyReleased(code)` for an edge during the last frame. Codes are `KeyboardEvent.code`: `KeyW`, `Space`, `ArrowUp`, `ShiftLeft`.
 - `isMouseDown(button)`, `mousePressed(button)`, `mouseReleased(button)` (0 left, 1 middle, 2 right); `pointerDelta` and `wheelDelta` are `{ x, y }` for the last frame.
 - Pointer position comes from events: `getInput().use(handler)` with a handler typed `InputEventHandler`, `(ev, type) => boolean`; for `type === 'pointerdown'` read `ev.offsetX` / `ev.offsetY`. Return false so the event goes on; call `getInput().unuse(handler)` in `onDetached`.
-- Rebindable keys and gamepads: `new InputActionMap(name, actions)`, `getInput().addActionMap(map)`, then `map.value(action)` / `map.pressed(action)`; in `onFixedUpdate` use `map.consumePressed(action)`.
+- Rebindable keys and gamepads: `new InputActionMap(name, actions)`, `getInput().addActionMap(map)`, then `map.value(action)` / `map.pressed(action)`; in `onFixedUpdate` use `map.consumePressed(action)`. Bindings are `{ key }`, `{ keys2d }`, `{ mouse }`, `{ pointer: 'delta' }` (also a finger), `{ pointer: 'pinch' }` (two fingers), `{ wheel }` and `{ pad }` (also the sticks and buttons on a touch screen, see the skill `user-interface`).
 
 ## Motion that does not depend on frame rate
 - Scale every per-frame change by `deltaTime` (`speed * deltaTime`). For smoothing use `t = 1 - Math.exp(-rate * deltaTime)`, not a fixed lerp factor. Physics forces go in `onFixedUpdate`.
@@ -95,8 +130,8 @@ export default class extends RuntimeScript<SceneNode> {
 ## Verify in a play session
 - `play_start { mode: "step" }` (the default) opens a play window that runs the scene loaded from its file, with scripts, physics and animation, plus the project's startup script. It plays the current scene (saved first) or the `scene` path; the scene must have a path. It stops a running session first and returns the status after the first frame with `errors`; a startup failure comes back as `err`. Nothing done in play changes the project.
 - Step mode renders only on `play_step`, on a fixed clock: `deltaTime` is `fixed_dt_ms` (default 16.667) every frame, so runs repeat exactly. `play_step { frames }` or `{ seconds }` (at most 3600 frames per call), `dt_ms` overrides the frame time for that call, `screenshot: true` returns the last frame. It returns `frame`, `time` and `new_errors` (up to 5, with stacks).
-- `play_input { events }` sends events to the canvas before the next frame: `key_down` (held across steps until `key_up`), `key_up`, `key_tap` (down and up: `keyPressed` is true next frame, `isKeyDown` never), `pointer_down` / `pointer_up` / `pointer_move` / `click` with canvas pixels `x`, `y` from the top left and `button`, `wheel` with `delta_x` / `delta_y`. Keys take `code` (`KeyW`) or `key` (`w`).
-- `play_query { nodes, properties }`: nodes by id or name; returns local `position`, `rotation` (quaternion), `scale`, `world_position`, `world_forward`, `hidden`, and `properties` by `node_get_property_list` names.
+- `play_input { events }` sends events to the canvas before the next frame: `key_down` (held across steps until `key_up`), `key_up`, `key_tap` (down and up: `keyPressed` is true next frame, `isKeyDown` never), `pointer_down` / `pointer_up` / `pointer_move` / `click` with canvas pixels `x`, `y` from the top left and `button`, `wheel` with `delta_x` / `delta_y`; pointer events take `element`, the name of an element of an open user interface, instead of `x`, `y`; `set_value { element, value }` fills a text field or sets a slider or toggle. Keys take `code` (`KeyW`) or `key` (`w`).
+- `play_query { nodes, properties }`: nodes by id or name; returns local `position`, `rotation` (quaternion), `scale`, `world_position`, `world_forward`, `hidden`, and `properties` by `node_get_property_list` names. `ui: true` (or a list of element names) returns the open user interfaces with the text, value, place and focus of their elements; the skill `user-interface` has the details.
 - `play_screenshot` (in step mode it renders one more frame), `play_status` (frame, time, error and warning counts, held keys), `play_stop`.
 - There is no hot reload: after editing a script or its attachment, call `play_start` again. Send one play request at a time and wait for it.
 

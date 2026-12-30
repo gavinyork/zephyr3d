@@ -1,6 +1,6 @@
 import { splitStringByGraphemes } from '@zephyr3d/base';
 import type { FontAsset } from '../font';
-import type { MSDFGlyphAtlas, MSDFGlyphInfo } from './msdf_glyph_atlas';
+import type { GlyphFieldAtlas, MSDFGlyphInfo } from './glyph_field_atlas';
 
 export type TextAlign = 'left' | 'center' | 'right';
 
@@ -31,7 +31,7 @@ export type TextLayoutResult = {
 };
 
 export function layoutText(
-  atlas: MSDFGlyphAtlas,
+  atlas: GlyphFieldAtlas,
   font: FontAsset,
   text: string,
   fontSize: number,

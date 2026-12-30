@@ -14,6 +14,10 @@ export abstract class TreeViewData<T = unknown> {
   hasChildren(parent: T): boolean {
     return this.getChildren(parent).length > 0;
   }
+  /** Whether a node is expanded until the user changes that */
+  isDefaultOpen(node: T): boolean {
+    return !this.getParent(node);
+  }
 }
 
 type VisibleRow<T = unknown> = {
@@ -164,7 +168,7 @@ export class TreeView<P extends EventMap, T = unknown> extends Observable<P> {
     const dfs = (node: T, depth: number) => {
       const children = this._data.getChildren(node);
       const leaf = !this._data.hasChildren(node);
-      const defaultOpen = !this._data.getParent(node);
+      const defaultOpen = this._data.isDefaultOpen(node);
 
       out.push({ node, depth, leaf, defaultOpen });
 
@@ -269,14 +273,7 @@ export class TreeView<P extends EventMap, T = unknown> extends Observable<P> {
       }
     }
 
-    const targetPayloadType = this._data.getDragTargetPayloadType(node);
-    if (targetPayloadType && ImGui.BeginDragDropTarget()) {
-      const payload = ImGui.AcceptDragDropPayload(targetPayloadType);
-      if (payload) {
-        this.onDragDrop(node, targetPayloadType, payload.Data);
-      }
-      ImGui.EndDragDropTarget();
-    }
+    this.handleDragTarget(node);
     const sourcePayloadType = this._data.getDragSourcePayloadType(node);
     if (sourcePayloadType && ImGui.BeginDragDropSource()) {
       this._draggingItem = true;
@@ -315,6 +312,17 @@ export class TreeView<P extends EventMap, T = unknown> extends Observable<P> {
       const trailCol = (this._tableHasLeading ? 1 : 0) + 1;
       ImGui.TableSetColumnIndex(trailCol);
       this.onDrawTrailingCell(node);
+    }
+  }
+  /** Lets things be dropped on the row of a node, which was just drawn */
+  protected handleDragTarget(node: T) {
+    const targetPayloadType = this._data.getDragTargetPayloadType(node);
+    if (targetPayloadType && ImGui.BeginDragDropTarget()) {
+      const payload = ImGui.AcceptDragDropPayload(targetPayloadType);
+      if (payload) {
+        this.onDragDrop(node, targetPayloadType, payload.Data);
+      }
+      ImGui.EndDragDropTarget();
     }
   }
   protected shouldAutoScrollWhileDragging(): boolean {

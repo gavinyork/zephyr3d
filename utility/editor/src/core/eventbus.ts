@@ -26,10 +26,19 @@ type EventBusEventMap = {
   edit_material: [label: string, outputName: string, type: GenericConstructor<MeshMaterial>, path: string];
   edit_material_function: [path: string];
   edit_primitive: [label: string, path: string];
+  edit_ui: [path: string];
+  edit_image_atlas: [path: string];
+  /** The languages of the project, with one of them shown by its file, or one of the texts by its key */
+  edit_languages: [path?: string, key?: string];
   reveal_asset: [path: string];
   assets_deleting: [paths: string[]];
   scripts_rewritten: [paths: string[]];
   assets_moved: [moves: { from: string; to: string }[]];
+  /**
+   * The current paths of moved assets are about to be written into all files. `update` does the same to
+   * the content of a JSON file that is held in memory.
+   */
+  assets_syncing: [update: (text: string) => string];
 };
 
 export class EventBus extends Observable<EventBusEventMap> {}

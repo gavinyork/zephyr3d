@@ -234,7 +234,15 @@ const REGRESSION_SCENE_NAMES = [
   'physics-drop',
   'physics-mesh-ground',
   'physics-joints',
-  'physics-vehicle'
+  'physics-vehicle',
+  'text-3d',
+  'ui-shapes',
+  'ui-text',
+  'ui-controls',
+  'ui-atlas',
+  'ui-theme',
+  'ui-nodes',
+  'ui-touch'
 ];
 
 // Kept out of the default suite while these candidate presets await GPU review

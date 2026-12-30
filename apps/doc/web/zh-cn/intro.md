@@ -48,6 +48,10 @@ TAA、SSGI、SSR、SSAO、bloom、运动模糊、FXAA、色调映射、自动曝
 
 骨骼与关键帧动画，支持混合、遮罩与 action controller。[反向动力学](./animation-ik.html)（CCD、FABRIK、双骨骼）、[关节动力学](./animation-joint-dynamics.html)、弹簧链、GPU 布料、GPU 头发模拟、[Morph Target](./animation-morph-target.html)与几何缓存。
 
+**[用户界面](./gui-intro.html)**
+
+画在游戏之上的 HUD 与菜单，支持鼠标、触摸、键盘和手柄，适配不同屏幕，也可以[跟随场景中的物体](./gui-scene.html)。可用代码创建，或在编辑器中[可视化制作](./editor/gui.md)。
+
 **资产管线**
 
 glTF/GLB、FBX、Alembic 与发丝曲线[导入器](./asset-loading.html)，[预制体系统](./serialization.html)、[虚拟文件系统](./vfs.html)，以及[引用计数资源管理](./lifetime.html)。

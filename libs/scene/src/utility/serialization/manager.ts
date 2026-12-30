@@ -77,7 +77,7 @@ import {
   getPlaneShapeClass,
   getTetrahedronShapeClass
 } from './scene/primitive';
-import { getGrassDisturberClass, getSceneClass } from './scene/scene';
+import { getGrassDisturberClass, getSceneClass, getSceneUIFileClass } from './scene/scene';
 import { getTerrainClass } from './scene/terrain';
 import { getFoliageLayerClass, getFoliageSystemClass } from './scene/foliage';
 import { getRoadControlPointClass, getRoadSplineClass } from './scene/road';
@@ -127,6 +127,13 @@ import {
   getJSONStringClass,
   getJSONArrayClass
 } from './json';
+import { getUIClasses } from './ui';
+import { getEngine } from '../../app/api';
+import type { UIDocument } from '../../ui/document';
+import type { UIElement } from '../../ui/element';
+import { UICanvas } from '../../ui/panels';
+import { registerScriptElements } from '../../ui/script_element';
+import type { UITheme } from '../../ui/theme';
 import { getScriptAttachmentClass } from './scene/script';
 import {
   ConstantBooleanNode,
@@ -254,6 +261,11 @@ import { FunctionCallNode, FunctionInputNode, FunctionOutputNode } from '../blue
 import { getSpriteClass } from './scene/sprite';
 import type { FontAssetFetchOptions } from '../../asset';
 
+/** Whether a property is saved even when it has the default value, or has none to compare with */
+function isAlwaysSaved(prop: PropertyAccessor<any>) {
+  return !!prop.isSet || (prop.default === undefined && !prop.getDefaultValue);
+}
+
 const defaultValues: Record<PropertyType, any> = {
   bool: false,
   float: 0,
@@ -310,6 +322,8 @@ export class ResourceManager {
   private _materialsByAssetId: Map<string, Set<DWeakRef<Material>>>;
   private _prefabContentCache: Map<string, Promise<Nullable<{ type: string; data: object }>>> | null;
   private _embeddedDir: Nullable<string> = null;
+  /** Themes by the JSON data they were made of */
+  private readonly _uiThemes: WeakMap<object, Promise<UITheme>> = new WeakMap();
   /**
    * Create a ResourceManager bound to a virtual file system.
    *
@@ -400,7 +414,9 @@ export class ResourceManager {
         getOrthoCameraClass(),
         getBatchGroupClass(),
         getSceneClass(this),
+        getSceneUIFileClass(),
         getGrassDisturberClass(),
+        ...getUIClasses(),
         getSubsurfaceProfileClass(),
         getSSSProfileClass(),
         ...getMeshMaterialClass(),
@@ -717,6 +733,26 @@ export class ResourceManager {
     if (!this._classMap.has(cls.ctor)) {
       this._classMap.set(cls.ctor, cls);
       this.registerProps(cls);
+    }
+  }
+  /**
+   * Forget a class registered with {@link ResourceManager.registerClass}, for a class made by a
+   * script that was built again.
+   *
+   * @param ctor - The class
+   */
+  unregisterClass(ctor: GenericConstructor) {
+    const cls = this._classMap.get(ctor);
+    if (cls) {
+      for (const prop of this._clsPropMap.get(cls) ?? []) {
+        const path = this._propNameMap.get(prop);
+        if (path) {
+          delete this._propMap[path];
+          this._propNameMap.delete(prop);
+        }
+      }
+      this._clsPropMap.delete(cls);
+      this._classMap.delete(ctor);
     }
   }
   /**
@@ -1183,6 +1219,58 @@ export class ResourceManager {
       this._allocated.set(texture, id);
     }
     return texture;
+  }
+  /**
+   * Load an image atlas, a `.zatlas` file.
+   *
+   * @param path - Path of the file
+   * @returns The atlas. Its image is a texture to be fetched on its own.
+   * @throws If the file can not be read or is not an image atlas
+   */
+  async fetchImageAtlas(path: string, options?: BaseFetchOptions) {
+    return this._assetManager.fetchImageAtlas(path, options);
+  }
+  /**
+   * Load a theme for user interfaces, a `.ztheme` file.
+   *
+   * @param path - Path of the file
+   * @returns The theme, the same one for the same file. It must not be changed.
+   * @throws If the file can not be read or is not a theme
+   */
+  async fetchUITheme(path: string): Promise<UITheme> {
+    const json = await this._assetManager.fetchJsonData<Record<string, unknown>>(path);
+    let theme = this._uiThemes.get(json);
+    if (!theme) {
+      theme = this.loadUITheme(json);
+      this._uiThemes.set(json, theme);
+    }
+    return theme;
+  }
+  private async loadUITheme(json: Record<string, unknown>) {
+    const data = getUIData(json, 'UITheme', 'theme');
+    await registerScriptElements(data, getEngine());
+    return (await this.deserializeObject<UITheme>(null, data))!;
+  }
+  /**
+   * Load what is in a user interface, a `.zui` file, to be shown as a part of another one.
+   *
+   * @param path - Path of the file
+   * @returns The elements, made anew each time, and a document with nothing but the properties of the file
+   * @throws If the file can not be read or is not a user interface
+   */
+  async fetchUIContent(path: string): Promise<{ document: UIDocument; root: UIElement }> {
+    const text = await this._assetManager.fetchTextData(path);
+    const data = getUIData(JSON.parse(text), 'UIDocument', 'user interface');
+    await registerScriptElements(data, getEngine());
+    const { Root: root, ...settings } = data.Object as Record<string, unknown>;
+    const document = await this.deserializeObject<UIDocument>(
+      { designMode: true },
+      { ...data, Object: settings }
+    );
+    const element = root
+      ? await this.deserializeObject<UIElement>(null, root as Record<string, unknown>)
+      : new UICanvas();
+    return { document: document!, root: element! };
   }
   /**
    * Load a material by ID and track the allocation for reverse lookup.
@@ -1742,6 +1830,9 @@ export class ResourceManager {
         continue;
       }
       const k = prop.name;
+      if (prop.isSet && json[k] === undefined) {
+        continue;
+      }
       promises.push(
         (async () => {
           try {
@@ -1860,7 +1951,7 @@ export class ResourceManager {
         continue;
       }
       const persistent = prop.isPersistent?.call(obj) ?? true;
-      if (!persistent) {
+      if (!persistent || (prop.isSet && !prop.isSet.call(obj))) {
         continue;
       }
       const tmpVal: RequireOptionals<PropertyValue> = {
@@ -1890,6 +1981,9 @@ export class ResourceManager {
                 : null;
           if (value) {
             json[k] = value;
+          } else if (prop.isSet) {
+            // Set to nothing, which is not the same as what an unset one follows
+            json[k] = '';
           }
           break;
         }
@@ -1927,32 +2021,23 @@ export class ResourceManager {
         }
         case 'float':
         case 'int':
-          if (
-            (prop.default === undefined && !prop.getDefaultValue) ||
-            this.getDefaultValue(obj, prop) !== tmpVal.num[0]
-          ) {
+          if (isAlwaysSaved(prop) || this.getDefaultValue(obj, prop) !== tmpVal.num[0]) {
             json[k] = tmpVal.num[0];
           }
           break;
         case 'string':
-          if (
-            (prop.default === undefined && !prop.getDefaultValue) ||
-            this.getDefaultValue(obj, prop) !== tmpVal.str[0]
-          ) {
+          if (isAlwaysSaved(prop) || this.getDefaultValue(obj, prop) !== tmpVal.str[0]) {
             json[k] = tmpVal.str[0];
           }
           break;
         case 'bool':
-          if (
-            (prop.default === undefined && !prop.getDefaultValue) ||
-            this.getDefaultValue(obj, prop) !== tmpVal.bool[0]
-          ) {
+          if (isAlwaysSaved(prop) || this.getDefaultValue(obj, prop) !== tmpVal.bool[0]) {
             json[k] = tmpVal.bool[0];
           }
           break;
         case 'vec2':
         case 'int2':
-          if (prop.default !== undefined || !!prop.getDefaultValue) {
+          if (!isAlwaysSaved(prop)) {
             const v = this.getDefaultValue(obj, prop);
             if (v[0] === tmpVal.num[0] && v[1] === tmpVal.num[1]) {
               break;
@@ -1963,7 +2048,7 @@ export class ResourceManager {
         case 'vec3':
         case 'int3':
         case 'rgb':
-          if (prop.default !== undefined || !!prop.getDefaultValue) {
+          if (!isAlwaysSaved(prop)) {
             const v = this.getDefaultValue(obj, prop);
             if (v[0] === tmpVal.num[0] && v[1] === tmpVal.num[1] && v[2] === tmpVal.num[2]) {
               break;
@@ -1974,7 +2059,7 @@ export class ResourceManager {
         case 'vec4':
         case 'int4':
         case 'rgba':
-          if (prop.default !== undefined || !!prop.getDefaultValue) {
+          if (!isAlwaysSaved(prop)) {
             const v = this.getDefaultValue(obj, prop);
             if (
               v[0] === tmpVal.num[0] &&
@@ -1990,4 +2075,12 @@ export class ResourceManager {
       }
     }
   }
+}
+
+/** The data in a user interface file of some type */
+function getUIData(json: Record<string, unknown>, type: string, what: string) {
+  if (json?.type !== type || !json.data) {
+    throw new Error(`this is not a ${what}`);
+  }
+  return json.data as Record<string, unknown>;
 }

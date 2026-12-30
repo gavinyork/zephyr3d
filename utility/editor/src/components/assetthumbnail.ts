@@ -1,7 +1,17 @@
-import { DRef, Disposable, type FileMetadata, type Nullable, type VFS } from '@zephyr3d/base';
+import { DRef, Disposable, mimeTypeOf, type FileMetadata, type Nullable, type VFS } from '@zephyr3d/base';
 import type { Texture2D } from '@zephyr3d/device';
-import { CopyBlitter, fetchSampler, getDevice, getEngine } from '@zephyr3d/scene';
+import {
+  CopyBlitter,
+  IMAGE_ATLAS_EXTENSION,
+  UI_THEME_EXTENSION,
+  fetchSampler,
+  getDevice,
+  getEngine,
+  parseImageAtlas
+} from '@zephyr3d/scene';
 import { withoutPreloadRecording } from '../core/services/assetpreload';
+import { createDocument, parseUIFile, whenDocumentReady } from '../core/services/uieditsession';
+import { renderUIDocument } from '../core/services/uirender';
 
 export type AssetThumbnailStatus = 'loading' | 'ready' | 'error' | 'unsupported';
 
@@ -16,6 +26,8 @@ export type AssetThumbnailRequest = {
 export type AssetThumbnailResult = {
   texture: Texture2D;
   aspectRatio?: number;
+  /** The image is upside down in the texture, as after drawing into it */
+  flipped?: boolean;
   // Optional cleanup hook for provider-owned side resources such as framebuffers.
   dispose?: () => void;
 };
@@ -25,6 +37,7 @@ export type AssetThumbnailEntry = {
   path: string;
   texture: DRef<Texture2D>;
   aspectRatio: number;
+  flipped: boolean;
   error: string | null;
 };
 
@@ -98,6 +111,7 @@ export class AssetThumbnailService extends Disposable {
         path: normalizedPath,
         texture: null,
         aspectRatio: 1,
+        flipped: false,
         error: null
       };
     }
@@ -115,6 +129,7 @@ export class AssetThumbnailService extends Disposable {
         status: 'loading',
         texture: null,
         aspectRatio: 1,
+        flipped: false,
         lastUsed: 0
       };
       this._entries.set(cacheKey, entry);
@@ -179,6 +194,7 @@ export class AssetThumbnailService extends Disposable {
       }
       entry.texture = new DRef(result.texture);
       entry.aspectRatio = this.getAspectRatio(result.texture, result.aspectRatio);
+      entry.flipped = !!result.flipped;
       entry.disposeSideResources = result.dispose ?? null;
       entry.status = 'ready';
       entry.error = null;
@@ -266,7 +282,7 @@ export class AssetThumbnailService extends Disposable {
 }
 
 export class ImageAssetThumbnailProvider implements AssetThumbnailProvider {
-  readonly id = 'image';
+  readonly id: string = 'image';
 
   matches(request: AssetThumbnailRequest) {
     return request.mimeType.startsWith('image/');
@@ -276,7 +292,7 @@ export class ImageAssetThumbnailProvider implements AssetThumbnailProvider {
     return `bucket-${getBucketedThumbnailSize(request.thumbnailSize)}`;
   }
 
-  async load(request: AssetThumbnailRequest) {
+  async load(request: AssetThumbnailRequest): Promise<Nullable<AssetThumbnailResult>> {
     const textureRef = new DRef<Texture2D>(
       // Thumbnails are not what a scene loading meanwhile fetches
       await withoutPreloadRecording(() =>
@@ -314,6 +330,59 @@ export class ImageAssetThumbnailProvider implements AssetThumbnailProvider {
       };
     } finally {
       textureRef.dispose();
+    }
+  }
+}
+
+/** Shows image atlases as their image */
+export class AtlasAssetThumbnailProvider extends ImageAssetThumbnailProvider {
+  override readonly id = 'atlas';
+
+  override matches(request: AssetThumbnailRequest) {
+    return request.mimeType === mimeTypeOf(IMAGE_ATLAS_EXTENSION);
+  }
+
+  override async load(request: AssetThumbnailRequest): Promise<Nullable<AssetThumbnailResult>> {
+    const text = (await request.vfs.readFile(request.path, { encoding: 'utf8' })) as string;
+    const { image } = parseImageAtlas(JSON.parse(text));
+    return image ? super.load({ ...request, path: image, mimeType: request.vfs.guessMIMEType(image) }) : null;
+  }
+}
+
+/** Shows user interfaces as they look on the screen they are made for, and themes with their samples */
+export class UIAssetThumbnailProvider implements AssetThumbnailProvider {
+  readonly id = 'ui';
+
+  matches(request: AssetThumbnailRequest) {
+    return [mimeTypeOf('.zui'), mimeTypeOf(UI_THEME_EXTENSION)].includes(request.mimeType);
+  }
+
+  getVariantKey(request: AssetThumbnailRequest) {
+    return `bucket-${getBucketedThumbnailSize(request.thumbnailSize)}`;
+  }
+
+  async load(request: AssetThumbnailRequest): Promise<AssetThumbnailResult> {
+    const text = (await request.vfs.readFile(request.path, { encoding: 'utf8' })) as string;
+    const document = await withoutPreloadRecording(async () => {
+      const document = await createDocument(parseUIFile(text), request.path);
+      await whenDocumentReady(document);
+      return document;
+    });
+    try {
+      const { designWidth, designHeight } = document;
+      const scale = getBucketedThumbnailSize(request.thumbnailSize) / Math.max(designWidth, designHeight);
+      const texture = renderUIDocument(
+        document,
+        Math.max(1, Math.round(designWidth * scale)),
+        Math.max(1, Math.round(designHeight * scale)),
+        scale
+      );
+      texture.name = `!!thumbnail::${request.path}`;
+      // What it was drawn with goes away with the document, so it has to be drawn before
+      getDevice().flush();
+      return { texture, aspectRatio: designWidth / designHeight, flipped: true };
+    } finally {
+      document.dispose();
     }
   }
 }

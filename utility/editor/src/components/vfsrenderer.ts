@@ -47,7 +47,12 @@ import {
   ConstantVec3Node,
   FoliageSystem,
   getEngine,
+  IMAGE_ATLAS_EXTENSION,
+  LANGUAGE_EXTENSION,
+  UI_THEME_EXTENSION,
   isAssetMetaPath,
+  isImageAtlasPath,
+  isLanguagePath,
   PBRBlockNode,
   PBRBluePrintMaterial,
   PBRMetallicRoughnessMaterial,
@@ -65,7 +70,17 @@ import { DialogRenderer } from './modal';
 import type { Editor } from '../core/editor';
 import type { RuntimeEditorAssetContext, RuntimeEditorMenuContext } from '../core/plugin';
 import type { PropertyAccessor } from '@zephyr3d/scene';
-import { AssetThumbnailService, ImageAssetThumbnailProvider } from './assetthumbnail';
+import {
+  AssetThumbnailService,
+  AtlasAssetThumbnailProvider,
+  ImageAssetThumbnailProvider,
+  UIAssetThumbnailProvider
+} from './assetthumbnail';
+import { UISessions } from '../core/services/uisessions';
+import { createStarterTheme } from '../core/services/uithemes';
+import { isAtlasImagePath } from '../core/services/atlasimages';
+import { AtlasSessions, createAtlasFrom } from '../core/services/atlassessions';
+import { LanguageSessions } from '../core/services/languagesessions';
 import { getDesktopAPI, isDesktopApp } from '../core/services/desktop';
 import { ElectronFS } from '../core/services/electronfs';
 import { rewritePathString, type PathRewriteRule } from '../helpers/assetreference';
@@ -387,6 +402,51 @@ export class ContentListView extends ListView<{}, FileInfo | DirectoryInfo> {
             );
           }
           ImGui.Separator();
+          if (ImGui.MenuItem('User Interface...')) {
+            this.renderer.createNewFile(
+              'Create User Interface',
+              'Name',
+              async (path) => {
+                await UISessions.create(path);
+                eventBus.dispatchEvent('edit_ui', path);
+              },
+              { extensions: ['.zui'], overwrite: false }
+            );
+          }
+          if (ImGui.MenuItem('UI Theme...')) {
+            this.renderer.createNewFile(
+              'Create UI Theme',
+              'Name',
+              async (path) => {
+                await UISessions.create(path, await createStarterTheme());
+                eventBus.dispatchEvent('edit_ui', path);
+              },
+              { extensions: [UI_THEME_EXTENSION], overwrite: false }
+            );
+          }
+          if (ImGui.MenuItem('Image Atlas...')) {
+            this.renderer.createNewFile(
+              'Create Image Atlas',
+              'Name',
+              async (path) => {
+                await AtlasSessions.create(path);
+                eventBus.dispatchEvent('edit_image_atlas', path);
+              },
+              { extensions: [IMAGE_ATLAS_EXTENSION], overwrite: false }
+            );
+          }
+          if (ImGui.MenuItem('Language...')) {
+            this.renderer.createNewFile(
+              'Create Language',
+              'Such as en, pt-BR or zh-CN',
+              async (path) => {
+                await LanguageSessions.createFile(path, PathUtils.basename(path, LANGUAGE_EXTENSION));
+                eventBus.dispatchEvent('edit_languages', path);
+              },
+              { extensions: [LANGUAGE_EXTENSION], overwrite: false }
+            );
+          }
+          ImGui.Separator();
           if (ImGui.MenuItem('Typescript...')) {
             this.renderer.createNewFile(
               'Create Typescript',
@@ -524,6 +584,18 @@ export class ContentListView extends ListView<{}, FileInfo | DirectoryInfo> {
           void DlgTextureSettings.editTextureSettings(this.renderer.VFS, texturePaths);
         }
       }
+      const atlasSources = this.getAtlasSources(selectedItems);
+      if (atlasSources.length > 0 && !this.renderer.VFS.readOnly) {
+        ImGui.Separator();
+        if (
+          ImGui.MenuItem(atlasSources[0].endsWith('.json') ? 'Import As Image Atlas' : 'Create Image Atlas')
+        ) {
+          createAtlasFrom(atlasSources).then(
+            (path) => eventBus.dispatchEvent('edit_image_atlas', path),
+            (err) => DlgMessage.messageBox('Image Atlas', err instanceof Error ? err.message : `${err}`)
+          );
+        }
+      }
       const meshPaths = selectedItems.every(
         (item) =>
           !('subDir' in item) &&
@@ -549,6 +621,12 @@ export class ContentListView extends ListView<{}, FileInfo | DirectoryInfo> {
         this.renderer.exportSelectedItems();
       }
     }
+  }
+  /** What an image atlas can be made of: images and directories, or a file of TexturePacker */
+  private getAtlasSources(items: readonly (FileInfo | DirectoryInfo)[]) {
+    const paths = items.map((item) => ('subDir' in item ? item.path : item.meta.path));
+    const isList = items.length === 1 && !('subDir' in items[0]) && /\.json$/i.test(paths[0]);
+    return isList || items.every((item, i) => 'subDir' in item || isAtlasImagePath(paths[i])) ? paths : [];
   }
   protected onSelectionChanged(): void {
     this.renderer.emitSelectedChanged();
@@ -710,7 +788,11 @@ export class VFSRenderer extends makeObservable(Disposable)<{
     this._vfs = vfs;
     this._vfs.on('changed', this.onVFSChanged, this);
     this._treePanel = new DockPannel(0, 0, treePanelWidth, -1, 8, 200, 500, ResizeDirection.Right, 0, 99999);
-    this._thumbnailService = new AssetThumbnailService([new ImageAssetThumbnailProvider()], 256, 2);
+    this._thumbnailService = new AssetThumbnailService(
+      [new ImageAssetThumbnailProvider(), new AtlasAssetThumbnailProvider(), new UIAssetThumbnailProvider()],
+      256,
+      2
+    );
     this._filesystem = null;
     this._fileFilter = fileFilter?.slice() ?? [];
     this._options = {
@@ -1674,6 +1756,12 @@ export class VFSRenderer extends makeObservable(Disposable)<{
           name = `${name} (read-only)`;
         }
         eventBus.dispatchEvent('edit_primitive', name, file.meta.path);
+      } else if (/\.(?:zui|ztheme)$/i.test(file.meta.path)) {
+        eventBus.dispatchEvent('edit_ui', file.meta.path);
+      } else if (isImageAtlasPath(file.meta.path)) {
+        eventBus.dispatchEvent('edit_image_atlas', file.meta.path);
+      } else if (isLanguagePath(file.meta.path)) {
+        eventBus.dispatchEvent('edit_languages', file.meta.path);
       } else {
         const mimeType = this._vfs.guessMIMEType(file.meta.path);
         this.openFile(file.meta.path, mimeType);
@@ -1727,7 +1815,13 @@ export class VFSRenderer extends makeObservable(Disposable)<{
     const drawMin = new ImGui.ImVec2(min.x + offsetX, min.y + offsetY);
     const drawMax = new ImGui.ImVec2(drawMin.x + alignedWidth, drawMin.y + alignedHeight);
     drawList.PushClipRect(clipMin, clipMax, true);
-    drawList.AddImage(thumbnail.texture.get(), drawMin, drawMax);
+    if (thumbnail.flipped) {
+      const uvMin = new ImGui.ImVec2(0, 1);
+      const uvMax = new ImGui.ImVec2(1, 0);
+      drawList.AddImage(thumbnail.texture.get(), drawMin, drawMax, uvMin, uvMax);
+    } else {
+      drawList.AddImage(thumbnail.texture.get(), drawMin, drawMax);
+    }
     drawList.PopClipRect();
     return true;
   }

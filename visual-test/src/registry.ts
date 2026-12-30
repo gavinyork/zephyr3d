@@ -1,4 +1,8 @@
 import type { VisualScene } from './types';
+import { uiAtlas, uiControls, uiShapes, uiText, uiTheme } from './scenes/ui';
+import { uiNodes } from './scenes/ui-nodes';
+import { uiTouch } from './scenes/ui-touch';
+import { text3d } from './scenes/text';
 import { sanityOrientation } from './scenes/sanity-orientation';
 import {
   hair,
@@ -253,7 +257,17 @@ export const SCENES: VisualScene[] = [
   physicsDrop,
   physicsMeshGround,
   physicsJoints,
-  physicsVehicle
+  physicsVehicle,
+  // Text in the scene.
+  text3d,
+  // User interface.
+  uiShapes,
+  uiText,
+  uiControls,
+  uiAtlas,
+  uiTheme,
+  uiNodes,
+  uiTouch
 ];
 
 export function findScene(name: string): VisualScene | undefined {

@@ -204,6 +204,7 @@ The following core engine objects are managed under the smart‑pointer lifecycl
 
 - A parent node holds its children through `DRef`s. After `node.remove()` (which sets `parent` to `null`), a node that no other `DRef` holds is destroyed at the start of the next frame. To detach a node and attach it again a few frames later, hold it with a `DRef` of your own first; attaching it again within the same frame is fine.
 - `getEngine().setRenderable(scene, layer)` also holds the scene through a `DRef`. When another scene takes its place, the old one is destroyed unless another `DRef` holds it. To switch back and forth between scenes, hold each with a `DRef` (tut-66 on the [Water](en/water.md) page does this).
+- A mesh holds its primitive and its material through `DRef`s. When `mesh.primitive` or `mesh.material` is set to another one, the old one is destroyed in the next frame unless another `DRef` holds it. If you assign it again later, the mesh is not shown, and there is no error. To switch back and forth between shapes or materials, or to share a shape among objects that come and go, hold them with `DRef`s (tut-99 on the [Controls and Appearance](en/gui-controls.md) page does this).
 
 ---
 

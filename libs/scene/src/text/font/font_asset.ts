@@ -1,4 +1,5 @@
 import type { FontAssetFetchOptions } from '../../asset/assetmanager';
+import type { GlyphFont } from '../runtime/glyph_font';
 import { SFNTReader } from './sfnt_reader';
 import type { FontMetrics, GlyphContour, GlyphData, GlyphPoint } from './types';
 import type { CFFGlyphProvider } from './cff_font';
@@ -86,7 +87,7 @@ const DEFAULT_MSDF_GLYPH_SIZE = 32;
  *
  * @public
  */
-export class FontAsset {
+export class FontAsset implements GlyphFont {
   private readonly _reader: SFNTReader;
   private readonly _tables: Map<string, TableRecord>;
   private readonly _glyphOffsets: Uint32Array<ArrayBuffer> | null;
@@ -179,6 +180,20 @@ export class FontAsset {
       return lookupCMapFormat4(this._reader, this._cmapFormat4.offset, codePoint);
     }
     return 0;
+  }
+  findGlyph(grapheme: string) {
+    const text = grapheme.length > 1 ? grapheme.normalize('NFC') : grapheme;
+    const codePoint = text.codePointAt(0);
+    if (codePoint === undefined) {
+      return 0;
+    }
+    // Only variation selectors may follow: glyphs are not combined here, a cluster such as a letter
+    // with several marks or an emoji sequence is left to a font that draws it whole
+    const rest = text.slice(codePoint > 0xffff ? 2 : 1);
+    return /^[\ufe00-\ufe0f]*$/.test(rest) ? this.getGlyphIndex(codePoint) : 0;
+  }
+  getAdvance(glyphIndex: number) {
+    return this._advanceWidths[glyphIndex] ?? 0;
   }
   getKerning(leftGlyphIndex: number, rightGlyphIndex: number) {
     const gpos = this.getPairAdjustment(leftGlyphIndex, rightGlyphIndex);

@@ -2,6 +2,9 @@
  * asset_search and asset_info: find project assets by name, type and what they reference, and
  * describe one asset (size, dimensions, triangle counts, bounds, what it uses and what uses it)
  */
+import { getAtlasInfo } from './mcpatlas';
+import { getLanguageFileInfo } from './mcplanguage';
+import { getUIInfo } from './mcpui';
 import { AssetReferenceService, REFERENCING_EXTENSIONS } from '../core/services/assetreferences';
 import type { FileMetadata, VFS, AABB } from '@zephyr3d/base';
 import { DRef, PathUtils } from '@zephyr3d/base';
@@ -35,6 +38,10 @@ const ASSET_TYPES: Record<string, string[]> = {
   material: ['.zmtl'],
   blueprint: ['.zbpt', '.zmf'],
   scene: ['.zscn'],
+  ui: ['.zui'],
+  atlas: ['.zatlas'],
+  theme: ['.ztheme'],
+  language: ['.zlang'],
   script: ['.ts', '.js', '.mjs'],
   hair: ['.hair', '.zhair', '.abc', '.zabc'],
   font: ['.ttf', '.otf'],
@@ -365,6 +372,12 @@ export async function getAssetInfo(params: any) {
       Object.assign(info, await materialInfo(path));
     } else if (type === 'prefab') {
       Object.assign(info, await prefabInfo(path));
+    } else if (type === 'ui' || type === 'theme') {
+      Object.assign(info, await getUIInfo(path));
+    } else if (type === 'atlas') {
+      Object.assign(info, await getAtlasInfo(path));
+    } else if (type === 'language') {
+      Object.assign(info, await getLanguageFileInfo(path));
     } else if (type === 'script' || type === 'data') {
       const text = (await vfs.readFile(path, { encoding: 'utf8' })) as string;
       info.lines = text.split('\n').length;

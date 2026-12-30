@@ -112,6 +112,7 @@ import type {
   VFSRendererSceneNodeDropPayload
 } from '../components/vfsrenderer';
 import { ProjectService } from '../core/services/project';
+import { LanguageSessions } from '../core/services/languagesessions';
 import {
   isPipelineWarmupCamera,
   readPipelineCache,
@@ -500,6 +501,13 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
               label: 'Project Settings...',
               action: () => {
                 eventBus.dispatchEvent('action', 'PROJECT_SETTINGS');
+                return true;
+              }
+            },
+            {
+              label: 'Languages...',
+              action: () => {
+                eventBus.dispatchEvent('edit_languages');
                 return true;
               }
             },
@@ -1621,7 +1629,10 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
     this._exposureAssistant.render();
   }
   play(recordPipelines = false) {
-    ensureDependencies().then(() => {
+    ensureDependencies().then(async () => {
+      if (!(await Dialog.ensureAssetsSaved())) {
+        return;
+      }
       this.controller.editor.getProjectSettings().then((settings) => {
         if (!settings!.startupScene && !settings!.startupScript) {
           DlgMessage.messageBox('Error', 'Please set startup scene or startup script in <Project Settings>');
@@ -1642,7 +1653,7 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
   }
   async playCurrentScene() {
     await ensureDependencies();
-    if (!(await this.controller.ensureSceneSaved())) {
+    if (!(await this.controller.ensureSceneSaved()) || !(await Dialog.ensureAssetsSaved())) {
       return;
     }
     const scenePath = this.controller.scenePath;
@@ -1672,6 +1683,9 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
     }
     if (ProjectService.VFS instanceof HttpFS) {
       url.searchParams.append('remote', '');
+    }
+    if (LanguageSessions.language) {
+      url.searchParams.append('language', LanguageSessions.language);
     }
     const a = document.createElement('a');
     a.href = url.href;
@@ -1778,6 +1792,9 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
     ImGui.PopStyleVar(2);
   }
   handleEvent(ev: Event, type?: string): boolean {
+    if (ev instanceof KeyboardEvent && Dialog.handleAssetEditorKey(ev)) {
+      return true;
+    }
     if (this.shortcut(ev)) {
       return true;
     }
@@ -2126,6 +2143,9 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
     eventBus.on('edit_material', this.editMaterial, this);
     eventBus.on('edit_primitive', this.editPrimitive, this);
     eventBus.on('edit_material_function', this.editMaterialFunction, this);
+    eventBus.on('edit_ui', this.editUI, this);
+    eventBus.on('edit_image_atlas', this.editImageAtlas, this);
+    eventBus.on('edit_languages', this.editLanguages, this);
     this.reset();
     this._sceneHierarchy!.selectNode(this.controller.model.scene.rootNode);
   }
@@ -2162,6 +2182,9 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
     eventBus.off('assets_deleting', this.handleAssetsDeleting, this);
     eventBus.off('edit_material', this.editMaterial, this);
     eventBus.off('edit_material_function', this.editMaterialFunction, this);
+    eventBus.off('edit_ui', this.editUI, this);
+    eventBus.off('edit_image_atlas', this.editImageAtlas, this);
+    eventBus.off('edit_languages', this.editLanguages, this);
     eventBus.off('edit_primitive', this.editPrimitive, this);
     this.endEditAll();
     this.sceneFinialize();
@@ -3420,6 +3443,21 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
   }
   private editMaterialFunction(path: string) {
     Dialog.editMaterialFunction(path, path, 800, 600);
+  }
+  private editUI(path: string) {
+    Dialog.editUI(path).catch((err) => {
+      void DlgMessage.messageBox('Error', `Open user interface failed: ${err}`);
+    });
+  }
+  private editImageAtlas(path: string) {
+    Dialog.editImageAtlas(path).catch((err) => {
+      void DlgMessage.messageBox('Error', `Open image atlas failed: ${err}`);
+    });
+  }
+  private editLanguages(path?: string, key?: string) {
+    Dialog.editLanguages(path, key).catch((err) => {
+      void DlgMessage.messageBox('Error', `Open languages failed: ${err}`);
+    });
   }
   private editPrimitive(label: string, path: string) {
     Dialog.editShape(label, path, 800, 600);

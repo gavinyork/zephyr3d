@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/imgui",
+      "comment": "Textures whose magnification filter is nearest are drawn with sharp texels when they are enlarged.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/imgui"
+}

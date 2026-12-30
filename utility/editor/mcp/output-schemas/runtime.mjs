@@ -143,6 +143,7 @@ export default {
       int('Button: 0 primary, 1 middle, 2 secondary'),
       'Pointer buttons held down after the events'
     ),
+    fingers: arr(int('Number of the finger'), 'Fingers on the screen after the events'),
     pointer: obj(
       { x: num('Canvas pixels from the left'), y: num('Canvas pixels from the top') },
       'Pointer position'
@@ -174,6 +175,52 @@ export default {
       'The nodes found, at most 200'
     ),
     missing: arr(str('Id or name'), 'Ids or names asked for that matched no node'),
+    ui: arr(
+      obj({
+        path: str('File of the user interface, empty for one made by a script'),
+        modal: bool('Whether it keeps input from the game'),
+        elements: arr(
+          obj({
+            name: str('Name of the element'),
+            path: str('Path of the element in the document, such as /0/2'),
+            instance: str(
+              'Name of the instance of another interface it is in; slot_3/count means the element count in slot_3, and slots[2]/count that in the entry 2 of the list slots'
+            ),
+            class: str('Class of the element'),
+            rect: vec('[x, y, width, height] in canvas pixels, as play_input takes them'),
+            shown: bool('Whether it and all it is in are visible'),
+            text: str('The text it shows'),
+            text_key: str('Key of that text in the languages of the project'),
+            value: any('How full a bar or slider is, the text in a text field, or whether a toggle is on'),
+            enabled: bool('Whether it can be clicked or dragged, or something can be dropped on it'),
+            bindings: arr(
+              obj({
+                property: str('Name of the property'),
+                source: str('What it shows, with names in braces'),
+                two_way: bool('Whether changes of the player are written to the data'),
+                values: map(any('Value, null when there is none'), 'What the data have for these names'),
+                error: str('What is wrong, such as a name the data do not have')
+              }),
+              'What its properties follow in the data of the document'
+            ),
+            focused: bool('Whether it is chosen with keys or a gamepad')
+          }),
+          'Elements that have a name or show text, or those asked for'
+        ),
+        truncated: bool('Whether there are more than were returned')
+      }),
+      'The open user interfaces, the topmost last; only with ui'
+    ),
+    ui_language: str('The language it is shown in, if the project has any; only with ui'),
+    ui_missing: arr(str('Name or path'), 'Elements asked for in ui that no open user interface has'),
+    ui_drag: obj(
+      {
+        source: str('Name or path of the element that is dragged'),
+        target: str('Name or path of the drop target under the pointer, null when there is none'),
+        over_ui: bool('Whether the pointer is over an element, and not over the scene')
+      },
+      'What is being dragged; only with ui, while something is'
+    ),
     truncated: bool('Whether more nodes matched than were returned')
   }),
   play_screenshot: image({

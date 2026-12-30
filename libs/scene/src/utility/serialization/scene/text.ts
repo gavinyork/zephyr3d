@@ -246,7 +246,7 @@ export function getMSDFTextSpriteClass(): SerializableClass {
         {
           name: 'OutlineWidth',
           description:
-            'Outline thickness in text local-space units; it scales with the text when moving closer or farther',
+            'Thickness of the outline in the units of the font size, so it scales with the text when moving closer or farther. It gets no thicker than about an eighth of the font size.',
           type: 'float',
           default: 0,
           options: {
@@ -413,7 +413,7 @@ export function getMSDFTextClass(): SerializableClass {
         {
           name: 'OutlineWidth',
           description:
-            'Outline thickness in text local-space units; it scales with the text when moving closer or farther',
+            'Thickness of the outline in the units of the font size, so it scales with the text when moving closer or farther. It gets no thicker than about an eighth of the font size.',
           type: 'float',
           default: 0,
           options: {

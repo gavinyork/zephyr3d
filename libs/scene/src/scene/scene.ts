@@ -126,6 +126,8 @@ export class Scene
   protected _metersPerUnit: number;
   /** @internal User-attached script entries (engine-defined). */
   private _scripts: ScriptAttachment[];
+  /** @internal Paths of user interface files shown with this scene. */
+  private _uiFiles: string[];
   /** @internal Virtual texture users updated by every camera rendering this scene. */
   private _virtualTextureClients: VirtualTextureClient[];
   /** @internal Terrains attached under the root, in the order they were attached; see terrains. */
@@ -179,6 +181,7 @@ export class Scene
     this._lightingMode = 'legacy';
     this._metersPerUnit = 1;
     this._scripts = [];
+    this._uiFiles = [];
     this._virtualTextureClients = [];
     this._terrains = [];
     this._lights = [];
@@ -560,6 +563,20 @@ export class Scene
       }
     }
     this._scripts = this._scripts.filter((item) => item.script || item.config != null);
+  }
+  /**
+   * User interface files (`.zui`) that belong to this scene, such as its HUD, from the bottom to the top.
+   *
+   * @remarks
+   * {@link Engine.loadSceneFromFile} loads them with the scene, before its scripts are attached. They are
+   * shown while the scene is set with {@link Engine.setRenderable}, and disposed with the scene. Scripts
+   * get them with {@link UIManager.find}. Files added after the scene was loaded are not opened.
+   */
+  get uiFiles(): readonly string[] {
+    return this._uiFiles;
+  }
+  set uiFiles(value: readonly string[]) {
+    this._uiFiles = [...value];
   }
   /**
    * Finds a scene node by its persistent ID.

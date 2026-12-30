@@ -400,6 +400,7 @@ const WRITING_TOOLS = {
   asset_copy: ['txt', (path) => ({ from: '/assets/w/source.txt', to: path })],
   asset_move: ['txt', (path) => ({ moves: [{ from: '/assets/w/source.txt', to: path }] })],
   asset_delete: ['txt', (path) => ({ paths: [path], force: true })],
+  atlas_create: ['zatlas', (path) => ({ path, overwrite: true })],
   asset_import_model: [
     'zprefab',
     () => ({ src_path: '/assets/w/model.obj', dest_dir: '/assets/w', name: 'old' })
@@ -430,7 +431,8 @@ const WRITING_TOOLS = {
       height: 4,
       source: 'function pixel() { return 1; }'
     })
-  ]
+  ],
+  ui_create: ['zui', (path) => ({ path, overwrite: true })]
 };
 // Needs a server to download from; writes through asset_write_file
 const UNTESTED_WRITING_TOOLS = ['asset_import_from_url'];
@@ -449,7 +451,10 @@ const OTHER_TOOLS_WITH_PATHS = [
   'mesh_set_primitive',
   'node_animation_set',
   'foliage_set_layers',
-  'sdf_bake'
+  'sdf_bake',
+  'atlas_edit',
+  'ui_edit',
+  'ui_undo'
 ];
 
 async function toolChecks() {

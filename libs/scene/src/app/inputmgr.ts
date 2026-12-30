@@ -1,6 +1,6 @@
 import type { Nullable } from '@zephyr3d/base';
 import type { Application } from '../app';
-import { GamepadState } from './gamepad';
+import { GamepadState, VirtualGamepad } from './gamepad';
 import type { InputActionMap, InputDeviceKind, InputStateSource } from './inputactions';
 
 type PointerEventData = {
@@ -154,12 +154,23 @@ export class InputManager implements InputStateSource {
   private _buttonsReleased: number;
   private readonly _pointerDeltaPending: { x: number; y: number };
   private readonly _pointerDelta: { x: number; y: number };
+  /** Where the fingers are that nothing else uses */
+  private readonly _touches: Map<number, { x: number; y: number }>;
+  private _pinchDeltaPending: number;
+  private _pinchDelta: number;
   private readonly _wheelDeltaPending: { x: number; y: number };
   private readonly _wheelDelta: { x: number; y: number };
   private readonly _gamepads: GamepadState[];
+  private readonly _virtualGamepad: VirtualGamepad;
+  /** Of those that are plugged in, the one used last */
+  private _realGamepad: Nullable<GamepadState>;
   private _activeGamepad: Nullable<GamepadState>;
+  /** Device of the last press since the last frame, also if a middleware consumed it */
+  private _pressedDevice: Nullable<InputDeviceKind>;
   private _lastDevice: Nullable<InputDeviceKind>;
   private readonly _actionMaps: InputActionMap<any>[];
+  /** Whether the user interface keeps all input to itself */
+  private _captured: boolean;
   /**
    * Creates an instance of InputManager bound to the given application/canvas.
    *
@@ -205,12 +216,19 @@ export class InputManager implements InputStateSource {
     this._buttonsReleased = 0;
     this._pointerDeltaPending = { x: 0, y: 0 };
     this._pointerDelta = { x: 0, y: 0 };
+    this._touches = new Map();
+    this._pinchDeltaPending = 0;
+    this._pinchDelta = 0;
     this._wheelDeltaPending = { x: 0, y: 0 };
     this._wheelDelta = { x: 0, y: 0 };
     this._gamepads = [];
+    this._virtualGamepad = new VirtualGamepad();
+    this._realGamepad = null;
     this._activeGamepad = null;
+    this._pressedDevice = null;
     this._lastDevice = null;
     this._actionMaps = [];
+    this._captured = false;
   }
   /**
    * Begin listening to DOM events on the target element.
@@ -334,10 +352,18 @@ export class InputManager implements InputStateSource {
   }
   /**
    * Pointer movement during the last frame in CSS pixels, +y down. Keeps
-   * reporting movement while the pointer is locked.
+   * reporting movement while the pointer is locked. Of several fingers it is
+   * the movement of the point in their middle.
    */
   get pointerDelta(): Readonly<{ x: number; y: number }> {
     return this._pointerDelta;
+  }
+  /**
+   * How far two fingers moved apart during the last frame in CSS pixels, negative
+   * when they came together.
+   */
+  get pinchDelta() {
+    return this._pinchDelta;
   }
   /** Wheel movement during the last frame in pixels. */
   get wheelDelta(): Readonly<{ x: number; y: number }> {
@@ -346,14 +372,41 @@ export class InputManager implements InputStateSource {
   /**
    * The active gamepad: the one operated most recently, or the first connected
    * one. Null if no gamepad with the standard layout has been used yet - browsers
-   * only expose a gamepad after one of its buttons has been pressed.
+   * only expose a gamepad after one of its buttons has been pressed - or while a modal user
+   * interface is open. The {@link InputManager.virtualGamepad} counts once it was used.
    */
   get gamepad(): Nullable<GamepadState> {
-    return this._activeGamepad;
+    return this._captured ? null : this._activeGamepad;
   }
-  /** All connected gamepads with the standard layout. */
+  /**
+   * All connected gamepads with the standard layout, without the virtual one; none while a modal user
+   * interface is open.
+   */
   get gamepads(): GamepadState[] {
-    return this._gamepads.filter((pad) => pad?.connected);
+    return this._captured ? [] : this._gamepads.filter((pad) => pad?.connected);
+  }
+  /** The gamepad made of sticks and buttons on the touch screen. */
+  get virtualGamepad(): VirtualGamepad {
+    return this._virtualGamepad;
+  }
+  /**
+   * The gamepad for the user interface. Not the virtual one, whose sticks are part of it.
+   * @internal
+   */
+  get _uiGamepad(): Nullable<GamepadState> {
+    return this._realGamepad;
+  }
+  /**
+   * Keeps polled input from the game while a modal user interface is open. What is held down is released.
+   * @internal
+   */
+  _setCaptured(captured: boolean) {
+    if (captured !== this._captured) {
+      if (captured) {
+        this._releaseKeysAndButtons();
+      }
+      this._captured = captured;
+    }
   }
   /**
    * Device that was operated most recently, e.g. to show matching button
@@ -438,14 +491,17 @@ export class InputManager implements InputStateSource {
     this._pointerDelta.x = this._pointerDeltaPending.x;
     this._pointerDelta.y = this._pointerDeltaPending.y;
     this._pointerDeltaPending.x = this._pointerDeltaPending.y = 0;
+    this._pinchDelta = this._pinchDeltaPending;
+    this._pinchDeltaPending = 0;
     this._wheelDelta.x = this._wheelDeltaPending.x;
     this._wheelDelta.y = this._wheelDeltaPending.y;
     this._wheelDeltaPending.x = this._wheelDeltaPending.y = 0;
-    if (this._keysPressed.size > 0 || this._buttonsPressed || this._wheelDelta.x || this._wheelDelta.y) {
-      this._lastDevice = 'keyboardMouse';
+    if (this._pressedDevice) {
+      this._lastDevice = this._pressedDevice;
+      this._pressedDevice = null;
     }
     this._pollGamepads();
-    let blocked = false;
+    let blocked = this._captured;
     for (let i = this._actionMaps.length - 1; i >= 0; i--) {
       const map = this._actionMaps[i];
       map._evaluate(blocked ? null : this, deltaTime);
@@ -463,15 +519,30 @@ export class InputManager implements InputStateSource {
       const state = (this._gamepads[i] ??= new GamepadState(i));
       state._update(pad);
       if (state.connected && state.active) {
-        this._activeGamepad = state;
+        this._realGamepad = this._activeGamepad = state;
         this._lastDevice = 'gamepad';
       }
     }
+    if (!this._realGamepad?.connected) {
+      this._realGamepad = this._gamepads.find((pad) => pad?.connected) ?? null;
+    }
+    const virtual = this._virtualGamepad;
+    virtual._poll();
+    if (virtual.connected && virtual.active) {
+      this._activeGamepad = virtual;
+      this._lastDevice = 'touch';
+    }
     if (!this._activeGamepad?.connected) {
-      this._activeGamepad = this._gamepads.find((pad) => pad?.connected) ?? null;
+      this._activeGamepad = this._realGamepad;
     }
   }
   private _releaseAll() {
+    this._releaseKeysAndButtons();
+    for (const pad of this._gamepads) {
+      pad?._reset();
+    }
+  }
+  private _releaseKeysAndButtons() {
     for (const ev of [...this._keysDown.values()]) {
       const up = new KeyboardEvent('keyup', { code: ev.code, key: ev.key, location: ev.location });
       this._keyboardHandler.call(this._target, up);
@@ -479,9 +550,8 @@ export class InputManager implements InputStateSource {
     for (const pointerId of [...this._pointerButtons.keys()]) {
       this._setPointerButtons(pointerId, 0, false);
     }
-    for (const pad of this._gamepads) {
-      pad?._reset();
-    }
+    this._touches.clear();
+    this._virtualGamepad.release();
   }
   private _setPointerButtons(pointerId: number, mask: number, consumed: boolean) {
     const old = this._pointerButtons.get(pointerId) ?? 0;
@@ -499,6 +569,27 @@ export class InputManager implements InputStateSource {
     this._buttonsPressedPending |= buttons & ~this._buttons;
     this._buttonsReleasedPending |= this._buttons & ~buttons;
     this._buttons = buttons;
+  }
+  /**
+   * Adds the movement of a finger. Taken from its positions, for browsers do not agree on `movementX` of
+   * fingers.
+   */
+  private _moveTouch(ev: PointerEvent) {
+    const touch = this._touches.get(ev.pointerId);
+    if (!touch) {
+      return;
+    }
+    const x = ev.offsetX;
+    const y = ev.offsetY;
+    this._pointerDeltaPending.x += (x - touch.x) / this._touches.size;
+    this._pointerDeltaPending.y += (y - touch.y) / this._touches.size;
+    if (this._touches.size === 2) {
+      const other = [...this._touches.values()].find((t) => t !== touch)!;
+      this._pinchDeltaPending +=
+        Math.hypot(x - other.x, y - other.y) - Math.hypot(touch.x - other.x, touch.y - other.y);
+    }
+    touch.x = x;
+    touch.y = y;
   }
   private _updatePointerState(ev: PointerEvent, consumed: boolean) {
     // PointerEvent.buttons has right and middle swapped relative to
@@ -599,6 +690,7 @@ export class InputManager implements InputStateSource {
       if (!that._callMiddlewares(ev)) {
         that._app.dispatchEvent(ev.type as any, ev);
       }
+      that._touches.delete(ev.pointerId);
       that._updatePointerState(ev, false);
     };
   }
@@ -622,8 +714,12 @@ export class InputManager implements InputStateSource {
       const consumed = that._callMiddlewares(ev);
       if (!consumed) {
         that._app.dispatchEvent(ev.type as any, ev);
-        that._pointerDeltaPending.x += ev.movementX ?? 0;
-        that._pointerDeltaPending.y += ev.movementY ?? 0;
+        if (isTouch(ev)) {
+          that._moveTouch(ev);
+        } else {
+          that._pointerDeltaPending.x += ev.movementX ?? 0;
+          that._pointerDeltaPending.y += ev.movementY ?? 0;
+        }
       }
       // A button pressed or released while another is held arrives as pointermove
       that._updatePointerState(ev, consumed);
@@ -642,9 +738,13 @@ export class InputManager implements InputStateSource {
       eventData.lastDownY = ev.offsetY;
       eventData.lastDownTime = Date.now();
       that._app.focus();
+      that._pressedDevice = isTouch(ev) ? 'touch' : 'keyboardMouse';
       const consumed = that._callMiddlewares(ev);
       if (!consumed) {
         that._app.dispatchEvent(ev.type as any, ev);
+        if (isTouch(ev)) {
+          that._touches.set(ev.pointerId, { x: ev.offsetX, y: ev.offsetY });
+        }
       }
       that._updatePointerState(ev, consumed);
     };
@@ -678,6 +778,7 @@ export class InputManager implements InputStateSource {
       if (!that._callMiddlewares(ev)) {
         that._app.dispatchEvent(ev.type as any, ev);
       }
+      that._touches.delete(ev.pointerId);
       that._updatePointerState(ev, false);
       if (emitClickEvent) {
         if (!that._callMiddlewares(ev, 'click')) {
@@ -704,6 +805,9 @@ export class InputManager implements InputStateSource {
   private _getKeyboardHandler() {
     const that = this;
     return function (ev: KeyboardEvent) {
+      if (ev.type === 'keydown') {
+        that._pressedDevice = 'keyboardMouse';
+      }
       const consumed = that._callMiddlewares(ev);
       if (!consumed) {
         that._app.dispatchEvent(ev.type as any, ev);
@@ -732,6 +836,7 @@ export class InputManager implements InputStateSource {
   private _getWheelHandler() {
     const that = this;
     return function (ev: WheelEvent) {
+      that._pressedDevice = 'keyboardMouse';
       if (!that._callMiddlewares(ev)) {
         that._app.dispatchEvent(ev.type as any, ev);
         // Normalize line and page modes to pixels
@@ -771,4 +876,9 @@ export class InputManager implements InputStateSource {
       })
     );
   }
+}
+
+/** Whether an event is about a finger or a pen, which are only there while they touch the screen */
+function isTouch(ev: PointerEvent) {
+  return ev.pointerType === 'touch' || ev.pointerType === 'pen';
 }

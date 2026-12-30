@@ -48,6 +48,16 @@
     - [角色控制器](zh-cn/physics-character.md)
     - [摄像机碰撞](zh-cn/physics-camera.md)
     - [载具](zh-cn/physics-vehicle.md)
+  - 用户界面
+    - [游戏界面](zh-cn/gui-intro.md)
+    - [布局与屏幕适配](zh-cn/gui-layout.md)
+    - [控件与外观](zh-cn/gui-controls.md)
+    - [数据绑定](zh-cn/gui-data.md)
+    - [多语言](zh-cn/gui-language.md)
+    - [拖放](zh-cn/gui-drag.md)
+    - [触摸屏上的操作](zh-cn/gui-touch.md)
+    - [跟随场景物体](zh-cn/gui-scene.md)
+    - [自定义控件](zh-cn/gui-custom.md)
   - 后处理
     - [概述](zh-cn/posteffect-intro.md)
     - [Tonemap](zh-cn/posteffect-tonemap.md)
@@ -122,6 +132,10 @@
 
   - 物理
     - [编辑器中的物理](zh-cn/editor/physics.md)
+
+  - 用户界面
+    - [制作界面](zh-cn/editor/gui.md)
+    - [主题、图集与复用](zh-cn/editor/gui-theme-atlas.md)
 
   - 动画系统
     - [概述](zh-cn/editor/animation-overview.md)

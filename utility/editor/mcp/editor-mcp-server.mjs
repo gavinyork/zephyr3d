@@ -951,6 +951,10 @@ const ASSET_TYPE_NAMES = [
   'script',
   'hair',
   'font',
+  'ui',
+  'atlas',
+  'theme',
+  'language',
   'audio',
   'video',
   'data',
@@ -1869,7 +1873,7 @@ const BASE_TOOLS = [
   {
     name: 'skills_list',
     description:
-      'List the skills: working instructions for kinds of tasks (runtime scripts and play testing, assembling scenes, lighting and the look, outdoor worlds, physics, models and animation, and those editor plugins and the project add). Read the skill for a task with skills_get before starting it. Returns the name, source (builtin, plugin or project) and description of each skill as text.',
+      'List the skills: working instructions for kinds of tasks (runtime scripts and play testing, user interfaces, assembling scenes, lighting and the look, outdoor worlds, physics, models and animation, and those editor plugins and the project add). Read the skill for a task with skills_get before starting it. Returns the name, source (builtin, plugin or project) and description of each skill as text.',
     inputSchema: { type: 'object', properties: {} }
   },
   {
@@ -1923,7 +1927,7 @@ const BASE_TOOLS = [
   {
     name: 'project_create',
     description:
-      'Create a new editor project with the given name and open it, empty or from a template: third_person (a character with a follow camera in a small yard), first_person (walk and look through your own eyes, push crates) or showroom (a model on a turntable with an orbit viewer). A template writes its player scripts under /assets/scripts, saves /assets/scenes/main.zscn as the startup scene and opens it, ready for project_build or play_start. Returns { id, template, startup_scene, scene_path, err }.',
+      'Create a new editor project with the given name and open it, empty or from a template: third_person (a character with a follow camera in a small yard), first_person (walk and look through your own eyes, push crates) or showroom (a model on a turntable with an orbit viewer). A template writes its player scripts under /assets/scripts and a HUD that tells the controls (/assets/ui/hud.zui with hud.ts), saves /assets/scenes/main.zscn as the startup scene and opens it, ready for project_build or play_start. Returns { id, template, startup_scene, scene_path, err }.',
     inputSchema: {
       type: 'object',
       required: ['name'],
@@ -2041,7 +2045,7 @@ const BASE_TOOLS = [
   {
     name: 'project_get_settings',
     description:
-      'Get the settings of the open project that its builds use: page title, favicon, startup scene and script, splash screen, rendering backends (preferred_rhi), MSAA, render scale, pipeline precompiling, morph target and skin influence limits, build options (minify, debug_overlay_hotkey) and installed packages. Returns { settings, err }.',
+      'Get the settings of the open project that its builds use: page title, favicon, startup scene and script, theme of the user interfaces, splash screen, rendering backends (preferred_rhi), MSAA, render scale, pipeline precompiling, morph target and skin influence limits, build options (minify, debug_overlay_hotkey) and installed packages. Returns { settings, err }.',
     inputSchema: { type: 'object', properties: {} }
   },
   {
@@ -2061,6 +2065,17 @@ const BASE_TOOLS = [
           type: 'string',
           description:
             "Script (.ts or .js under /assets) the build runs before loading the startup scene, for game-wide logic; '' for none."
+        },
+        ui_theme: {
+          type: 'string',
+          description:
+            "Theme (.ztheme under /assets) of the user interfaces that have none of their own, also in play; '' for none."
+        },
+        touch_controls: {
+          type: 'string',
+          enum: ['auto', 'always', 'never'],
+          description:
+            'When the TouchControls elements of user interfaces are shown, also in play: auto to players who touch the screen, always also with a mouse, to try them out.'
         },
         default_splash: {
           type: 'boolean',
@@ -2162,7 +2177,7 @@ const BASE_TOOLS = [
   {
     name: 'asset_search',
     description:
-      "Find project assets. query: words that must all appear in the path (name or folder), case-insensitive, best name matches first. type: one or more of texture, model (source .glb/.gltf/.fbx/.obj/.vrm to import), animation, prefab (placeable .zprefab), mesh (.zmsh), material (.zmtl), blueprint, scene, script, hair, font, audio, video, data, other. path: directory to search (default /assets; built-in assets only when it is under /assets/@builtins). referencing: an asset path; only assets whose content names it (scenes, prefabs, materials, blueprints): who uses this texture/material/mesh. Returns { total, assets: [{ path, type, bytes, modified }], err }; use asset_info for details.",
+      "Find project assets. query: words that must all appear in the path (name or folder), case-insensitive, best name matches first. type: one or more of texture, model (source .glb/.gltf/.fbx/.obj/.vrm to import), animation, prefab (placeable .zprefab), mesh (.zmsh), material (.zmtl), blueprint, scene, script, hair, font, ui (user interfaces, .zui), atlas (image atlases, .zatlas), theme (looks of user interfaces, .ztheme), audio, video, data, other. path: directory to search (default /assets; built-in assets only when it is under /assets/@builtins). referencing: an asset path; only assets whose content names it (scenes, prefabs, materials, blueprints): who uses this texture/material/mesh. Returns { total, assets: [{ path, type, bytes, modified }], err }; use asset_info for details.",
     inputSchema: {
       type: 'object',
       properties: {
@@ -2184,7 +2199,7 @@ const BASE_TOOLS = [
   {
     name: 'asset_info',
     description:
-      'Describe a project asset: type, bytes, modified, and by type: texture width, height, format, mip levels, import settings (.zmeta); mesh vertex and triangle counts, LODs and bounds; prefab node count and classes, mesh, triangle and material counts, bounds (size in meters, before any scaling: use it to scale and place the prefab) and animation names; material class; script line count. For scenes, prefabs, materials and blueprints, dependencies lists the asset paths it references, each with exists (missing ones are broken references). referencers: true also lists the assets that reference this one (slower: reads every scene, prefab and material). Returns { info, err }.',
+      'Describe a project asset: type, bytes, modified, and by type: texture width, height, format, mip levels, import settings (.zmeta); mesh vertex and triangle counts, LODs and bounds; prefab node count and classes, mesh, triangle and material counts, bounds (size in meters, before any scaling: use it to scale and place the prefab) and animation names; material class; image, size and region names of an image atlas; style names of a user interface theme; language, number of texts and of missing ones of a language file; script line count. For scenes, prefabs, materials and blueprints, dependencies lists the asset paths it references, each with exists (missing ones are broken references). referencers: true also lists the assets that reference this one (slower: reads every scene, prefab and material). Returns { info, err }.',
     inputSchema: {
       type: 'object',
       required: ['path'],
@@ -2299,6 +2314,337 @@ const BASE_TOOLS = [
         overwrite: { type: 'boolean', default: false, description: 'Replace the file when it exists.' },
         preview: { type: 'boolean', default: true },
         timeout_ms: { type: 'number', default: 120000 }
+      }
+    }
+  },
+  {
+    name: 'ui_create',
+    description:
+      'Make an in-game user interface: a .zui file with a tree of elements, such as a HUD, a menu or a dialog. The root is a Canvas unless root is given; children go into it. An element is { class, name, properties, bindings, slot, children }: class Canvas, Overlay, HBox, VBox, Grid, ScrollView, Box, Button, Toggle, Slider, TextInput, Text, Image, ProgressBar, Instance (another .zui, its source, shown as a part of this one) or the path of a script of the project; name is what scripts find it by, so give one to everything that is changed or clicked; properties describe it (Text: text, fontSize, color, align; Box and Button: color, cornerRadius, image; ProgressBar and Slider: value, min, max, fillColor; Toggle: value, kind, group; TextInput: value, placeholder), ui_get_classes lists them all; bindings lets properties follow the data a script sets as the data of the document, such as { text: "Gold: {gold}", visible: "{!dead}" }, see the skill user-interface; slot is how its container places it. Slot in a Canvas: anchor (top_left, top, top_right, left, center, right, bottom_left, bottom, bottom_right, stretch_top, stretch_bottom, stretch_left, stretch_right, fill), position [x, y] from there to the right and down, size [width, height]; a stretch anchor covers its side without gaps, or takes offsets [left or x, top or y, right or width, bottom or height] instead of these two. Slot in the other containers: padding, hAlign, vAlign (start, center, end, fill), and fill in an HBox or VBox, the share of the free space; in a Grid also column, row, columnSpan and rowSpan. Colors are "#rrggbb" or "#rrggbbaa". Units are those of the design screen (document.designWidth x designHeight, 1920 x 1080 by default), scaled to the real one. A path ending with .ztheme makes a theme instead: its elements are samples, whose look (colors, images, fonts, borders) is that of all elements of their class, or with the property styleName of those with the same styleName; without children it starts with a sample of each class. Returns { path, element_count, issues, err }: issues are layout problems found on the design screen.',
+    inputSchema: {
+      type: 'object',
+      required: ['path'],
+      properties: {
+        path: { type: 'string', description: 'Where to write the .zui, or the .ztheme, under /assets, e.g. /assets/ui/hud.zui.' },
+        children: {
+          type: 'array',
+          items: { type: 'object' },
+          description:
+            'Elements of the root Canvas. Example: [{ "class": "Text", "name": "score", "properties": { "text": "0", "fontSize": 48 }, "slot": { "anchor": "top_right", "position": [-32, 24], "size": [300, 60] } }]'
+        },
+        root: { type: 'object', description: 'The root element with its children, instead of a Canvas.' },
+        document: {
+          type: 'object',
+          description:
+            'Properties of the document: designWidth, designHeight, scaleMode, modal (true for menus: the game gets no input), zOrder, defaultFocus (name of the element keys choose first), theme (path of a .ztheme; the ui_theme of the project when not given), font, scripts ([{ script, config }]). ui_get_classes with classes ["document"] lists them.'
+        },
+        overwrite: { type: 'boolean', default: false, description: 'Replace the file when it exists.' },
+        timeout_ms: { type: 'number', default: 30000 }
+      }
+    }
+  },
+  {
+    name: 'ui_get_tree',
+    description:
+      'Read a user interface (.zui) or a theme (.ztheme): its document properties and the tree of elements, each with path (its place, such as /0/2), class, name, the properties and slot values that are not at their defaults (what comes from the theme is not among them), its bindings, and rect, where it is on the design screen as [x, y, width, height]. Shows changes the user made in the editor window that are not saved yet, and which elements the user has selected.',
+    inputSchema: {
+      type: 'object',
+      required: ['path'],
+      properties: {
+        path: { type: 'string', description: 'The .zui or .ztheme file.' },
+        element: { type: 'string', description: 'Name or path of the element to start from; the root by default.' },
+        depth: { type: 'integer', minimum: 0, default: 32, description: 'Levels below it to list.' },
+        timeout_ms: { type: 'number', default: 30000 }
+      }
+    }
+  },
+  {
+    name: 'ui_edit',
+    description:
+      'Change a user interface (.zui) or a theme (.ztheme) with one or more edits, applied in order as one undo step: if any of them fails nothing is changed. Ops: add { parent, index, spec } puts a new element, described as for ui_create, into a container (the root by default); set { element, name, properties, bindings, slot } changes only what is given, null returns a property to its default and takes a binding away; move { element, parent, index, slot } puts it into another container, where it stays in place if that is a Canvas, or to another index; replace { element, spec } puts another element at its place; remove { element }; document { properties } changes the document. element and parent take a name or a path from ui_get_tree; paths change as elements come and go, so prefer names. The file is saved unless the user has unsaved changes in it (saved: false says so); an open editor window shows the changes at once. Returns where the elements are now and the layout issues on the design screen.',
+    inputSchema: {
+      type: 'object',
+      required: ['path', 'edits'],
+      properties: {
+        path: { type: 'string', description: 'The .zui or .ztheme file.' },
+        edits: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 200,
+          items: {
+            type: 'object',
+            required: ['op'],
+            properties: {
+              op: { type: 'string', enum: ['add', 'set', 'move', 'replace', 'remove', 'document'] },
+              element: { type: 'string', description: 'Name or path of the element.' },
+              parent: { type: 'string', description: 'Name or path of the container.' },
+              index: { type: 'integer', minimum: 0, description: 'Place among the children; last by default.' },
+              spec: { type: 'object', description: 'add, replace: { class, name, properties, bindings, slot, children }.' },
+              name: { type: 'string', description: 'set: the new name.' },
+              properties: { type: 'object' },
+              bindings: {
+                type: 'object',
+                description:
+                  'set: a source for each property, such as { "text": "{count}", "value": { "source": "{volume}", "twoWay": true } }.'
+              },
+              slot: { type: 'object' }
+            }
+          }
+        },
+        description: { type: 'string', description: 'What the edits do, shown in the undo history.' },
+        timeout_ms: { type: 'number', default: 30000 }
+      }
+    }
+  },
+  {
+    name: 'ui_undo',
+    description:
+      'Undo or redo changes of a user interface file, an image atlas or the languages. Each file has a history of its own, apart from that of the scene (editor_undo), with the steps of the user and of agents; the steps undone are returned with who made them. The file is saved afterwards as with ui_edit.',
+    inputSchema: {
+      type: 'object',
+      required: ['path'],
+      properties: {
+        path: { type: 'string', description: 'The .zui, .ztheme or .zatlas file, or languages for the texts of language_edit.' },
+        steps: { type: 'integer', minimum: 1, default: 1 },
+        redo: { type: 'boolean', default: false },
+        timeout_ms: { type: 'number', default: 30000 }
+      }
+    }
+  },
+  {
+    name: 'ui_get_classes',
+    description:
+      'The element classes of user interfaces. Without classes: all of them with what they are for, those defined by scripts of the project, and the anchor names. With classes: every property of these with type, default, values and description, and for containers the slot properties each child has. "document" describes the document, "theme" a theme.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        classes: {
+          type: 'array',
+          maxItems: 20,
+          items: { type: 'string' },
+          description: 'Class names, such as Text or Button, script paths, document or theme.'
+        },
+        timeout_ms: { type: 'number', default: 30000 }
+      }
+    }
+  },
+  {
+    name: 'ui_screenshot',
+    description:
+      'A picture of a user interface as it looks on a screen of a size, on a plain dark background instead of the game. Without a size it is that of the design screen. data shows it with values for its bindings, as in the game. outlines draws the bounds and names of the elements, containers in orange. Pictures larger than max_size are scaled down.',
+    inputSchema: {
+      type: 'object',
+      required: ['path'],
+      properties: {
+        path: { type: 'string', description: 'The .zui or .ztheme file.' },
+        width: { type: 'integer', minimum: 16, maximum: 8192, description: 'Width of the screen in pixels.' },
+        height: { type: 'integer', minimum: 16, maximum: 8192, description: 'Height of the screen in pixels.' },
+        outlines: { type: 'boolean', default: false },
+        safe_insets: {
+          type: 'array',
+          minItems: 4,
+          maxItems: 4,
+          items: { type: 'number', minimum: 0 },
+          description: 'What the notch, the rounded corners and the bar of a phone take of the screen: [left, top, right, bottom] in pixels, such as [47, 0, 47, 21] for 844x390. A SafeArea keeps clear of it; a dashed line shows it.'
+        },
+        data: {
+          type: 'object',
+          description:
+            'What a script would set as the data of the document, such as { "gold": 1250, "items": [{ "name": "Sword" }] }. Nothing of it is saved. Without it the texts of the file are shown, and empty entries for lists.'
+        },
+        language: { type: 'string', description: 'Language of the project to show it in, such as de; the one chosen in the editor by default.' },
+        max_size: { type: 'integer', default: 1280, description: 'Longest side of the picture in pixels, up to 2560.' },
+        timeout_ms: { type: 'number', default: 30000 }
+      }
+    }
+  },
+  {
+    name: 'ui_check',
+    description:
+      'Look for layout problems of a user interface on several screens: elements that stick out of the screen (outside), text that is cut off (truncated), text that sticks out of its element or elements that stick out of the box, row, column or grid they are in (overflow), text and buttons under the notch of a phone (unsafe, only with safe_insets), buttons on top of one another (overlap), elements without a size (empty), text below 10 or buttons below 24 pixels (small), files that do not exist (missing_asset), regions an image atlas does not have (missing_region), names of elements to focus that do not exist (missing_element), style names the theme does not have (missing_style), samples of a theme that are not used for there is another one (duplicate_style), instances that can not show their source (not_loaded), two virtual sticks or buttons for the same one of the gamepad (duplicate_pad), and bindings that can not work (bad_binding); with data also names these do not have. In a project with languages it looks at the interface in all of them, and for texts that are in none (missing_text), not translated (untranslated), or have other values than in the default one (bad_text). What is wrong in an instance is told of the instance. sizes defaults to the design screen, 1280x720, 2560x1080 and 1024x768; add phones such as [844, 390] or [390, 844] if the game runs there.',
+    inputSchema: {
+      type: 'object',
+      required: ['path'],
+      properties: {
+        path: { type: 'string', description: 'The .zui or .ztheme file.' },
+        sizes: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 20,
+          items: { type: 'array', items: { type: 'integer' }, minItems: 2, maxItems: 2 },
+          description: 'Screens as [width, height] in pixels.'
+        },
+        safe_insets: {
+          type: 'array',
+          minItems: 4,
+          maxItems: 4,
+          items: { type: 'number', minimum: 0 },
+          description: 'What a notch takes of all these screens, see ui_screenshot: [47, 0, 47, 21] for 844x390, [0, 47, 0, 34] for 390x844.'
+        },
+        data: {
+          type: 'object',
+          description:
+            'Values for its bindings, see ui_screenshot. Give long names and large numbers to see whether they fit.'
+        },
+        languages: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Languages of the project to look at it in, all by default.'
+        },
+        timeout_ms: { type: 'number', default: 30000 }
+      }
+    }
+  },
+  {
+    name: 'language_get',
+    description:
+      'Read the texts of the project in its languages (.zlang files): the languages with how many texts are not translated, the texts by key, and issues: sentences that can not be read, or that have other values than in the default language. Without arguments all texts are listed, up to 200; query finds those with something in the key or in any language, keys gets these, untranslated: true or a language those that are missing there. An interface shows one with textKey instead of text, see language_edit.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Part of a key or of a text.' },
+        keys: { type: 'array', items: { type: 'string' }, minItems: 1, description: 'Keys of the texts to get.' },
+        untranslated: {
+          anyOf: [{ type: 'boolean' }, { type: 'string' }],
+          description: 'true for texts missing in any language, or a language such as de.'
+        },
+        timeout_ms: { type: 'number', default: 30000 }
+      }
+    }
+  },
+  {
+    name: 'language_edit',
+    description:
+      'Change the languages of the project and their texts with one or more edits, applied in order as one undo step (ui_undo with path languages takes it back): if any of them fails nothing is changed. Ops: language { language, name, font, font_family, assets, default } adds a language such as en, pt-BR or zh-CN, or changes it; the first one is the default, which is shown where another has no text. set { texts } adds or changes texts by key, only the languages given: { "menu.start": { "en": "Start", "de": "Starten" } }, null takes one away. rename { key, to } changes a key, also in the interfaces that use it; scripts_with_old_keys lists scripts to change by hand. remove { keys }. remove_language { language } takes it out of the project, its file stays. A text is a sentence with values between braces, {gold}, which come from the data an interface is bound to; numbers and plurals: {n, plural, one {# coin} other {# coins}}, choices: {who, select, girl {her} other {his}}, a brace itself is written as \'{\'. In an interface give a Text textKey: "menu.start" instead of text, a TextInput placeholderKey (ui_edit set). In a script use getEngine().locale.text("shop.bought", { n: 2 }), and locale.setLanguage("de") to change the language. Then ui_check finds texts that do not fit in any of the languages.',
+    inputSchema: {
+      type: 'object',
+      required: ['edits'],
+      properties: {
+        edits: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 200,
+          items: {
+            type: 'object',
+            required: ['op'],
+            properties: {
+              op: { type: 'string', enum: ['set', 'rename', 'remove', 'language', 'remove_language'] },
+              texts: { type: 'object', description: 'set: by key, a text for each language.' },
+              key: { type: 'string', description: 'rename: the key it has now.' },
+              to: { type: 'string', description: 'rename: the new key.' },
+              keys: { type: 'array', items: { type: 'string' }, description: 'remove: the keys.' },
+              language: { type: 'string', description: 'language, remove_language: such as en or zh-CN.' },
+              file: {
+                type: 'string',
+                description: 'language: the .zlang file of a new one, beside the others by default; it is used as it is when it exists.'
+              },
+              name: { type: 'string', description: 'language: what those who speak it call it, for players to choose.' },
+              font: { type: 'string', description: 'language: font file for characters the fonts of the interfaces do not have.' },
+              font_family: { type: 'string', description: 'language: fonts of the system for them, such as Yu Gothic.' },
+              assets: {
+                type: 'object',
+                description: 'language: files to use instead of others, such as { "/assets/ui/logo.png": "/assets/ui/logo_de.png" }.'
+              },
+              default: { type: 'boolean', description: 'language: true makes it the default.' }
+            }
+          }
+        },
+        description: { type: 'string', description: 'What the edits do, shown in the undo history.' },
+        timeout_ms: { type: 'number', default: 30000 }
+      }
+    }
+  },
+  {
+    name: 'atlas_create',
+    description:
+      'Make an image atlas: a .zatlas file that names the pictures (regions) of one image, for the frames, buttons and icons of user interfaces. from is an image with several pictures in it (then cut it up with edits, such as { "op": "auto" }); or a JSON file of TexturePacker beside its image; or single images and directories of them, which are packed into a new image beside the atlas, each named by its path in the directory without the extension. Images are PNG, JPEG or WebP files under /assets. A user interface shows a region with the properties image (path of the .zatlas) and imageRegion (its name) of an Image, Box or Button; of a Button also hoverImageRegion and the like. Returns the regions and err.',
+    inputSchema: {
+      type: 'object',
+      required: ['path', 'from'],
+      properties: {
+        path: { type: 'string', description: 'Where to write the .zatlas, under /assets, e.g. /assets/ui/icons.zatlas.' },
+        from: {
+          anyOf: [{ type: 'string' }, { type: 'array', minItems: 1, items: { type: 'string' } }],
+          description: 'An image or TexturePacker file, or a list of images and directories to pack.'
+        },
+        padding: { type: 'integer', minimum: 0, maximum: 64, description: 'Packing: free pixels between pictures, 4 by default.' },
+        trim: { type: 'boolean', description: 'Packing: cut off transparent edges, true by default. They still count for the size of the picture.' },
+        max_size: { type: 'integer', minimum: 16, maximum: 8192, description: 'Packing: largest width and height of the image, 2048 by default.' },
+        edits: {
+          type: 'array',
+          maxItems: 1000,
+          items: { type: 'object' },
+          description:
+            'What atlas_edit takes, done before the file is written. Example: [{ "op": "grid", "cell": [32, 32], "prefix": "icon_" }]'
+        },
+        overwrite: { type: 'boolean', default: false, description: 'Replace the file when it exists.' },
+        timeout_ms: { type: 'number', default: 60000 }
+      }
+    }
+  },
+  {
+    name: 'atlas_get',
+    description:
+      'Read an image atlas (.zatlas): its image, how it was packed, and its regions with name, rect [x, y, width, height] in pixels from the top left of the image, size (larger than the rect where transparent edges were cut off), border and pivot. picture: true also returns the image with the regions outlined in blue and their borders in green. Shows changes the user made in the editor window that are not saved yet.',
+    inputSchema: {
+      type: 'object',
+      required: ['path'],
+      properties: {
+        path: { type: 'string', description: 'The .zatlas file.' },
+        regions: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Only the regions with these names; the picture then shows the part of the image they are in.'
+        },
+        picture: { type: 'boolean', default: false },
+        max_size: { type: 'integer', default: 1280, description: 'Longest side of the picture in pixels, up to 2560. Small images are enlarged.' },
+        timeout_ms: { type: 'number', default: 30000 }
+      }
+    }
+  },
+  {
+    name: 'atlas_edit',
+    description:
+      'Change an image atlas (.zatlas) with one or more edits, applied in order as one undo step (ui_undo takes it back): if any of them fails nothing is changed. Ops: set { region, name, rect, border, pivot } changes what is given of a region, or adds one if there is none by that name and rect is given; name is its new name; border [left, top, right, bottom] are the sides that keep their size when a user interface stretches the picture (imageMode slice), null removes it; pivot [x, y] is a fraction of the size. remove { regions: [names] }. auto { alpha, min_size, prefix, replace } makes a region of each picture that has transparent space around it. grid { cell: [w, h] or count: [columns, rows], margin, spacing, skip_empty, prefix, replace } cuts the image into equal cells. These two replace the regions there are unless replace is false; those that stay about where they are keep their names and borders, and new ones are named by the prefix and a number, row by row. pack { sources, padding, trim, max_size } packs again after images were changed, or other ones; borders are kept by name. image { image } uses another image file. User interfaces refer to regions by name: after renaming or removing some, ui_check finds those that are missing. The file is saved unless the user has unsaved changes in it (saved: false says so).',
+    inputSchema: {
+      type: 'object',
+      required: ['path', 'edits'],
+      properties: {
+        path: { type: 'string', description: 'The .zatlas file.' },
+        edits: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 1000,
+          items: {
+            type: 'object',
+            required: ['op'],
+            properties: {
+              op: { type: 'string', enum: ['set', 'remove', 'auto', 'grid', 'pack', 'image'] },
+              region: { type: 'string', description: 'set: name of the region.' },
+              name: { type: 'string', description: 'set: its new name.' },
+              rect: { type: 'array', items: { type: 'integer' }, description: 'set: [x, y, width, height] in pixels.' },
+              border: { type: ['array', 'null'], items: { type: 'integer' }, description: 'set: [left, top, right, bottom] in pixels.' },
+              pivot: { type: ['array', 'null'], items: { type: 'number' }, description: 'set: [x, y], [0.5, 0.5] is the center.' },
+              regions: { type: 'array', items: { type: 'string' }, description: 'remove: names.' },
+              cell: { type: 'array', items: { type: 'integer' }, description: 'grid: [width, height] of a cell in pixels.' },
+              count: { type: 'array', items: { type: 'integer' }, description: 'grid: [columns, rows].' },
+              margin: { type: 'array', items: { type: 'integer' }, description: 'grid: [x, y] of the first cell.' },
+              spacing: { type: 'array', items: { type: 'integer' }, description: 'grid: [x, y] between two cells.' },
+              skip_empty: { type: 'boolean', default: true, description: 'grid: leave out cells that are transparent.' },
+              alpha: { type: 'integer', minimum: 0, maximum: 254, description: 'auto: pixels up to this alpha count as transparent, 0 by default.' },
+              min_size: { type: 'integer', minimum: 1, description: 'auto: leave out what is smaller, 2 pixels by default.' },
+              prefix: { type: 'string', description: 'auto, grid: what names begin with.' },
+              replace: { type: 'boolean', default: true, description: 'auto, grid: false keeps the regions there are.' },
+              image: { type: 'string', description: 'image: path of the file.' },
+              sources: { type: 'array', items: { type: 'string' }, description: 'pack: images and directories; those of the last time by default.' },
+              padding: { type: 'integer', minimum: 0, maximum: 64 },
+              trim: { type: 'boolean' },
+              max_size: { type: 'integer', minimum: 16, maximum: 8192 }
+            }
+          }
+        },
+        description: { type: 'string', description: 'What the edits do, shown in the undo history.' },
+        timeout_ms: { type: 'number', default: 60000 }
       }
     }
   },
@@ -2786,7 +3132,7 @@ const BASE_TOOLS = [
   {
     name: 'scene_set_properties',
     description:
-      'Set editable properties on the current scene. Scene properties cover the environment light, sky, clouds, height fog, aerial perspective, wind, grass interaction, GI and SDF settings and physics settings. Property names must match scene_get_property_list. Returns { err }.',
+      'Set editable properties on the current scene. Scene properties cover the environment light, sky, clouds, height fog, aerial perspective, wind, grass interaction, GI and SDF settings, physics settings and UIFiles, the user interfaces shown with the scene: [{ "properties": { "File": "/assets/ui/hud.zui" } }]. Property names must match scene_get_property_list. Returns { err }.',
     inputSchema: {
       type: 'object',
       required: ['properties'],
@@ -3467,6 +3813,10 @@ const BASE_TOOLS = [
         },
         width: { type: 'number', default: 960, description: 'Canvas width in pixels.' },
         height: { type: 'number', default: 540, description: 'Canvas height in pixels.' },
+        language: {
+          type: 'string',
+          description: 'Language of the project to play in, such as de. By default as for players: the one that was chosen and saved in an earlier session, or else that of the browser.'
+        },
         settle_timeout_ms: {
           type: 'number',
           default: 30000,
@@ -3510,7 +3860,7 @@ const BASE_TOOLS = [
   {
     name: 'play_input',
     description:
-      'Send keyboard and pointer input to the running game, as events on its canvas that scripts read through getInput(). Events apply in order before the next frame. key_down holds a key across play_step calls until key_up; key_tap presses and releases it so getInput().keyPressed sees it on the next frame (isKeyDown does not). Keys are KeyboardEvent.code values (KeyW, Space, ArrowUp, ShiftLeft); key values (w, Shift) are accepted too. Pointer x and y are canvas pixels from the top left; click is pointer_down plus pointer_up. Returns the held keys and buttons.',
+      'Send keyboard and pointer input to the running game, as events on its canvas that scripts read through getInput(). Events apply in order before the next frame. key_down holds a key across play_step calls until key_up; key_tap presses and releases it so getInput().keyPressed sees it on the next frame (isKeyDown does not). Keys are KeyboardEvent.code values (KeyW, Space, ArrowUp, ShiftLeft); key values (w, Shift) are accepted too. Pointer x and y are canvas pixels from the top left; click is pointer_down plus pointer_up. Pointer events take element instead of x and y: the name of an element of an open user interface, such as a button, its path from play_query, or slots[2]/use for what is in the entry 2 of a list. That fails when the element is hidden or covered; one in a scroll view is scrolled to first. set_value { element, value } fills a text field (text), moves a slider (number) or switches a toggle (true or false) as the player would, with submit: true for Enter in a text field; keys do not type into text fields. On a virtual stick set_value takes [x, y] from -1 to 1 with y up, and holds it there until [0, 0]. With finger, a number from 1, pointer events are touches of that finger instead of the mouse, several at a time if wanted: two that move apart zoom in where the game supports it. To drag an element of the interface that is Draggable: pointer_down on it, pointer_move to the element with DropTarget, a play_step, pointer_up; a finger in a list has to rest first, step 0.6 seconds before it moves. The game then sees getInput().lastDevice touch and shows its touch controls. Returns the held keys and buttons and the fingers on the screen.',
     inputSchema: {
       type: 'object',
       required: ['events'],
@@ -3525,13 +3875,17 @@ const BASE_TOOLS = [
             properties: {
               type: {
                 type: 'string',
-                enum: ['key_down', 'key_up', 'key_tap', 'pointer_down', 'pointer_up', 'pointer_move', 'click', 'wheel']
+                enum: ['key_down', 'key_up', 'key_tap', 'pointer_down', 'pointer_up', 'pointer_move', 'click', 'wheel', 'set_value']
               },
               code: { type: 'string' },
               key: { type: 'string' },
               x: { type: 'number' },
               y: { type: 'number' },
+              element: { type: 'string', description: 'Pointer events and set_value: element of the user interface.' },
+              value: { description: 'set_value: a text, a number, true or false, or [x, y] for a stick.' },
+              submit: { type: 'boolean', description: 'set_value: press Enter in the text field afterwards.' },
               button: { type: 'integer', description: '0 primary, 1 middle, 2 secondary.' },
+              finger: { type: 'integer', minimum: 1, maximum: 10, description: 'Pointer events: the finger that touches the screen.' },
               delta_x: { type: 'number' },
               delta_y: { type: 'number' }
             }
@@ -3543,12 +3897,13 @@ const BASE_TOOLS = [
   {
     name: 'play_query',
     description:
-      'Read nodes of the running scene: id, name, class, local position, rotation (quaternion x, y, z, w) and scale, world position, world rotation and world forward (the -Z axis), whether it is hidden, and its parent_id. nodes takes persistent ids or names (a name matches every node with it); without nodes every named node is listed, up to 200. properties reads node properties by their node_get_property_list names, returned under the properties of each node by those names. Returns { frame, time, nodes, missing, truncated, err }: truncated when the 200 nodes did not cover every match.',
+      'Read nodes of the running scene: id, name, class, local position, rotation (quaternion x, y, z, w) and scale, world position, world rotation and world forward (the -Z axis), whether it is hidden, and its parent_id. nodes takes persistent ids or names (a name matches every node with it); without nodes every named node is listed, up to 200. properties reads node properties by their node_get_property_list names, returned under the properties of each node by those names. ui reads the open user interfaces instead: true lists the elements with a name, text or bindings, an array of names or paths only those (slots[2]/count is the element count in the entry 2 of the list slots), each with its text, value, whether it is shown and enabled, its bindings with what the data have for them, and rect in canvas pixels, and ui_drag: what is being dragged and the element it is over; with ui and without nodes no nodes are returned. Returns { frame, time, nodes, missing, truncated, ui, ui_drag, err }: truncated when the 200 nodes did not cover every match.',
     inputSchema: {
       type: 'object',
       properties: {
         nodes: { type: 'array', items: { type: 'string' } },
-        properties: { type: 'array', items: { type: 'string' } }
+        properties: { type: 'array', items: { type: 'string' } },
+        ui: { description: 'true, or an array of names or paths of elements of the user interface.' }
       }
     }
   },
@@ -5120,6 +5475,12 @@ const READONLY_TOOL_NAMES = new Set([
   'asset_info',
   'asset_get_redirects',
   'asset_check_links',
+  'ui_get_tree',
+  'ui_get_classes',
+  'ui_screenshot',
+  'ui_check',
+  'atlas_get',
+  'language_get',
   'material_get_classes',
   'material_get_property_list',
   'material_get_properties',
@@ -5314,6 +5675,25 @@ const TOOLSETS = [
       'asset_import_from_url',
       'asset_import_model',
       'primitive_export_glb'
+    ]
+  },
+  {
+    name: 'ui',
+    description:
+      'In-game user interfaces (.zui files): HUDs, menus, dialogs, buttons, text, images and progress bars. Make one from a description, read and change its elements, undo, picture of it on any screen size, layout checks. Image atlases (.zatlas files) for its pictures, frames and icons: pack single images, cut up a sheet, set nine-slice borders. Translations (.zlang files): the texts of the project in several languages, and which are missing. Test it running with the play toolset.',
+    tools: [
+      'ui_create',
+      'ui_get_tree',
+      'ui_edit',
+      'ui_undo',
+      'ui_get_classes',
+      'ui_screenshot',
+      'ui_check',
+      'atlas_create',
+      'atlas_get',
+      'atlas_edit',
+      'language_get',
+      'language_edit'
     ]
   },
   {
@@ -6304,6 +6684,12 @@ const NOT_UNDOABLE_TOOLS = new Set([
   'asset_delete',
   'project_set_settings',
   'texture_generate',
+  'ui_create',
+  'ui_edit',
+  'ui_undo',
+  'atlas_create',
+  'atlas_edit',
+  'language_edit',
   'asset_import_from_url',
   'asset_import_model',
   'material_create',
@@ -6926,6 +7312,8 @@ const handlers = {
       'favicon',
       'startup_scene',
       'startup_script',
+      'ui_theme',
+      'touch_controls',
       'default_splash',
       'splash_background',
       'preferred_rhi',
@@ -7014,6 +7402,50 @@ const handlers = {
     const timeoutMs = Math.max(1000, Math.min(600000, Number(args.timeout_ms) || 120000));
     params.timeout_ms = timeoutMs;
     return bridge.send('texture_generate', params, timeoutMs + 15000);
+  },
+  async ui_create(args) {
+    return sendUITool('ui_create', args, ['path', 'children', 'root', 'document', 'overwrite']);
+  },
+  async ui_get_tree(args) {
+    return sendUITool('ui_get_tree', args, ['path', 'element', 'depth']);
+  },
+  async ui_edit(args) {
+    return sendUITool('ui_edit', args, ['path', 'edits', 'description']);
+  },
+  async ui_undo(args) {
+    return sendUITool('ui_undo', args, ['path', 'steps', 'redo']);
+  },
+  async ui_get_classes(args) {
+    return sendUITool('ui_get_classes', args, ['classes']);
+  },
+  async ui_screenshot(args) {
+    return sendUITool('ui_screenshot', args, ['path', 'width', 'height', 'outlines', 'safe_insets', 'data', 'language', 'max_size']);
+  },
+  async ui_check(args) {
+    return sendUITool('ui_check', args, ['path', 'sizes', 'safe_insets', 'data', 'languages']);
+  },
+  async atlas_create(args) {
+    return sendUITool('atlas_create', args, [
+      'path',
+      'from',
+      'padding',
+      'trim',
+      'max_size',
+      'edits',
+      'overwrite'
+    ]);
+  },
+  async atlas_get(args) {
+    return sendUITool('atlas_get', args, ['path', 'regions', 'picture', 'max_size']);
+  },
+  async atlas_edit(args) {
+    return sendUITool('atlas_edit', args, ['path', 'edits', 'description']);
+  },
+  async language_get(args) {
+    return sendUITool('language_get', args, ['query', 'keys', 'untranslated']);
+  },
+  async language_edit(args) {
+    return sendUITool('language_edit', args, ['edits', 'description']);
   },
   async asset_read_directory(args) {
     const path = typeof args.path === 'string' ? args.path.trim() : '';
@@ -8215,6 +8647,7 @@ const handlers = {
         fixed_dt_ms: args.fixed_dt_ms,
         width: args.width,
         height: args.height,
+        language: args.language,
         settle_timeout_ms: settleTimeoutMs,
         play_token: token,
         play_port: bridge.port
@@ -8265,7 +8698,7 @@ const handlers = {
     return bridge.send('play_input', { events: args.events }, 10000, 'play');
   },
   async play_query(args) {
-    return bridge.send('play_query', { nodes: args.nodes, properties: args.properties }, 10000, 'play');
+    return bridge.send('play_query', { nodes: args.nodes, properties: args.properties, ui: args.ui }, 10000, 'play');
   },
   async play_screenshot() {
     return bridge.send('play_screenshot', {}, 30000, 'play');
@@ -8298,10 +8731,27 @@ function formatToolResultText(result) {
 }
 
 // Tools whose result can carry a canvas capture as data_url, returned as an image
-const IMAGE_RESULT_TOOLS = new Set(['editor_screenshot', 'play_step', 'play_screenshot', 'scene_capture_view']);
+const IMAGE_RESULT_TOOLS = new Set([
+  'editor_screenshot',
+  'play_step',
+  'play_screenshot',
+  'scene_capture_view',
+  'ui_screenshot'
+]);
 // Tools that may return an image besides their result: allowed in batches and scripts, which keep
 // the result and drop the image
-const PREVIEW_IMAGE_TOOLS = new Set(['texture_generate']);
+const PREVIEW_IMAGE_TOOLS = new Set(['texture_generate', 'atlas_get']);
+
+/** Runs a ui_* or atlas_* tool in the editor page with the arguments that were given */
+function sendUITool(method, args, keys) {
+  const params = {};
+  for (const key of keys) {
+    if (args[key] !== undefined) {
+      params[key] = args[key];
+    }
+  }
+  return bridge.send(method, params, Math.max(1000, Math.min(600000, Number(args.timeout_ms) || 30000)));
+}
 
 /** The filters of a *_get_property_list call, checked: { params } or { err } */
 function propertyListFilters(args, toolName) {

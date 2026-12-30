@@ -1,5 +1,6 @@
 import type { HttpDirectoryReader, Immutable, VFS } from '@zephyr3d/base';
 import type { DeviceProfile } from '@zephyr3d/device';
+import type { UITouchControlsMode } from '@zephyr3d/scene';
 import { DerivedAssetService } from './derivedassets';
 import { CheckpointJournal } from './checkpoints';
 import { HttpFS, MemoryFS, PathUtils, randomUUID } from '@zephyr3d/base';
@@ -59,6 +60,12 @@ export type ProjectSettings = {
   favicon?: string;
   startupScene?: string;
   startupScript?: string;
+  /** Theme of the user interfaces that have none of their own, a .ztheme file */
+  uiTheme?: string;
+  /** When sticks and buttons for the touch screen are shown; defaults to auto, see UIManager.touchControls */
+  touchControls?: UITouchControlsMode;
+  /** The languages, as .zlang files. The first one is used where something was not translated. */
+  languages?: string[];
   /** Show the engine's splash screen (logo and loading progress) in builds and previews; defaults to true */
   defaultSplash?: boolean;
   /** CSS color of the splash screen */
@@ -130,6 +137,7 @@ function normalizeProjectSettings(settings: ProjectSettings): ProjectSettings {
     activeMorphTargetLimit,
     skinInfluenceLimit,
     // Not in the defaults, which are read-only
+    languages: settings?.languages,
     pipelineRecording: settings?.pipelineRecording
   };
 }
@@ -224,6 +232,11 @@ export class ProjectService {
       Math.min(settings?.activeMorphTargetLimit ?? DEFAULT_ACTIVE_MORPH_TARGET_LIMIT, morphTargetLimit)
     );
     setSkinInfluenceLimit(settings?.skinInfluenceLimit);
+    if (tryGetApp()?.engine) {
+      const { ui } = getEngine();
+      ui.theme = settings?.uiTheme ?? '';
+      ui.touchControls = settings?.touchControls ?? 'auto';
+    }
   }
   static async listProjects(): Promise<ProjectInfo[]> {
     const manifest = await this.readManifest(true);

@@ -1,0 +1,30 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/editor",
+      "comment": "Add a window for user interfaces (.zui files): drag elements onto the screen, anchor and align them, see them on phones and other screens, and try them out. More windows cut up and pack image atlases (.zatlas), and themes (.ztheme) give all interfaces the same look. Interfaces can be opened with a scene.",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/editor",
+      "comment": "Add Project > Languages, a window with the texts of the project in all its languages, with CSV files for translators. The interface window shows an interface in any language and moves its texts into the languages.",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/editor",
+      "comment": "Agents can make, check and test user interfaces, image atlases and languages over MCP: ui_create, ui_edit, ui_check, ui_screenshot, atlas_create, language_edit and more, and the play tools read, click, type into and drag UI elements by name.",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/editor",
+      "comment": "The Third Person, First Person and Showroom templates have a HUD made with the interface window, and can be played on a touch screen.",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/editor",
+      "comment": "Exported games fill the screen of a phone at its own resolution, instead of being laid out for a desktop page and scaled down.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/editor"
+}

@@ -31,6 +31,8 @@ import { eventBus } from '../core/eventbus';
 import type { SceneHierarchyNodePickerPayload } from './scenehierarchy';
 import type { VFSRendererAssetPickerPayload } from './vfsrenderer';
 import { matchesMimeType } from '../helpers/mimematch';
+import { renderEditableCombo } from './editablecombo';
+import { renderRegionField } from './regionpicker';
 import { CustomInputTextFlags, customTextInput, requestCustomTextInputFocus } from './textinput';
 
 interface Property<T extends {}> {
@@ -361,6 +363,7 @@ export class PropertyEditor extends Observable<{
   private _activeStringEditors: Set<string>;
   private _pendingStringEditorFocus: Nullable<string>;
   private _showLeadingColumn: boolean;
+  private _showReset: boolean;
   private _virtualClipMinY: number;
   private _virtualClipMaxY: number;
   private _rowHeight: number;
@@ -395,6 +398,7 @@ export class PropertyEditor extends Observable<{
     this._activeStringEditors = new Set();
     this._pendingStringEditorFocus = null;
     this._showLeadingColumn = true;
+    this._showReset = false;
     this._virtualClipMinY = 0;
     this._virtualClipMaxY = 0;
     this._rowHeight = 0;
@@ -425,6 +429,14 @@ export class PropertyEditor extends Observable<{
       const version = ++this._extraPropertiesVersion;
       void this.appendExtraProperties(value, version);
     }
+  }
+  /** Shows another object like the one shown before, with the same groups open */
+  replaceObject(value: any) {
+    const openStates = new Map(this._groupOpenStates);
+    const scrollToTop = this._scrollToTopRequested;
+    this.object = value;
+    this._groupOpenStates = openStates;
+    this._scrollToTopRequested = scrollToTop;
   }
   get root() {
     return this._rootGroup;
@@ -574,6 +586,25 @@ export class PropertyEditor extends Observable<{
   }
   get showLeadingColumn() {
     return this._showLeadingColumn;
+  }
+  /**
+   * Whether properties that can be unset have a button for it, and are dimmed while they are not set.
+   * Only `object_property_changed` tells that one was unset.
+   */
+  set showReset(value: boolean) {
+    this._showReset = !!value;
+  }
+  get showReset() {
+    return this._showReset;
+  }
+  /**
+   * Tells that something else sets a property, which is then marked with a sign that has the text as its hint.
+   * Null for the others.
+   */
+  getLinkHint: Nullable<(object: any, prop: PropertyAccessor<any>) => Nullable<string>> = null;
+  /** Height of all rows, as of the last frame */
+  get contentHeight() {
+    return this._totalRowsHeight;
   }
   refresh() {
     this._dirty = true;
@@ -1694,7 +1725,14 @@ export class PropertyEditor extends Observable<{
     if (!value) {
       ImGui.TextDisabled(name ?? '');
     } else {
-      ImGui.Text(value.options?.label ?? name);
+      const labelWidth = ImGui.GetContentRegionAvail().x + (level > 0 ? level * 10 : 0);
+      const resettable = this._showReset && !!value.unset && !!value.isSet;
+      const isSet = !resettable || value.isSet!.call(object);
+      if (isSet) {
+        ImGui.Text(value.options?.label ?? name);
+      } else {
+        ImGui.TextDisabled(value.options?.label ?? name);
+      }
       if (ImGui.IsItemClicked(ImGui.MouseButton.Left)) {
         this.inspectGroup(owner);
         this.revealAssetFromProperty(object, value);
@@ -1709,6 +1747,30 @@ export class PropertyEditor extends Observable<{
           ImGui.SetTooltip(
             'Written at runtime by a playing animation or a simulation. Shows the current value; the value it had before is what gets saved.'
           );
+        }
+      }
+      const linkHint = this.getLinkHint?.(object, value);
+      if (linkHint) {
+        ImGui.SameLine();
+        ImGui.TextDisabled(FontGlyph.glyphs['link']);
+        if (ImGui.IsItemHovered()) {
+          ImGui.SetTooltip(linkHint);
+        }
+      }
+      if (resettable && isSet) {
+        const size = ImGui.GetFrameHeight();
+        ImGui.SameLine(0, 0);
+        ImGui.SetCursorPosX(baseX + labelWidth - size);
+        this.pushInlineActionButtonStyle();
+        if (ImGui.Button(`${FontGlyph.glyphs['ccw']}##reset`, new ImGui.ImVec2(size, 0))) {
+          this.inspectGroup(owner);
+          value.unset!.call(object);
+          this.refresh();
+          this.dispatchEvent('object_property_changed', object, value);
+        }
+        this.popInlineActionButtonStyle();
+        if (ImGui.IsItemHovered()) {
+          ImGui.SetTooltip('Return to the default');
         }
       }
       if (level > 0) {
@@ -1780,12 +1842,31 @@ export class PropertyEditor extends Observable<{
           break;
         }
         case 'string': {
+          const atlasPath = value.options?.imageAtlas?.(object);
           if (value.options?.enum) {
             const val = [value.options.enum.values.indexOf(tmpProperty.str[0])] as [number];
             changed = ImGui.Combo('##value', val, value.options.enum.labels) && !readonly;
             if (changed) {
               tmpProperty.str[0] = value.options.enum.values[val[0]] as string;
               needRefresh = true;
+            }
+          } else if (value.options?.suggestions) {
+            const suggestions = [...value.options.suggestions(object)];
+            const width = ImGui.GetContentRegionAvail().x;
+            changed =
+              renderEditableCombo(
+                '##value',
+                tmpProperty.str as [string],
+                suggestions,
+                width,
+                readonly,
+                ' '
+              ) && !readonly;
+          } else if (atlasPath) {
+            const region = renderRegionField(atlasPath, tmpProperty.str[0], readonly);
+            if (region !== null) {
+              tmpProperty.str[0] = region;
+              changed = true;
             }
           } else {
             const val = tmpProperty.str as [string];

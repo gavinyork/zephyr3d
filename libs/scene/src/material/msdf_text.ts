@@ -66,6 +66,7 @@ export class MSDFTextMaterial extends MeshMaterial implements Clonable<MSDFTextM
       this.uniformChanged();
     }
   }
+  /** Distance the field in the atlas covers on each side of the outline of a glyph, in texels */
   get distanceRange() {
     return this._distanceRange;
   }
@@ -84,6 +85,7 @@ export class MSDFTextMaterial extends MeshMaterial implements Clonable<MSDFTextM
       this.uniformChanged();
     }
   }
+  /** Width of the outline around the glyphs, in local units. It ends where the field does. */
   get outlineWidth() {
     return this._outlineWidth;
   }
@@ -142,7 +144,12 @@ export class MSDFTextMaterial extends MeshMaterial implements Clonable<MSDFTextM
         pb.vec2(scope.zMSDFDistanceRange),
         pb.max(scope.zMSDFAtlasSize, pb.vec2(1))
       );
-      scope.$l.screenTexSize = pb.div(pb.vec2(1), pb.max(pb.fwidth(scope.$inputs.zMSDFUV), pb.vec2(1e-4)));
+      // Lengths rather than fwidth, which is larger for text that is turned and would blur it
+      const inverseLength = (value: PBShaderExp) => {
+        const [dx, dy] = [pb.dpdx(value), pb.dpdy(value)];
+        return pb.inverseSqrt(pb.max(pb.add(pb.mul(dx, dx), pb.mul(dy, dy)), pb.vec2(1e-14)));
+      };
+      scope.$l.screenTexSize = inverseLength(scope.$inputs.zMSDFUV);
       scope.$l.screenPxRange = pb.max(pb.mul(0.5, pb.dot(scope.unitRange, scope.screenTexSize)), 1);
       scope.$l.msdfPxDistance = pb.mul(scope.screenPxRange, pb.sub(scope.sd, 0.5));
       scope.$l.sdfPxDistance = pb.mul(scope.screenPxRange, pb.sub(scope.sdf, 0.5));
@@ -151,11 +158,13 @@ export class MSDFTextMaterial extends MeshMaterial implements Clonable<MSDFTextM
       scope.$l.glyphPixelSpan = pb.min(scope.screenTexSize.x, scope.screenTexSize.y);
       scope.$l.useSdf = pb.lessThan(scope.glyphPixelSpan, scope.zMSDFSmallGlyphThreshold);
       scope.$l.alpha = pb.mix(scope.alphaMsdf, scope.alphaSdf, pb.float(scope.useSdf));
-      scope.$l.localUnitsPerPixel = pb.max(
-        pb.min(pb.fwidth(scope.$inputs.zMSDFLocalPos.x), pb.fwidth(scope.$inputs.zMSDFLocalPos.y)),
-        1e-4
+      // Averaged like the range, so that the outline keeps its width from any side
+      scope.$l.pixelsPerUnit = pb.mul(0.5, pb.dot(inverseLength(scope.$inputs.zMSDFLocalPos), pb.vec2(1)));
+      // No wider than the field reaches, or the outline would fill the whole quad
+      scope.$l.outlinePxWidth = pb.min(
+        pb.mul(scope.zMSDFOutlineWidth, scope.pixelsPerUnit),
+        pb.max(pb.sub(pb.mul(scope.screenPxRange, 0.5), 0.5), 0)
       );
-      scope.$l.outlinePxWidth = pb.div(scope.zMSDFOutlineWidth, scope.localUnitsPerPixel);
       scope.$l.outlineAlpha = pb.clamp(pb.add(scope.sdfPxDistance, pb.add(0.5, scope.outlinePxWidth)), 0, 1);
       scope.$l.outlineMaskRaw = pb.max(pb.sub(scope.outlineAlpha, scope.alpha), 0);
       scope.$l.hasOutline = pb.greaterThan(scope.zMSDFOutlineWidth, 1e-4);
@@ -176,7 +185,8 @@ export class MSDFTextMaterial extends MeshMaterial implements Clonable<MSDFTextM
     if (this.needFragmentColor(ctx) && this.atlasTexture) {
       bindGroup.setValue('zMSDFTextColor', this._textColor);
       bindGroup.setValue('zMSDFOutlineColor', this._outlineColor);
-      bindGroup.setValue('zMSDFDistanceRange', this._distanceRange);
+      // The values in the atlas go from one end of the field to the other, both sides together
+      bindGroup.setValue('zMSDFDistanceRange', this._distanceRange * 2);
       this._atlasSize[0] = this.atlasTexture.width;
       this._atlasSize[1] = this.atlasTexture.height;
       bindGroup.setValue('zMSDFAtlasSize', this._atlasSize);
