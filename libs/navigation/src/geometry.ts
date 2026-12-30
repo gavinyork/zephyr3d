@@ -1,5 +1,5 @@
 import type { AABB } from '@zephyr3d/base';
-import { Matrix4x4, Vector3 } from '@zephyr3d/base';
+import { DRef, Matrix4x4, Vector3 } from '@zephyr3d/base';
 import type {
   ClipmapTerrain,
   Collider,
@@ -22,9 +22,12 @@ import {
   readSharedPrimitiveTriangles
 } from '@zephyr3d/scene';
 import { convexHull } from './convex_hull';
+import { murmur3 } from './murmur3';
 import type { NavSolid, TileInput } from './tile_builder';
 import { getTileMargin } from './tile_builder';
 
+/** Changes with the way nav meshes are built, which makes those built before out of date */
+const BUILD_VERSION = 1;
 /** Corners around a sphere, a capsule or a cylinder */
 const ROUND_SEGMENTS = 24;
 
@@ -126,6 +129,43 @@ export class NavGeometry {
     if (source.columns >= 2 && source.rows >= 2) {
       this._heights.push(source);
     }
+  }
+  /**
+   * What tells this geometry for these settings from any other, whatever order the geometry was
+   * added in.
+   */
+  hash(grid: TileGrid) {
+    const { boundsMin, boundsMax, settings: s } = grid;
+    const numbers = (values: number[]) => new Uint32Array(new Float64Array(values).buffer);
+    const words = (list: Float32Array | Uint32Array) => {
+      // Views of a part of a buffer start at a multiple of four as well
+      return new Uint32Array(list.buffer, list.byteOffset, list.length);
+    };
+    let h = murmur3(
+      numbers([
+        ...boundsMin,
+        ...boundsMax,
+        s.agentRadius,
+        s.agentHeight,
+        s.maxSlope,
+        s.stepHeight,
+        s.voxelSize,
+        s.voxelHeight,
+        s.tileSize
+      ]),
+      BUILD_VERSION
+    );
+    for (const { positions, indices, walkable } of this._triangles) {
+      h += murmur3(words(indices), murmur3(words(positions), walkable ? 1 : 2));
+    }
+    for (const { planes } of this._solids) {
+      h += murmur3(words(planes), 3);
+    }
+    for (const { heights, columns, rows, x, z, stepX, stepZ, walkable } of this._heights) {
+      const placed = murmur3(numbers([columns, rows, x, z, stepX, stepZ]), walkable ? 4 : 5);
+      h += murmur3(words(heights), placed);
+    }
+    return (h >>> 0).toString(16).padStart(8, '0');
   }
   /** Sorts what there is into the tiles of a grid. */
   divide(grid: TileGrid) {
@@ -342,12 +382,16 @@ export async function collectGeometry(volume: NavMeshVolume, warn: (message: str
   const settings = volume.getSettings();
   const loads: Promise<void>[] = [];
   const guard = (node: SceneNode, add: () => Promise<void>) => {
+    // Its geometry may take some frames to read back
+    const held = new DRef(node);
     loads.push(
-      add().catch((err) => {
-        warn(
-          `${node.name || 'A node'} is left out of the nav mesh: ${err instanceof Error ? err.message : err}`
-        );
-      })
+      add()
+        .catch((err) => {
+          warn(
+            `${node.name || 'A node'} is left out of the nav mesh: ${err instanceof Error ? err.message : err}`
+          );
+        })
+        .finally(() => held.dispose())
     );
   };
   const visit = (node: SceneNode, inherited: NodeWalkability, inMotion: boolean) => {

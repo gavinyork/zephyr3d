@@ -8,9 +8,9 @@ import type {
   NavRaycastResult,
   Scene
 } from '@zephyr3d/scene';
-import { splitIdBits } from './build';
 import type { Outline } from './random_point';
 import { clipToCircle, pickPoint } from './random_point';
+import { splitIdBits } from './tile_ids';
 import {
   Detour,
   NavMesh,

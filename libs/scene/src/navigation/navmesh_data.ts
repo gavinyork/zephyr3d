@@ -46,6 +46,7 @@ export interface NavMeshDataInit {
   boundsMin: [number, number, number];
   boundsMax: [number, number, number];
   tiles: NavMeshTile[];
+  sourceHash?: string;
 }
 
 /**
@@ -68,11 +69,18 @@ export class NavMeshData {
   readonly boundsMax: readonly [number, number, number];
   /** The tiles that have any ground to walk on. */
   readonly tiles: readonly NavMeshTile[];
+  /**
+   * What tells apart the scenes and settings nav meshes are made from, which is how
+   * `isNavMeshUpToDate` of `@zephyr3d/navigation` knows about changes. Empty for one that was not
+   * made from a scene.
+   */
+  readonly sourceHash: string;
   constructor(init: NavMeshDataInit) {
     this.settings = { ...init.settings };
     this.boundsMin = [...init.boundsMin];
     this.boundsMax = [...init.boundsMax];
     this.tiles = [...init.tiles];
+    this.sourceHash = init.sourceHash ?? '';
   }
   /** Corner the tiles are counted from, in world space. */
   get origin(): readonly [number, number, number] {

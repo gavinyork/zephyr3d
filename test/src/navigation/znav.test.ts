@@ -29,7 +29,8 @@ function sample() {
       { x: 0, z: 0, polygonCount: 3, data: new Uint8Array([1, 2, 3, 4, 5]) },
       { x: 2, z: 1, polygonCount: 1, data: new Uint8Array([6, 7]) },
       { x: 3, z: 1, polygonCount: 2, data: new Uint8Array([8, 9, 10, 11]) }
-    ]
+    ],
+    sourceHash: '0badcafe'
   });
 }
 
@@ -37,6 +38,7 @@ const plain = (mesh: NavMeshData) => ({
   settings: mesh.settings,
   boundsMin: mesh.boundsMin,
   boundsMax: mesh.boundsMax,
+  sourceHash: mesh.sourceHash,
   tiles: mesh.tiles.map((tile) => ({ ...tile, data: Array.from(tile.data) }))
 });
 

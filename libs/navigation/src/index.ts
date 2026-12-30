@@ -6,5 +6,7 @@
  */
 export { initNavigation } from './init';
 export type { NavigationOptions } from './init';
-export { buildNavMesh, buildNavMeshFromTriangles } from './build';
+export { buildNavMesh, buildNavMeshFromTriangles, isNavMeshUpToDate } from './build';
 export type { NavMeshBuildOptions } from './build';
+export { getNavMeshShape } from './nav_shape';
+export type { NavMeshShape } from './nav_shape';

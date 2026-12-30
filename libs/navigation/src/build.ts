@@ -7,6 +7,7 @@ import { getLoadedNavigation } from './init';
 import type { NavWorkerRequest, NavWorkerResponse } from './nav_worker';
 import type { TileInput, TileOutput } from './tile_builder';
 import { buildTile } from './tile_builder';
+import { splitIdBits } from './tile_ids';
 
 /**
  * Options of building a nav mesh.
@@ -23,24 +24,8 @@ export interface NavMeshBuildOptions {
   signal?: AbortSignal;
   /** Called after each tile with how many of them are done. */
   onProgress?: (done: number, total: number) => void;
-}
-
-/** Bits there are to tell the tiles of a nav mesh and the polygons of a tile apart */
-const ID_BITS = 22;
-
-/** Bits needed to number as many things. */
-function bitsFor(count: number) {
-  return Math.ceil(Math.log2(Math.max(1, count)));
-}
-
-/**
- * How many bits of a polygon's id tell its tile, and how many the polygon in it.
- *
- * @internal
- */
-export function splitIdBits(tileCount: number) {
-  const tileBits = bitsFor(tileCount);
-  return { tileBits, polygonBits: ID_BITS - tileBits };
+  /** Told what has to be left out of the nav mesh, and why. Default: `console.warn`. */
+  onWarning?: (message: string) => void;
 }
 
 /**
@@ -67,14 +52,38 @@ export async function buildNavMesh(
   volume: NavMeshVolume,
   options?: NavMeshBuildOptions
 ): Promise<NavMeshData> {
+  await getLoadedNavigation();
   if (!volume.attached) {
     throw new Error('The nav mesh volume is in no scene');
   }
-  await getLoadedNavigation();
   const settings = volume.getSettings();
   const bounds = volume.getWorldBounds();
-  const geometry = await collectGeometry(volume, (message) => console.warn(message));
-  return build(geometry, bounds, settings, options);
+  const geometry = await collectGeometry(volume, options?.onWarning ?? ((message) => console.warn(message)));
+  return build(geometry, bounds, settings, options, true);
+}
+
+/**
+ * Whether the nav mesh of a volume is still what {@link buildNavMesh} would make of the scene and of
+ * the settings of the volume now.
+ *
+ * @remarks
+ * Goes through all the geometry the nav mesh is made from, which is a small part of the work of
+ * building it but not for every frame.
+ *
+ * @param volume - The volume, in a scene.
+ * @returns False too for a volume without a nav mesh, or with one that was not made by {@link
+ *   buildNavMesh}.
+ *
+ * @public
+ */
+export async function isNavMeshUpToDate(volume: NavMeshVolume): Promise<boolean> {
+  const navMesh = volume.navMesh;
+  if (!navMesh?.sourceHash || !volume.attached) {
+    return false;
+  }
+  const grid = gridOf(volume.getWorldBounds(), volume.getSettings());
+  const geometry = await collectGeometry(volume, () => {});
+  return geometry.hash(grid) === navMesh.sourceHash;
 }
 
 /**
@@ -104,17 +113,23 @@ export async function buildNavMeshFromTriangles(
   return build(geometry, bounds, settings, options);
 }
 
+function gridOf({ minPoint: min, maxPoint: max }: AABB, settings: NavMeshSettings) {
+  return makeTileGrid([min.x, min.y, min.z], [max.x, max.y, max.z], settings);
+}
+
 async function build(
   geometry: NavGeometry,
   bounds: AABB,
   settings: NavMeshSettings,
-  options: NavMeshBuildOptions = {}
+  options: NavMeshBuildOptions = {},
+  fromScene = false
 ) {
   const { minPoint: min, maxPoint: max } = bounds;
   if (!(min.x < max.x && min.y <= max.y && min.z < max.z)) {
     throw new Error('The box of the nav mesh is empty');
   }
-  const grid = makeTileGrid([min.x, min.y, min.z], [max.x, max.y, max.z], settings);
+  const grid = gridOf(bounds, settings);
+  const sourceHash = fromScene ? geometry.hash(grid) : '';
   const divider = geometry.divide(grid);
   const count = grid.columns * grid.rows;
   const workers =
@@ -151,7 +166,8 @@ async function build(
     settings,
     boundsMin: grid.boundsMin,
     boundsMax: grid.boundsMax,
-    tiles: built
+    tiles: built,
+    sourceHash
   });
 }
 
