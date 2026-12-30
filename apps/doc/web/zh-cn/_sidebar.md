@@ -49,6 +49,8 @@
     - [角色控制器](zh-cn/physics-character.md)
     - [摄像机碰撞](zh-cn/physics-camera.md)
     - [载具](zh-cn/physics-vehicle.md)
+  - 导航
+    - [导航与寻路](zh-cn/navigation.md)
   - 用户界面
     - [游戏界面](zh-cn/gui-intro.md)
     - [布局与屏幕适配](zh-cn/gui-layout.md)
@@ -133,6 +135,9 @@
 
   - 物理
     - [编辑器中的物理](zh-cn/editor/physics.md)
+
+  - 导航
+    - [编辑器中的导航](zh-cn/editor/navigation.md)
 
   - 用户界面
     - [制作界面](zh-cn/editor/gui.md)

@@ -7,6 +7,7 @@
     "../../libs/loaders/src/index.ts",
     "../../libs/imgui/src/index.ts",
     "../../libs/scene/src/index.ts",
+    "../../libs/navigation/src/index.ts",
     "../../libs/backend-webgl/src/index.ts",
     "../../libs/backend-webgpu/src/index.ts"
   ],
