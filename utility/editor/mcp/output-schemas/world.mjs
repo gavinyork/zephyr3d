@@ -1,4 +1,4 @@
-// Output schemas of the terrain, foliage, road, water and gi tools.
+// Output schemas of the terrain, foliage, road, water, navigation and gi tools.
 
 import { any, arr, bool, enumOf, int, map, num, obj, result, str, vec } from './schema.mjs';
 
@@ -542,6 +542,51 @@ export default {
       },
       'A row of the field when read_row was given, null otherwise'
     )
+  }),
+
+  // Navigation
+
+  nav_build: result({
+    results: arr(
+      obj({
+        node_id: str('Persistent id of the NavMeshVolume'),
+        name: str('Name of the volume'),
+        path: str('The .znav file of its nav mesh, null for none'),
+        skipped: bool('Whether it was up to date already'),
+        polygons: int('Polygons of the nav mesh; 0 when there is no ground to walk on'),
+        tiles: int('Tiles of the nav mesh'),
+        bytes: int('Size of the nav mesh in bytes'),
+        area: num('Ground that can be walked on in square units, seen from above'),
+        milliseconds: int('Time to build it, 0 when skipped'),
+        warnings: arr(str(), 'What was left out, and other things to look at'),
+        err: str('Why the nav mesh of this volume was not built')
+      }),
+      'One result per volume'
+    )
+  }),
+
+  nav_query: result({
+    start: vec('World [x, y, z] on the nav mesh nearest to from, null when there is none around it'),
+    end: vec('World [x, y, z] on the nav mesh nearest to to, null when there is none around it'),
+    path: obj(
+      {
+        complete: bool('Whether it leads to the end; otherwise it ends as near to it as one can get'),
+        length: num('Length of the path in units'),
+        points: arr(vec(), 'World [x, y, z] of its corners, the start and the end included'),
+        left_over: num('Straight distance from where it ends to the end, 0 when complete')
+      },
+      'The shortest way from from to to, null when either is off the nav mesh'
+    ),
+    direct: obj(
+      {
+        clear: bool('Whether one can walk straight to the end'),
+        point: vec('World [x, y, z] one gets to walking straight')
+      },
+      'The straight way, null when from is off the nav mesh'
+    ),
+    random_points: arr(vec(), 'World [x, y, z] of random places that can be reached, when radius was given'),
+    outdated_volumes: arr(str(), 'Ids of the volumes whose nav mesh does not fit the scene any more'),
+    notes: arr(str(), 'What went wrong or needs attention, in words')
   }),
 
   // Distance fields and GI

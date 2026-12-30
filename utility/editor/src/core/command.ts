@@ -50,6 +50,7 @@ export class CommandManager {
   private _agentDepth: number;
   private _group: CommandGroup | null;
   private _nextGroupToken: number;
+  private _revision: number;
   constructor() {
     this._undoStack = [];
     this._current = 0;
@@ -58,6 +59,11 @@ export class CommandManager {
     this._agentDepth = 0;
     this._group = null;
     this._nextGroupToken = 1;
+    this._revision = 0;
+  }
+  /** Another number after every command that was executed, undone or redone */
+  get revision() {
+    return this._revision;
   }
   clear() {
     for (const command of this._undoStack) {
@@ -201,6 +207,7 @@ export class CommandManager {
     const next = this._pending.then(() => {
       this._activeTaskCount++;
       run = task().finally(() => {
+        this._revision++;
         this._activeTaskCount = Math.max(0, this._activeTaskCount - 1);
       });
       return run.then(

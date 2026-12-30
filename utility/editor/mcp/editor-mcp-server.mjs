@@ -1873,7 +1873,7 @@ const BASE_TOOLS = [
   {
     name: 'skills_list',
     description:
-      'List the skills: working instructions for kinds of tasks (runtime scripts and play testing, user interfaces, assembling scenes, lighting and the look, outdoor worlds, physics, models and animation, and those editor plugins and the project add). Read the skill for a task with skills_get before starting it. Returns the name, source (builtin, plugin or project) and description of each skill as text.',
+      'List the skills: working instructions for kinds of tasks (runtime scripts and play testing, user interfaces, assembling scenes, lighting and the look, outdoor worlds, physics, navigation, models and animation, and those editor plugins and the project add). Read the skill for a task with skills_get before starting it. Returns the name, source (builtin, plugin or project) and description of each skill as text.',
     inputSchema: { type: 'object', properties: {} }
   },
   {
@@ -3416,7 +3416,7 @@ const BASE_TOOLS = [
   {
     name: 'node_create',
     description:
-      'Create a scene node in the current scene, the same way as the editor Add menu (undoable, default name, editor gizmo). Pass `class` to create a light (DirectionalLight, PointLight, SpotLight, RectLight), a camera (PerspectiveCamera, OrthoCamera), a ClipmapTerrain, a FoliageSystem (scattered trees/rocks; create it as a child of the terrain), Water, a LocalFogVolume (a sphere of fog, 5 m radius times the largest node scale; with `Mode` set to `clear`, a box or sphere the fog is taken out of, such as a room), ParticleEmitter (particle effect; ParticleSystem is the legacy one), ParticleSystem, BatchGroup, a sprite/text node (Sprite, TextSprite, MSDFText, MSDFTextSprite) or a plain SceneNode group; configure it afterwards with node_get_property_list / node_set_properties. A new DirectionalLight becomes the sun light when the scene has none. Good lighting is essential for PBR materials to read well. Returns { node_id, name, err }.',
+      'Create a scene node in the current scene, the same way as the editor Add menu (undoable, default name, editor gizmo). Pass `class` to create a light (DirectionalLight, PointLight, SpotLight, RectLight), a camera (PerspectiveCamera, OrthoCamera), a ClipmapTerrain, a FoliageSystem (scattered trees/rocks; create it as a child of the terrain), Water, a LocalFogVolume (a sphere of fog, 5 m radius times the largest node scale; with `Mode` set to `clear`, a box or sphere the fog is taken out of, such as a room), a NavMeshVolume (the box characters find their way in; set `Size` and the agent properties, then run nav_build), ParticleEmitter (particle effect; ParticleSystem is the legacy one), ParticleSystem, BatchGroup, a sprite/text node (Sprite, TextSprite, MSDFText, MSDFTextSprite) or a plain SceneNode group; configure it afterwards with node_get_property_list / node_set_properties. A new DirectionalLight becomes the sun light when the scene has none. Good lighting is essential for PBR materials to read well. Returns { node_id, name, err }.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -3441,6 +3441,7 @@ const BASE_TOOLS = [
             'RiverSpline',
             'Water',
             'LocalFogVolume',
+            'NavMeshVolume',
             'ParticleSystem',
             'ParticleEmitter',
             'BatchGroup',
@@ -5050,6 +5051,65 @@ const BASE_TOOLS = [
     }
   },
   {
+    name: 'nav_build',
+    description:
+      'Build nav meshes: where characters can walk, for finding paths in the game with scene.navigation. The scene needs a NavMeshVolume (node_create) whose box (Size) covers the ground and whose AgentRadius, AgentHeight, MaxSlope and StepHeight fit the characters. Ground is taken from colliders that do not move (Source: colliders), or from the visible meshes (Source: meshes); Walkability of a node leaves it out or makes it an obstacle only. Builds the volumes that are out of date, or the one given; run it again after changing the scene. The nav mesh is kept in a .znav file beside the scene, which has to be saved once before, and set as the NavMesh of the volume (undoable; the file is not). Save the scene afterwards. Returns { results: [{ node_id, name, path, skipped, polygons, tiles, bytes, area, milliseconds, warnings, err }], err }.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        node_id: { type: 'string', description: 'Build this NavMeshVolume only. Defaults to all of the scene.' },
+        path: {
+          type: 'string',
+          description:
+            'Where to keep the nav mesh (.znav under /assets), with node_id. Defaults to its present file, or one beside the scene.'
+        },
+        force: { type: 'boolean', default: false, description: 'Build it even when it is up to date.' },
+        timeout_ms: { type: 'number', default: 300000 }
+      }
+    }
+  },
+  {
+    name: 'nav_query',
+    description:
+      'Ask the nav meshes of the edited scene, as scripts do with scene.navigation: to check that a level can be walked through and to place things where characters get to. Give `from`; with `to` returns the shortest way there and whether the straight way is clear; with `radius` returns random places around it that can be reached (patrol points, spawn points); alone, the nearest point one can stand on. Needs nav_build first. Returns { start, end, path: { complete, length, points, left_over }, direct: { clear, point }, random_points, outdated_volumes, notes, err }.',
+    inputSchema: {
+      type: 'object',
+      required: ['from'],
+      properties: {
+        from: {
+          anyOf: [
+            { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 },
+            { type: 'string' }
+          ],
+          description: 'World position [x, y, z], or the persistent id of a node standing there.'
+        },
+        to: {
+          anyOf: [
+            { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 },
+            { type: 'string' }
+          ],
+          description: 'Where to go: a world position [x, y, z] or the persistent id of a node.'
+        },
+        radius: { type: 'number', description: 'How far random places may be, seen from above.' },
+        count: { type: 'integer', minimum: 1, maximum: 100, default: 1, description: 'How many random places.' },
+        node_id: { type: 'string', description: 'Ask the nav mesh of this NavMeshVolume only.' },
+        agent_radius: {
+          type: 'number',
+          description: 'Radius of the character, to choose among nav meshes for several sizes.'
+        },
+        search_extent: {
+          type: 'array',
+          items: { type: 'number' },
+          minItems: 3,
+          maxItems: 3,
+          description:
+            'How far the positions may be off the nav mesh along x, y and z. Defaults to twice the agent radius sideways, one and a half times its height up and down.'
+        },
+        timeout_ms: { type: 'number', default: 30000 }
+      }
+    }
+  },
+  {
     name: 'sdf_bake',
     description:
       'Bake signed distance fields of mesh assets (.zmsh) into /assets/.sdf, one .zsdf per mesh, in a worker. Pass `paths` for specific meshes, otherwise every mesh used in the current scene (under node_id when given) is baked. The voxel density is 20 per world unit (times sdfResolutionScale, at most 128 per axis): the world units one local unit of each mesh spans are taken from the largest scale of its instances in the open scene and recorded as sdfUnitScale in the mesh .zmeta. Fields whose source mesh and SDF settings (sdfResolutionScale, sdfTwoSided, sdfUnitScale) are unchanged are skipped unless force. Returns { results: [{ path, sdf_path, skipped, resolution, voxel_size, triangles, milliseconds, err }], err }.',
@@ -5450,6 +5510,7 @@ const READONLY_TOOL_NAMES = new Set([
   'river_get_info',
   'road_get_info',
   'terrain_sample_height',
+  'nav_query',
   'sdf_query',
   'sdf_sample',
   'gi_probe_query',
@@ -5808,6 +5869,12 @@ const TOOLSETS = [
     name: 'physics',
     description: 'Physics: physics presets, add, inspect and remove the physics of a node.',
     tools: ['physics_list_presets', 'node_set_physics', 'node_get_physics', 'node_remove_physics']
+  },
+  {
+    name: 'navigation',
+    description:
+      'Navigation: build nav meshes of where characters can walk (NavMeshVolume), find paths, nearest points and random reachable places on them.',
+    tools: ['nav_build', 'nav_query']
   },
   {
     name: 'animation',
@@ -6700,6 +6767,7 @@ const NOT_UNDOABLE_TOOLS = new Set([
   'primitive_export_glb',
   'model_generate_begin',
   'sdf_bake',
+  'nav_build',
   'scene_save',
   'scene_checkpoint',
   'skills_save',
@@ -8407,6 +8475,28 @@ const handlers = {
     return bridge.send(
       'terrain_sample_height',
       { node_id: args.node_id, points: args.points },
+      Number(args.timeout_ms ?? 30000)
+    );
+  },
+  async nav_build(args) {
+    return bridge.send(
+      'nav_build',
+      { node_id: args.node_id, path: args.path, force: !!args.force },
+      Number(args.timeout_ms ?? 300000)
+    );
+  },
+  async nav_query(args) {
+    return bridge.send(
+      'nav_query',
+      {
+        from: args.from,
+        to: args.to,
+        radius: args.radius,
+        count: args.count,
+        node_id: args.node_id,
+        agent_radius: args.agent_radius,
+        search_extent: args.search_extent
+      },
       Number(args.timeout_ms ?? 30000)
     );
   },

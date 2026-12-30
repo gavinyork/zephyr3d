@@ -10,12 +10,13 @@ const __dirname = path.dirname(__filename);
 const destdir = path.join(__dirname, 'dist');
 
 // Decoders fetched at runtime relative to their package module (new URL('./basis/',
-// import.meta.url), './draco/' and './rapier/'). Bundling a package into one module
-// file moves that module, so its decoder directory has to move beside it.
+// import.meta.url), './draco/', './rapier/' and './recast/'). Bundling a package into one
+// module file moves that module, so its decoder directory has to move beside it.
 const runtimeDecoders = {
   scene: 'asset/loaders/ktx2/basis',
   loaders: 'gltf/draco',
-  'physics-rapier': 'rapier'
+  'physics-rapier': 'rapier',
+  navigation: 'recast'
 };
 
 function getTargetWeb(name) {
@@ -73,6 +74,7 @@ export default (args) => {
     'loaders',
     'physics',
     'physics-rapier',
+    'navigation',
     'imgui',
     'backend-webgl',
     'backend-webgpu'

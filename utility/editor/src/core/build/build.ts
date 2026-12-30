@@ -89,18 +89,37 @@ function transpileTS(fileName: string, code: string) {
 const RUNTIME_DECODERS: Record<string, { dir: string; files: string[] }> = {
   scene: { dir: 'basis', files: ['basis_transcoder.js', 'basis_transcoder.wasm', 'LICENSE'] },
   loaders: { dir: 'draco', files: ['draco_wasm_wrapper_gltf.js', 'draco_decoder_gltf.wasm', 'LICENSE'] },
-  'physics-rapier': { dir: 'rapier', files: ['rapier_wasm3d_bg.wasm', 'LICENSE'] }
+  'physics-rapier': { dir: 'rapier', files: ['rapier_wasm3d_bg.wasm', 'LICENSE'] },
+  navigation: { dir: 'recast', files: ['recast-navigation.wasm.wasm', 'nav_worker.js', 'LICENSE'] }
 };
 
-// Physics data as it appears in saved scenes and prefabs
-const PHYSICS_CLASS_PATTERN = /"ClassName"\s*:\s*"NodePhysics"/;
-const PHYSICS_IMPORT_PATTERN = /['"]@zephyr3d\/physics(?:-rapier)?['"]/;
+/** Engine packages only the projects that use them ship */
+export type OptionalPackages = {
+  /** `@zephyr3d/physics` and `@zephyr3d/physics-rapier` */
+  physics: boolean;
+  /** `@zephyr3d/navigation` */
+  navigation: boolean;
+};
+
+// What uses each of them: its data in saved scenes and prefabs, its import in scripts
+const OPTIONAL_PACKAGE_PATTERNS: Record<keyof OptionalPackages, { data: RegExp; script: RegExp }> = {
+  physics: {
+    data: /"ClassName"\s*:\s*"NodePhysics"/,
+    script: /['"]@zephyr3d\/physics(?:-rapier)?['"]/
+  },
+  navigation: {
+    data: /"ClassName"\s*:\s*"NavMeshVolume"/,
+    script: /['"]@zephyr3d\/navigation['"]/
+  }
+};
 
 /**
- * Whether a build has to ship the physics packages: a scene or prefab holds
- * physics data, or a script imports them.
+ * Which optional packages a build has to ship: those a scene or prefab holds data of, or a script
+ * imports.
  */
-export async function projectUsesPhysics(vfs: VFS) {
+export async function getUsedPackages(vfs: VFS): Promise<OptionalPackages> {
+  const used: OptionalPackages = { physics: false, navigation: false };
+  const names = Object.keys(used) as (keyof OptionalPackages)[];
   const files = await vfs.glob('assets/**/*', {
     includeHidden: true,
     includeDirs: false,
@@ -121,11 +140,15 @@ export async function projectUsesPhysics(vfs: VFS) {
       continue;
     }
     const content = (await vfs.readFile(file.path, { encoding: 'utf8' })) as string;
-    if ((isData ? PHYSICS_CLASS_PATTERN : PHYSICS_IMPORT_PATTERN).test(content)) {
-      return true;
+    for (const name of names) {
+      const patterns = OPTIONAL_PACKAGE_PATTERNS[name];
+      used[name] ||= (isData ? patterns.data : patterns.script).test(content);
+    }
+    if (names.every((name) => used[name])) {
+      break;
     }
   }
-  return false;
+  return used;
 }
 
 /**
@@ -158,7 +181,12 @@ async function copyRuntimeDecoders(vfs: VFS, name: string, packageDir: string) {
   }
 }
 
-export async function getImportMap(vfs: VFS, distDir: string, writeDependencies = true, withPhysics = false) {
+async function getImportMap(
+  vfs: VFS,
+  distDir: string,
+  writeDependencies: boolean,
+  packages: OptionalPackages
+) {
   const importMap: Record<string, string> = {};
   const depsDir = vfs.join(distDir, `${libDir}/deps`);
   if (writeDependencies) {
@@ -172,7 +200,8 @@ export async function getImportMap(vfs: VFS, distDir: string, writeDependencies 
     'imgui',
     'backend-webgl',
     'backend-webgpu',
-    ...(withPhysics ? ['physics', 'physics-rapier'] : [])
+    ...(packages.physics ? ['physics', 'physics-rapier'] : []),
+    ...(packages.navigation ? ['navigation'] : [])
   ]) {
     const path = vfs.join(depsDir, `@zephyr3d/${name}/index.js`);
     if (writeDependencies) {
@@ -377,8 +406,8 @@ export async function buildForEndUser(options: {
   alias?: Record<string, string>;
   sourcemap?: boolean | 'inline' | 'hidden';
   format?: 'es' | 'iife' | 'umd' | 'cjs';
-  /** Ship the physics packages; see {@link projectUsesPhysics}. */
-  physics?: boolean;
+  /** Optional packages to ship; see {@link getUsedPackages}. */
+  packages: OptionalPackages;
   /** Minify the JavaScript of the build; see {@link minifyBuildScripts}. */
   minify?: boolean;
   onProgress?: (message: string, current: number, total: number) => void;
@@ -389,7 +418,7 @@ export async function buildForEndUser(options: {
     alias = {},
     sourcemap = false,
     format = 'es',
-    physics = false,
+    packages,
     onProgress
   } = options;
   const vfs = ProjectService.VFS;
@@ -481,7 +510,7 @@ export async function buildForEndUser(options: {
     create: true
   });
   // Writes the engine modules and the project's packages into the build, so it comes before minifying
-  const importMap = await getImportMap(vfs, distDir, true, physics);
+  const importMap = await getImportMap(vfs, distDir, true, packages);
   // Before the preload lists, which hold the size of every file a scene loads, scripts included
   const scriptReport: ScriptMinifyReport | null = options.minify
     ? await minifyBuildScripts(vfs, distDir, onProgress)

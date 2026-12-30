@@ -1868,6 +1868,8 @@ export class VFSRenderer extends makeObservable(Disposable)<{
       case 'abc':
       case 'hair':
         return '🦰';
+      case 'znav':
+        return '🧭';
       case 'js':
       case 'ts':
       case 'jsx':

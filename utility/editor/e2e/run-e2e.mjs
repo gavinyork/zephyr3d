@@ -1263,6 +1263,10 @@ async function projectBuildChecks() {
       (built?.check?.missing_files ?? []).length === 0,
     JSON.stringify(built).slice(0, 1500)
   );
+  check(
+    'A: a build without nav meshes ships no navigation',
+    !fs.existsSync(path.join(built?.dist_path ?? '', NAVIGATION_PACKAGE))
+  );
 
   // Script errors leave the build running: they are reported as its errors
   await callTool('script_write_source', {
@@ -1293,6 +1297,222 @@ async function projectBuildChecks() {
     JSON.stringify(broken?.check ?? broken).slice(0, 1500)
   );
   await callTool('project_set_settings', { startup_scene: '/assets/play_e2e.zscn' });
+}
+
+const NAVIGATION_PACKAGE = 'libs/deps/@zephyr3d/navigation';
+
+/** Nav meshes from the volume to the finished game: built, asked, kept up to date, walked on and shipped */
+async function navigationChecks() {
+  const near = (a, b, tolerance) =>
+    Array.isArray(a) && a.length === b.length && a.every((v, i) => Math.abs(v - b[i]) <= tolerance);
+  const box = async (name, position, scale, preset = 'static_collider') => {
+    const id = structured(await callTool('mesh_create_shape', { shape: 'box', name }))?.node?.id;
+    await callTool('node_set_local_transform', { id, position, scale });
+    await callTool('node_set_physics', { node_id: id, preset });
+    return id;
+  };
+  await callTool('scene_create', { path: '/assets/nav/nav_e2e.zscn' });
+  // A floor of 20 by 20 whose top is at 0, parted by a wall that leaves 3 open at one end
+  await box('Floor', [0, -0.5, 0], [20, 1, 20]);
+  const wall = await box('Wall', [0, 1, -1.5], [1, 2, 17]);
+  const none = structured(await callTool('nav_query', { from: [-5, 0, 0], to: [5, 0, 0] }));
+  const noVolume = structured(await callTool('nav_build', {}));
+  check(
+    'N: nav tools say what is missing',
+    /nav_build/.test(none?.err ?? '') && /NavMeshVolume/.test(noVolume?.err ?? ''),
+    JSON.stringify({ none, noVolume })
+  );
+
+  const volume = structured(await callTool('node_create', { class: 'NavMeshVolume', name: 'Nav Mesh' }))?.node_id;
+  await callTool('node_set_properties', { id: volume, properties: [{ property_name: 'Size', value: [24, 8, 24] }] });
+  const bounds = structured(await callTool('node_get_world_bounds', { id: volume }))?.bounds?.size;
+  const built = structured(await callTool('nav_build', {}))?.results ?? [];
+  const file = '/assets/nav/nav_e2e.NavMesh.znav';
+  check(
+    'N: nav_build builds the nav mesh and keeps it beside the scene',
+    near(bounds, [24, 8, 24], 0.01) &&
+      built.length === 1 &&
+      built[0].path === file &&
+      !built[0].err &&
+      built[0].warnings.length === 0 &&
+      // Both sides of the wall, the way around its end and its top, without the margins
+      Math.abs(built[0].area - (19.4 * 19.4 - 1.6 * 17.3 + 0.4 * 16.4)) < 12,
+    JSON.stringify({ bounds, built })
+  );
+  const again = structured(await callTool('nav_build', {}))?.results?.[0];
+  check('N: nav_build leaves what is up to date', again?.skipped === true && again?.path === file, JSON.stringify(again));
+
+  const around = structured(await callTool('nav_query', { from: [-5, 0, 0], to: [5, 0, 0], radius: 6, count: 5 }));
+  check(
+    'N: nav_query finds the way around the wall',
+    around?.path?.complete === true &&
+      around.path.length > 17 &&
+      around.path.points.length > 3 &&
+      around.path.points.slice(1, -1).every((p) => p[2] > 7) &&
+      around.direct?.clear === false &&
+      near(around.direct.point, [-0.8, 0, 0], 0.2) &&
+      around.random_points?.length === 5 &&
+      around.random_points.every((p) => Math.hypot(p[0] + 5, p[2]) <= 6.01) &&
+      around.outdated_volumes.length === 0 &&
+      around.notes.length === 0,
+    JSON.stringify(around)
+  );
+
+  // How the editor sees it: the status in the inspector, compared again after changes and undo
+  const status = async () => {
+    await sleep(1800);
+    const result = await evalInEditor(`
+      const volume = controller.model.scene.navMeshVolumes[0];
+      const [text] = controller.view.getNavMeshAccessors(volume);
+      const value = { num: [], str: [], bool: [], object: [] };
+      text.get.call(volume, value);
+      return value.str[0];`);
+    return String(result?.result ?? result?.value ?? result);
+  };
+  const listed = await evalInEditor(`
+    const grid = controller.view._propGrid;
+    grid.object = controller.model.scene.navMeshVolumes[0];
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    return grid.root.properties.map((p) => p.name);`);
+  const rows = listed?.result ?? listed?.value ?? listed;
+  check(
+    'N: the inspector has the status and the build button right after the nav mesh',
+    Array.isArray(rows) &&
+      rows[0] === 'NavMeshVolume' &&
+      rows.slice(rows.indexOf('NavMesh') + 1).slice(0, 3).join() === 'NavMeshStatus,BuildNavMesh,SceneNode' &&
+      rows.filter((name) => name === 'BuildNavMesh').length === 1,
+    JSON.stringify(listed)
+  );
+  const fresh = await status();
+  await callTool('node_set_local_transform', { id: wall, position: [0, 1, 0], scale: [1, 2, 20] });
+  const moved = await status();
+  const stale = structured(await callTool('nav_query', { from: [-5, 0, 0], to: [5, 0, 0] }));
+  await callTool('editor_undo', {});
+  const undone = await status();
+  check(
+    'N: a nav mesh is out of date once the scene has changed, until that is undone',
+    fresh.startsWith('Up to date') &&
+      moved.startsWith('Out of date') &&
+      stale?.outdated_volumes?.[0] === volume &&
+      undone.startsWith('Up to date'),
+    JSON.stringify({ fresh, moved, stale, undone })
+  );
+  await callTool('editor_redo', {});
+  const closed = structured(await callTool('nav_build', {}))?.results?.[0];
+  const blocked = structured(await callTool('nav_query', { from: [-5, 0, 0], to: [5, 0, 0] }));
+  check(
+    'N: built again in the same file, there is no way through the closed wall',
+    closed?.path === file && blocked?.path?.complete === false && blocked.notes.length === 1,
+    JSON.stringify({ closed, blocked })
+  );
+  await callTool('editor_undo', {});
+
+  // The wireframe of a turned volume stays along the axes of the world, as its box does
+  await callTool('node_set_local_transform', {
+    id: volume,
+    rotation: [0, Math.sin(Math.PI / 8), 0, Math.cos(Math.PI / 8)]
+  });
+  await sleep(500);
+  const turned = await evalInEditor(`
+    const volume = controller.model.scene.navMeshVolumes[0];
+    const { minPoint, maxPoint } = volume.children[0].getWorldBoundingVolume().toAABB();
+    const box = volume.getWorldBounds();
+    const m = volume.worldMatrix;
+    return [m[0], maxPoint.x - minPoint.x, box.maxPoint.x - box.minPoint.x];`);
+  const wire = turned?.result ?? turned?.value ?? turned;
+  check(
+    'N: the wireframe of a turned volume shows its box',
+    Array.isArray(wire) && Math.abs(wire[0] - Math.SQRT1_2) < 0.01 && Math.abs(wire[2] - 24 * Math.SQRT2) < 0.01 && wire[1] >= wire[2] - 0.01,
+    JSON.stringify(turned)
+  );
+  await callTool('editor_undo', {});
+
+  // A copy of the volume must not write over the nav mesh of the first
+  const copy = structured(await callTool('node_duplicate', { id: volume }));
+  const copyId = copy?.nodes?.[0]?.id;
+  const second = structured(await callTool('nav_build', { node_id: copyId, force: true }))?.results?.[0];
+  check(
+    'N: a copied volume gets a nav mesh of its own',
+    !!copyId && !second?.err && !!second?.path && second.path !== file,
+    JSON.stringify({ copy, second })
+  );
+  await callTool('node_remove', { id: copyId });
+  await callTool('nav_build', {});
+
+  // The script of the skill walks a character to the other side, in a play session and in a build
+  const skill = fs.readFileSync(path.join(editorRoot, 'mcp/skills/navigation.md'), 'utf8');
+  const script = /```ts\r?\n([\s\S]*?)```/.exec(skill)[1].replace(
+    'onFixedUpdate(dt: number) {',
+    `private started = false;
+  onFixedUpdate(dt: number) {
+    if (!this.started) {
+      this.started = true;
+      if (!this.walkTo(new Vector3(5, 0, 0))) throw new Error('No way found');
+    }`
+  );
+  await callTool('script_write_source', { path: '/assets/scripts/e2e_walk.ts', content: script });
+  const walker = structured(await callTool('node_create', { class: 'SceneNode', name: 'Walker', position: [-5, 0.05, 0] }));
+  await callTool('node_set_physics', { node_id: walker?.node_id, preset: 'character' });
+  await callTool('node_attach_script', { node_id: walker?.node_id, script_path: '/assets/scripts/e2e_walk.ts' });
+  const started = structured(await callTool('play_start', { mode: 'step', timeout_ms: 90000 }));
+  const where = async (seconds) => {
+    await callTool('play_step', { seconds });
+    return structured(await callTool('play_query', { nodes: ['Walker'] }))?.nodes?.[0]?.world_position;
+  };
+  const half = await where(3);
+  const end = await where(4);
+  const logs = structured(await callTool('play_logs', { level: 'error' }));
+  await callTool('play_stop', {});
+  check(
+    'N: in play a character walks along a path around the wall',
+    !started?.err && half?.[2] > 5 && near(end, [5, 0.02, 0], 0.1) && (logs?.entries ?? []).length === 0,
+    JSON.stringify({ started, half, end, logs }).slice(0, 1200)
+  );
+
+  await callTool('project_set_settings', { startup_scene: '/assets/nav/nav_e2e.zscn' });
+  const shipped = structured(await callTool('project_build', { check_timeout_ms: 90000 }));
+  const inBuild = (file) => fs.existsSync(path.join(shipped?.dist_path ?? '', file));
+  check(
+    'N: the build ships the navigation and the nav mesh, and the character finds its way there too',
+    !shipped?.err &&
+      shipped?.check?.ok === true &&
+      shipped?.check?.error_count === 0 &&
+      (shipped?.check?.missing_files ?? []).length === 0 &&
+      ['index.js', 'recast/recast-navigation.wasm.wasm', 'recast/nav_worker.js', 'recast/LICENSE'].every((name) =>
+        inBuild(`${NAVIGATION_PACKAGE}/${name}`)
+      ) &&
+      inBuild(file),
+    JSON.stringify(shipped).slice(0, 1500)
+  );
+  await callTool('project_set_settings', { startup_scene: '/assets/play_e2e.zscn' });
+
+  // Terrain: its heights come back from the file as they were, so its nav mesh stays up to date
+  await callTool('scene_create', { path: '/assets/nav/nav_terrain_e2e.zscn' });
+  const terrain = structured(await callTool('node_create', { class: 'ClipmapTerrain', name: 'Terrain' }))?.node_id;
+  await callTool('terrain_generate', {
+    node_id: terrain,
+    target: 'height',
+    source: 'function sample(p, api) { return 6 + 5 * api.noise.fbm2(p.x * 0.03, p.z * 0.03, 7, 4); }'
+  });
+  await callTool('node_set_physics', { node_id: terrain, preset: 'static_collider', collider: { shape: 'terrain' } });
+  const center = structured(await callTool('node_get_world_bounds', { id: terrain }))?.bounds;
+  const ground = structured(
+    await callTool('node_create', {
+      class: 'NavMeshVolume',
+      name: 'Ground',
+      position: center.min.map((v, i) => (v + center.max[i]) / 2)
+    })
+  )?.node_id;
+  await callTool('node_set_properties', { id: ground, properties: [{ property_name: 'Size', value: [40, 60, 40] }] });
+  const hills = structured(await callTool('nav_build', {}))?.results?.[0];
+  await callTool('scene_save', {});
+  await callTool('scene_open', { path: '/assets/nav/nav_terrain_e2e.zscn' });
+  const reopened = structured(await callTool('nav_build', {}))?.results?.[0];
+  check(
+    'N: a nav mesh on a terrain is still up to date after saving and opening the scene',
+    !hills?.err && hills?.area > 400 && hills?.skipped === false && reopened?.skipped === true,
+    JSON.stringify({ center, hills, reopened })
+  );
 }
 
 const TEMPLATE_HUD = '/assets/ui/hud.zui';
@@ -1924,6 +2144,7 @@ async function phaseB() {
     await fogVolumeChecks();
     await pluginToolsetChecks();
     await largeResultChecks();
+    await navigationChecks();
   } finally {
     await stopEditor(instance);
     mock.server.close();

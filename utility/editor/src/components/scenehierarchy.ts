@@ -60,6 +60,8 @@ class SceneData extends TreeViewData<SceneNode> {
         emoj = '🌊';
       } else if (node instanceof LocalFogVolume) {
         emoj = '☁️';
+      } else if (node.isNavMeshVolume()) {
+        emoj = '🧭';
       } else if (node instanceof ClipmapTerrain) {
         emoj = '⛰️';
       } else if (node instanceof FoliageSystem) {

@@ -1,5 +1,6 @@
 import type { LanguageInfo } from '@zephyr3d/scene';
 import type { ProjectSettings } from '../services/project';
+import type { OptionalPackages } from './build';
 import { generateSplashScreenHTML, SPLASH_SCREEN_GLOBAL } from './splash';
 
 export const projectFileName = 'project.json';
@@ -208,15 +209,15 @@ export default plugin;
 /**
  * Generates the entry module of a build.
  *
- * @param physics - Load the physics engine before the startup scene; set when
- *   the project uses it (see projectUsesPhysics), so other builds do not ship it.
+ * @param packages - Optional packages to load before the startup scene: those the project uses
+ *   (see getUsedPackages), so other builds do not ship them.
  * @param debugOverlayHotkey - Key that toggles the debug overlay, as KeyboardEvent.key; none
  *   leaves it to the debugOverlayHotkey URL parameter.
  * @param languages - What the project has texts for, the default one first
  */
 export function generateIndexTS(
   settings: ProjectSettings,
-  physics = false,
+  packages: OptionalPackages = { physics: false, navigation: false },
   debugOverlayHotkey = '',
   languages: readonly LanguageInfo[] = []
 ) {
@@ -233,7 +234,9 @@ export function generateIndexTS(
   }${precompile ? ', PIPELINE_CACHE_FILE' : ''} } from '@zephyr3d/scene';
 import { FBXImporter, GLTFImporter, OBJImporter } from '@zephyr3d/loaders';
 import type { DeviceBackend } from '@zephyr3d/device';
-${physics ? `import { initPhysics } from '@zephyr3d/physics';\nimport { rapierPhysics } from '@zephyr3d/physics-rapier';\n` : ''}let backend: DeviceBackend = null;
+${packages.physics ? `import { initPhysics } from '@zephyr3d/physics';\nimport { rapierPhysics } from '@zephyr3d/physics-rapier';\n` : ''}${
+    packages.navigation ? `import { initNavigation } from '@zephyr3d/navigation';\n` : ''
+  }let backend: DeviceBackend = null;
 ${
   rhiList.includes('webgpu')
     ? `backend = backend || (await import('@zephyr3d/backend-webgpu')).backendWebGPU;
@@ -292,7 +295,16 @@ application.ready().then(async () => {
   await getEngine().locale.setLanguages(${JSON.stringify(languages)});
   `
       : ''
-  }${settings.uiTheme ? `getEngine().ui.theme = ${JSON.stringify(settings.uiTheme)};\n  ` : ''}${settings.touchControls ? `getEngine().ui.touchControls = ${JSON.stringify(settings.touchControls)};\n  ` : ''}${physics ? `// Before the startup scene, so it is simulated from its first frame\n  await initPhysics(rapierPhysics);\n  ` : ''}${
+  }${settings.uiTheme ? `getEngine().ui.theme = ${JSON.stringify(settings.uiTheme)};\n  ` : ''}${settings.touchControls ? `getEngine().ui.touchControls = ${JSON.stringify(settings.touchControls)};\n  ` : ''}${
+    packages.physics || packages.navigation
+      ? `// Before the startup scene, which uses them from its first frame
+  await Promise.all([${[
+    ...(packages.physics ? ['initPhysics(rapierPhysics)'] : []),
+    ...(packages.navigation ? ['initNavigation()'] : [])
+  ].join(', ')}]);
+  `
+      : ''
+  }${
     splash
       ? `// The splash screen of index.html shows the loading until the startup scene is drawn
   const splashScreen = (window as any).${SPLASH_SCREEN_GLOBAL};

@@ -3074,6 +3074,9 @@ importers:
       '@zephyr3d/loaders':
         specifier: workspace:^0.3.1
         version: link:../../libs/loaders
+      '@zephyr3d/navigation':
+        specifier: workspace:^0.0.0
+        version: link:../../libs/navigation
       '@zephyr3d/physics':
         specifier: workspace:^0.2.1
         version: link:../../libs/physics
