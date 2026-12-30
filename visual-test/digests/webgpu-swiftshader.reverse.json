@@ -930,6 +930,9 @@
     },
     "text-3d": {
       "accepted": {
+        "linux-x64": [
+          "329e15f0c3b368867094a283cc44817f"
+        ],
         "win32-x64": [
           "329e15f0c3b368867094a283cc44817f"
         ]
@@ -1026,6 +1029,9 @@
     },
     "ui-atlas": {
       "accepted": {
+        "linux-x64": [
+          "2988cc4d71bc9168ffe66d25949a271e"
+        ],
         "win32-x64": [
           "2988cc4d71bc9168ffe66d25949a271e"
         ]
@@ -1034,6 +1040,9 @@
     },
     "ui-controls": {
       "accepted": {
+        "linux-x64": [
+          "f09c27f2b1eb48eb33982bf4dfed9499"
+        ],
         "win32-x64": [
           "f09c27f2b1eb48eb33982bf4dfed9499"
         ]
@@ -1042,6 +1051,9 @@
     },
     "ui-nodes": {
       "accepted": {
+        "linux-x64": [
+          "1c90b49563e0f7ee24a55ad6aeed7f11"
+        ],
         "win32-x64": [
           "1c90b49563e0f7ee24a55ad6aeed7f11"
         ]
@@ -1050,6 +1062,9 @@
     },
     "ui-shapes": {
       "accepted": {
+        "linux-x64": [
+          "fe37fc9d846ad4cc1221121eca18a615"
+        ],
         "win32-x64": [
           "555b397fc218467903bc5af3863f95d1"
         ]
@@ -1058,6 +1073,9 @@
     },
     "ui-text": {
       "accepted": {
+        "linux-x64": [
+          "4d762a1d75b6b4c933ec7c32c8e89cdb"
+        ],
         "win32-x64": [
           "4d762a1d75b6b4c933ec7c32c8e89cdb"
         ]
@@ -1066,6 +1084,9 @@
     },
     "ui-theme": {
       "accepted": {
+        "linux-x64": [
+          "cfc7327b5cc65e5ef7f91e592fd8ebd8"
+        ],
         "win32-x64": [
           "cfc7327b5cc65e5ef7f91e592fd8ebd8"
         ]
@@ -1074,6 +1095,9 @@
     },
     "ui-touch": {
       "accepted": {
+        "linux-x64": [
+          "9fe3605fa6b8f435b1d6f850ea8a555d"
+        ],
         "win32-x64": [
           "9fe3605fa6b8f435b1d6f850ea8a555d"
         ]
