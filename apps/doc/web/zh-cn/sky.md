@@ -9,7 +9,7 @@
 | `'image'` | 纯色或单张图片背景，由 `skyColor` / `skyImage` 指定 |
 | `'none'` | 不绘制天空 |
 
-本页主要介绍天空盒与大气散射。另外，场景默认开启高度雾（`scene.env.sky.fogType = 'height_fog'`），下面的天空盒示例为了只看天空把它设成了 `'none'`。
+本页主要介绍天空盒与大气散射。另外，场景默认开启[高度雾](zh-cn/fog.md)（`scene.env.sky.fogType = 'height_fog'`），下面的天空盒示例为了只看天空把它设成了 `'none'`。
 
 ## 天空盒
 

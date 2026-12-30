@@ -22,6 +22,7 @@ Use the **Add** menu in the main menu bar to add objects to the scene:
 - Sprites  
 - Particle systems  
 - Water  
+- Local fog, and spaces without fog (see [Fog](en/fog.md))  
 - Terrain  
 - Foliage  
 

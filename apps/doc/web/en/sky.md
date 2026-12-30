@@ -9,7 +9,7 @@
 | `'image'` | A plain colour or a single image as the background, set with `skyColor` / `skyImage` |
 | `'none'` | No sky |
 
-This page covers the sky box and atmospheric scattering. Note also that scenes have height fog on by default (`scene.env.sky.fogType = 'height_fog'`); the sky box examples below set it to `'none'` to show only the sky.
+This page covers the sky box and atmospheric scattering. Note also that scenes have [height fog](en/fog.md) on by default (`scene.env.sky.fogType = 'height_fog'`); the sky box examples below set it to `'none'` to show only the sky.
 
 ## Sky box
 
