@@ -1,0 +1,15 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/device",
+      "comment": "TextureAtlasManager can reserve a region with reserve() and fill it later with updateRegion().",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/device",
+      "comment": "Fix the offsets of vertex attributes that follow one in a normalized format, such as a color in four bytes.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/device"
+}
