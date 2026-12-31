@@ -1,8 +1,17 @@
 import { Matrix4x4, Quaternion, Vector3, Vector4, DRef, DWeakRef, Disposable } from '@zephyr3d/base';
-import type { LocalFogVolume, NavMeshVolume, Scene, SceneNode } from '@zephyr3d/scene';
+import type {
+  LocalFogVolume,
+  NavAreaVolume,
+  NavLink,
+  NavMeshVolume,
+  Scene,
+  SceneNode
+} from '@zephyr3d/scene';
 import { TetrahedronFrameShape } from '@zephyr3d/scene';
 import { BoundingBox, Mesh, Primitive, UnlitMaterial, PerspectiveCamera } from '@zephyr3d/scene';
 import type { EditorPluginManager } from '../core/plugin';
+import { NavMeshService } from '../core/services/navmeshes';
+import { drawNavLink, getGroundColor, NAV_LINK_COLORS } from './navdrawing';
 
 const PROXY_NAME = '$__PROXY__$';
 const PROXY_FACTORY_ID_KEY = '$__PROXY_FACTORY_ID__$';
@@ -38,6 +47,8 @@ export class NodeProxy extends Disposable {
   private _fogVolumesVisible: boolean;
   /** Corners of the wireframes of nav mesh volumes, in the space of their nodes */
   private readonly _navMeshCorners: WeakMap<Mesh, number[]>;
+  /** What the lines of links show */
+  private readonly _navLinkDrawings: WeakMap<Mesh, readonly Vector3[]>;
   private _scene: Scene;
   private readonly _plugins: NodeProxyPluginRegistry | null;
   private _proxyList: DWeakRef<SceneNode>[];
@@ -56,6 +67,7 @@ export class NodeProxy extends Disposable {
     this._proxyList = [];
     this._fogVolumesVisible = true;
     this._navMeshCorners = new WeakMap();
+    this._navLinkDrawings = new WeakMap();
   }
   /** Whether the wireframes of local fog volumes are drawn, and so can be clicked */
   get fogVolumesVisible() {
@@ -73,7 +85,7 @@ export class NodeProxy extends Disposable {
     }
   }
   /**
-   * Brings the wireframes of the local fog volumes and nav mesh volumes up to date. Their size
+   * Brings the wireframes of the local fog volumes and of what navigation goes by up to date. Their size
    * depends on the world transform and on properties that also change by undo, by animation and by
    * tools, so the view does this every frame.
    */
@@ -83,8 +95,11 @@ export class NodeProxy extends Disposable {
         this.updateProxy(volume);
       }
     }
-    for (const volume of this._scene?.navMeshVolumes ?? []) {
-      this.updateProxy(volume);
+    if (this._scene) {
+      const { navMeshVolumes, navAreaVolumes, navLinks } = this._scene;
+      for (const node of [...navMeshVolumes, ...navAreaVolumes, ...navLinks]) {
+        this.updateProxy(node);
+      }
     }
   }
   getProto(proxy: SceneNode) {
@@ -163,6 +178,10 @@ export class NodeProxy extends Disposable {
           this.updateFogVolumeProxy(src, proxy);
         } else if (src.isNavMeshVolume()) {
           this.updateNavMeshVolumeProxy(src, proxy);
+        } else if (src.isNavAreaVolume()) {
+          this.updateNavAreaVolumeProxy(src, proxy);
+        } else if (src.isNavLink()) {
+          this.updateNavLinkProxy(src, proxy);
         } else if (src instanceof PerspectiveCamera) {
           proxy.scale.z = src.getFarPlane();
           proxy.scale.y = src.getTanHalfFovy() * src.getFarPlane();
@@ -296,6 +315,44 @@ export class NodeProxy extends Disposable {
       )
     );
   }
+  private updateNavAreaVolumeProxy(src: NavAreaVolume, proxy: Mesh) {
+    const { x, y, z } = getGroundColor(src.walkable ? src.cost : null);
+    this.setProxyColor(proxy, new Vector4(x, y, z, 1));
+    const scale = Vector3.scale(src.size, 0.5);
+    if (!proxy.scale.equalsTo(scale)) {
+      proxy.scale.set(scale);
+    }
+  }
+  private updateNavLinkProxy(src: NavLink, proxy: Mesh) {
+    this.setProxyColor(proxy, NAV_LINK_COLORS[NavMeshService.getLinkState(src)]);
+    const drawing = drawNavLink(src);
+    if (drawing === this._navLinkDrawings.get(proxy)) {
+      return;
+    }
+    const local = drawing.map((point) => src.invWorldMatrix.transformPointAffine(point, new Vector3()));
+    // Not to be drawn when scaled to nothing
+    if (!local.every(({ x, y, z }) => Number.isFinite(x + y + z))) {
+      return;
+    }
+    this._navLinkDrawings.set(proxy, drawing);
+    const min = new Vector3(local[0]);
+    const max = new Vector3(local[0]);
+    local.forEach((point) => {
+      Vector3.min(min, point, min);
+      Vector3.max(max, point, max);
+    });
+    proxy.primitive = NodeProxy.createLinePrimitive(
+      local.flatMap(({ x, y, z }) => [x, y, z]),
+      local.map((_, i) => i),
+      new BoundingBox(min, max)
+    );
+  }
+  private setProxyColor(proxy: Mesh, color: Vector4) {
+    const material = proxy.material as UnlitMaterial;
+    if (!material.albedoColor.equalsTo(color)) {
+      material.albedoColor = color;
+    }
+  }
   private createBuiltinProxy(src: SceneNode) {
     if (src.isPunctualLight() && src.isDirectionLight()) {
       return this.getDirectionalLightProxyMesh();
@@ -319,6 +376,13 @@ export class NodeProxy extends Disposable {
       const material = this._lightProxyMaterial.get().createInstance();
       material.albedoColor = NAV_MESH_VOLUME_PROXY_COLOR;
       return new Mesh(this._scene, this.getFogBoxPrimitive(), material);
+    }
+    if (src.isNavAreaVolume() || src.isNavLink()) {
+      return new Mesh(
+        this._scene,
+        this.getFogBoxPrimitive(),
+        this._lightProxyMaterial.get().createInstance()
+      );
     }
     return null;
   }

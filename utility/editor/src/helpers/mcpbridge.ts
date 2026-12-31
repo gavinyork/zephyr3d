@@ -31,6 +31,8 @@ import {
   Water,
   LocalFogVolume,
   NavMeshVolume,
+  NavAreaVolume,
+  NavLink,
   ParticleSystem,
   ParticleEmitter,
   BatchGroup,
@@ -166,6 +168,8 @@ type NodeClass =
   | 'Water'
   | 'LocalFogVolume'
   | 'NavMeshVolume'
+  | 'NavAreaVolume'
+  | 'NavLink'
   | 'BatchGroup'
   | 'ClipmapTerrain'
   | 'FoliageSystem'
@@ -730,6 +734,8 @@ const creatableNodeClasses: Record<string, new (scene: Scene) => SceneNode> = {
   Water,
   LocalFogVolume,
   NavMeshVolume,
+  NavAreaVolume,
+  NavLink,
   ParticleSystem,
   ParticleEmitter,
   BatchGroup,
@@ -1202,13 +1208,17 @@ export function getNodeClassName(node: SceneNode): NodeClass {
                           ? 'LocalFogVolume'
                           : node.isNavMeshVolume()
                             ? 'NavMeshVolume'
-                            : node instanceof PerspectiveCamera
-                              ? 'PerspectiveCamera'
-                              : node instanceof OrthoCamera
-                                ? 'OrthoCamera'
-                                : node.isCamera()
-                                  ? 'Camera'
-                                  : 'SceneNode';
+                            : node.isNavAreaVolume()
+                              ? 'NavAreaVolume'
+                              : node.isNavLink()
+                                ? 'NavLink'
+                                : node instanceof PerspectiveCamera
+                                  ? 'PerspectiveCamera'
+                                  : node instanceof OrthoCamera
+                                    ? 'OrthoCamera'
+                                    : node.isCamera()
+                                      ? 'Camera'
+                                      : 'SceneNode';
 }
 
 function vec3ToArray(vec: { x: number; y: number; z: number }): [number, number, number] {
@@ -4693,6 +4703,8 @@ ${err.stack}`
         'Water',
         'LocalFogVolume',
         'NavMeshVolume',
+        'NavAreaVolume',
+        'NavLink',
         'BatchGroup',
         'ClipmapTerrain',
         'FoliageSystem',

@@ -1556,6 +1556,217 @@ async function navigationChecks() {
   );
 }
 
+/** Ground that costs more and links between places: set up, asked about, shown, edited and walked over */
+async function navigationLinkChecks() {
+  const near = (a, b, tolerance) =>
+    Array.isArray(a) && a.length === b.length && a.every((v, i) => Math.abs(v - b[i]) <= tolerance);
+  const value = (result) => result?.result ?? result?.value ?? result;
+  await callTool('scene_create', { path: '/assets/nav/nav_links_e2e.zscn' });
+  // Two floors with a gap of 2 between them, the right one 1 lower
+  for (const [name, position] of [
+    ['Left', [-5.5, -0.5, 0]],
+    ['Right', [5.5, -1.5, 0]]
+  ]) {
+    const id = structured(await callTool('mesh_create_shape', { shape: 'box', name }))?.node?.id;
+    await callTool('node_set_local_transform', { id, position, scale: [9, 1, 20] });
+    await callTool('node_set_physics', { node_id: id, preset: 'static_collider' });
+  }
+  const volume = structured(await callTool('node_create', { class: 'NavMeshVolume', name: 'Nav Mesh' }))?.node_id;
+  await callTool('node_set_properties', { id: volume, properties: [{ property_name: 'Size', value: [24, 8, 24] }] });
+  const water = structured(
+    await callTool('node_create', { class: 'NavAreaVolume', name: 'Water', position: [5.5, -1, 0] })
+  )?.node_id;
+  await callTool('node_set_properties', {
+    id: water,
+    properties: [
+      { property_name: 'Size', value: [2, 2, 20] },
+      { property_name: 'Cost', value: 4 },
+      { property_name: 'Area', value: 'water' }
+    ]
+  });
+  const link = structured(await callTool('node_create', { class: 'NavLink', name: 'Jump', position: [-1.4, 0, 9] }))
+    ?.node_id;
+  await callTool('node_set_properties', {
+    id: link,
+    properties: [
+      { property_name: 'End', value: [2.8, 6, 0] },
+      { property_name: 'Motion', value: 'jump' }
+    ]
+  });
+  const [from, to] = [
+    [-5, 0, 0],
+    [8, -1, 0]
+  ];
+  const ask = async (args = {}) => structured(await callTool('nav_query', { from, to, ...args }));
+  /** What the inspector says of the link once that begins as expected, the color and height of its line */
+  const stateOf = async (expected) => {
+    let state = null;
+    for (let i = 0; i < 20 && !state?.[0]?.startsWith(expected); i++) {
+      await sleep(500);
+      state = value(
+        await evalInEditor(`
+          const link = controller.model.scene.navLinks[0];
+          const [text] = controller.view.getNavLinkAccessors(link);
+          const value = { num: [], str: [], bool: [], object: [] };
+          text.get.call(link, value);
+          const proxy = link.children[0];
+          const { minPoint, maxPoint } = proxy.getWorldBoundingVolume().toAABB();
+          return [value.str[0], [...proxy.material.albedoColor], maxPoint.y - minPoint.y];`)
+      );
+    }
+    return state;
+  };
+  const built = structured(await callTool('nav_build', {}));
+  const apart = { query: await ask(), state: await stateOf('Not connected') };
+  check(
+    'L: a link that ends in the air is reported as not connected',
+    built?.results?.[0]?.err === null &&
+      built.unconnected_links?.length === 1 &&
+      built.unconnected_links[0].node_id === link &&
+      apart.query?.path?.complete === false &&
+      apart.query.notes.some((note) => note.includes('Jump')) &&
+      apart.state?.[0].startsWith('Not connected'),
+    JSON.stringify({ built, apart })
+  );
+
+  // The edit tool: the first click moves the link there, the second sets its end, each a step to undo
+  const clicked = value(
+    await evalInEditor(`
+      const link = controller.model.scene.navLinks[0];
+      const view = controller.view;
+      const ctx = {
+        editor: controller.editor,
+        executeCommand: (command) => view.cmdManager.execute(command),
+        notifySceneChanged() {},
+        refreshProperties() {},
+        getCamera: () => controller.model.scene.mainCamera,
+        getViewportRect: () => [0, 0, 100, 100]
+      };
+      const tool = controller.editor.plugins.createEditTool(link, ctx);
+      const click = async (x, y, z) => {
+        const used = tool.handlePointerEvent({ type: 'pointerdown', button: 0 }, null, new link.end.constructor(x, y, z));
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        return used;
+      };
+      const ends = () => [link.start, link.end].map((p) => [...link.thisToWorld(p)]);
+      const before = ends();
+      const used = [await click(-1.4, 0, 2)];
+      const first = ends();
+      used.push(await click(1.4, -1, 1));
+      const second = ends();
+      tool.dispose();
+      return { used, before, first, second, position: [...link.getWorldPosition()] };`)
+  );
+  const connected = { query: await ask(), state: await stateOf('Connected') };
+  check(
+    'L: two clicks put the ends of a link, and it can be used at once',
+    clicked?.used?.join() === 'true,true' &&
+      near(clicked.first?.[0], [-1.4, 0, 2], 0.001) &&
+      near(clicked.first?.[1], clicked.before[1], 0.001) &&
+      near(clicked.second?.[0], [-1.4, 0, 2], 0.001) &&
+      near(clicked.second?.[1], [1.4, -1, 1], 0.001) &&
+      near(clicked.position, [-1.4, 0, 2], 0.001) &&
+      connected.query?.path?.complete === true &&
+      connected.query.path.links.length === 1 &&
+      connected.query.path.links[0].node_id === link &&
+      near(connected.query.path.points[connected.query.path.links[0].index], [-1.4, 0, 2], 0.05) &&
+      near(connected.query.path.points[connected.query.path.links[0].index + 1], [1.4, -1, 1], 0.05) &&
+      connected.state?.[0].startsWith('Connected') &&
+      // The line has the arc of the jump, half a unit above the higher end
+      Math.abs(connected.state[2] - 1.5) < 0.05 &&
+      connected.state[1].join() !== apart.state[1].join(),
+    JSON.stringify({ clicked, connected })
+  );
+  await callTool('editor_undo', {});
+  const undone = await ask();
+  await callTool('editor_redo', {});
+  check(
+    'L: setting an end can be undone',
+    undone?.path?.complete === false && (await ask())?.path?.complete === true,
+    JSON.stringify(undone)
+  );
+
+  // Water costs more, and some keep off it
+  const swims = await ask({ area_costs: { water: 1 } });
+  const dry = await ask({ area_costs: { water: null } });
+  const wrong = await ask({ area_costs: { water: -1 } });
+  const fills = value(
+    await evalInEditor(`
+      controller.view._showNavMeshes = true;
+      await new Promise((resolve) => setTimeout(resolve, 1800));
+      const entries = [...controller.view._navMeshGizmo._entries.values()];
+      return [entries.map((entry) => entry.fills.length), controller.model.scene.navMeshVolumes[0].navMesh.areas];`)
+  );
+  await evalInEditor('controller.view._showNavMeshes = false;');
+  check(
+    'L: ground that costs more is told apart, and kept off by whom it is to be',
+    swims?.path?.complete === true &&
+      dry?.path?.complete === false &&
+      /area_costs/.test(wrong?.err ?? '') &&
+      JSON.stringify(fills) === JSON.stringify([[2], [{ name: 'water', cost: 4 }]]),
+    JSON.stringify({ swims, dry, wrong, fills })
+  );
+
+  // A character with its controller jumps over in play, and the link tells of it
+  await callTool('script_write_source', {
+    path: '/assets/scripts/e2e_link.ts',
+    content: `import type { NavLink } from '@zephyr3d/scene';
+import { RuntimeScript } from '@zephyr3d/scene';
+
+export default class extends RuntimeScript<NavLink> {
+  onAttached(link: NavLink) {
+    link.on('linkstart', (crossing) => {
+      console.log('jumps', crossing.agent.node?.name);
+      crossing.waitFor(new Promise((resolve) => setTimeout(resolve, 50)));
+    });
+    link.on('linkend', (crossing) => {
+      console.log('lands', crossing.completed);
+    });
+  }
+}
+`
+  });
+  await callTool('node_attach_script', { node_id: link, script_path: '/assets/scripts/e2e_link.ts' });
+  const hero = structured(await callTool('node_create', { class: 'SceneNode', name: 'Hero', position: [-5, 0.05, 0] }))
+    ?.node_id;
+  await callTool('node_set_physics', { node_id: hero, preset: 'character' });
+  await callTool('node_set_properties', {
+    id: hero,
+    properties: [
+      {
+        property_name: 'NavAgent',
+        value: {
+          class: 'NavAgent',
+          properties: { AreaCosts: [{ class: 'NavAreaCost', properties: { Area: 'water', Cost: 1 } }] }
+        }
+      }
+    ]
+  });
+  await callTool('scene_save', {});
+  await callTool('scene_open', { path: '/assets/nav/nav_links_e2e.zscn' });
+  const agent = structured(await callTool('node_get_properties', { id: hero, properties: ['NavAgent'] }))?.values?.[0];
+  const started = structured(await callTool('play_start', { mode: 'step', timeout_ms: 90000 }));
+  const across = structured(await callTool('play_walk_to', { node: 'Hero', to }));
+  const back = structured(await callTool('play_walk_to', { node: 'Hero', to: from }));
+  const logs = structured(await callTool('play_logs', {}));
+  await callTool('play_stop', {});
+  const said = (logs?.entries ?? []).map((entry) => entry.message ?? entry.text ?? '').filter((m) => /jumps|lands/.test(m));
+  check(
+    'L: in play a character jumps over the gap and back, and the script of the link hears of it',
+    !started?.err &&
+      JSON.stringify(agent?.properties?.AreaCosts ?? '').includes('water') &&
+      across?.result === 'reached' &&
+      near(across.position, [8, -0.98, 0], 0.2) &&
+      back?.result === 'reached' &&
+      near(back.position, [-5, 0.02, 0], 0.2) &&
+      across.new_errors?.length === 0 &&
+      said.length === 4 &&
+      /jumps.*Hero/.test(said[0]) &&
+      /lands.*true/.test(said[1]),
+    JSON.stringify({ started, agent, across, back, logs }).slice(0, 3000)
+  );
+}
+
 const TEMPLATE_HUD = '/assets/ui/hud.zui';
 
 /** Each project template: creates a project that builds without errors, and its scripts play */
@@ -2186,6 +2397,7 @@ async function phaseB() {
     await pluginToolsetChecks();
     await largeResultChecks();
     await navigationChecks();
+    await navigationLinkChecks();
   } finally {
     await stopEditor(instance);
     mock.server.close();

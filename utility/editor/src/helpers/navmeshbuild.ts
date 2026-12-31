@@ -1,4 +1,4 @@
-import type { NavMeshVolume } from '@zephyr3d/scene';
+import type { NavLink, NavMeshVolume } from '@zephyr3d/scene';
 import { NavMeshService } from '../core/services/navmeshes';
 import { DlgMessage } from '../views/dlg/messagedlg';
 import { DlgProgress } from '../views/dlg/progressdlg';
@@ -15,6 +15,20 @@ export function describeNavMesh(volume: NavMeshVolume) {
   const state = NavMeshService.getState(volume);
   const size = `${navMesh.polygonCount} polygons, ${Math.max(1, Math.round(navMesh.byteLength / 1024))} KB`;
   return state === 'outdated' ? `Out of date (${size})` : state === 'current' ? `Up to date (${size})` : size;
+}
+
+/** How a link stands, in a line for the user */
+export function describeNavLink(link: NavLink) {
+  switch (NavMeshService.getLinkState(link)) {
+    case 'connected':
+      return 'Connected: characters can use it';
+    case 'apart':
+      return 'Not connected: an end is not near ground characters can walk on, or the ends are too far apart';
+    case 'off':
+      return 'Not in use: it is turned off or hidden';
+    default:
+      return 'No nav mesh is built yet';
+  }
 }
 
 /**

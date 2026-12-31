@@ -562,6 +562,10 @@ export default {
         err: str('Why the nav mesh of this volume was not built')
       }),
       'One result per volume'
+    ),
+    unconnected_links: arr(
+      obj({ node_id: str('Persistent id of the NavLink'), name: str('Name of the link') }),
+      'Links that can not be used: an end is not near the nav mesh, or the ends are too far apart'
     )
   }),
 
@@ -573,6 +577,14 @@ export default {
         complete: bool('Whether it leads to the end; otherwise it ends as near to it as one can get'),
         length: num('Length of the path in units'),
         points: arr(vec(), 'World [x, y, z] of its corners, the start and the end included'),
+        links: arr(
+          obj({
+            node_id: str('Persistent id of the NavLink'),
+            name: str('Name of the link'),
+            index: int('Which of the points is on this side of it; the next one is on the other side')
+          }),
+          'The links it leads over, in order'
+        ),
         left_over: num('Straight distance from where it ends to the end, 0 when complete')
       },
       'The shortest way from from to to, null when either is off the nav mesh'

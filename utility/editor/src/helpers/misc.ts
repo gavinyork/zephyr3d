@@ -42,10 +42,10 @@ export function calcHierarchyBoundingBoxWorld(node: SceneNode, bboxOut?: AABB): 
 
 /**
  * The children that count for the bounds of a node with all below it: not the wireframe of a local
- * fog volume or a nav mesh volume, which follows the size of the volume only with the next frame.
+ * fog volume or a node for navigation, which follows its size only with the next frame.
  */
 export function childrenInBounds(node: SceneNode) {
-  return node.isLocalFogVolume() || node.isNavMeshVolume()
+  return node.isLocalFogVolume() || node.isNavMeshVolume() || node.isNavAreaVolume() || node.isNavLink()
     ? node.children.filter((child) => !isEditorProxyNode(child))
     : node.children;
 }

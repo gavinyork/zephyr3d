@@ -4,7 +4,7 @@
  */
 import type { Nullable } from '@zephyr3d/base';
 import { Vector3 } from '@zephyr3d/base';
-import type { NavMeshData, NavMeshVolume, NavQueryOptions, Scene } from '@zephyr3d/scene';
+import type { NavLink, NavMeshData, NavMeshVolume, NavQueryOptions, Scene } from '@zephyr3d/scene';
 import { getNavMeshShape, initNavigation } from '@zephyr3d/navigation';
 import type { SceneController } from '../controllers/scenecontroller';
 import type { NavMeshBuildResult } from '../core/services/navmeshes';
@@ -15,6 +15,14 @@ import { whileHolding } from './misc';
 
 const round = (v: number) => Math.round(v * 1000) / 1000;
 const toArray = (v: Vector3) => [round(v.x), round(v.y), round(v.z)];
+
+/** The links of a scene that can not be used because an end is not on a nav mesh */
+function findLooseLinks(scene: Scene): NavLink[] {
+  const { navigation } = scene;
+  return scene.navLinks.filter((link) => link.enabled && !link.hidden && !navigation?.isLinkConnected(link));
+}
+
+const describeLink = (link: NavLink) => ({ node_id: mcpNodeId(link), name: link.name });
 
 /** The volume with an id, or an error text */
 function findVolume(scene: Scene, id: unknown): NavMeshVolume | string {
@@ -107,7 +115,11 @@ export async function buildSceneNavMeshes(controller: SceneController | null, pa
     await initNavigation();
     return NavMeshService.build(volumes, { force: !!params.force, path });
   });
-  return { results: results.map(describeResult), err: null };
+  return {
+    results: results.map(describeResult),
+    unconnected_links: scene.disposed ? [] : findLooseLinks(scene).map(describeLink),
+    err: null
+  };
 }
 
 /** Where a way or a search starts or ends: a position, or the id of the node that is there */
@@ -169,6 +181,13 @@ export async function queryNavigation(controller: SceneController | null, params
     }
     options.searchExtent = extent;
   }
+  if (params.area_costs) {
+    const costs = Object.entries(params.area_costs as Record<string, number | null>);
+    if (costs.some(([, cost]) => cost !== null && !(cost >= 0))) {
+      return { err: '`area_costs` must give a number of 0 or more for each area, or null to keep off it' };
+    }
+    options.areaCosts = Object.fromEntries(costs.map(([area, cost]) => [area, cost ?? Infinity]));
+  }
   const outdated: string[] = [];
   await whileHolding(volumes, async () => {
     await initNavigation();
@@ -199,8 +218,14 @@ export async function queryNavigation(controller: SceneController | null, params
     const last = path?.points[path.points.length - 1];
     if (path && !path.complete) {
       notes.push(
-        'No way leads there: the path ends at the nearest point that can be reached. A gap may be narrower than twice AgentRadius, a step higher than StepHeight, or a slope steeper than MaxSlope'
+        'No way leads there: the path ends at the nearest point that can be reached. A gap may be narrower than twice AgentRadius, a step higher than StepHeight, or a slope steeper than MaxSlope. A NavLink joins places one can jump, climb or go through a door between'
       );
+      const loose = findLooseLinks(scene).map(({ name }) => name);
+      if (loose.length > 0) {
+        notes.push(
+          `These links are not connected, as an end is not near the nav mesh or the ends are too far apart: ${loose.join(', ')}`
+        );
+      }
     }
     const direct = navigation.raycast(from, to, options);
     result.end = end && toArray(end);
@@ -208,6 +233,7 @@ export async function queryNavigation(controller: SceneController | null, params
       complete: path.complete,
       length: round(path.length),
       points: path.points.map(toArray),
+      links: path.links.map(({ link, index }) => ({ ...describeLink(link), index })),
       left_over: path.complete ? 0 : round(Vector3.distance(last!, end ?? to))
     };
     result.direct = direct && { clear: !direct.hit, point: toArray(direct.point) };

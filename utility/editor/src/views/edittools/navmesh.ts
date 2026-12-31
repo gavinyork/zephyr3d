@@ -11,6 +11,7 @@ import { ImGui } from '@zephyr3d/imgui';
 import type { EditTool, EditToolContext } from './edittool';
 import type { MenuItemOptions } from '../../components/menubar';
 import type { ToolBarItem } from '../../components/toolbar';
+import { getNavLinkLine } from '@zephyr3d/navigation';
 import { NavMeshService } from '../../core/services/navmeshes';
 import { buildNavMeshes, describeNavMesh } from '../../helpers/navmeshbuild';
 
@@ -81,7 +82,11 @@ export class NavMeshEditTool extends Disposable implements EditTool {
   }
   update(_dt: number) {
     const volume = this._volume.get();
-    const key = [volume?.navMesh, this._start, this._end];
+    const linkKeys = (volume?.scene?.navLinks ?? []).map(
+      (link) =>
+        `${NavMeshService.getLinkState(link)} ${link.twoWay} ${link.cost} ${getNavLinkLine(link).join(' ')}`
+    );
+    const key = [volume?.navMesh, this._start, this._end, linkKeys.join()];
     if (key.every((value, i) => value === this._pathKey[i]) && this._pathKey.length > 0) {
       return;
     }
@@ -108,10 +113,11 @@ export class NavMeshEditTool extends Disposable implements EditTool {
       this._message = 'No nav mesh at the end';
       return;
     }
-    const { points, length, complete } = this._path;
-    const corners = points.length - 2;
+    const { points, links, length, complete } = this._path;
+    const corners = points.length - 2 - links.length * 2;
+    const over = links.length > 0 ? `, over ${links.length} link${links.length === 1 ? '' : 's'}` : '';
     this._message = complete
-      ? `${length.toFixed(1)} long, ${corners === 0 ? 'straight' : `${corners} corner${corners === 1 ? '' : 's'}`}`
+      ? `${length.toFixed(1)} long, ${corners > 0 ? `${corners} corner${corners === 1 ? '' : 's'}` : 'straight'}${over}`
       : `No way there: it ends ${Vector3.distance(points[points.length - 1], this._end).toFixed(1)} away`;
   }
   render() {
@@ -175,12 +181,14 @@ export class NavMeshEditTool extends Disposable implements EditTool {
     if (points) {
       const shadow = color(0, 0, 0, 0.6);
       const way = this._path!.complete ? color(1, 0.9, 0.2) : color(1, 0.4, 0.25);
+      const overLink = color(0.2, 0.85, 1);
       for (const [col, width] of [
         [shadow, 5],
         [way, 3]
       ]) {
         for (let i = 1; i < points.length; i++) {
-          line(points[i - 1], points[i], col, width);
+          const link = this._path!.links.find(({ index }) => index === i - 1);
+          line(points[i - 1], points[i], link && col === way ? overLink : col, width);
         }
       }
       if (!this._path!.complete) {

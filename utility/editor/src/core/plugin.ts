@@ -4,6 +4,7 @@ import type { Scene, SceneNode, Camera, PropertyAccessor } from '@zephyr3d/scene
 import {
   ClipmapTerrain,
   FoliageSystem,
+  NavLink,
   NavMeshVolume,
   River,
   RiverSpline,
@@ -18,6 +19,7 @@ import type { EditTool, EditToolContext } from '../views/edittools/edittool';
 import { TerrainEditTool } from '../views/edittools/terrain';
 import { FoliageEditTool } from '../views/edittools/foliage';
 import { RoadEditTool } from '../views/edittools/road';
+import { NavLinkEditTool } from '../views/edittools/navlink';
 import { NavMeshEditTool } from '../views/edittools/navmesh';
 import { RiverEditTool } from '../views/edittools/river';
 import { ProjectService } from './services/project';
@@ -1064,6 +1066,11 @@ export class EditorPluginManager extends Observable<EditorEventMap> {
       id: 'zephyr3d.editor.nav-mesh-edit-tool',
       canEdit: (obj) => obj instanceof NavMeshVolume,
       create: (obj, ctx) => (obj instanceof NavMeshVolume ? new NavMeshEditTool(obj, ctx) : null)
+    });
+    this.addEditToolFactory({
+      id: 'zephyr3d.editor.nav-link-edit-tool',
+      canEdit: (obj) => obj instanceof NavLink,
+      create: (obj, ctx) => (obj instanceof NavLink ? new NavLinkEditTool(obj, ctx) : null)
     });
     this.addEditToolFactory({
       id: 'zephyr3d.editor.river-edit-tool',

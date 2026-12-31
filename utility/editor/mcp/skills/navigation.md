@@ -1,6 +1,6 @@
 ---
 name: navigation
-description: Nav meshes, pathfinding and characters that walk by themselves through MCP - the box characters find their way in, building it, checking that places can be reached, NavAgent for enemies, companions and crowds that walk around obstacles and each other; read before making anything walk somewhere.
+description: Nav meshes, pathfinding and characters that walk by themselves through MCP - the box characters find their way in, building it, checking that places can be reached, NavAgent for enemies, companions and crowds that walk around obstacles and each other, ground they avoid, jumps, ladders and doors; read before making anything walk somewhere.
 ---
 
 # Navigation
@@ -79,10 +79,36 @@ export default class extends RuntimeScript<SceneNode> {
 - `agent.stop()`, `agent.isMoving`, `agent.velocity` (its length chooses between idle, walk and run animations), `agent.path`.
 
 ## Asking for ways in scripts
-`scene.navigation` has `findPath(from, to)` (`points`, `length`, `complete`), `findNearestPoint(p)`, `raycast(a, b)` (how far one can walk straight; it tells nothing about sight) and `findRandomPoint(center, radius)`, such as for the next place to roam to. All return null off the nav mesh, and `scene.navigation` is null where the library is not loaded. A path is expensive next to the rest: not every frame for every character.
+`scene.navigation` has `findPath(from, to)` (`points`, `length`, `complete`, `links`), `findNearestPoint(p)`, `raycast(a, b)` (how far one can walk straight; it tells nothing about sight) and `findRandomPoint(center, radius)`, such as for the next place to roam to. All return null off the nav mesh, and `scene.navigation` is null where the library is not loaded. A path is expensive next to the rest: not every frame for every character.
+
+## Ground that costs more, or is closed
+- A `NavAreaVolume` (`node_create`) is a box that turns with its node. The ground in it, one agent radius around it included, counts `Cost` times its length when ways are compared: mud 3, a road 0.5. With `Walkable` false nobody walks there. Its `Size` must reach into the ground; where boxes overlap, the higher cost counts, and closed above all.
+- It is built into the nav mesh: `nav_build` after every change. For what opens and closes during the game use a `NavLink`.
+- `Area`, such as `water`, names the kind of ground, so that single characters can count it otherwise: `agent.areaCosts = { water: 1, lava: Infinity }` in a script (`Infinity` keeps off), `AreaCosts` of the `NavAgent`, `area_costs` of `nav_query` (null keeps off). At most 14 names for ground and links together.
+- Costs choose between ways, such as a ford and a bridge. They do not shape the line across open ground: there a character may cut a corner of the expensive part, and does not follow a cheap path exactly.
+
+## Jumps, ladders and doors
+- A `NavLink` joins two places between which nobody can walk: `Start` and `End`, on the ground, in the space of its node. `Motion`: `walk` (a door), `jump` (an arc, `JumpHeight` above the higher end), `climb` (up a ladder, then onto the ledge). `TwoWay` false for a drop one can not get back up.
+- Links need no `nav_build` and work at once, also when a script moves them, turns them off or adds them. Both ends must be within twice the agent radius of the nav mesh, on the same floor, and no further apart than one tile (128 voxels, 12.8 m by default). `unconnected_links` of `nav_build` lists those that are not.
+- A door: leave the doorway closed for the nav mesh (a static collider, or a `NavAreaVolume` with `Walkable` false across it), put a link through it, and set `Enabled` false while it is locked. A door left open to the nav mesh is walked through even when it is shut.
+- Agents cross by themselves. To open the door first, or to play an animation of your own:
+
+```ts
+link.on('linkstart', (crossing) => {
+  // It stands in front of the link until this is done, then walks through
+  crossing.waitFor(openDoor());
+});
+agent.on('linkstart', (crossing) => {
+  // The script carries it from crossing.start to crossing.end instead, then sends it on
+  crossing.takeOver();
+  void vault(agent.node, crossing).then(() => crossing.finish());
+});
+```
+- Both the link and the agent tell of `linkstart` and `linkend`. `agent.crossing` is the link it is on, for animations: `agent.crossing?.link.motion === 'climb'`. A character stopped or sent elsewhere on a link gets to its end first.
+- On a link a character collides with nothing: put the ends where nothing is in between.
 
 ## When a path is wrong
-- `path.complete` false: compare the end of `points` with the target. The gap there is too narrow, the step too high, the slope too steep, or the parts have no ground between them.
+- `path.complete` false: compare the end of `points` with the target. The gap there is too narrow, the step too high, the slope too steep, or the parts have no ground between them and need a `NavLink`. `notes` names links that are not connected.
 - A path through an object: it has no static collider, or the nav mesh is out of date (`outdated_volumes`).
 - The character stops at a corner: its controller is wider than `AgentRadius`.
 - It does not move at all: no script calls `moveTo`, its feet are off the nav mesh (`nav_query { from: <its id> }`), or it is hidden.

@@ -1,5 +1,5 @@
 import type { Nullable } from '@zephyr3d/base';
-import type { NavMeshData, NavMeshVolume, PropertyValue, Scene } from '@zephyr3d/scene';
+import type { NavLink, NavMeshData, NavMeshVolume, PropertyValue, Scene } from '@zephyr3d/scene';
 import { getEngine, writeZnav } from '@zephyr3d/scene';
 import { buildNavMesh, isNavMeshUpToDate } from '@zephyr3d/navigation';
 import { CompositeCommand } from '../command';
@@ -15,12 +15,20 @@ import { ProjectService } from './project';
 const QUIET_TIME = 700;
 /** Least time between two comparisons, as a multiple of the time the last one took */
 const REST_FACTOR = 10;
+/** Milliseconds between two looks at the links */
+const LINK_INTERVAL = 250;
 
 /**
  * How the nav mesh of a volume stands: it has none, was not compared with the scene yet, is what the
  * scene would give now, or is out of date.
  */
 export type NavMeshState = 'none' | 'unknown' | 'current' | 'outdated';
+
+/**
+ * How a link stands: it is turned off or hidden, there is no nav mesh yet, both ends are on one, or it
+ * can not be used where it is.
+ */
+export type NavLinkState = 'off' | 'unknown' | 'connected' | 'apart';
 
 /** What came out of building the nav mesh of one volume */
 export type NavMeshBuildResult = {
@@ -71,10 +79,12 @@ export class NavMeshService {
     NavMeshVolume,
     { navMesh: NavMeshData; changes: number; state: 'current' | 'outdated' }
   > = new WeakMap();
+  private static _linkStates: WeakMap<NavLink, NavLinkState> = new WeakMap();
+  private static _nextLinkCheck = 0;
   /** Gives the scene being edited, set by the scene view */
   static context: Nullable<() => NavMeshContext> = null;
-  /** Told when the state of a volume has become another one */
-  static onStateChanged: Nullable<(volume: NavMeshVolume) => void> = null;
+  /** Told when the state of a volume or link has become another one */
+  static onStateChanged: Nullable<(node: NavMeshVolume | NavLink) => void> = null;
 
   static get building() {
     return this._building;
@@ -86,6 +96,29 @@ export class NavMeshService {
     }
     const known = this._states.get(volume);
     return known && known.navMesh === volume.navMesh ? known.state : 'unknown';
+  }
+  /** How a link of the edited scene stood a moment ago */
+  static getLinkState(link: NavLink): NavLinkState {
+    return this._linkStates.get(link) ?? 'unknown';
+  }
+  /** Looks how the links of a scene stand now, which nothing tells when a node above them moves */
+  static checkLinks(scene: Scene) {
+    const isBuilt = scene.navLinks.length > 0 && scene.navMeshVolumes.some((volume) => !!volume.navMesh);
+    const navigation = isBuilt ? scene.navigation : null;
+    for (const link of scene.navLinks) {
+      const state =
+        !link.enabled || link.hidden
+          ? 'off'
+          : !navigation
+            ? 'unknown'
+            : navigation.isLinkConnected(link)
+              ? 'connected'
+              : 'apart';
+      if (state !== this.getLinkState(link)) {
+        this._linkStates.set(link, state);
+        this.onStateChanged?.(link);
+      }
+    }
   }
   /**
    * Compares the nav meshes with the scene once it was left alone for a moment after a change.
@@ -111,6 +144,10 @@ export class NavMeshService {
       this.noteChange();
     }
     const now = performance.now();
+    if (scene && now >= this._nextLinkCheck) {
+      this._nextLinkCheck = now + LINK_INTERVAL;
+      this.checkLinks(scene);
+    }
     if (
       !scene ||
       this._checking ||

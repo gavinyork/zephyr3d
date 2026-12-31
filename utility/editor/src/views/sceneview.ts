@@ -25,6 +25,8 @@ import {
   SpotLight,
   Water,
   LocalFogVolume,
+  NavAreaVolume,
+  NavLink,
   NavMeshVolume,
   ClipmapTerrain,
   FoliageSystem,
@@ -92,7 +94,7 @@ import { DlgCollisionLayers } from './dlg/collisionlayersdlg';
 import { ColliderGizmo } from './gizmo/collidergizmo';
 import { NavMeshGizmo } from './gizmo/navmeshgizmo';
 import { NavMeshService } from '../core/services/navmeshes';
-import { buildNavMeshes, describeNavMesh } from '../helpers/navmeshbuild';
+import { buildNavMeshes, describeNavLink, describeNavMesh } from '../helpers/navmeshbuild';
 import { NodeProxy } from '../helpers/proxy';
 import { ExposureAssistant } from './exposureassistant';
 import { clearScriptPropertyAccessorCache } from '../helpers/scriptprops';
@@ -413,6 +415,11 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
     this._propGrid.setExtraPropertiesProvider(
       'nav-mesh',
       (object) => this.getNavMeshAccessors(object),
+      'class'
+    );
+    this._propGrid.setExtraPropertiesProvider(
+      'nav-link',
+      (object) => this.getNavLinkAccessors(object),
       'class'
     );
     this._postGizmoRenderer = null;
@@ -833,6 +840,20 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
               label: 'Nav Mesh Volume',
               action: () => {
                 this.handleAddNode(NavMeshVolume, 'Add nav mesh volume');
+                return true;
+              }
+            },
+            {
+              label: 'Nav Area Volume',
+              action: () => {
+                this.handleAddNode(NavAreaVolume, 'Add nav area volume');
+                return true;
+              }
+            },
+            {
+              label: 'Nav Link',
+              action: () => {
+                this.handleAddNode(NavLink, 'Add nav link');
                 return true;
               }
             },
@@ -2252,8 +2273,8 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
         scenePath: this.controller.scenePath,
         commands: this._cmdManager
       });
-      NavMeshService.onStateChanged = (volume) => {
-        if (this._propGrid.object === volume) {
+      NavMeshService.onStateChanged = (node) => {
+        if (this._propGrid.object === node) {
           this._propGrid.refresh();
         }
       };
@@ -2707,6 +2728,9 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
     );
     NavMeshService.update();
     this._navMeshGizmo?.update(this.getShownNavMeshVolumes());
+    this._navMeshGizmo?.updateLinks(
+      (this.controller.model.scene?.navLinks ?? []).filter((link) => !link.hidden)
+    );
     const inspectedObj = this._propGrid.currentObject;
     if (inspectedObj instanceof JointDynamicsModifier) {
       this.selectSpringBone(inspectedObj);
@@ -4076,6 +4100,25 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
         command: () => {
           void buildNavMeshes([object]);
           return false;
+        }
+      }
+    ];
+  }
+  /** Whether a link can be used where it is */
+  private getNavLinkAccessors(object: unknown): PropertyAccessor[] {
+    if (!(object instanceof NavLink)) {
+      return [];
+    }
+    return [
+      {
+        name: 'LinkStatus',
+        description:
+          'Whether both ends are near ground characters can walk on. Click the pencil to put them where you click',
+        type: 'string',
+        readonly: true,
+        isPersistent: () => false,
+        get(value: PropertyValue) {
+          value.str[0] = describeNavLink(object);
         }
       }
     ];

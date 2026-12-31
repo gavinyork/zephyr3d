@@ -3416,7 +3416,7 @@ const BASE_TOOLS = [
   {
     name: 'node_create',
     description:
-      'Create a scene node in the current scene, the same way as the editor Add menu (undoable, default name, editor gizmo). Pass `class` to create a light (DirectionalLight, PointLight, SpotLight, RectLight), a camera (PerspectiveCamera, OrthoCamera), a ClipmapTerrain, a FoliageSystem (scattered trees/rocks; create it as a child of the terrain), Water, a LocalFogVolume (a sphere of fog, 5 m radius times the largest node scale; with `Mode` set to `clear`, a box or sphere the fog is taken out of, such as a room), a NavMeshVolume (the box characters find their way in; set `Size` and the agent properties, then run nav_build), ParticleEmitter (particle effect; ParticleSystem is the legacy one), ParticleSystem, BatchGroup, a sprite/text node (Sprite, TextSprite, MSDFText, MSDFTextSprite) or a plain SceneNode group; configure it afterwards with node_get_property_list / node_set_properties. A new DirectionalLight becomes the sun light when the scene has none. Good lighting is essential for PBR materials to read well. Returns { node_id, name, err }.',
+      'Create a scene node in the current scene, the same way as the editor Add menu (undoable, default name, editor gizmo). Pass `class` to create a light (DirectionalLight, PointLight, SpotLight, RectLight), a camera (PerspectiveCamera, OrthoCamera), a ClipmapTerrain, a FoliageSystem (scattered trees/rocks; create it as a child of the terrain), Water, a LocalFogVolume (a sphere of fog, 5 m radius times the largest node scale; with `Mode` set to `clear`, a box or sphere the fog is taken out of, such as a room), a NavMeshVolume (the box characters find their way in; set `Size` and the agent properties, then run nav_build), a NavAreaVolume (a box of ground that costs more to walk on, or with `Walkable` off is not walked on), a NavLink (a jump, ladder or door between two places of the nav mesh, `Start` and `End`), ParticleEmitter (particle effect; ParticleSystem is the legacy one), ParticleSystem, BatchGroup, a sprite/text node (Sprite, TextSprite, MSDFText, MSDFTextSprite) or a plain SceneNode group; configure it afterwards with node_get_property_list / node_set_properties. A new DirectionalLight becomes the sun light when the scene has none. Good lighting is essential for PBR materials to read well. Returns { node_id, name, err }.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -3442,6 +3442,8 @@ const BASE_TOOLS = [
             'Water',
             'LocalFogVolume',
             'NavMeshVolume',
+            'NavAreaVolume',
+            'NavLink',
             'ParticleSystem',
             'ParticleEmitter',
             'BatchGroup',
@@ -5074,7 +5076,7 @@ const BASE_TOOLS = [
   {
     name: 'nav_build',
     description:
-      'Build nav meshes: where characters can walk, for finding paths in the game with scene.navigation. The scene needs a NavMeshVolume (node_create) whose box (Size) covers the ground and whose AgentRadius, AgentHeight, MaxSlope and StepHeight fit the characters. Ground is taken from colliders that do not move (Source: colliders), or from the visible meshes (Source: meshes); Walkability of a node leaves it out or makes it an obstacle only. Builds the volumes that are out of date, or the one given; run it again after changing the scene. The nav mesh is kept in a .znav file beside the scene, which has to be saved once before, and set as the NavMesh of the volume (undoable; the file is not). Save the scene afterwards. Returns { results: [{ node_id, name, path, skipped, polygons, tiles, bytes, area, milliseconds, warnings, err }], err }.',
+      'Build nav meshes: where characters can walk, for finding paths in the game with scene.navigation. The scene needs a NavMeshVolume (node_create) whose box (Size) covers the ground and whose AgentRadius, AgentHeight, MaxSlope and StepHeight fit the characters. Ground is taken from colliders that do not move (Source: colliders), or from the visible meshes (Source: meshes); Walkability of a node leaves it out or makes it an obstacle only. Builds the volumes that are out of date, or the one given; run it again after changing the scene. The nav mesh is kept in a .znav file beside the scene, which has to be saved once before, and set as the NavMesh of the volume (undoable; the file is not). NavAreaVolumes are built in; NavLinks are not, they work at once and wherever they are moved. Save the scene afterwards. Returns { results: [{ node_id, name, path, skipped, polygons, tiles, bytes, area, milliseconds, warnings, err }], unconnected_links: [{ node_id, name }], err }: links that can not be used because an end is not near the nav mesh.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -5092,7 +5094,7 @@ const BASE_TOOLS = [
   {
     name: 'nav_query',
     description:
-      'Ask the nav meshes of the edited scene, as scripts do with scene.navigation: to check that a level can be walked through and to place things where characters get to. Give `from`; with `to` returns the shortest way there and whether the straight way is clear; with `radius` returns random places around it that can be reached (patrol points, spawn points); alone, the nearest point one can stand on. Needs nav_build first. Returns { start, end, path: { complete, length, points, left_over }, direct: { clear, point }, random_points, outdated_volumes, notes, err }.',
+      'Ask the nav meshes of the edited scene, as scripts do with scene.navigation: to check that a level can be walked through and to place things where characters get to. Give `from`; with `to` returns the shortest way there and whether the straight way is clear; with `radius` returns random places around it that can be reached (patrol points, spawn points); alone, the nearest point one can stand on. Needs nav_build first. Returns { start, end, path: { complete, length, points, links, left_over }, direct: { clear, point }, random_points, outdated_volumes, notes, err }.',
     inputSchema: {
       type: 'object',
       required: ['from'],
@@ -5125,6 +5127,12 @@ const BASE_TOOLS = [
           maxItems: 3,
           description:
             'How far the positions may be off the nav mesh along x, y and z. Defaults to twice the agent radius sideways, one and a half times its height up and down.'
+        },
+        area_costs: {
+          type: 'object',
+          additionalProperties: { type: ['number', 'null'] },
+          description:
+            'What kinds of ground and links cost this character, by the `Area` of NavAreaVolumes and NavLinks, instead of their `Cost`; null for those it keeps off. Same as AreaCosts of a NavAgent.'
         },
         timeout_ms: { type: 'number', default: 30000 }
       }
@@ -5895,7 +5903,7 @@ const TOOLSETS = [
   {
     name: 'navigation',
     description:
-      'Navigation: build nav meshes of where characters can walk (NavMeshVolume), find paths, nearest points and random reachable places on them.',
+      'Navigation: build nav meshes of where characters can walk (NavMeshVolume, with NavAreaVolume and NavLink for costly ground, jumps, ladders and doors), find paths, nearest points and random reachable places on them.',
     tools: ['nav_build', 'nav_query']
   },
   {
@@ -8518,7 +8526,8 @@ const handlers = {
         count: args.count,
         node_id: args.node_id,
         agent_radius: args.agent_radius,
-        search_extent: args.search_extent
+        search_extent: args.search_extent,
+        area_costs: args.area_costs
       },
       Number(args.timeout_ms ?? 30000)
     );

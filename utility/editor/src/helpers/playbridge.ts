@@ -42,6 +42,8 @@ const MAX_INPUT_EVENTS = 200;
 const MAX_FINGERS = 10;
 /** Longest walk of play_walk_to, in seconds of the game, unless it asks for another */
 const DEFAULT_WALK_SECONDS = 30;
+/** Seconds a walk that is over may take to get off a link */
+const LONGEST_CROSSING = 10;
 /** Longest wait for the GPU to take another frame, or to finish the frame to capture */
 const MAX_STALL_MS = 30000;
 
@@ -752,17 +754,23 @@ class PlaySession {
       const stopDistance = Number(params.stop_distance ?? NaN);
       void agent.moveTo(goal, stopDistance >= 0 ? { stopDistance } : undefined).then((how) => (result = how));
       await yieldTask();
-      while (!result && this._time - startTime < maxSeconds - 1e-6) {
-        if (this._options.mode === 'step') {
-          await this.stepFrames(1, this._options.fixedDt, false);
-        } else {
-          await new Promise<void>((resolve) => setTimeout(resolve, 20));
+      const waitFor = async (isDone: () => boolean, seconds: number) => {
+        const end = this._time + seconds - 1e-6;
+        while (!isDone() && this._time < end) {
+          if (this._options.mode === 'step') {
+            await this.stepFrames(1, this._options.fixedDt, false);
+          } else {
+            await new Promise<void>((resolve) => setTimeout(resolve, 20));
+          }
         }
-      }
+      };
+      await waitFor(() => !!result, maxSeconds);
       if (!result) {
         result = 'timeout';
         agent.stop();
       }
+      // Not left hanging on a ladder or in the air
+      await waitFor(() => !agent.crossing, LONGEST_CROSSING);
     } finally {
       if (temporary) {
         if (walker.navAgent === temporary) {
