@@ -14,7 +14,7 @@ function readPages(file: ArrayBuffer): Page[] {
   const bytes = new Uint8Array(file);
   const view = new DataView(file);
   const pages: Page[] = [];
-  for (let at = 0; at < bytes.length;) {
+  for (let at = 0; at < bytes.length; ) {
     expect(String.fromCharCode(...bytes.subarray(at, at + 4))).toBe('OggS');
     const segments = bytes[at + 26];
     const table = [...bytes.subarray(at + 27, at + 27 + segments)];
