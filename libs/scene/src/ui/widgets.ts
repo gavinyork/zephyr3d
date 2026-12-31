@@ -29,6 +29,8 @@ const TRANSPARENT: Immutable<Vector4> = new Vector4(0, 0, 0, 0);
 const ZERO: Immutable<Vector4> = new Vector4(0, 0, 0, 0);
 /** The style properties that say which image an element shows */
 const IMAGE = ['image', 'imageRegion'];
+const CONTROL_SOUNDS = ['hoverSound', 'pressedSound'];
+const BUTTON_SOUNDS = [...CONTROL_SOUNDS, 'clickSound'];
 
 /**
  * A rectangle with a color, an image, rounded corners and a border, with other elements in it.
@@ -351,6 +353,42 @@ export class UIControl extends UIBox {
   set focusedBorderWidth(value: number) {
     this.setStyle('focusedBorderWidth', value);
   }
+  /**
+   * Sound file or sound bank to play when the mouse is moved over the control, and when it is chosen with the
+   * keyboard or a gamepad. Empty for none, also where the theme has one, as for the other sounds.
+   *
+   * The sounds of the interface play on the `UI` bus. A language can have others, as it can have other images.
+   */
+  get hoverSound() {
+    return this.getStyle('hoverSound', '');
+  }
+  set hoverSound(value: string) {
+    this.setStyle('hoverSound', value ?? '');
+  }
+  /** The part of {@link UIControl.hoverSound} to play when that is a sound bank (`.zsnd`) */
+  get hoverSoundCue() {
+    return this.getPartStyle('hoverSoundCue', ['hoverSound'], '');
+  }
+  set hoverSoundCue(value: string) {
+    this.setStyle('hoverSoundCue', value ?? '');
+  }
+  /** Sound to play when the control is pressed, before it is known whether that becomes a click */
+  get pressedSound() {
+    return this.getStyle('pressedSound', '');
+  }
+  set pressedSound(value: string) {
+    this.setStyle('pressedSound', value ?? '');
+  }
+  get pressedSoundCue() {
+    return this.getPartStyle('pressedSoundCue', ['pressedSound'], '');
+  }
+  set pressedSoundCue(value: string) {
+    this.setStyle('pressedSoundCue', value ?? '');
+  }
+  /** @internal */
+  get _soundNames(): readonly string[] {
+    return CONTROL_SOUNDS;
+  }
   /** Opacity of the control with its content while it is not enabled */
   get disabledOpacity() {
     return this.getStyle('disabledOpacity', 0.45);
@@ -436,6 +474,7 @@ export class UIControl extends UIBox {
       const { image, region } = this.getStateImage(other);
       this.getImage(image, region);
     }
+    this.loadSounds();
     const isFocused = state === 'focused';
     const color = this.getStateColor(state) as Vector4;
     const border = (isFocused ? this.focusedBorderColor : this.borderColor) as Vector4;
@@ -482,6 +521,23 @@ export class UIButton extends UIControl {
       this.releasePadButton();
       this._padButton = value;
     }
+  }
+  /** Sound to play when the button is clicked */
+  get clickSound() {
+    return this.getStyle('clickSound', '');
+  }
+  set clickSound(value: string) {
+    this.setStyle('clickSound', value ?? '');
+  }
+  get clickSoundCue() {
+    return this.getPartStyle('clickSoundCue', ['clickSound'], '');
+  }
+  set clickSoundCue(value: string) {
+    this.setStyle('clickSoundCue', value ?? '');
+  }
+  /** @internal */
+  get _soundNames(): readonly string[] {
+    return BUTTON_SOUNDS;
   }
   get state(): UIControlState {
     return this._holding.size > 0 && this.enabledInTree ? 'pressed' : super.state;

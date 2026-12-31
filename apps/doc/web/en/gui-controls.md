@@ -98,6 +98,32 @@ Atlases are made in the editor, see [Themes, Atlases and Reuse](en/editor/gui-th
 
 ---
 
+## Sounds
+
+Controls can be heard when the player uses them. Set the path of an audio file:
+
+```js
+button.set({ hoverSound: '/assets/sounds/hover.wav', clickSound: '/assets/sounds/click.wav' });
+```
+
+| Control | Property | Heard when |
+| --- | --- | --- |
+| All of them | `hoverSound` | The mouse comes to it, or it is chosen with keys or a gamepad |
+| All but the slider | `pressedSound` | It is pressed, also when that does not become a click |
+| `UIButton` | `clickSound` | It is clicked |
+| `UIToggle` | `onSound`, `offSound` | The player switches it on or off |
+| `UISlider` | `changeSound` | The player lets go of the thumb at another value, or changes it with keys |
+
+- Like colors and images, sounds can come from a [theme](en/gui-controls.md#themes-the-look-in-one-place), so that you set them once for all buttons. An empty text keeps a control silent where the theme has a sound.
+- With a sound bank (`.zsnd`), which holds many short sounds in one file, the property with `Cue` at the end says which one to play: `clickSound: '/assets/sounds/ui.zsnd', clickSoundCue: 'click'`.
+- Only what the player does is heard. Values set by a script or a binding are not, nor are controls that are not enabled.
+- They play on the `UI` bus. `getEngine().audio.bus('UI').volume = 0.5` makes all of them quieter.
+- A language can have sounds of its own, such as a spoken "OK", see [Languages](en/gui-language.md#images-and-fonts).
+
+For anything else, such as opening a menu, play a sound in the script: `getEngine().audio.play('/assets/sounds/open.wav', { bus: 'UI' })`.
+
+---
+
 ## Text
 
 By default a `UIText` is a single line that does not break and is drawn even where it does not fit. When you do not know how long the text will be, choose what should happen:

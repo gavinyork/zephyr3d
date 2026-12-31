@@ -27,7 +27,7 @@
     },
     {
       "packageName": "@zephyr3d/scene",
-      "comment": "Add languages: .zlang files hold the texts, fonts and images of each language, UI elements name a text by its key, and getEngine().locale starts with the language of the player, switches it while the game runs and remembers the choice.",
+      "comment": "Add languages: .zlang files hold the texts, fonts, images and sounds of each language, UI elements name a text by its key, and getEngine().locale starts with the language of the player, switches it while the game runs and remembers the choice.",
       "type": "minor"
     },
     {

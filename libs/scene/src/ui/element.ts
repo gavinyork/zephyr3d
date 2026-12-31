@@ -28,6 +28,7 @@ import type {
 import { parseUIVector2, UITransform } from './types';
 
 const NO_BINDINGS: readonly UIBinding[] = [];
+const NO_SOUNDS: readonly string[] = [];
 /** Size an element grows from and shrinks to with the zoom effect */
 const ZOOM_SCALE = 0.75;
 /** Where elements come from by effect */
@@ -86,6 +87,8 @@ export class UIElement extends Observable<UIElementEventMap> implements IDisposa
   /** What the theme has for this element, null when it has to be asked again */
   private _themeStyles: Nullable<UIThemeStyles> = null;
   private _styleTextures: Nullable<Map<string, DRef<Texture2D>>> = null;
+  /** Whether the sounds the element makes now were loaded, or are on their way */
+  private _soundsLoaded = false;
   private _measured = false;
   private _measuredWidth = -1;
   private _measuredHeight = -1;
@@ -715,6 +718,7 @@ export class UIElement extends Observable<UIElementEventMap> implements IDisposa
       return;
     }
     this._style.set(name, value);
+    this._soundsLoaded = false;
     this.retainStyleTexture(name, value);
     if (affects === 'layout') {
       this.invalidateLayout();
@@ -729,8 +733,18 @@ export class UIElement extends Observable<UIElementEventMap> implements IDisposa
   /** Returns a style property to its default */
   resetStyle(name: string) {
     if (this._style.delete(name)) {
+      this._soundsLoaded = false;
       this.retainStyleTexture(name, null);
       this.invalidateLayout();
+    }
+  }
+  /** Loads the sounds the element makes, so that they are heard at once. To call when it is drawn. */
+  protected loadSounds() {
+    if (!this._soundsLoaded) {
+      this._soundsLoaded = true;
+      for (const name of this._soundNames) {
+        this._document?._loadSound(this.getStyle(name, ''));
+      }
     }
   }
   /**
@@ -787,6 +801,7 @@ export class UIElement extends Observable<UIElementEventMap> implements IDisposa
       }
       this._document = document;
       this._themeStyles = null;
+      this._soundsLoaded = false;
       if (this._usesData) {
         document?._bindingsChanged();
       }
@@ -842,7 +857,29 @@ export class UIElement extends Observable<UIElementEventMap> implements IDisposa
   /** @internal */
   _themeChanged() {
     this._themeStyles = null;
+    this._soundsLoaded = false;
     this.invalidateLayout();
+  }
+  /**
+   * The style properties that are sounds, each with one for the cue of a sound bank, such as `clickSound` and
+   * `clickSoundCue`. An element that has any is the one that is heard when something in it is used.
+   * @internal
+   */
+  get _soundNames(): readonly string[] {
+    return NO_SOUNDS;
+  }
+  /**
+   * Makes one of its sounds, if there is one
+   *
+   * @param name - One of {@link UIElement._soundNames}, others are ignored
+   * @param isPress - Whether the user pressed something, and did not only move the mouse
+   * @internal
+   */
+  _makeSound(name: string, isPress = true) {
+    const path = this._soundNames.includes(name) ? this.getStyle(name, '') : '';
+    if (path) {
+      this._document?._playSound(path, this.getPartStyle(`${name}Cue`, [name], ''), isPress);
+    }
   }
   /**
    * Loads what the element made of a file again

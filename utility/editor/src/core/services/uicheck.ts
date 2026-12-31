@@ -14,11 +14,13 @@ import {
   UIVirtualStick,
   findSimilarLanguages,
   getEngine,
-  isImageAtlasPath
+  isImageAtlasPath,
+  isSoundBankPath
 } from '@zephyr3d/scene';
 import type { LanguageTable } from './languagesession';
 import { findLanguageIssues } from './languagesession';
 import { getTextKey } from './languagetexts';
+import { readSoundBank } from './soundbanksession';
 import { whenDocumentReady } from './uieditsession';
 import type { UIScreenInsets } from './uielements';
 import {
@@ -52,6 +54,8 @@ export type UIIssueKind =
   | 'missing_asset'
   /** Uses a region that is not in the image atlas */
   | 'missing_region'
+  /** Makes a sound that is not in the sound bank, or does not say which one of it */
+  | 'missing_cue'
   | 'missing_element'
   /** Has a style name the theme has nothing for */
   | 'missing_style'
@@ -480,6 +484,60 @@ function listShownInstances(document: UIDocument): UIInstance[] {
   return [...listInstances(document), ...entries];
 }
 
+/** The sound banks an element plays something of, by the name of the property */
+function getUsedCues(element: UIElement): { property: string; bank: string; cue: string }[] {
+  return getUsedAssets(element)
+    .filter(({ path }) => isSoundBankPath(path))
+    .map(({ property, path }) => ({
+      property,
+      bank: path,
+      cue: (element as unknown as Record<string, string>)[`${property}Cue`] ?? ''
+    }));
+}
+
+/** Names of the cues of a sound bank, null if it can not be read */
+async function getCueNames(vfs: VFS, path: string) {
+  try {
+    const { cues } = readSoundBank((await vfs.readFile(path, { encoding: 'utf8' })) as string);
+    return cues.map(({ name }) => name);
+  } catch {
+    return null;
+  }
+}
+
+/** Looks for sounds that are not in their sound bank. In another language that may be another bank. */
+async function checkCues(
+  document: UIDocument,
+  vfs: VFS,
+  locales: readonly Locale[],
+  report: (kind: UIIssueKind, e: UIElement, message: string) => void
+) {
+  const banks = new Map<string, Awaited<ReturnType<typeof getCueNames>>>();
+  for (const element of listElements(document)) {
+    for (const { property, bank, cue } of getUsedCues(element)) {
+      for (const path of new Set([bank, ...locales.map((locale) => locale.asset(bank))])) {
+        if (!banks.has(path)) {
+          banks.set(path, await getCueNames(vfs, path));
+        }
+        const names = banks.get(path);
+        if (names && cue && !names.includes(cue)) {
+          report(
+            'missing_cue',
+            element,
+            `plays '${cue}' of ${path} as ${property}, which is not in the bank`
+          );
+        } else if (names && !cue && names.length > 1) {
+          report(
+            'missing_cue',
+            element,
+            `plays all of ${path} as ${property}, set ${property}Cue to one of its sounds`
+          );
+        }
+      }
+    }
+  }
+}
+
 /** Names of the regions of an atlas, null if it can not be loaded */
 async function getRegionNames(path: string) {
   try {
@@ -606,5 +664,6 @@ export async function checkUIDocument(
       }
     }
   }
+  await checkCues(document, vfs, languages?.locales ?? [], report);
   return [...issues.values()];
 }

@@ -9,13 +9,14 @@ description: Add sounds and music to a game: audio files, sound banks (.zsnd) ho
 - **Audio files** under /assets: `.wav`, `.ogg` (Opus or Vorbis), `.mp3`, `.flac`, `.m4a`. Import them with `asset_import_from_url` or copy them in. `audio_get_info` tells their length, rate and channels.
 - **Sound banks** (`.zsnd`): one audio file and named parts of it, the cues. Many short sounds used together (footsteps, hits, clicks of the interface) load as one file and start at the exact sample. Music and long ambiences are files of their own.
 - **SoundEmitter** nodes play a file or a cue, by themselves when the scene starts (AutoPlay) or when a script calls `play()`. They are 3D by default: the sound comes from the node and fades with distance from the listener, which follows the camera.
+- **Controls of user interfaces** have sounds of their own for hovering, pressing, clicking and switching them: set `clickSound` and the like on the buttons of the theme, no script is needed. See the `user-interface` skill.
 - **Scripts** play sounds with `getEngine().audio` (below), music with `getEngine().audio.music`.
 
 ## Workflow
 1. Put the audio files under /assets, such as /assets/sounds.
 2. Short sounds used together: `audio_pack_bank { sources: [...], bank: "/assets/sounds/footsteps" }` makes `footsteps.wav` and `footsteps.zsnd` with a cue per file named after it. A recording with many sounds in one file: `audio_get_info { path, find_sounds: true }` lists the parts that are not silent; write a bank with a cue for each (format below).
 3. `audio_get_info` on the bank: `invalid_cues` must be 0; fix what `problems` lists.
-4. A sound from a place: `node_create { class: "SoundEmitter" }`, then `node_set_properties` with `Sound` (the file or the bank) and `Cue` (for a bank). A sound heard the same everywhere, such as music or the clicks of a menu: set `Spatial` false, or play it from a script.
+4. A sound from a place: `node_create { class: "SoundEmitter" }`, then `node_set_properties` with `Sound` (the file or the bank) and `Cue` (for a bank). A sound heard the same everywhere, such as music: set `Spatial` false, or play it from a script.
 5. Uncompressed files (`.wav`, `.flac`): `audio_set_compression { paths, compression: "opus" }` before the game is published, or tell the user what it would save (below).
 6. Test with `play_start`, `play_step`, then `play_audio_state`: the sounds that play, their `heard_volume` and `distance`. The play window is muted unless `play_start { audible: true }`; nothing else changes.
 

@@ -4,6 +4,7 @@ import { getEngine } from '../../app/api';
 import { GamepadButtons } from '../../app/gamepad';
 import { getRuntimeScriptProperties } from '../../app/runtimescript';
 import { IMAGE_ATLAS_EXTENSION, isImageAtlasPath } from '../../asset/image_atlas';
+import { isSoundBankPath } from '../../audio/sound_bank';
 import { ScriptAttachment } from '../../scene/script_attachment';
 import { UIBinding } from '../../ui/binding';
 import { UIDocument } from '../../ui/document';
@@ -28,6 +29,7 @@ import { UITheme, UI_THEME_EXTENSION } from '../../ui/theme';
 import { UITouchControls, UIVirtualStick } from '../../ui/touch_controls';
 import { UIBox, UIButton, UIControl, UIImage, UIProgressBar, UIText } from '../../ui/widgets';
 import { JSONData } from './json';
+import { SOUND_MIME_TYPES, getSoundCueNames } from './sounds';
 import type { PropertyAccessor, PropertyAccessorOptions, SerializableClass } from './types';
 
 type ScalarType = 'bool' | 'int' | 'float' | 'string' | 'vec2' | 'vec3' | 'vec4' | 'rgba' | 'asset';
@@ -188,6 +190,26 @@ function imageRegion(image: string, description: string, group = 'Image') {
   };
   return accessor;
 }
+
+/** A sound a control makes, and the part of it to play when that is a sound bank */
+function sound(name: string, description: string) {
+  const group = 'Sounds';
+  const key = `${name[0].toLowerCase()}${name.slice(1)}Sound`;
+  const getSound = (element: object) => (element as Record<string, string>)[key];
+  const cue = style(`${name}SoundCue`, 'string', 'Name of the sound to play from the sound bank.', {
+    group,
+    suggestions: (element: UIElement) => getSoundCueNames(getSound(element))
+  });
+  cue.isHidden = function (this: UIElement) {
+    return !isSoundBankPath(getSound(this)) && !this.isStyleSet(`${key}Cue`);
+  };
+  return [
+    style(`${name}Sound`, 'asset', description, { group, mimeTypes: SOUND_MIME_TYPES }),
+    cue
+  ] satisfies PropertyAccessor<any>[];
+}
+const hoverSound = () =>
+  sound('Hover', 'Heard when the mouse comes to it, or when it is chosen with keys or a gamepad.');
 
 /** A list of numbers, written as text such as `1, 0, 2` */
 function numberList(name: string, description: string, options: PropertyAccessorOptions = {}) {
@@ -594,7 +616,9 @@ function getControlProps(): PropertyAccessor[] {
         ...states,
         minValue: 0
       }
-    )
+    ),
+    ...hoverSound(),
+    ...sound('Pressed', 'Heard as soon as it is pressed, also when it is not clicked in the end.')
   ];
 }
 
@@ -811,7 +835,9 @@ function getToggleProps(): PropertyAccessor[] {
       ...mark,
       minValue: 0
     }),
-    style('MarkSpacing', 'float', 'Gap between the box and the text beside it.', { ...mark, minValue: 0 })
+    style('MarkSpacing', 'float', 'Gap between the box and the text beside it.', { ...mark, minValue: 0 }),
+    ...sound('On', 'Heard when the player switches it on.'),
+    ...sound('Off', 'Heard when the player switches it off.')
   ];
 }
 
@@ -867,7 +893,12 @@ function getSliderProps(): PropertyAccessor[] {
       ...states,
       minValue: 0,
       maxValue: 1
-    })
+    }),
+    ...hoverSound(),
+    ...sound(
+      'Change',
+      'Heard once when the player lets go of the thumb at another value, and with each step made with keys.'
+    )
   ];
 }
 
@@ -1200,7 +1231,8 @@ export function getUIClasses(): SerializableClass[] {
         'string',
         'Button of a gamepad that is held while a finger is on this one, for playing on a touch screen: whatever the game does with that button works with this one.',
         { group: 'Input', values: ['', ...Object.keys(GamepadButtons)] }
-      )
+      ),
+      ...sound('Click', 'Heard when it is clicked.')
     ]),
     define(UIVirtualStick, 'UIVirtualStick', UIBox, getVirtualStickProps),
     define(UIToggle, 'UIToggle', UIControl, getToggleProps),

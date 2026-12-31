@@ -1,10 +1,9 @@
-import type { Nullable, VFS } from '@zephyr3d/base';
-import { Interpolator as InterpolatorClass, mimeTypeOf } from '@zephyr3d/base';
+import type { Nullable } from '@zephyr3d/base';
+import { Interpolator as InterpolatorClass } from '@zephyr3d/base';
 import type { SceneNode } from '../../../scene';
 import { GraphNode } from '../../../scene';
 import { SoundEmitter } from '../../../scene/sound_emitter';
-import { getEngine } from '../../../app/api';
-import { parseSoundBank } from '../../../audio/sound_bank';
+import { isSoundBankPath } from '../../../audio/sound_bank';
 import type {
   AttenuationModel,
   AttenuationSettings,
@@ -12,20 +11,8 @@ import type {
   NaturalSoundFalloff
 } from '../../../audio/attenuation';
 import type { PanningModel, SoundWhenLocked, VirtualizationMode } from '../../../audio/types';
+import { SOUND_MIME_TYPES, getSoundCueNames } from '../sounds';
 import { defineProps, type PropertyAccessor, type SerializableClass } from '../types';
-
-const AUDIO_MIME_TYPES = [
-  '.wav',
-  '.mp3',
-  '.ogg',
-  '.oga',
-  '.opus',
-  '.m4a',
-  '.aac',
-  '.flac',
-  '.weba',
-  '.zsnd'
-].map((ext) => mimeTypeOf(ext));
 
 /** Keys a non-linear curve is sampled at, as attenuation curves are linear between keys */
 const CURVE_SAMPLES = 32;
@@ -83,62 +70,6 @@ function setCustomCurve(node: SoundEmitter, curve: Nullable<InterpolatorClass>) 
     // The same object stays the emitter's curve
     customCurves.set(node, { points: node.attenuation.curve!, curve });
   }
-}
-
-const BANK_PATH = /\.zsnd$/i;
-
-/**
- * Cue names of sound banks, read from their files without decoding their audio, to be offered for
- * the Cue property. Read again when the file system reports a change.
- */
-const bankCueNames = new Map<string, { names: readonly string[]; stale: boolean; loading: boolean }>();
-let bankCueVFS: Nullable<VFS> = null;
-
-function onBankVFSChanged() {
-  // Files are moved as directories as well, so any change may be that of a bank
-  for (const entry of bankCueNames.values()) {
-    entry.stale = true;
-  }
-}
-
-async function loadBankCueNames(
-  vfs: VFS,
-  path: string,
-  entry: { names: readonly string[]; loading: boolean }
-) {
-  entry.loading = true;
-  try {
-    const text = (await vfs.readFile(path, { encoding: 'utf8' })) as string;
-    entry.names = parseSoundBank(JSON.parse(text), path)?.cueNames.sort() ?? [];
-  } catch {
-    entry.names = [];
-  } finally {
-    entry.loading = false;
-  }
-}
-
-function getBankCueNames(node: SoundEmitter): readonly string[] {
-  const path = node.sound;
-  if (!BANK_PATH.test(path)) {
-    return [];
-  }
-  const vfs = getEngine().VFS;
-  if (vfs !== bankCueVFS) {
-    bankCueVFS?.off('changed', onBankVFSChanged);
-    bankCueVFS = vfs;
-    vfs.on('changed', onBankVFSChanged);
-    bankCueNames.clear();
-  }
-  let entry = bankCueNames.get(path);
-  if (!entry) {
-    entry = { names: [], stale: true, loading: false };
-    bankCueNames.set(path, entry);
-  }
-  if (entry.stale && !entry.loading) {
-    entry.stale = false;
-    void loadBankCueNames(vfs, path, entry);
-  }
-  return entry.names;
 }
 
 /** A float setting of the attenuation */
@@ -212,7 +143,7 @@ export function getSoundEmitterClass(): SerializableClass {
             'Audio file played, or a sound bank (.zsnd) holding many sounds, one of which is picked by its cue name',
           type: 'string',
           default: '',
-          options: { group: 'Playback', mimeTypes: AUDIO_MIME_TYPES },
+          options: { group: 'Playback', mimeTypes: SOUND_MIME_TYPES },
           get(this: SoundEmitter, value) {
             value.str[0] = this.sound;
           },
@@ -225,9 +156,9 @@ export function getSoundEmitterClass(): SerializableClass {
           description: 'Name of the sound played from the sound bank',
           type: 'string',
           default: '',
-          options: { group: 'Playback', suggestions: getBankCueNames },
+          options: { group: 'Playback', suggestions: (node: SoundEmitter) => getSoundCueNames(node.sound) },
           isHidden(this: SoundEmitter) {
-            return !BANK_PATH.test(this.sound);
+            return !isSoundBankPath(this.sound);
           },
           get(this: SoundEmitter, value) {
             value.str[0] = this.cue;

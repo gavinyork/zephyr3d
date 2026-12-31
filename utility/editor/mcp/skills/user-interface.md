@@ -45,6 +45,16 @@ A label in the middle of a button: `{ class: "Button", name: "start", children: 
 - Several pictures that belong together, such as the frames of a button and icons, go into an image atlas (below).
 - Text uses the fonts of the system unless `font` names a font asset. System fonts differ between devices: leave some room, or set a font.
 
+## Sounds
+Controls make sounds when the player uses them. They are properties like the look, so set them on the samples of the theme and all interfaces have them:
+
+- Every control: `hoverSound` (the mouse comes to it, or it is chosen with keys or a gamepad) and `pressedSound`. Button: `clickSound`. Toggle: `onSound`, `offSound`. Slider: `hoverSound` and `changeSound`, heard once when the thumb is let go of.
+- Each takes an audio file, or a sound bank with the cue beside it: `{ clickSound: "/assets/sounds/ui.zsnd", clickSoundCue: "click" }`. One bank for all of them loads as one file; make it with `audio_pack_bank`, see the `audio` skill. A sample with a `styleName` can set the cue alone: `clickSoundCue: "confirm"`.
+- `clickSound` is enough for most games, with a short and quiet `hoverSound` at most. `clickSound: ""` keeps a control silent where the theme has a sound.
+- Only what the player does is heard, not values set by a script or a binding. They play on the `UI` bus, for which a settings menu can have a slider: `getEngine().audio.bus('UI').volume`. How loud one is compared to the others is the `volume` of its cue.
+- Opening a menu, typing and the like make no sound by themselves: `getEngine().audio.play('/assets/sounds/ui.zsnd', { cue: 'open', bus: 'UI' })` in a script.
+- `ui_check` reports `missing_asset` for a file and `missing_cue` for a cue that does not exist. In play, `play_audio_state` lists them for as long as they last.
+
 ## Themes
 A theme says once how the elements of all interfaces look: a `.ztheme` file with sample elements. The look set on a sample (`color`, `image`, `cornerRadius`, `fontSize`, `hoverColor` and the like) is that of all elements of its class where they do not set it themselves.
 
@@ -100,7 +110,7 @@ Do this when the user wants the game in more than one language, or says it will 
 - In scripts: `const { locale } = getEngine(); locale.text('shop.bought', { item, n: 2 })`, and `locale.on('change', ...)` for texts that are not in an interface. Setting `text` of an element takes its key away.
 - Players get the language of their browser. For a choice in the settings list `locale.languages`, by `name`, and call `await locale.setLanguage(language, true)`. With `true` the game starts in it the next time; do not save it yourself, or it hides the `language` of `play_start`.
 - `op: "rename"` gives a text another key, also in the interfaces. `scripts_with_old_keys` in the result are for you to change.
-- An image with writing on it: `{ op: "language", language: "de", assets: { "/assets/ui/logo.png": "/assets/ui/logo_de.png" } }`. For Japanese set `font_family: "Yu Gothic, Hiragino Sans"`, or some characters look Chinese.
+- An image with writing on it: `{ op: "language", language: "de", assets: { "/assets/ui/logo.png": "/assets/ui/logo_de.png" } }`. The same goes for sounds of controls that are spoken, such as an "OK" for a button; a sound bank is replaced by one with cues of the same names. A script gets the file with `getEngine().locale.asset(path)`. For Japanese set `font_family: "Yu Gothic, Hiragino Sans"`, or some characters look Chinese.
 - Text from right to left, such as Arabic, is not supported.
 
 ## Parts used many times

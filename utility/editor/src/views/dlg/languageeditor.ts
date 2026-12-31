@@ -604,7 +604,7 @@ export class DlgLanguageEditor extends SessionDialog<LanguageEditSession> {
     ImGui.TextDisabled('Other files');
     if (ImGui.IsItemHovered()) {
       ImGui.SetTooltip(
-        'Images, image atlases, fonts and interfaces that are different in this language, such as a logo with something written on it'
+        'Images, image atlases, fonts, sounds of controls and interfaces that are different in this language, such as a logo with something written on it'
       );
     }
     ImGui.SameLine(ImGui.GetContentRegionAvail().x - size + ImGui.GetCursorPosX());

@@ -98,6 +98,32 @@ button.set({ image: '/assets/ui/kit.zatlas', imageRegion: 'button/normal', hover
 
 ---
 
+## 音效
+
+玩家操作控件时可以发出声音，把属性设为音频文件的路径即可：
+
+```js
+button.set({ hoverSound: '/assets/sounds/hover.wav', clickSound: '/assets/sounds/click.wav' });
+```
+
+| 控件 | 属性 | 何时发声 |
+| --- | --- | --- |
+| 所有控件 | `hoverSound` | 鼠标移上去，或用键盘、手柄选中 |
+| 除滑块外的控件 | `pressedSound` | 按下时，不管最后是否成为点击 |
+| `UIButton` | `clickSound` | 点击时 |
+| `UIToggle` | `onSound`、`offSound` | 玩家打开、关闭它时 |
+| `UISlider` | `changeSound` | 玩家改变了值并松手，或用按键改变值 |
+
+- 和颜色、图片一样，音效可以写在[主题](zh-cn/gui-controls.md#主题-统一外观)里，一次配好所有按钮。主题里有声音、某个控件不想要时，把它的属性设为空字符串。
+- 音效库（`.zsnd`）把许多短音效放在一个文件里，用名字以 `Cue` 结尾的属性选择播放哪一个：`clickSound: '/assets/sounds/ui.zsnd', clickSoundCue: 'click'`。
+- 只有玩家的操作会发声。脚本和绑定改变值时不发声，不可用的控件也不发声。
+- 它们在 `UI` 总线上播放，`getEngine().audio.bus('UI').volume = 0.5` 可以整体调低。
+- 每种语言可以用不同的音效，例如念出来的“好”和“OK”，见[多语言](zh-cn/gui-language.md#图片和字体)。
+
+打开菜单之类的其他声音在脚本里播放：`getEngine().audio.play('/assets/sounds/open.wav', { bus: 'UI' })`。
+
+---
+
 ## 文字
 
 `UIText` 默认只有一行，不换行，超出也照样画。文字长度不固定时，按情况选一种处理：
