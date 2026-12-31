@@ -467,10 +467,14 @@ export class AudioSystem extends Observable<AudioSystemEventMap> {
         return stream;
       }
       this._handles.add(stream);
-      this._streamSources.acquire(this._getAssetManager().vfs, source).then(
-        (src) => stream._setSource(src),
-        () => stream._setSource(null)
-      );
+      const manager = this._getAssetManager();
+      manager
+        .locateAssetSource(source, 'audio')
+        .then((path) => this._streamSources.acquire(manager.vfs, path))
+        .then(
+          (src) => stream._setSource(src),
+          () => stream._setSource(null)
+        );
       return stream;
     }
     const handle = new BufferSound(this, bus, opts);

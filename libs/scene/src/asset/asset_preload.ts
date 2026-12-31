@@ -248,7 +248,7 @@ export class AssetPreloadTask {
       const key = this._assetManager.getScopedCacheKey(
         getRequestKey(request),
         request.options,
-        request.type === 'texture' || request.type === 'primitive'
+        request.type === 'texture' || request.type === 'primitive' || request.type === 'audio'
       );
       if (seen.has(key)) {
         return false;
