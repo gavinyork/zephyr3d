@@ -1,6 +1,7 @@
 import type { Nullable, Vector3 } from '@zephyr3d/base';
 import type { Scene } from '../scene/scene';
 import type { NavLink } from './nav_link';
+import type { NavMeshData } from './navmesh_data';
 import type { NavMeshVolume } from './navmesh_volume';
 
 /**
@@ -97,13 +98,40 @@ export interface NavigationWorld {
   readonly scene: Scene;
   /** Whether it has been disposed. */
   readonly disposed: boolean;
-  /** Whether the agents of the scene move with each frame. Turn it off to pause them. Default true. */
+  /**
+   * Whether the agents of the scene move with each frame, and nav meshes with {@link
+   * NavMeshVolume.dynamic} follow the scene. Turn it off to pause both. Default true.
+   */
   enabled: boolean;
   /**
-   * Moves the agents of the scene on by some seconds. Called with each frame while {@link
-   * NavigationWorld.enabled}. Those with a character controller walk with the steps of the physics.
+   * Moves the agents of the scene on by some seconds, and brings the nav meshes up to date that follow
+   * the scene. Called with each frame while {@link NavigationWorld.enabled}. Agents with a character
+   * controller walk with the steps of the physics.
    */
   update(dt: number): void;
+  /**
+   * Whether parts of nav meshes with {@link NavMeshVolume.dynamic} are being built, or wait for it, as
+   * far as changes of the scene were seen with the last frame.
+   */
+  readonly isBuilding: boolean;
+  /**
+   * Resolves once nav meshes with {@link NavMeshVolume.dynamic} have taken in what the scene is like now,
+   * with the next frame if they have already. Things that are moving are not waited for. Wait for it
+   * before looking for places in a level that was just made:
+   *
+   * ```ts
+   * buildRooms(scene);
+   * await scene.navigation.whenBuilt();
+   * const spot = scene.navigation.findRandomPoint(entrance, 30);
+   * ```
+   */
+  whenBuilt(): Promise<void>;
+  /**
+   * The nav mesh of a volume as it is now, which with {@link NavMeshVolume.dynamic} is another one than
+   * {@link NavMeshVolume.navMesh} once the scene has changed. To draw it or to look at it; the same
+   * object until something changes.
+   */
+  getNavMesh(volume: NavMeshVolume): Nullable<NavMeshData>;
   /**
    * Finds the shortest way from one point to another, counting ground and links by their cost.
    *

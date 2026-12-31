@@ -1526,6 +1526,16 @@ export class Mesh extends MeshBase implements BatchDrawable {
     }
     return bbox;
   }
+  /** Called from the base constructor when the mesh is made with a scene. @internal */
+  protected _onAttached() {
+    super._onAttached();
+    this.scene!._meshes.add(this);
+  }
+  /** @internal */
+  protected _onDetached() {
+    super._onDetached();
+    this.scene?._meshes.delete(this);
+  }
   /** Disposes the mesh node */
   protected onDispose() {
     super.onDispose();

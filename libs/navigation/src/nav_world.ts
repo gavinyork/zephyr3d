@@ -2,20 +2,53 @@ import { Vector3 } from '@zephyr3d/base';
 import type {
   NavigationWorld,
   NavLink,
-  NavMeshData,
+  NavMeshSource,
   NavMeshVolume,
   NavPath,
   NavQueryOptions,
   NavRaycastResult,
   Scene
 } from '@zephyr3d/scene';
-import { getDevice } from '@zephyr3d/scene';
+import { getDevice, NavMeshData } from '@zephyr3d/scene';
 import { AgentDriver } from './agent_driver';
+import type { LoadedNavigation } from './init';
 import type { LinkPlacement, NavLocation, NavRoute } from './loaded_nav_mesh';
 import { LoadedNavMesh } from './loaded_nav_mesh';
 import { clipToCircle, pickPoint } from './random_point';
+import { SceneGround } from './scene_ground';
+import { TileUpdater } from './tile_updater';
+import { TileWorkers } from './tile_workers';
 
 const tmpEnd = new Vector3();
+
+/** What is known of a volume. */
+interface VolumeEntry {
+  /** The nav mesh the volume had, null for one that is built from nothing */
+  source: NavMeshData | null;
+  /** What the volume was set to, if there is no source */
+  setup: string;
+  /** Null for a nav mesh that can not be used */
+  loaded: LoadedNavMesh | null;
+  /** Keeps it up to date, null if it stays as it is */
+  updater: TileUpdater | null;
+}
+
+/** A nav mesh with no ground yet, for a volume that has none. */
+function makeEmpty(volume: NavMeshVolume) {
+  const { minPoint: min, maxPoint: max } = volume.getWorldBounds();
+  return new NavMeshData({
+    settings: volume.getSettings(),
+    boundsMin: [min.x, min.y, min.z],
+    boundsMax: [max.x, max.y, max.z],
+    tiles: []
+  });
+}
+
+/** What tells how a volume was set up from any other way. */
+function describeSetup(volume: NavMeshVolume) {
+  const { minPoint: min, maxPoint: max } = volume.getWorldBounds();
+  return [min.x, min.y, min.z, max.x, max.y, max.z, ...Object.values(volume.getSettings())].join();
+}
 
 /** What a link is now. */
 function place(link: NavLink): LinkPlacement {
@@ -50,16 +83,28 @@ function isPlaced(link: NavLink, { start, end, twoWay, cost, area }: LinkPlaceme
 export class RecastNavigation implements NavigationWorld {
   readonly scene: Scene;
   private _disposed: boolean;
-  /** What is loaded for each volume, null for a nav mesh that can not be used */
-  private readonly _meshes: Map<NavMeshVolume, { data: NavMeshData; loaded: LoadedNavMesh | null }>;
+  private readonly _navigation: LoadedNavigation;
+  private readonly _meshes: Map<NavMeshVolume, VolumeEntry>;
+  /** What nav meshes that follow the scene are made from, by where that comes from */
+  private readonly _grounds: Map<NavMeshSource, SceneGround>;
+  private _workers: TileWorkers | null;
+  /** Whether what the scene was loading when it was first followed is there */
+  private _isComplete: boolean | null;
+  /** Whoever waits for nav meshes to be up to date */
+  private _waiting: (() => void)[];
   private readonly _driver: AgentDriver;
   private _enabled: boolean;
   /** The links that can be used, as they were when last looked at; another list once one has changed */
   private _links: LinkPlacement[];
-  constructor(scene: Scene) {
+  constructor(scene: Scene, navigation: LoadedNavigation) {
     this.scene = scene;
     this._disposed = false;
+    this._navigation = navigation;
     this._meshes = new Map();
+    this._grounds = new Map();
+    this._workers = null;
+    this._isComplete = null;
+    this._waiting = [];
     this._driver = new AgentDriver(scene, this);
     this._enabled = true;
     this._links = [];
@@ -78,6 +123,7 @@ export class RecastNavigation implements NavigationWorld {
     this._disposed = true;
     this.scene.off('update', this.onUpdate, this);
     this._driver.dispose();
+    this.stopFollowing();
     this._meshes.forEach((mesh) => mesh.loaded?.destroy());
     this._meshes.clear();
   }
@@ -85,6 +131,7 @@ export class RecastNavigation implements NavigationWorld {
   update(dt: number) {
     if (!this._disposed && dt > 0) {
       this.refresh();
+      this.followScene(dt);
       this._driver.update(dt);
     }
   }
@@ -92,6 +139,103 @@ export class RecastNavigation implements NavigationWorld {
     if (this._enabled) {
       this.update(getDevice().frameInfo.elapsedFrame * 0.001);
     }
+  }
+
+  /** The volumes whose nav meshes follow the scene, as far as these can be used. */
+  private get followers() {
+    return this.scene.navMeshVolumes.filter(
+      (volume) => volume.dynamic && this._meshes.get(volume)?.loaded !== null
+    );
+  }
+  get isBuilding() {
+    return (
+      !this._disposed && this.followers.some((volume) => this._meshes.get(volume)?.updater?.busy ?? true)
+    );
+  }
+  whenBuilt() {
+    return this._disposed || this.followers.length === 0
+      ? Promise.resolve()
+      : new Promise<void>((resolve) => this._waiting.push(resolve));
+  }
+  getNavMesh(volume: NavMeshVolume) {
+    const mesh = this._meshes.get(volume);
+    return (mesh?.source === volume.navMesh && mesh.loaded?.current) || volume.navMesh;
+  }
+  /** Brings nav meshes up to date that follow the scene. */
+  private followScene(dt: number) {
+    const followers = this.followers;
+    for (const [volume, mesh] of this._meshes) {
+      if (mesh.updater && !volume.dynamic) {
+        mesh.updater.dispose();
+        mesh.updater = null;
+      }
+    }
+    if (followers.length === 0) {
+      this.stopFollowing();
+      return;
+    }
+    if (!this._isComplete) {
+      // What is still being loaded would be taken for gone
+      if (this._isComplete === null) {
+        this._isComplete = false;
+        void this.scene.whenAssetsLoaded().then(() => (this._isComplete = true));
+      }
+      return;
+    }
+    const isAwaited = this._waiting.length > 0;
+    this._workers ??= new TileWorkers(this._navigation, this._navigation.updateWorkers);
+    const updaters: TileUpdater[] = [];
+    for (const kind of ['colliders', 'meshes'] as const) {
+      const meshes = followers
+        .filter((volume) => volume.source === kind)
+        .flatMap((volume) => {
+          const loaded = this.load(volume);
+          return loaded ? { entry: this._meshes.get(volume)!, loaded } : [];
+        });
+      if (meshes.length === 0) {
+        this._grounds.delete(kind);
+        continue;
+      }
+      let ground = this._grounds.get(kind);
+      const hasNew = !ground || meshes.some(({ entry }) => !entry.updater);
+      if (!ground) {
+        ground = new SceneGround(this.scene, kind);
+        this._grounds.set(kind, ground);
+      }
+      ground.tolerance = Math.min(...meshes.map(({ loaded }) => loaded.data.settings.voxelSize));
+      ground.look(dt, hasNew || isAwaited);
+      const changes = ground.changes.splice(0);
+      for (const { entry, loaded } of meshes) {
+        if (entry.updater) {
+          changes.forEach((box) => entry.updater!.change(box));
+        } else {
+          entry.updater = new TileUpdater(loaded, ground, this._workers);
+        }
+        updaters.push(entry.updater);
+      }
+    }
+    if (updaters.some((updater) => updater.busy)) {
+      const places = this.scene.navAgents.map(({ node }) => node!.getWorldPosition());
+      const { mainCamera } = this.scene;
+      if (places.length === 0 && mainCamera) {
+        places.push(mainCamera.getWorldPosition());
+      }
+      updaters.forEach((updater) => updater.update(places));
+      this._meshes.forEach(({ loaded }) => loaded?.setLinks(this._links));
+    }
+    if (isAwaited && !updaters.some((updater) => updater.busy)) {
+      this._waiting.splice(0).forEach((resolve) => resolve());
+    }
+  }
+  private stopFollowing() {
+    this._meshes.forEach((mesh) => {
+      mesh.updater?.dispose();
+      mesh.updater = null;
+    });
+    this._grounds.clear();
+    this._workers?.destroy();
+    this._workers = null;
+    this._waiting.splice(0).forEach((resolve) => resolve());
   }
 
   findPath(start: Vector3, end: Vector3, options?: NavQueryOptions): NavPath | null {
@@ -174,7 +318,14 @@ export class RecastNavigation implements NavigationWorld {
     const volumes = this.scene.navMeshVolumes;
     if (this._meshes.size > 0) {
       for (const [volume, mesh] of this._meshes) {
-        if (volume.navMesh !== mesh.data || !volumes.includes(volume)) {
+        if (
+          volume.navMesh !== mesh.source ||
+          !volumes.includes(volume) ||
+          (volume.dynamic &&
+            ((mesh.loaded && !mesh.loaded.isDynamic) ||
+              (!mesh.source && mesh.setup !== describeSetup(volume))))
+        ) {
+          mesh.updater?.dispose();
           mesh.loaded?.destroy();
           this._meshes.delete(volume);
         }
@@ -196,16 +347,16 @@ export class RecastNavigation implements NavigationWorld {
   }
   /** The nav mesh of a volume, null if it has none that can be used. */
   private load(volume: NavMeshVolume): LoadedNavMesh | null {
-    const data = volume.navMesh;
-    if (!data) {
-      return null;
-    }
     let mesh = this._meshes.get(volume);
     if (!mesh) {
-      mesh = { data, loaded: null };
+      const source = volume.navMesh;
+      if (!source && !volume.dynamic) {
+        return null;
+      }
+      mesh = { source, setup: source ? '' : describeSetup(volume), loaded: null, updater: null };
       this._meshes.set(volume, mesh);
       try {
-        mesh.loaded = new LoadedNavMesh(data);
+        mesh.loaded = new LoadedNavMesh(source ?? makeEmpty(volume), volume.dynamic);
         mesh.loaded.setLinks(this._links);
       } catch (err) {
         // Once, not with every query

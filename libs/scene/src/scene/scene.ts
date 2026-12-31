@@ -22,10 +22,12 @@ import {
 } from './script_attachment';
 import type { LightingMode } from '../utility/physical';
 import type { ScenePhysicsSettings } from './physics_settings';
+import type { NodePhysics } from '../physics/node_physics';
 import type { PhysicsWorld } from '../physics/world';
 import { getPhysicsWorldFactory } from '../physics/world';
 import type { VirtualTextureClient } from '../render/virtualtexture/virtual_texture_client';
 import type { ClipmapTerrain } from './terrain-cm/terrain-cm';
+import type { Mesh } from './mesh';
 import type { PunctualLight } from './light';
 import type { LocalFogVolume } from './local_fog_volume';
 import type { NavAgent } from '../navigation/nav_agent';
@@ -202,6 +204,8 @@ export class Scene
     this._terrains = [];
     this._lights = [];
     this._localFogVolumes = [];
+    this._nodePhysics = new Set();
+    this._meshes = new Set();
     this._navMeshVolumes = [];
     this._navAreaVolumes = [];
     this._navLinks = [];
@@ -358,6 +362,10 @@ export class Scene
       this._localFogVolumes.splice(index, 1);
     }
   }
+  /** Physics data of the nodes attached under the root, for whoever needs all colliders of the scene. */
+  readonly _nodePhysics: Set<NodePhysics>;
+  /** Meshes attached under the root. */
+  readonly _meshes: Set<Mesh>;
   /** Nav mesh volumes attached under the root, in the order they were attached. */
   get navMeshVolumes(): readonly NavMeshVolume[] {
     return this._navMeshVolumes;

@@ -2,12 +2,14 @@ import type { AABB } from '@zephyr3d/base';
 import type { NavMeshSettings, NavMeshTile, NavMeshVolume } from '@zephyr3d/scene';
 import { NavMeshData } from '@zephyr3d/scene';
 import type { TileDivider, TileGrid } from './geometry';
-import { collectGeometry, makeTileGrid, NavGeometry } from './geometry';
+import { EVERYWHERE, getTilesAround, makeTileGrid, NavGeometry } from './geometry';
 import { getLoadedNavigation } from './init';
-import type { NavWorkerRequest, NavWorkerResponse } from './nav_worker';
+import type { CollectedGeometry } from './sources';
+import { collectGeometry } from './sources';
 import type { TileInput, TileOutput } from './tile_builder';
 import { buildTile } from './tile_builder';
 import { splitIdBits } from './tile_ids';
+import { getWorkerLimit, TileWorkers } from './tile_workers';
 
 /**
  * Options of building a nav mesh.
@@ -33,11 +35,12 @@ export interface NavMeshBuildOptions {
  *
  * @remarks
  * Needs {@link initNavigation}. The volume is not changed: set the result as its {@link
- * @zephyr3d/scene#NavMeshVolume.navMesh | navMesh} to use it, or keep it in a file with {@link
- * @zephyr3d/scene#writeZnav}.
+ * @zephyr3d/scene!NavMeshVolume.navMesh | navMesh} to use it, or keep it in a file with {@link
+ * @zephyr3d/scene!writeZnav}.
  *
  * Objects that move by themselves - those with a rigid body that is not static, and characters - are
- * not part of it, nor are triggers and hidden nodes, which take no part in the simulation either.
+ * not part of it, not even as an 'obstacle' (see {@link @zephyr3d/scene!SceneNode.walkability}), nor are
+ * triggers and hidden nodes, which take no part in the simulation either.
  * What can not be used, such as a mesh collider without a mesh, is left out with a warning.
  *
  * Meshes are hollow, as in the simulation: where one has room for a character inside, there is ground
@@ -58,8 +61,8 @@ export async function buildNavMesh(
   }
   const settings = volume.getSettings();
   const bounds = volume.getWorldBounds();
-  const geometry = await collectGeometry(volume, options?.onWarning ?? ((message) => console.warn(message)));
-  return build(geometry, bounds, settings, options, true);
+  const collected = await collectGeometry(volume, options?.onWarning ?? ((message) => console.warn(message)));
+  return build(collected.geometry, bounds, settings, options, collected.marks);
 }
 
 /**
@@ -82,7 +85,7 @@ export async function isNavMeshUpToDate(volume: NavMeshVolume): Promise<boolean>
     return false;
   }
   const grid = gridOf(volume.getWorldBounds(), volume.getSettings());
-  const geometry = await collectGeometry(volume, () => {});
+  const { geometry } = await collectGeometry(volume, () => {});
   return geometry.hash(grid) === navMesh.sourceHash;
 }
 
@@ -96,7 +99,7 @@ export async function isNavMeshUpToDate(volume: NavMeshVolume): Promise<boolean>
  * @param indices - Three per triangle, counterclockwise seen from where one stands on it.
  * @param bounds - Where characters can walk, in world space.
  * @param settings - What it is for and how finely; those of a volume are a start, see {@link
- *   @zephyr3d/scene#NavMeshVolume.getSettings}.
+ *   @zephyr3d/scene!NavMeshVolume.getSettings}.
  *
  * @public
  */
@@ -122,19 +125,18 @@ async function build(
   bounds: AABB,
   settings: NavMeshSettings,
   options: NavMeshBuildOptions = {},
-  fromScene = false
+  marks: CollectedGeometry['marks'] | null = null
 ) {
   const { minPoint: min, maxPoint: max } = bounds;
   if (!(min.x < max.x && min.y <= max.y && min.z < max.z)) {
     throw new Error('The box of the nav mesh is empty');
   }
   const grid = gridOf(bounds, settings);
-  const sourceHash = fromScene ? geometry.hash(grid) : '';
+  const sourceHash = marks ? geometry.hash(grid) : '';
   const areas = geometry.areas;
   const divider = geometry.divide(grid);
   const count = grid.columns * grid.rows;
-  const workers =
-    options.workers ?? Math.min(8, Math.max(1, (globalThis.navigator?.hardwareConcurrency ?? 4) - 1));
+  const workers = options.workers ?? getWorkerLimit(8);
   const tiles = new Array<NavMeshTile | null>(count).fill(null);
   options.signal?.throwIfAborted();
   let done = 0;
@@ -169,11 +171,25 @@ async function build(
     boundsMax: grid.boundsMax,
     tiles: built,
     areas,
-    sourceHash
+    sourceHash,
+    sourceMarks: packMarks(grid, marks ?? [])
   });
 }
 
-function makeInput(grid: TileGrid, divider: TileDivider, index: number): TileInput | null {
+/** The marks of what matters for any tile, as a nav mesh keeps them. @internal */
+export function packMarks(grid: TileGrid, marks: CollectedGeometry['marks']) {
+  const packed: number[] = [];
+  for (const { mark, box } of marks) {
+    const range = getTilesAround(grid, box ?? EVERYWHERE);
+    if (range) {
+      packed.push(mark, range.x0 | (range.z0 << 16), range.x1 | (range.z1 << 16));
+    }
+  }
+  return new Uint32Array(packed);
+}
+
+/** What a tile is built from, or null if there is nothing. @internal */
+export function makeInput(grid: TileGrid, divider: TileDivider, index: number): TileInput | null {
   const x = index % grid.columns;
   const z = Math.floor(index / grid.columns);
   const content = divider.get(x, z);
@@ -189,18 +205,6 @@ function makeInput(grid: TileGrid, divider: TileDivider, index: number): TileInp
   );
 }
 
-/** Starts a worker, also from a script on another site, which browsers only allow by way of an import. */
-function startWorker(url: string) {
-  if (new URL(url, location.href).origin === location.origin) {
-    return new Worker(url, { type: 'module' });
-  }
-  const script = new Blob([`import ${JSON.stringify(url)};`], { type: 'text/javascript' });
-  const scriptUrl = URL.createObjectURL(script);
-  const worker = new Worker(scriptUrl, { type: 'module' });
-  setTimeout(() => URL.revokeObjectURL(scriptUrl), 60000);
-  return worker;
-}
-
 /** Builds tiles, each by the next worker that has nothing to do. */
 async function buildInWorkers(
   grid: TileGrid,
@@ -210,67 +214,27 @@ async function buildInWorkers(
   signal: AbortSignal | undefined,
   finish: (index: number, output: TileOutput | null) => void
 ) {
-  const { module, workerUrl } = await getLoadedNavigation();
-  const workers: Worker[] = [];
+  const workers = new TileWorkers(await getLoadedNavigation(), workerCount);
   let onAbort: (() => void) | null = null;
   try {
-    await new Promise<void>((resolve, reject) => {
+    const aborted = new Promise<never>((_, reject) => {
       onAbort = () => reject(signal!.reason);
       signal?.addEventListener('abort', onAbort);
-      let next = 0;
-      let running = 0;
-      const start = (worker: Worker) => {
-        while (next < count) {
-          const index = next++;
-          const input = makeInput(grid, divider, index);
-          if (!input) {
-            finish(index, null);
-            continue;
-          }
-          running++;
-          worker.onmessage = (e: MessageEvent<NavWorkerResponse>) => {
-            running--;
-            if (e.data.type === 'error') {
-              reject(new Error(e.data.message));
-              return;
-            }
-            try {
-              finish(index, e.data.output);
-              start(worker);
-            } catch (err) {
-              reject(err);
-            }
-          };
-          const request: NavWorkerRequest = { type: 'tile', input };
-          worker.postMessage(request, [input.triangles.buffer]);
-          return;
-        }
-        if (running === 0) {
-          resolve();
-        }
-      };
-      for (let i = 0; i < workerCount && next < count; i++) {
-        const worker = startWorker(workerUrl);
-        workers.push(worker);
-        worker.onerror = (e) => {
-          e.preventDefault();
-          reject(
-            new Error(`A worker building the nav mesh failed: ${e.message || `could not load ${workerUrl}`}`)
-          );
-        };
-        const request: NavWorkerRequest = { type: 'init', module };
-        worker.postMessage(request);
-        start(worker);
-      }
-      // Nothing to build in any tile
-      if (running === 0) {
-        resolve();
-      }
+      signal?.throwIfAborted();
     });
+    let next = 0;
+    const work = async () => {
+      while (next < count) {
+        const index = next++;
+        const input = makeInput(grid, divider, index);
+        finish(index, input && (await workers.build(input)));
+      }
+    };
+    await Promise.race([aborted, Promise.all(Array.from({ length: workerCount }, work))]);
   } finally {
     if (onAbort) {
       signal?.removeEventListener('abort', onAbort);
     }
-    workers.forEach((worker) => worker.terminate());
+    workers.destroy();
   }
 }

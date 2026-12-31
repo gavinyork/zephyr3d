@@ -30,7 +30,7 @@ export interface NavMeshShape {
   indices: Uint32Array<ArrayBuffer>;
   /**
    * The kind of ground of each triangle: 0 for the ordinary, otherwise one more than its place in {@link
-   * @zephyr3d/scene#NavMeshData.areas}.
+   * @zephyr3d/scene!NavMeshData.areas}.
    */
   areas: Uint8Array<ArrayBuffer>;
   /** The edges at which one can not walk on, two points of xyz each. */

@@ -17,7 +17,7 @@ const MIN_COST = 0.01;
  *
  * @remarks
  * Becomes part of the nav meshes built around it, see {@link NavMeshVolume}: build them again after a
- * change. Hidden, it has no effect. It turns and scales with its node, and has to reach the ground it
+ * change, or let them follow it with {@link NavMeshVolume.dynamic}. Hidden, it has no effect. It turns and scales with its node, and has to reach the ground it
  * is for.
  *
  * It counts as soon as a character's side is in it, not only its middle. Where several overlap, one
@@ -34,6 +34,8 @@ export class NavAreaVolume extends GraphNode {
   private _cost: number;
   /** @internal */
   private _area: string;
+  /** Counts what changed besides its place. */
+  _revision: number;
   /**
    * Creates an area volume
    * @param scene - The scene to which the volume belongs
@@ -44,6 +46,7 @@ export class NavAreaVolume extends GraphNode {
     this._walkable = true;
     this._cost = 3;
     this._area = '';
+    this._revision = 0;
     this.invalidateBoundingVolume();
   }
   /** Full size of the box, in local units, centred on the node. Default (4, 2, 4). */
@@ -52,6 +55,7 @@ export class NavAreaVolume extends GraphNode {
   }
   set size(val: Vector3) {
     this._size.setXYZ(Math.max(0, val.x), Math.max(0, val.y), Math.max(0, val.z));
+    this._revision++;
     this.invalidateBoundingVolume();
   }
   /** Whether characters can walk in it at all. Default true. */
@@ -60,6 +64,7 @@ export class NavAreaVolume extends GraphNode {
   }
   set walkable(val: boolean) {
     this._walkable = !!val;
+    this._revision++;
   }
   /**
    * How many times its length a way through it counts. With 3, characters go around it unless that is
@@ -71,6 +76,7 @@ export class NavAreaVolume extends GraphNode {
   }
   set cost(val: number) {
     this._cost = Math.max(MIN_COST, val);
+    this._revision++;
   }
   /**
    * What kind of ground it is, such as `water`: a name by which {@link NavAgent.areaCosts} and {@link
@@ -82,6 +88,7 @@ export class NavAreaVolume extends GraphNode {
   }
   set area(val: string) {
     this._area = val?.trim() ?? '';
+    this._revision++;
   }
   /**
    * {@inheritDoc SceneNode.isNavAreaVolume}

@@ -35,9 +35,9 @@ export type NavMeshSource = 'colliders' | 'meshes';
  * const path = scene.navigation.findPath(from, to);
  * ```
  *
- * The nav mesh does not follow later changes of the scene or of the volume; build it again for
- * those. What it is made from is up to {@link NavMeshVolume.source}, and {@link
- * SceneNode.walkability} takes single nodes out.
+ * The nav mesh does not follow later changes of the volume, nor of the scene unless {@link
+ * NavMeshVolume.dynamic} is set; build it again for those. What it is made from is up to {@link
+ * NavMeshVolume.source}, and {@link SceneNode.walkability} takes single nodes out.
  *
  * Characters of different sizes need a volume each. Queries say who is asking with {@link
  * NavQueryOptions.agentRadius}.
@@ -61,6 +61,8 @@ export class NavMeshVolume extends GraphNode {
   private _source: NavMeshSource;
   /** @internal */
   private _navMesh: Nullable<NavMeshData>;
+  /** @internal */
+  private _dynamic: boolean;
   /**
    * Creates a nav mesh volume
    * @param scene - The scene to which the volume belongs
@@ -75,6 +77,7 @@ export class NavMeshVolume extends GraphNode {
     this._voxelSize = 0;
     this._source = 'colliders';
     this._navMesh = null;
+    this._dynamic = false;
     this.invalidateBoundingVolume();
   }
   /**
@@ -139,6 +142,28 @@ export class NavMeshVolume extends GraphNode {
   }
   set source(val: NavMeshSource) {
     this._source = val;
+  }
+  /**
+   * Whether where characters can walk follows the scene while it runs: what was added, removed, moved or
+   * hidden since the nav mesh was built. The parts of it around a change are built again by workers in
+   * the background, which takes some frames, see {@link NavigationWorld.whenBuilt}. Default false.
+   *
+   * @remarks
+   * What moves does not count until it has stood still for half a second. Things with a rigid body that
+   * is not static, such as crates, only count with their {@link SceneNode.walkability} set to
+   * 'obstacle'. Doors that open and close cost less with a {@link NavLink} through them.
+   *
+   * Without a {@link NavMeshVolume.navMesh} all of it is built from the scene once that runs, as for
+   * levels made in code. Characters can walk where it is ready.
+   *
+   * {@link NavMeshVolume.navMesh} itself stays as it is; {@link NavigationWorld.getNavMesh} gives the
+   * nav mesh as it is now. Turned off again, it stays the way it is then.
+   */
+  get dynamic() {
+    return this._dynamic;
+  }
+  set dynamic(val: boolean) {
+    this._dynamic = !!val;
   }
   /** Where characters can walk, or null until built or loaded. */
   get navMesh(): Nullable<NavMeshData> {

@@ -1,6 +1,8 @@
 import { Vector3 } from '@zephyr3d/base';
-import type { NavLink, NavMeshArea, NavMeshData, NavMeshTile, NavPath, NavPathLink } from '@zephyr3d/scene';
-import { getAreaNames, getNameFlag, LINK_FLAG, MAX_AREA_ID, MAX_AREA_NAMES } from './areas';
+import type { NavLink, NavMeshArea, NavMeshTile, NavPath, NavPathLink } from '@zephyr3d/scene';
+import { NavMeshData } from '@zephyr3d/scene';
+import { getAreaNames, getNameFlag, LINK_FLAG, MAX_AREA_ID, MAX_AREA_NAMES, MAX_GROUND_AREAS } from './areas';
+import { makeTileGrid } from './geometry';
 import type { AreaCosts } from './nav_filters';
 import { NavFilters } from './nav_filters';
 import { NavCrowd } from './nav_crowd';
@@ -27,6 +29,8 @@ const MIN_SEARCH_NODES = 2048;
 /** Links a search has room for besides the polygons */
 const LINK_NODES = 1024;
 const MAX_SEARCH_NODES = 65535;
+/** Polygons expected in a tile that is still to come */
+const POLYGONS_PER_TILE = 24;
 /** Polygons around a point asked for at first; more if there are more */
 const AROUND_POLYGONS = 128;
 
@@ -56,8 +60,8 @@ export interface NavConnection {
   /** Its ends on the nav mesh, and the tiles they are in */
   readonly start: Vector3;
   readonly end: Vector3;
-  readonly from: TileSlot;
-  readonly to: TileSlot;
+  from: TileSlot;
+  to: TileSlot;
 }
 
 /** A tile in the memory of Detour. */
@@ -69,6 +73,8 @@ interface TileSlot {
   bytes: UnsignedCharArray;
   /** The connections that start in it, in the order of their polygons */
   connections: NavConnection[];
+  /** How many connections of other tiles end in it */
+  landings: number;
 }
 
 /** A part of a way that stays on the ground, up to a link or the end. */
@@ -107,9 +113,16 @@ function isWithin(point: Vector3, center: Vector3, extent: Vector3) {
   );
 }
 
+function isSamePlace(a: NavMeshTile, b: NavMeshTile) {
+  return a.x === b.x && a.z === b.z;
+}
+
 /** A nav mesh in the memory of Detour, ready to be asked. */
 export class LoadedNavMesh {
+  /** What it was loaded from; its tiles may have been replaced since, see {@link LoadedNavMesh.current} */
   readonly data: NavMeshData;
+  /** Whether tiles can be replaced */
+  readonly isDynamic: boolean;
   readonly query: NavMeshQuery;
   /** Half the box a point is looked for in by default */
   readonly searchExtent: Vector3;
@@ -117,29 +130,49 @@ export class LoadedNavMesh {
   private readonly _navMesh: NavMesh;
   /** The tiles by their number, which is part of the ids of their polygons */
   private readonly _tiles: Map<number, TileSlot>;
+  /** The kinds of ground, numbered from 1, and the names of these and of links in the order of their flags */
+  private _areas: NavMeshArea[];
+  private _names: string[];
+  private _current: NavMeshData | null;
+  private _revision: number;
   /** Bits of an id that tell the polygon in its tile, above which are those of the tile */
   private readonly _polygonBits: number;
   private readonly _tileMask: number;
   /** What the links came to that it was last given, null for those that do not reach it */
   private _connections: Map<LinkPlacement, NavConnection | null>;
   private _placements: readonly LinkPlacement[];
+  /** Links whose ends have to be looked up again, as the ground there is another one */
+  private readonly _loose: Set<LinkPlacement>;
+  /** The kinds of links, numbered from the highest number down */
   private _linkKinds: NavMeshArea[];
   private _crowd: NavCrowd | null;
   private _destroyed: boolean;
-  constructor(data: NavMeshData) {
+  constructor(data: NavMeshData, isDynamic = false) {
     this.data = data;
+    this.isDynamic = isDynamic;
+    this._areas = [...data.areas];
+    this._names = getAreaNames(data.areas);
+    this._current = data;
+    this._revision = 0;
+    this._loose = new Set();
     this._crowd = null;
     this._destroyed = false;
     this._tiles = new Map();
     this._connections = new Map();
     this._placements = [];
     this._linkKinds = [];
-    this.filters = new NavFilters(data.areas);
+    this.filters = new NavFilters();
+    this.filters.setKinds(this._areas, [], this._names);
     const { agentRadius, agentHeight, voxelSize } = data.settings;
     const side = Math.max(agentRadius * 2, voxelSize * 2);
     this.searchExtent = new Vector3(side, Math.max(agentHeight * 1.5, voxelSize * 2), side);
     this._navMesh = new NavMesh();
-    const { tileBits, polygonBits } = splitIdBits(data.tiles.length);
+    let capacity = data.tiles.length;
+    if (isDynamic) {
+      const { columns, rows } = makeTileGrid([...data.boundsMin], [...data.boundsMax], data.settings);
+      capacity = columns * rows;
+    }
+    const { tileBits, polygonBits } = splitIdBits(capacity);
     this._polygonBits = polygonBits;
     this._tileMask = (1 << tileBits) - 1;
     const [x, y, z] = data.origin;
@@ -155,20 +188,34 @@ export class LoadedNavMesh {
       throw new Error('Out of memory');
     }
     for (const tile of data.tiles) {
-      const bytes = new UnsignedCharArray();
-      bytes.copy(tile.data);
-      const { status, tileRef } = this._navMesh.addTile(bytes, 0, 0);
-      if (!statusSucceed(status)) {
-        const reason = statusToReadableString(status);
+      const failure = this.addTile(tile);
+      if (failure) {
         this.free();
-        bytes.destroy();
-        throw new Error(`Its tile ${tile.x}, ${tile.z} can not be used (${reason}); build it again`);
+        throw new Error(`Its tile ${tile.x}, ${tile.z} can not be used (${failure}); build it again`);
       }
-      this._tiles.set(this.tileNumber(tileRef), { tile, ref: tileRef, bytes, connections: [] });
     }
     // A search keeps a polygon twice at most, once for each side of the edge of its tile
-    const nodes = Math.min(MAX_SEARCH_NODES, Math.max(MIN_SEARCH_NODES, data.polygonCount * 2 + LINK_NODES));
+    const polygons = Math.max(data.polygonCount, isDynamic ? capacity * POLYGONS_PER_TILE : 0);
+    const nodes = Math.min(MAX_SEARCH_NODES, Math.max(MIN_SEARCH_NODES, polygons * 2 + LINK_NODES));
     this.query = new NavMeshQuery(this._navMesh, { maxNodes: nodes });
+  }
+  /** Has Detour take a tile in where there is none, and returns why that failed, if it did */
+  private addTile(tile: NavMeshTile): string | null {
+    if (tile.polygonCount > 1 << this._polygonBits) {
+      return 'too many polygons';
+    }
+    const bytes = new UnsignedCharArray();
+    bytes.copy(tile.data);
+    const { status, tileRef } = this._navMesh.addTile(bytes, 0, 0);
+    if (!statusSucceed(status)) {
+      bytes.destroy();
+      return statusToReadableString(status);
+    }
+    this._tiles.set(this.tileNumber(tileRef), { tile, ref: tileRef, bytes, connections: [], landings: 0 });
+    return null;
+  }
+  private removeTile(ref: number) {
+    Raw.destroy(this._navMesh.removeTile(ref).raw);
   }
   private free() {
     this._navMesh.destroy();
@@ -192,7 +239,92 @@ export class LoadedNavMesh {
   }
   /** Who walks on it, ready to be joined. */
   getCrowd() {
-    return (this._crowd ??= new NavCrowd(this._navMesh, this.filters, this.data.areas.length === 0));
+    this._crowd ??= new NavCrowd(this._navMesh, this.filters);
+    this._crowd.straighten = this._areas.length === 0;
+    return this._crowd;
+  }
+  /** Another number once a tile was replaced. */
+  get revision() {
+    return this._revision;
+  }
+  /** The nav mesh as it is now, the same object until something changes. */
+  get current(): NavMeshData {
+    if (!this._current) {
+      const { settings, boundsMin, boundsMax } = this.data;
+      this._current = new NavMeshData({
+        settings,
+        boundsMin: [...boundsMin],
+        boundsMax: [...boundsMax],
+        tiles: [...this._tiles.values()].map(({ tile }) => tile).sort((a, b) => a.z - b.z || a.x - b.x),
+        areas: this._areas
+      });
+    }
+    return this._current;
+  }
+  /** Whether a polygon is there still, as it was. */
+  isValid(polygon: number) {
+    return this._navMesh.isValidPolyRef(polygon);
+  }
+  /**
+   * Takes in the kinds of ground a tile to come has.
+   *
+   * @returns All there are, in the order they are numbered in, and the names in that of their flags.
+   * @throws If there are more than there are numbers for.
+   */
+  addAreas(areas: readonly NavMeshArea[]) {
+    const added = areas.filter(
+      ({ name, cost }) => !this._areas.some((area) => area.name === name && area.cost === cost)
+    );
+    if (added.length > 0) {
+      const kinds = [...this._areas, ...added];
+      const names = this.withNames(added);
+      if (kinds.length > MAX_GROUND_AREAS || names.length > MAX_AREA_NAMES) {
+        throw new Error('too many kinds of ground; give some area volumes the same cost and name');
+      }
+      this._areas = kinds;
+      this._names = names;
+      this.filters.setKinds(kinds, this._linkKinds, names);
+      this._crowd?.resetFilters();
+    }
+    return { kinds: this._areas, names: this._names };
+  }
+  /** All names with those of some more kinds, which go to the end: the others have their flags already */
+  private withNames(areas: readonly NavMeshArea[]) {
+    return [...new Set([...this._names, ...getAreaNames(areas)])];
+  }
+  /**
+   * Puts another tile in the place of the one there is, or none. The polygons of the others keep their
+   * ids. Links are only led to it by the next {@link LoadedNavMesh.setLinks}.
+   *
+   * @throws If it can not be used; there is none then.
+   */
+  replaceTile(x: number, z: number, tile: NavMeshTile | null) {
+    for (const [number, slot] of this._tiles) {
+      if (slot.tile.x === x && slot.tile.z === z) {
+        this.removeTile(slot.ref);
+        slot.bytes.destroy();
+        this._tiles.delete(number);
+        break;
+      }
+    }
+    const failure = tile && this.addTile(tile);
+    this._revision++;
+    this._current = null;
+    const { data, searchExtent } = this;
+    const near = (point: Vector3) => {
+      const column = (point.x - data.origin[0]) / data.tileWidth;
+      const row = (point.z - data.origin[2]) / data.tileWidth;
+      const margin = (searchExtent.x + SEARCH_TOLERANCE) / data.tileWidth;
+      return column >= x - margin && column <= x + 1 + margin && row >= z - margin && row <= z + 1 + margin;
+    };
+    for (const placement of this._placements) {
+      if (near(placement.start) || near(placement.end)) {
+        this._loose.add(placement);
+      }
+    }
+    if (failure) {
+      throw new Error(`tile ${x}, ${z} can not be used (${failure})`);
+    }
   }
   private tileNumber(ref: number) {
     return (ref >>> this._polygonBits) & this._tileMask;
@@ -203,41 +335,44 @@ export class LoadedNavMesh {
    * the polygons of the ground keep their ids, so that who is on a way can go on.
    */
   setLinks(placements: readonly LinkPlacement[]) {
-    if (placements === this._placements) {
+    if (placements === this._placements && this._loose.size === 0) {
       return;
     }
     this._placements = placements;
     const last = this._connections;
-    const next = new Map(
-      placements.map((placement) => [
-        placement,
-        last.has(placement) ? last.get(placement)! : this.connect(placement)
-      ])
+    this._connections = new Map(
+      placements.map((placement) => {
+        const known = last.get(placement);
+        return [
+          placement,
+          known === undefined || this._loose.has(placement) ? this.connect(placement, known) : known
+        ];
+      })
     );
-    const changed = new Set<TileSlot>();
-    for (const [a, b] of [
-      [last, next],
-      [next, last]
-    ]) {
-      for (const [placement, connection] of a) {
-        if (connection && !b.has(placement)) {
-          changed.add(connection.from).add(connection.to);
-        }
+    this._loose.clear();
+    const connections = [...this._connections.values()].filter((connection) => !!connection);
+    const isRenumbered = this.updateLinkKinds(connections);
+    const starting = new Map<TileSlot, NavConnection[]>();
+    const landing = new Map<TileSlot, number>();
+    for (const connection of connections) {
+      const { from, to } = connection;
+      starting.set(from, [...(starting.get(from) ?? []), connection]);
+      if (from !== to) {
+        landing.set(to, (landing.get(to) ?? 0) + 1);
       }
     }
-    this._connections = next;
-    if (changed.size === 0) {
-      return;
-    }
-    const connections = [...next.values()].filter((connection) => !!connection);
-    if (this.updateLinkKinds(connections)) {
-      connections.forEach(({ from }) => changed.add(from));
-    }
     for (const slot of this._tiles.values()) {
-      if (changed.has(slot)) {
-        slot.connections = connections.filter(({ from }) => from === slot);
-        const landings = connections.filter(({ from, to }) => to === slot && from !== slot).length;
-        this.reload(slot, landings);
+      const own = starting.get(slot) ?? [];
+      const landings = landing.get(slot) ?? 0;
+      if (
+        landings !== slot.landings ||
+        own.length !== slot.connections.length ||
+        own.some((connection, i) => connection !== slot.connections[i]) ||
+        (isRenumbered && own.length > 0)
+      ) {
+        slot.connections = own;
+        slot.landings = landings;
+        this.reload(slot);
       }
     }
   }
@@ -250,8 +385,13 @@ export class LoadedNavMesh {
   hasConnection(connection: NavConnection) {
     return this._connections.get(connection.placement) === connection;
   }
-  /** Looks up the ends of a link, null if there is no ground around one or they are too far apart. */
-  private connect(placement: LinkPlacement): NavConnection | null {
+  /**
+   * Looks up the ends of a link.
+   *
+   * @param known - What it came to before, which stays the same if its ends are where they were.
+   * @returns Null if there is no ground around an end or they are too far apart.
+   */
+  private connect(placement: LinkPlacement, known?: NavConnection | null): NavConnection | null {
     const { agentHeight, stepHeight, voxelSize } = this.data.settings;
     const { x: side } = this.searchExtent;
     // Not on another floor than it was put on
@@ -264,9 +404,21 @@ export class LoadedNavMesh {
     const from = this._tiles.get(this.tileNumber(start.polygon))!;
     const to = this._tiles.get(this.tileNumber(end.polygon))!;
     // Detour looks for the other end in the tiles around only
-    return Math.max(Math.abs(to.tile.x - from.tile.x), Math.abs(to.tile.z - from.tile.z)) <= 1
-      ? { placement, start: start.point, end: end.point, from, to }
-      : null;
+    if (Math.max(Math.abs(to.tile.x - from.tile.x), Math.abs(to.tile.z - from.tile.z)) > 1) {
+      return null;
+    }
+    if (
+      known &&
+      Vector3.distance(known.start, start.point) <= SEARCH_TOLERANCE &&
+      Vector3.distance(known.end, end.point) <= SEARCH_TOLERANCE &&
+      isSamePlace(known.from.tile, from.tile) &&
+      isSamePlace(known.to.tile, to.tile)
+    ) {
+      known.from = from;
+      known.to = to;
+      return known;
+    }
+    return { placement, start: start.point, end: end.point, from, to };
   }
   /** Numbers the kinds of links, and tells whether that has changed */
   private updateLinkKinds(connections: readonly NavConnection[]) {
@@ -281,21 +433,19 @@ export class LoadedNavMesh {
     if (isSame) {
       return false;
     }
-    const all = [...this.data.areas, ...this._linkKinds];
-    if (all.length > MAX_AREA_ID || getAreaNames(all).length > MAX_AREA_NAMES) {
+    this._names = this.withNames(this._linkKinds);
+    if (this._areas.length + this._linkKinds.length > MAX_AREA_ID || this._names.length > MAX_AREA_NAMES) {
       console.error(
         `Navigation: too many kinds of links; there is room for ${MAX_AREA_NAMES} names and ${MAX_AREA_ID} different costs with those of the ground. Give some links the same`
       );
     }
-    this.filters.setLinkKinds(this._linkKinds);
+    this.filters.setKinds(this._areas, this._linkKinds, this._names);
     return true;
   }
   /** Has Detour read a tile again with the connections it has now */
-  private reload(slot: TileSlot, landings: number) {
-    const { tile, connections } = slot;
-    const { areas, settings } = this.data;
-    const names = getAreaNames([...areas, ...this._linkKinds]);
-    this._navMesh.removeTile(slot.ref);
+  private reload(slot: TileSlot) {
+    const { tile, connections, landings } = slot;
+    this.removeTile(slot.ref);
     slot.bytes.destroy();
     slot.bytes = new UnsignedCharArray();
     slot.bytes.copy(
@@ -305,18 +455,18 @@ export class LoadedNavMesh {
             tile.data,
             connections.map(({ placement: { cost, area, twoWay }, start, end, to }) => {
               const kind = this._linkKinds.findIndex((kind) => kind.cost === cost && kind.name === area);
-              const number = areas.length + kind + 1;
+              const number = MAX_AREA_ID - kind;
               return {
                 start,
                 end,
                 offset: [to.tile.x - tile.x, to.tile.z - tile.z] as const,
                 twoWay,
-                area: number > MAX_AREA_ID ? 0 : number,
-                flags: LINK_FLAG | getNameFlag(names, area)
+                area: number > this._areas.length ? number : 0,
+                flags: LINK_FLAG | getNameFlag(this._names, area)
               };
             }),
             landings,
-            settings.voxelSize
+            this.data.settings.voxelSize
           )
     );
     const { status } = this._navMesh.addTile(slot.bytes, 0, slot.ref);

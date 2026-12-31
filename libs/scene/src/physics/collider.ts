@@ -59,6 +59,8 @@ export class Collider extends PhysicsPart {
   _meshData: { positions: Float32Array; indices: Uint32Array } | null;
   /** The geometry last built from, for shapes that need it. */
   _geometry: unknown;
+  /** Counts what changed its shape. */
+  _revision: number;
   private _ready: boolean;
   private _error: string;
   /** Warned that a mesh collider is on a dynamic body. */
@@ -79,6 +81,7 @@ export class Collider extends PhysicsPart {
     this._terrainResolution = 1;
     this._meshData = null;
     this._geometry = null;
+    this._revision = 0;
     this._ready = false;
     this._error = '';
     this._warnedDynamicMesh = false;
@@ -240,6 +243,7 @@ export class Collider extends PhysicsPart {
     }
   }
   private _changed() {
+    this._revision++;
     this.world?._markColliderDirty(this);
   }
   /** It moves nothing, so it goes with its own node. */

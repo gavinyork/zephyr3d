@@ -21,7 +21,7 @@ export function loadNavigation() {
   });
   const wasm = require.resolve('@recast-navigation/wasm/wasm', { paths: [dirname(core)] });
   const file = join(dirname(wasm), 'recast-navigation.wasm.wasm');
-  return initNavigation({ wasmModule: new WebAssembly.Module(readFileSync(file)) });
+  return initNavigation({ wasmModule: new WebAssembly.Module(readFileSync(file)), updateWorkers: 0 });
 }
 
 /** A node with a box to stand on and to bump into, by its centre and full size */
@@ -143,6 +143,18 @@ export async function run(scene: Scene, seconds: number, until?: () => boolean, 
     }
   }
   return seconds;
+}
+
+/** Lets frames go by until the nav meshes that follow the scene are up to date */
+export async function settle(scene: Scene) {
+  let done = false;
+  void scene.navigation!.whenBuilt().then(() => (done = true));
+  // Not for long enough for anything to come to rest
+  for (let i = 0; i < 400 && !done; i++) {
+    scene.navigation!.update(1e-4);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  expect([done, scene.navigation!.isBuilding]).toEqual([true, false]);
 }
 
 /** Follows how a move ends */

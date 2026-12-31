@@ -1,5 +1,12 @@
 import { MemoryFS, Vector3 } from '@zephyr3d/base';
-import { CharacterController, NavAgent, NodePhysics, ResourceManager, Scene, SceneNode } from '@zephyr3d/scene';
+import {
+  CharacterController,
+  NavAgent,
+  NodePhysics,
+  ResourceManager,
+  Scene,
+  SceneNode
+} from '@zephyr3d/scene';
 import { setApp } from '../../../libs/scene/src/app/api';
 
 const VFS = new MemoryFS();

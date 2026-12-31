@@ -31,6 +31,8 @@ const AVOIDANCE: Record<
 /** The velocities tried lie around this share of the wanted one */
 const VELOCITY_BIAS = 0.5;
 
+/** `dtCrowdAgent::state` of an agent that is not on the nav mesh */
+const STATE_INVALID = 0;
 // dtCrowdAgent::targetState of an agent whose target can not be used, and of one that knows the way there
 const TARGET_FAILED = 1;
 const TARGET_VALID = 2;
@@ -92,6 +94,10 @@ export class CrowdMember {
   }
   get velocityZ() {
     return this.raw.get_vel(2);
+  }
+  /** Whether there is no ground under it any more, and none near it, so that it can not go on. */
+  get isLost() {
+    return this.raw.state === STATE_INVALID;
   }
   /** Whether its target can not be used, such as when it is no longer on the nav mesh. */
   get failed() {
@@ -186,7 +192,7 @@ export class NavCrowd {
    * Whether agents may head straight for where they get to later on their way: that they can see the
    * place does not tell whether the ground up to there costs more
    */
-  private readonly _straighten: boolean;
+  straighten: boolean;
   /** The numbers of the filters in use by what the ground costs, the one used longest ago first */
   private readonly _filterNumbers: Map<string, { number: number; costs: AreaCosts }>;
   private _crowd: Crowd | null;
@@ -194,11 +200,11 @@ export class NavCrowd {
   /** Largest radius the crowd was made for */
   private _radius: number;
   private _destroyed: boolean;
-  constructor(navMesh: NavMesh, filters: NavFilters, straighten: boolean) {
+  constructor(navMesh: NavMesh, filters: NavFilters) {
     this.members = new Map();
     this._navMesh = navMesh;
     this._filters = filters;
-    this._straighten = straighten;
+    this.straighten = true;
     this._filterNumbers = new Map();
     this._crowd = null;
     this._capacity = 0;
@@ -244,7 +250,11 @@ export class NavCrowd {
   }
   /** Takes over what a member needs, for the next update after some seconds. */
   configure(member: CrowdMember, needs: CrowdNeeds, dt: number) {
-    member.configure(needs, this.filterNumber(needs.areaCosts), this._straighten, dt);
+    member.configure(needs, this.filterNumber(needs.areaCosts), this.straighten, dt);
+  }
+  /** Has the filters made again, after there are other kinds of ground. */
+  resetFilters() {
+    this._filterNumbers.clear();
   }
   update(dt: number) {
     this.members.forEach((member) => member.openTarget());

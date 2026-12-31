@@ -442,13 +442,13 @@ export function getSceneNodeClass(manager: ResourceManager): SerializableClass {
         {
           name: 'Walkability',
           description:
-            'What characters finding their way make of this object and everything below it, once the nav mesh is built again. Walkable: they walk on it where it is flat enough and go around the rest. Unwalkable: they go around it and never stand on it, as with water or lava. Ignored: they walk through it, as with grass, curtains or things that get out of the way. Inherit does as the parent does, and Walkable at the top',
+            'What characters finding their way make of this object and everything below it, once the nav mesh is built again. Walkable: they walk on it where it is flat enough and go around the rest. Unwalkable: they go around it and never stand on it, as with water or lava. Obstacle: they go around it wherever it lies still, also if it moves by itself like a crate with a rigid body, once Dynamic is turned on for the nav mesh volume. Ignored: they walk through it, as with grass, curtains or things that get out of the way. Inherit does as the parent does, and Walkable at the top',
           type: 'string',
           default: 'inherit',
           options: {
             enum: {
-              labels: ['Inherit', 'Walkable', 'Unwalkable', 'Ignored'],
-              values: ['inherit', 'walkable', 'unwalkable', 'ignored']
+              labels: ['Inherit', 'Walkable', 'Unwalkable', 'Obstacle', 'Ignored'],
+              values: ['inherit', 'walkable', 'unwalkable', 'obstacle', 'ignored']
             }
           },
           get(this: SceneNode, value) {

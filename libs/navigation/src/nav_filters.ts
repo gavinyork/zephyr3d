@@ -1,5 +1,5 @@
 import type { NavMeshArea } from '@zephyr3d/scene';
-import { ALL_FLAGS, getAreaNames, getNameFlag, GROUND_FLAG, MAX_AREA_ID } from './areas';
+import { ALL_FLAGS, getNameFlag, GROUND_FLAG, MAX_AREA_ID } from './areas';
 import { QueryFilter, Raw } from './recast_bundle';
 
 /** What kinds of ground and links cost someone, by name; infinite for those to keep off. */
@@ -20,17 +20,20 @@ export interface NavFilter {
 
 /** Kinds of ground or links with their numbers and flags. */
 class Prices {
-  private readonly _areas: readonly NavMeshArea[];
+  /** By their numbers */
+  private readonly _areas: ReadonlyMap<number, NavMeshArea>;
+  /** All names in the order of their flags */
   private readonly _names: readonly string[];
-  constructor(areas: readonly NavMeshArea[]) {
+  constructor(areas: ReadonlyMap<number, NavMeshArea>, names: readonly string[]) {
     this._areas = areas;
-    this._names = getAreaNames(areas);
+    this._names = names;
   }
   /** Tells those apart for whom something in it costs another price */
   key(costs: AreaCosts | undefined) {
+    const own = new Set([...this._areas.values()].map(({ name }) => name));
     return costs
       ? this._names
-          .filter((name) => costs[name] >= 0)
+          .filter((name) => own.has(name) && costs[name] >= 0)
           .map((name) => `${JSON.stringify(name)}:${costs[name]}`)
           .join()
       : '';
@@ -38,42 +41,49 @@ class Prices {
   /** Has a filter let through what has any of some flags, at these prices */
   apply(filter: QueryFilter, includeFlags: number, costs: AreaCosts | undefined) {
     let exclude = 0;
-    const paid = this._areas.map(({ name, cost }) => {
+    const paid = new Map<number, number>();
+    for (const [number, { name, cost }] of this._areas) {
       const own = name !== '' && costs ? costs[name] : undefined;
       if (own === Infinity) {
         exclude |= getNameFlag(this._names, name);
-        return Infinity;
+      } else {
+        paid.set(number, Math.max(MIN_COST, own! >= 0 ? own! : cost));
       }
-      return Math.max(MIN_COST, own! >= 0 ? own! : cost);
-    });
+    }
     // Detour counts on nothing costing less than its length; what matters is only what costs more than
     // something else
-    const least = Math.min(1, ...paid);
+    const least = Math.min(1, ...paid.values());
     filter.includeFlags = includeFlags;
     filter.excludeFlags = exclude;
     for (let i = 0; i <= MAX_AREA_ID; i++) {
-      const cost = i === 0 || i > paid.length ? 1 : paid[i - 1];
-      filter.setAreaCost(i, cost === Infinity ? 1 : cost / least);
+      filter.setAreaCost(i, (paid.get(i) ?? 1) / least);
     }
   }
 }
 
 /** The filters for all who search a nav mesh, by what its kinds of ground and links cost them. */
 export class NavFilters {
-  private readonly _ground: Prices;
+  private _ground: Prices;
   private _all: Prices;
   private readonly _filters: Map<string, NavFilter>;
-  /** The kinds of ground, numbered from 1 */
-  private readonly _areas: readonly NavMeshArea[];
-  constructor(areas: readonly NavMeshArea[]) {
-    this._areas = areas;
-    this._ground = new Prices(areas);
+  constructor() {
+    this._ground = new Prices(new Map(), []);
     this._all = this._ground;
     this._filters = new Map();
   }
-  /** Sets the kinds of links there are, whose numbers go on from those of the ground. */
-  setLinkKinds(kinds: readonly NavMeshArea[]) {
-    this._all = new Prices([...this._areas, ...kinds]);
+  /**
+   * Sets the kinds of ground and of links there are.
+   *
+   * @param names - Their names in the order of their flags.
+   */
+  setKinds(ground: readonly NavMeshArea[], links: readonly NavMeshArea[], names: readonly string[]) {
+    const numbered = ground.map((kind, i) => [i + 1, kind] as const);
+    // With too many of them, the ground is more important
+    const crossed = links
+      .map((kind, i) => [MAX_AREA_ID - i, kind] as const)
+      .filter(([number]) => number > ground.length);
+    this._ground = new Prices(new Map(numbered), names);
+    this._all = new Prices(new Map([...numbered, ...crossed]), names);
     this.destroy();
   }
   get(costs?: AreaCosts): NavFilter {

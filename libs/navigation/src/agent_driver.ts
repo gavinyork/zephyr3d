@@ -108,6 +108,8 @@ interface Crossing {
 interface Course {
   request: NavMoveRequest;
   route: NavRoute;
+  /** Which of its versions the nav mesh had when the way was last found to be open */
+  revision: number;
   /** Which part between two links it is on */
   leg: number;
   /** What the ground cost when the way was looked for */
@@ -151,6 +153,19 @@ function flatDistance(a: { x: number; z: number }, b: { x: number; z: number }) 
 /** The parts of a way between links that are still ahead. */
 function legsAhead({ route, leg }: Course): NavLeg[] {
   return route.legs.slice(leg);
+}
+
+/**
+ * Whether the ground a way leads over is not what it was when the way was found, or there may be ground
+ * now that it could not get any further without.
+ */
+function isOutdated(course: Course) {
+  const { mesh, path } = course.route;
+  if (course.revision === mesh.revision) {
+    return false;
+  }
+  course.revision = mesh.revision;
+  return !path.complete || legsAhead(course).some((leg) => !leg.polygons.every((id) => mesh.isValid(id)));
 }
 
 /** The character controller that carries the agent, or null while it is not simulated. */
@@ -426,6 +441,7 @@ export class AgentDriver {
       } else if (
         Vector3.distance(goal, course.goal) > GOAL_TETHER ||
         course.areaCosts !== state.agent.areaCosts ||
+        isOutdated(course) ||
         legsAhead(course).some(({ next }) => next && !course!.route.mesh.hasConnection(next.connection))
       ) {
         course.searchIn = 0;
@@ -456,6 +472,7 @@ export class AgentDriver {
     const course: Course = {
       request,
       route,
+      revision: route.mesh.revision,
       leg: 0,
       areaCosts: state.agent.areaCosts,
       goal,
@@ -512,7 +529,12 @@ export class AgentDriver {
     const { agent, position } = state;
     const crowd = mesh.getCrowd();
     const needs = getNeeds(agent);
-    const member = crowd.members.get(agent);
+    let member = crowd.members.get(agent);
+    if (member?.isLost) {
+      // What it stood on is gone
+      crowd.remove(agent);
+      member = undefined;
+    }
     if (member && !(now && flatDistance(member, position) > needs.radius * DISPLACED_RADII)) {
       return member;
     }
@@ -556,6 +578,10 @@ export class AgentDriver {
       return;
     }
     const isCurrent = course.request === agent._request;
+    if (member.isLost) {
+      course.searchIn = 0;
+      return;
+    }
     if (member.failed) {
       if (course.failures++ > 1 && isCurrent) {
         this.end(state, 'unreachable');

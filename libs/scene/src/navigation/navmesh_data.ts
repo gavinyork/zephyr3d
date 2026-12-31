@@ -60,6 +60,7 @@ export interface NavMeshDataInit {
   tiles: NavMeshTile[];
   areas?: NavMeshArea[];
   sourceHash?: string;
+  sourceMarks?: Uint32Array;
 }
 
 /**
@@ -90,6 +91,12 @@ export class NavMeshData {
    * made from a scene.
    */
   readonly sourceHash: string;
+  /**
+   * What it was made from, thing by thing, by which {@link NavMeshVolume.dynamic} knows what is not as it
+   * was. Three numbers each: a hash, and the first and the last tile it matters for, whose rows are in
+   * the upper 16 bits. Empty for one that was not made from a scene.
+   */
+  readonly sourceMarks: Uint32Array;
   constructor(init: NavMeshDataInit) {
     this.settings = { ...init.settings };
     this.boundsMin = [...init.boundsMin];
@@ -97,6 +104,7 @@ export class NavMeshData {
     this.tiles = [...init.tiles];
     this.areas = (init.areas ?? []).map((area) => ({ ...area }));
     this.sourceHash = init.sourceHash ?? '';
+    this.sourceMarks = init.sourceMarks ?? new Uint32Array(0);
   }
   /** Corner the tiles are counted from, in world space. */
   get origin(): readonly [number, number, number] {

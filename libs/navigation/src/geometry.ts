@@ -1,27 +1,6 @@
-import type { AABB } from '@zephyr3d/base';
-import { DRef, Matrix4x4, Vector3 } from '@zephyr3d/base';
-import type {
-  ClipmapTerrain,
-  Collider,
-  ColliderGeometry,
-  ColliderShapeBuild,
-  ColliderShapeDesc,
-  Mesh,
-  NavMeshArea,
-  NavMeshSettings,
-  NavMeshVolume,
-  NodeWalkability,
-  SceneNode
-} from '@zephyr3d/scene';
-import {
-  buildColliderShape,
-  buildTerrainShape,
-  colliderNeedsGeometry,
-  fetchColliderGeometry,
-  fetchTerrainGeometry,
-  getColliderGeometrySource,
-  readSharedPrimitiveTriangles
-} from '@zephyr3d/scene';
+import type { Matrix4x4 } from '@zephyr3d/base';
+import { Vector3 } from '@zephyr3d/base';
+import type { NavMeshArea, NavMeshSettings } from '@zephyr3d/scene';
 import { getAreaNames, getNameFlag, MAX_AREA_NAMES, MAX_GROUND_AREAS } from './areas';
 import { convexHull } from './convex_hull';
 import { murmur3 } from './murmur3';
@@ -30,14 +9,14 @@ import { getTileMargin } from './tile_builder';
 
 /** Changes with the way nav meshes are built, which makes those built before out of date */
 const BUILD_VERSION = 1;
-/** Corners around a sphere, a capsule or a cylinder */
-const ROUND_SEGMENTS = 24;
 
 /** Triangles in world space, counterclockwise seen from outside. */
 interface TriangleSource {
   positions: Float32Array;
   indices: Uint32Array;
   walkable: boolean;
+  /** Which of them touch which tile, for the grid last asked about */
+  tiles?: { grid: TileGrid; triangles: Map<number, number[]> };
 }
 
 /** A height field along the axes of the world. */
@@ -62,6 +41,18 @@ interface AreaSource {
   name: string;
 }
 
+/** A box in world space, by its lowest and its highest corner. @internal */
+export interface GroundBox {
+  min: readonly [number, number, number];
+  max: readonly [number, number, number];
+}
+
+/** The box around something that can be anywhere. @internal */
+export const EVERYWHERE: GroundBox = {
+  min: [-Infinity, -Infinity, -Infinity],
+  max: [Infinity, Infinity, Infinity]
+};
+
 /** The tiles of a nav mesh, by the box it is for. @internal */
 export interface TileGrid {
   boundsMin: [number, number, number];
@@ -81,6 +72,50 @@ export function makeTileGrid(
   const along = (axis: 0 | 2) =>
     Math.max(1, Math.ceil((boundsMax[axis] - boundsMin[axis]) / tileWidth - 1e-3));
   return { boundsMin, boundsMax, settings, columns: along(0), rows: along(2) };
+}
+
+/** From the first to the last column and row of tiles. @internal */
+export interface TileRange {
+  x0: number;
+  x1: number;
+  z0: number;
+  z1: number;
+}
+
+/** The tiles that change with what is in a box, or null if there are none. @internal */
+export function getTilesAround(grid: TileGrid, { min, max }: GroundBox): TileRange | null {
+  const { boundsMin, boundsMax, settings, columns, rows } = grid;
+  const width = settings.tileSize * settings.voxelSize;
+  const margin = getTileMargin(settings);
+  const above = settings.agentHeight + margin;
+  if (!(min[1] <= boundsMax[1] + above && max[1] >= boundsMin[1] - above)) {
+    return null;
+  }
+  const first = (axis: 0 | 2) => Math.max(0, Math.floor((min[axis] - margin - boundsMin[axis]) / width));
+  const last = (axis: 0 | 2, count: number) =>
+    Math.min(count - 1, Math.floor((max[axis] + margin - boundsMin[axis]) / width));
+  const range = { x0: first(0), x1: last(0, columns), z0: first(2), z1: last(2, rows) };
+  return range.x0 <= range.x1 && range.z0 <= range.z1 ? range : null;
+}
+
+/** The part of the world that matters for a tile. @internal */
+export function getTileBox({ boundsMin, boundsMax, settings }: TileGrid, x: number, z: number): GroundBox {
+  const width = settings.tileSize * settings.voxelSize;
+  const margin = getTileMargin(settings);
+  const above = settings.agentHeight + margin;
+  return {
+    min: [boundsMin[0] + x * width - margin, boundsMin[1] - above, boundsMin[2] + z * width - margin],
+    max: [
+      boundsMin[0] + (x + 1) * width + margin,
+      boundsMax[1] + above,
+      boundsMin[2] + (z + 1) * width + margin
+    ]
+  };
+}
+
+/** Whether two boxes have something in common, if only a side. @internal */
+export function touches(a: GroundBox, b: GroundBox) {
+  return ([0, 1, 2] as const).every((axis) => a.min[axis] <= b.max[axis] && a.max[axis] >= b.min[axis]);
 }
 
 /** What there is in one tile. @internal */
@@ -159,10 +194,24 @@ export class NavGeometry {
     const surface = convexHull(corners);
     if (surface) {
       this._areas.push({ solid: makeSolid(surface), cost, name: cost === Infinity ? '' : name });
-      // Where several overlap, the last one counts: the highest cost, whatever order they came in
-      this._areas.sort((a, b) =>
-        a.cost !== b.cost ? (a.cost < b.cost ? -1 : 1) : a.name < b.name ? -1 : a.name > b.name ? 1 : 0
-      );
+      this.sortAreas();
+    }
+  }
+  /** Where several overlap, the last one counts: the highest cost, whatever order they came in. */
+  private sortAreas() {
+    this._areas.sort((a, b) =>
+      a.cost !== b.cost ? (a.cost < b.cost ? -1 : 1) : a.name < b.name ? -1 : a.name > b.name ? 1 : 0
+    );
+  }
+  /** Adds all there is in another one. */
+  add(other: NavGeometry) {
+    // Not as arguments, of which there can not be any number
+    other._triangles.forEach((source) => this._triangles.push(source));
+    other._heights.forEach((source) => this._heights.push(source));
+    other._solids.forEach((solid) => this._solids.push(solid));
+    if (other._areas.length > 0) {
+      other._areas.forEach((area) => this._areas.push(area));
+      this.sortAreas();
     }
   }
   /**
@@ -225,10 +274,17 @@ export class NavGeometry {
     }
     return (h >>> 0).toString(16).padStart(8, '0');
   }
-  /** Sorts what there is into the tiles of a grid. */
-  divide(grid: TileGrid) {
-    const kinds = this.areas;
-    const names = getAreaNames(kinds);
+  /**
+   * Sorts what there is into the tiles of a grid.
+   *
+   * @param kinds - The kinds of ground in the order they are numbered in, with those there are here.
+   * @param names - Their names in the order they have their flags in.
+   */
+  divide(
+    grid: TileGrid,
+    kinds: readonly NavMeshArea[] = this.areas,
+    names: readonly string[] = getAreaNames(kinds)
+  ) {
     const areas = this._areas.map(({ solid, cost, name }): TileArea => {
       const number = kinds.findIndex((kind) => kind.cost === cost && kind.name === name) + 1;
       return { solid: grow(solid, grid.settings, cost < Infinity), number, flags: getNameFlag(names, name) };
@@ -260,9 +316,20 @@ export class TileDivider {
     this._areas = areas;
     this._tiles = new Map();
     for (const source of sources) {
-      this.sort(source);
+      if (source.tiles?.grid !== grid) {
+        source.tiles = { grid, triangles: this.sort(source) };
+      }
+      for (const [tile, triangles] of source.tiles.triangles) {
+        const parts = this._tiles.get(tile);
+        if (parts) {
+          parts.push({ source, triangles });
+        } else {
+          this._tiles.set(tile, [{ source, triangles }]);
+        }
+      }
     }
   }
+  /** Which triangles touch which tile. */
   private sort(source: TriangleSource) {
     const { boundsMin, boundsMax, settings, columns, rows } = this._grid;
     const width = settings.tileSize * settings.voxelSize;
@@ -300,14 +367,7 @@ export class TileDivider {
         }
       }
     }
-    for (const [tile, triangles] of lists) {
-      const parts = this._tiles.get(tile);
-      if (parts) {
-        parts.push({ source, triangles });
-      } else {
-        this._tiles.set(tile, [{ source, triangles }]);
-      }
-    }
+    return lists;
   }
   /** What matters for a tile, the triangles not to be walked on last, or null if there is nothing. */
   get(x: number, z: number): TileContent | null {
@@ -458,234 +518,4 @@ function writeHeights(source: HeightSource, range: CellRange, out: Float32Array,
     }
   }
   return at;
-}
-
-/**
- * Takes together what a nav mesh of a volume is built from.
- *
- * @param warn - Told about what had to be left out, and why.
- *
- * @internal
- */
-export async function collectGeometry(volume: NavMeshVolume, warn: (message: string) => void) {
-  const geometry = new NavGeometry();
-  const bounds = volume.getWorldBounds();
-  const settings = volume.getSettings();
-  const loads: Promise<void>[] = [];
-  const guard = (node: SceneNode, add: () => Promise<void>) => {
-    // Its geometry may take some frames to read back
-    const held = new DRef(node);
-    loads.push(
-      add()
-        .catch((err) => {
-          warn(
-            `${node.name || 'A node'} is left out of the nav mesh: ${err instanceof Error ? err.message : err}`
-          );
-        })
-        .finally(() => held.dispose())
-    );
-  };
-  const visit = (node: SceneNode, inherited: NodeWalkability, inMotion: boolean) => {
-    const walkability = node.walkability === 'inherit' ? inherited : node.walkability;
-    const physics = node.physics;
-    // Colliders belong to the nearest body; those of one that moves are not there to stay
-    const moving = physics?.character
-      ? true
-      : physics?.body
-        ? physics.body.motionType !== 'static'
-        : inMotion;
-    // Hidden, it is neither seen nor collided with, unlike nodes below it that are shown
-    if (!node.hidden && !moving && walkability !== 'ignored') {
-      const walkable = walkability !== 'unwalkable';
-      if (volume.source === 'colliders') {
-        for (const collider of physics?.colliders ?? []) {
-          const fromMesh = collider.shape === 'mesh' || collider.shape === 'convex';
-          if (!collider.isTrigger && !(fromMesh && node.isMesh() && !canReach(node, bounds, settings))) {
-            guard(node, () => addCollider(geometry, collider, walkable));
-          }
-        }
-      } else if (node.isMesh()) {
-        if (canReach(node, bounds, settings)) {
-          guard(node, () => addMesh(geometry, node, walkable));
-        }
-      } else if (node.isClipmapTerrain()) {
-        guard(node, () => addTerrain(geometry, node, walkable));
-      }
-    }
-    for (const child of node.children) {
-      visit(child, walkability, moving);
-    }
-  };
-  visit(volume.scene!.rootNode, 'walkable', false);
-  for (const area of volume.scene!.navAreaVolumes) {
-    if (!area.hidden && canReach(area, bounds, settings)) {
-      geometry.addArea(area.size, area.worldMatrix, area.walkable ? area.cost : Infinity, area.area);
-    }
-  }
-  await Promise.all(loads);
-  return geometry;
-}
-
-/** Whether a node is near enough to the box of a nav mesh to matter for it. */
-function canReach(node: SceneNode, bounds: AABB, settings: NavMeshSettings) {
-  const box = node.getWorldBoundingVolume()?.toAABB();
-  if (!box) {
-    return true;
-  }
-  const margin = getTileMargin(settings) + settings.agentHeight;
-  return (['x', 'y', 'z'] as const).every(
-    (axis) =>
-      box.minPoint[axis] <= bounds.maxPoint[axis] + margin &&
-      box.maxPoint[axis] >= bounds.minPoint[axis] - margin
-  );
-}
-
-async function addMesh(geometry: NavGeometry, mesh: Mesh, walkable: boolean) {
-  const primitive = mesh.primitive;
-  // The shape of these changes all the time, and what is not made of triangles is no ground
-  if (
-    !primitive ||
-    primitive.primitiveType !== 'triangle-list' ||
-    mesh.skinBindingName ||
-    primitive.getVertexBufferInfo('blendIndices') ||
-    mesh.getMorphData()
-  ) {
-    return;
-  }
-  const { positions, indices } = await readSharedPrimitiveTriangles(primitive, 0);
-  geometry.addTransformed(positions, indices, mesh.worldMatrix, walkable);
-}
-
-async function addTerrain(geometry: NavGeometry, terrain: ClipmapTerrain, walkable: boolean) {
-  addShape(geometry, buildTerrainShape(terrain, await fetchTerrainGeometry(terrain)), false, walkable);
-}
-
-async function addCollider(geometry: NavGeometry, collider: Collider, walkable: boolean) {
-  let source: ColliderGeometry | null = null;
-  if (colliderNeedsGeometry(collider)) {
-    source = await fetchColliderGeometry(collider, getColliderGeometrySource(collider));
-  }
-  if (!collider.node) {
-    return;
-  }
-  addShape(geometry, buildColliderShape(collider, source), collider.node.worldMatrix.det() < 0, walkable);
-}
-
-/** Adds a shape; `mirrored` tells whether the scale already in its vertices mirrors it. */
-function addShape(
-  geometry: NavGeometry,
-  built: ColliderShapeBuild | { error: string },
-  mirrored: boolean,
-  walkable: boolean
-) {
-  if ('error' in built) {
-    throw new Error(built.error);
-  }
-  const { shape, position, rotation } = built;
-  if (shape.type === 'heightfield') {
-    const { rows, cols, heights, scale } = shape;
-    const world = new Float32Array(heights.length);
-    for (let x = 0; x < cols; x++) {
-      for (let z = 0; z < rows; z++) {
-        world[z * cols + x] = heights[x * rows + z] * scale.y + position.y;
-      }
-    }
-    geometry.addHeights({
-      heights: world,
-      columns: cols,
-      rows,
-      x: position.x - scale.x / 2,
-      z: position.z - scale.z / 2,
-      stepX: scale.x / (cols - 1),
-      stepZ: scale.z / (rows - 1),
-      walkable
-    });
-    return;
-  }
-  const matrix = new Matrix4x4().compose(Vector3.one(), rotation, position);
-  if (shape.type === 'trimesh') {
-    geometry.addTransformed(
-      shape.vertices,
-      mirrored ? flipped(shape.indices) : shape.indices,
-      matrix,
-      walkable
-    );
-    return;
-  }
-  const surface = shapeTriangles(shape);
-  if (surface) {
-    geometry.addSolid(surface, matrix, walkable);
-  }
-}
-
-function flipped(indices: Uint32Array) {
-  const out = indices.slice();
-  for (let i = 0; i + 2 < out.length; i += 3) {
-    out[i] = indices[i + 1];
-    out[i + 1] = indices[i];
-  }
-  return out;
-}
-
-/** The surface of a shape around its centre, nine floats per triangle. */
-function shapeTriangles(
-  shape: Exclude<ColliderShapeDesc, { type: 'trimesh' | 'heightfield' }>
-): Float32Array | null {
-  switch (shape.type) {
-    case 'convex':
-      return convexHull(shape.points);
-    case 'box': {
-      const { x, y, z } = shape.halfExtents;
-      return convexHull(
-        new Float32Array(
-          [0, 1, 2, 3, 4, 5, 6, 7].flatMap((i) => [i & 1 ? x : -x, i & 2 ? y : -y, i & 4 ? z : -z])
-        )
-      );
-    }
-    case 'cylinder':
-      return latheTriangles([
-        [0, -shape.halfHeight],
-        [shape.radius, -shape.halfHeight],
-        [shape.radius, shape.halfHeight],
-        [0, shape.halfHeight]
-      ]);
-    case 'sphere':
-      return latheTriangles(arc(shape.radius, 0, -1, 1));
-    case 'capsule':
-      return latheTriangles([
-        ...arc(shape.radius, -shape.halfHeight, -1, 0),
-        ...arc(shape.radius, shape.halfHeight, 0, 1)
-      ]);
-  }
-}
-
-/** Points on a half circle around the Y axis, from one quarter turn (-1 to 1) to another. */
-function arc(radius: number, y: number, from: number, to: number): [number, number][] {
-  const steps = Math.round(((to - from) * ROUND_SEGMENTS) / 4);
-  return Array.from({ length: steps + 1 }, (_, i) => {
-    const angle = ((from + ((to - from) * i) / steps) * Math.PI) / 2;
-    return [Math.abs(angle) === Math.PI / 2 ? 0 : radius * Math.cos(angle), y + radius * Math.sin(angle)];
-  });
-}
-
-/** Turns an outline, given as distance from the Y axis and height from the bottom up, around that axis. */
-function latheTriangles(outline: [number, number][]): Float32Array {
-  const out: number[] = [];
-  const point = ([r, y]: [number, number], segment: number) => {
-    const angle = (segment / ROUND_SEGMENTS) * Math.PI * 2;
-    return [r * Math.cos(angle), y, r * Math.sin(angle)];
-  };
-  for (let i = 0; i + 1 < outline.length; i++) {
-    const low = outline[i];
-    const high = outline[i + 1];
-    for (let s = 0; s < ROUND_SEGMENTS; s++) {
-      if (low[0] > 0) {
-        out.push(...point(low, s), ...point(high, s), ...point(low, s + 1));
-      }
-      if (high[0] > 0) {
-        out.push(...point(low, s + 1), ...point(high, s), ...point(high, s + 1));
-      }
-    }
-  }
-  return new Float32Array(out);
 }

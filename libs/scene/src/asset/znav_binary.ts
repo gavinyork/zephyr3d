@@ -9,6 +9,7 @@ import type { NavMeshArea, NavMeshSettings } from '../navigation/navmesh_data';
  * u32 version      1
  * u32 headerLength byte length of the JSON header, a multiple of 4
  * u8[headerLength] JSON header (UTF-8, padded with spaces)
+ * u32[...]         the marks of what it was made from
  * u8[...]          the tiles one after another, each starting at a multiple of 4
  * ```
  *
@@ -24,6 +25,8 @@ export interface ZnavHeader {
   areas?: NavMeshArea[];
   /** See {@link NavMeshData.sourceHash}. */
   sourceHash: string;
+  /** How many numbers {@link NavMeshData.sourceMarks} has; left out if there are none. */
+  sourceMarks?: number;
 }
 
 /** @public */
@@ -56,19 +59,21 @@ export function writeZnav(navMesh: NavMeshData): ArrayBuffer {
     boundsMax: [...navMesh.boundsMax],
     tiles: navMesh.tiles.map((tile) => [tile.x, tile.z, tile.polygonCount, tile.data.byteLength]),
     ...(navMesh.areas.length > 0 ? { areas: [...navMesh.areas] } : {}),
-    sourceHash: navMesh.sourceHash
+    sourceHash: navMesh.sourceHash,
+    ...(navMesh.sourceMarks.length > 0 ? { sourceMarks: navMesh.sourceMarks.length } : {})
   };
   const json = new TextEncoder().encode(JSON.stringify(header));
   const headerLength = align4(json.byteLength);
-  const start = PREAMBLE_SIZE + headerLength;
+  const start = PREAMBLE_SIZE + headerLength + navMesh.sourceMarks.byteLength;
   const size = navMesh.tiles.reduce((n, tile) => n + align4(tile.data.byteLength), start);
   const out = new Uint8Array(size);
   const view = new DataView(out.buffer);
   view.setUint32(0, ZNAV_MAGIC, true);
   view.setUint32(4, ZNAV_VERSION, true);
   view.setUint32(8, headerLength, true);
-  out.fill(0x20, PREAMBLE_SIZE, start);
+  out.fill(0x20, PREAMBLE_SIZE, PREAMBLE_SIZE + headerLength);
   out.set(json, PREAMBLE_SIZE);
+  navMesh.sourceMarks.forEach((mark, i) => view.setUint32(PREAMBLE_SIZE + headerLength + i * 4, mark, true));
   let offset = start;
   for (const tile of navMesh.tiles) {
     out.set(tile.data, offset);
@@ -99,6 +104,12 @@ export function readZnav(data: ArrayBuffer): NavMeshData {
   const header = JSON.parse(
     new TextDecoder().decode(new Uint8Array(data, PREAMBLE_SIZE, headerLength))
   ) as ZnavHeader;
+  const markCount = header.sourceMarks ?? 0;
+  if (offset + markCount * 4 > data.byteLength) {
+    throw new Error('Truncated .znav');
+  }
+  const sourceMarks = Uint32Array.from({ length: markCount }, (_, i) => view.getUint32(offset + i * 4, true));
+  offset += markCount * 4;
   const tiles = header.tiles.map(([x, z, polygonCount, byteLength]) => {
     if (offset + byteLength > data.byteLength) {
       throw new Error('Truncated .znav');
@@ -113,6 +124,7 @@ export function readZnav(data: ArrayBuffer): NavMeshData {
     boundsMax: header.boundsMax,
     tiles,
     areas: header.areas,
-    sourceHash: header.sourceHash
+    sourceHash: header.sourceHash,
+    sourceMarks
   });
 }

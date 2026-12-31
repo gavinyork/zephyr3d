@@ -229,9 +229,13 @@ export class NodePhysics extends makeObservable(Disposable)<PhysicsEventMap>() {
       for (const part of this.parts) {
         part._leaveWorld();
       }
+      this._node!.scene?._nodePhysics.delete(this);
     }
     this._node = node;
     if (node) {
+      if (node.attached) {
+        node.scene!._nodePhysics.add(this);
+      }
       for (const part of this.parts) {
         part._enterWorld();
       }
@@ -239,12 +243,14 @@ export class NodePhysics extends makeObservable(Disposable)<PhysicsEventMap>() {
   }
   /** The node entered a scene. */
   _hostAttached() {
+    this._node!.scene!._nodePhysics.add(this);
     for (const part of this.parts) {
       part._enterWorld();
     }
   }
   /** The node left its scene. */
   _hostDetached() {
+    this._node!.scene?._nodePhysics.delete(this);
     for (const part of this.parts) {
       part._leaveWorld();
     }
@@ -262,6 +268,7 @@ export class NodePhysics extends makeObservable(Disposable)<PhysicsEventMap>() {
   }
   protected onDispose() {
     super.onDispose();
+    this._node?.scene?._nodePhysics.delete(this);
     for (const part of this.parts) {
       part.dispose();
     }

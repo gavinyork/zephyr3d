@@ -1,6 +1,6 @@
 import { Vector3 } from '@zephyr3d/base';
-import type { Scene } from '@zephyr3d/scene';
-import { NavAgent, NavMeshVolume, SceneNode } from '@zephyr3d/scene';
+import type { Scene, SceneNode } from '@zephyr3d/scene';
+import { NavAgent, NavMeshVolume } from '@zephyr3d/scene';
 import { bake, box, DT, flat, heading, loadNavigation, run, stage, walker, watch, xyz } from './helpers';
 
 beforeAll(loadNavigation);

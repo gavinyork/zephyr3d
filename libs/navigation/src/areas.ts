@@ -11,7 +11,10 @@ export const ALL_FLAGS = 0xffff;
 const RESERVED_FLAGS = 2;
 /** Names there are flags for: a polygon has 16 */
 export const MAX_AREA_NAMES = 16 - RESERVED_FLAGS;
-/** Highest number of an area; Detour has six bits for it, and 0 is the ordinary ground */
+/**
+ * Highest number of an area; Detour has six bits for it, and 0 is the ordinary ground. The kinds of
+ * ground are numbered from 1 up, those of links from here down
+ */
 export const MAX_AREA_ID = 63;
 /** Kinds of ground in a nav mesh: Recast has a number for what can not be walked on and one for the ordinary */
 export const MAX_GROUND_AREAS = 62;

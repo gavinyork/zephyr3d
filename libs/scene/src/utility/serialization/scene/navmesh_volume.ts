@@ -50,6 +50,19 @@ export function getNavMeshVolumeClass(): SerializableClass {
           }
         },
         {
+          name: 'Dynamic',
+          description:
+            'While the game runs, characters find their way around what is built, torn down or moved: walls, bridges, and objects whose Walkability is Obstacle once they lie still. Turned off, they walk as if everything was where it was when the nav mesh was built. Without a nav mesh, one is made when the game starts',
+          type: 'bool',
+          default: false,
+          get(this: NavMeshVolume, value) {
+            value.bool[0] = this.dynamic;
+          },
+          set(this: NavMeshVolume, value) {
+            this.dynamic = value.bool[0];
+          }
+        },
+        {
           name: 'AgentRadius',
           description:
             'Radius of the characters, in world units. They keep this far from walls and ledges, and take no passage narrower than twice as much',
