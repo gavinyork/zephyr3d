@@ -7,6 +7,7 @@ import type { Host } from './scriptingsystem';
 import type { RuntimeScript, RuntimeScriptConfig } from './runtimescript';
 import { ResourceManager } from '../utility/serialization/manager';
 import type { Scene, SceneNode } from '../scene';
+import type { Camera } from '../camera/camera';
 import {
   BoxShape,
   CapsuleShape,
@@ -35,6 +36,7 @@ import { MSDFTextAtlasManager } from '../text/runtime';
 import { UIManager } from '../ui/manager';
 import type { AssetSourceResolver } from '../asset/assetmanager';
 import type { AssetManifest } from '../asset/asset_manifest';
+import { AudioSystem } from '../audio/audio_system';
 import {
   ASSET_MANIFEST_FILE,
   ASSET_SIDECAR_SUFFIXES,
@@ -96,6 +98,7 @@ export class Engine {
   private _screen: ScreenAdapter;
   private readonly _pipelineCache: PipelineCacheManager;
   private readonly _assetPreloader: AssetPreloader;
+  private readonly _audio: AudioSystem;
   private readonly _locale: LocaleManager;
   private readonly _ui: UIManager;
   /** Resolver this engine installed from a build's asset manifest */
@@ -128,6 +131,10 @@ export class Engine {
     this._assetPreloader = new AssetPreloader(
       () => this.VFS,
       () => this._resourceManager.assetManager
+    );
+    this._audio = new AudioSystem(
+      () => this._resourceManager.assetManager,
+      () => this.findListenerCamera()
     );
     this._locale = new LocaleManager(() => this.VFS);
     this._ui = new UIManager(this);
@@ -284,6 +291,13 @@ export class Engine {
     return this._assetPreloader;
   }
   /**
+   * Plays sound: clips, buses, volumes and fades. Set up through the `audio` runtime option of
+   * the application.
+   */
+  get audio() {
+    return this._audio;
+  }
+  /**
    * The user interface shown over the game, such as menus and HUDs.
    */
   get ui() {
@@ -299,6 +313,7 @@ export class Engine {
   async init() {
     await this.ensureBuiltinVFS();
     await this.loadAssetManifest();
+    this._audio._init();
   }
   /**
    * Detaches all scripts from all hosts, if enabled.
@@ -581,6 +596,18 @@ export class Engine {
       }
     });
     this._ui._render();
+  }
+  /** Main camera of the scene in the lowest render layer holding one, which hears 3D sounds */
+  private findListenerCamera(): Nullable<Camera> {
+    for (const info of this._activeRenderables) {
+      const renderable = info?.renderable;
+      const obj = renderable instanceof DRef ? renderable.get() : null;
+      const camera = (obj as Nullable<{ mainCamera?: Nullable<Camera> }>)?.mainCamera;
+      if (camera) {
+        return camera;
+      }
+    }
+    return null;
   }
   private async ensureBuiltinVFS() {
     if (!this._builtinsVFS) {

@@ -1,0 +1,35 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/editor",
+      "comment": "Add sound to scenes with Add > Sound Emitter. Its range and the direction it faces are drawn in the scene view, and it can be played there, heard from the view.",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/editor",
+      "comment": "Double-click an audio file to see its waveform and play it. Sound banks have a window in which the cues are dragged out over the waveform and played, and several audio files can be packed into one bank.",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/editor",
+      "comment": "Exported games can ship audio files as Ogg Opus, about a tenth of the size of a WAV file, with loops and cues exactly in place. Turn it on for each file in its Audio Settings, off by default, and compare the file with its compressed copy while it plays. Safari plays these files from version 18.4.",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/editor",
+      "comment": "Exported games ask the player to click before they start when the browser would keep the sounds of the first scene silent. Click To Start in the project settings makes it always or never do so.",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/editor",
+      "comment": "Agents can add sound over MCP: audio_get_info finds the sounds in a recording and what is wrong with a sound bank, audio_pack_bank makes one, audio_set_compression chooses what exported games ship, and play_audio_state tells what is heard in play mode.",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/editor",
+      "comment": "Dropping an asset or a node on a property, or clearing it, shows and hides the properties that depend on it at once.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/editor"
+}

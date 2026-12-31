@@ -817,6 +817,26 @@ export abstract class VFS extends Observable<{
   }
 
   /**
+   * Gets the URL a file can be fetched from directly, as a media element streams it, following
+   * {@link VFS.redirects} and mounts.
+   *
+   * @param path - VFS path; URLs and data URIs are returned as they are
+   * @returns The URL, or null if the file system holding the file has none, as one keeping files
+   *   in memory or in a database
+   */
+  getURL(path: string): string | null {
+    if (this.isObjectURL(path) || this.parseDataURI(path) || this.isAbsoluteURL(path)) {
+      return path;
+    }
+    const normalizedPath = this.resolvePath(path);
+    const mounted = this.getMountedVFS(normalizedPath);
+    if (mounted) {
+      return mounted.vfs.getURL(mounted.relativePath);
+    }
+    return this._getURL(normalizedPath);
+  }
+
+  /**
    * Read from a VFS file
    * @param path - File path to read
    * @param options - Read options
@@ -1441,6 +1461,14 @@ export abstract class VFS extends Observable<{
   protected abstract _stat(path: string): Promise<FileStat>;
   protected abstract _deleteFileSystem(): Promise<void>;
   protected abstract _wipe(): Promise<void>;
+  /**
+   * URL of a file of this file system, for {@link VFS.getURL}; null by default.
+   *
+   * @param _path - Normalized path, redirects followed
+   */
+  protected _getURL(_path: string): string | null {
+    return null;
+  }
   /**
    * Moves/renames a file or directory within the same VFS.
    * Implementation should avoid file copying and use metadata operations only.

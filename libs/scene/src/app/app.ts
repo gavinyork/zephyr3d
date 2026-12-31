@@ -6,6 +6,7 @@ import { Engine } from './engine';
 import { getApp, setApp } from './api';
 import { DebugOverlay } from './debugoverlay';
 import type { ScreenConfig } from './screen';
+import type { AudioOptions } from '../audio/types';
 
 type appEventMap = {
   /**
@@ -118,6 +119,10 @@ export interface AppCreationOptions extends AppOptions {
      * Hotkey for toggling the debug overlay.
      */
     debugOverlayHotkey?: string;
+    /**
+     * Settings of the audio output, see {@link Engine.audio}.
+     */
+    audio?: AudioOptions;
   };
 }
 
@@ -188,6 +193,8 @@ export class Application extends Observable<appEventMap> {
       this._engine.screen.config = opt.runtimeOptions.screen;
     }
     this._editorMode = opt.runtimeOptions?.editorMode ?? 'none';
+    // The editor starts its audio output only once something plays
+    this._engine.audio._configure(opt.runtimeOptions?.audio, this._editorMode === 'editor');
     this._device = null;
     this._ready = false;
     this._frameWaiters = [];
@@ -315,6 +322,7 @@ export class Application extends Observable<appEventMap> {
       this._engine.update(dt * 0.001, elapsed * 0.001);
       this._debugOverlay?.update(dt * 0.001);
       this._engine.render();
+      this._engine.audio._update(dt * 0.001);
       if (this._frameWaiters.length > 0) {
         // Resolution callbacks run as microtasks, after the caller's endFrame()
         const waiters = this._frameWaiters;

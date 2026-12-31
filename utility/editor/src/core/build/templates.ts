@@ -226,6 +226,7 @@ export function generateIndexTS(
   const splash = settings.defaultSplash !== false;
   const precompile = settings.precompilePipelines !== false;
   const startupScene = settings.startupScene ?? '';
+  const unlockPrompt = settings.audioUnlockPrompt ?? 'auto';
   const overlayOption = debugOverlayHotkey
     ? `,\n    debugOverlayHotkey: ${JSON.stringify(debugOverlayHotkey)}`
     : '';
@@ -270,7 +271,7 @@ setMorphTargetLimit(morphTargetLimit);
 setActiveMorphTargetLimit(activeMorphTargetLimit);
 setSkinInfluenceLimit(skinInfluenceLimit);
 
-const application = new Application({
+${unlockPrompt !== 'never' ? `${generateStartPromptTS(unlockPrompt)}\n` : ''}const application = new Application({
   backend,
   canvas: document.querySelector('#canvas'),
   enableMSAA: ${settings.enableMSAA ? 'true' : 'false'},
@@ -351,12 +352,75 @@ application.ready().then(async () => {
   // Tells a page embedding the build, or the editor checking it, that the startup scene is drawn
   document.documentElement.setAttribute('data-zephyr-started', '');
   ${
-    splash
-      ? `sceneStage?.done();
+    unlockPrompt === 'never'
+      ? splash
+        ? `sceneStage?.done();
   await splash?.finish();`
-      : ''
+        : ''
+      : splash
+        ? `sceneStage?.done();
+  const startText = getStartText();
+  if (startText && splashScreen?.prompt) {
+    await splashScreen.prompt(startText);
+  }
+  await splash?.finish();
+  if (startText && !splashScreen?.prompt) {
+    await promptToStart(startText);
+  }`
+        : `const startText = getStartText();
+  if (startText) {
+    await promptToStart(startText);
+  }`
   }
 });
+`;
+}
+
+/**
+ * Generates what a build asks the player to click with: browsers keep a page silent until the
+ * user interacts with it.
+ *
+ * @param mode - `always` asks whenever the page may not play sound yet, `auto` only when sounds
+ *   already wait for it after the first frame
+ */
+function generateStartPromptTS(mode: 'auto' | 'always') {
+  return `// Text asking the player to click before the game starts, or null when there is no need
+function getStartText(): string {
+  const audio = getEngine().audio;
+  ${
+    mode === 'always'
+      ? `// Asked whenever the page may not play sound yet
+  if (audio.state !== 'locked') {`
+      : `// Asked when sounds the startup scene plays are kept silent
+  if (audio.state !== 'locked' || !audio.heldBack) {`
+  }
+    return null;
+  }
+  return matchMedia('(any-pointer: fine)').matches ? 'Click to start' : 'Tap to start';
+}
+
+// Asks for a click over the page, for builds whose loading screen cannot ask for it
+function promptToStart(text: string) {
+  return new Promise<void>((resolve) => {
+    const layer = document.createElement('div');
+    layer.textContent = text;
+    layer.style.cssText =
+      'position:fixed;inset:0;z-index:20;display:flex;align-items:center;justify-content:center;' +
+      'background:rgba(0,0,0,0.6);color:#fff;font:18px system-ui,sans-serif;cursor:pointer';
+    document.body.appendChild(layer);
+    const done = (event: Event) => {
+      if (event instanceof KeyboardEvent && event.key === 'Escape') {
+        return;
+      }
+      window.removeEventListener('click', done, true);
+      window.removeEventListener('keydown', done, true);
+      layer.remove();
+      resolve();
+    };
+    window.addEventListener('click', done, true);
+    window.addEventListener('keydown', done, true);
+  });
+}
 `;
 }
 

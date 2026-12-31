@@ -1,4 +1,4 @@
-import { DirectionalLight, PerspectiveCamera, Scene } from '@zephyr3d/scene';
+import { DirectionalLight, PerspectiveCamera, Scene, getEngine } from '@zephyr3d/scene';
 import { BaseModel } from './basemodel';
 import { Vector3 } from '@zephyr3d/base';
 import { EditorCameraController } from '../helpers/editorcontroller';
@@ -13,6 +13,11 @@ export class SceneModel extends BaseModel {
     return this._scene;
   }
   reset(scene?: Scene) {
+    const listener = getEngine().audio.listener;
+    if (this._scene && listener.target?.scene === this._scene) {
+      // Sounds tried out were heard from the camera of the scene going away
+      listener.target = null;
+    }
     this._scene?.dispose();
     this._scene = scene ?? new Scene();
     if (!scene) {

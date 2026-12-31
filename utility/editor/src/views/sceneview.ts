@@ -28,6 +28,7 @@ import {
   NavAreaVolume,
   NavLink,
   NavMeshVolume,
+  SoundEmitter,
   ClipmapTerrain,
   FoliageSystem,
   River,
@@ -95,6 +96,7 @@ import { ColliderGizmo } from './gizmo/collidergizmo';
 import { NavMeshGizmo } from './gizmo/navmeshgizmo';
 import { NavMeshService } from '../core/services/navmeshes';
 import { buildNavMeshes, describeNavLink, describeNavMesh } from '../helpers/navmeshbuild';
+import { SoundEmitterGizmo } from './gizmo/soundemittergizmo';
 import { NodeProxy } from '../helpers/proxy';
 import { ExposureAssistant } from './exposureassistant';
 import { clearScriptPropertyAccessorCache } from '../helpers/scriptprops';
@@ -232,6 +234,7 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
   private _colliderGizmo: Nullable<ColliderGizmo>;
   private _showNavMeshes: boolean;
   private _navMeshGizmo: Nullable<NavMeshGizmo>;
+  private _soundEmitterGizmo: Nullable<SoundEmitterGizmo>;
   /** Whether the gizmo renderer was added to the compositor for the frame being drawn. */
   private _gizmoEffectAppended: boolean;
   /** Called once per frame after the viewport is drawn, each until it returns true */
@@ -315,6 +318,7 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
     this._colliderGizmo = null;
     this._showNavMeshes = false;
     this._navMeshGizmo = null;
+    this._soundEmitterGizmo = null;
     this._gizmoEffectAppended = false;
     this._frameRenderHooks = [];
     this._showDeviceInfo = false;
@@ -858,6 +862,13 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
               }
             },
             {
+              label: 'Sound Emitter',
+              action: () => {
+                this.handleAddNode(SoundEmitter, 'Add sound emitter');
+                return true;
+              }
+            },
+            {
               label: 'Terrain',
               action: () => {
                 this.handleAddNode(ClipmapTerrain, 'Add terrain');
@@ -996,6 +1007,16 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
                 return true;
               },
               checked: () => this._proxy?.fogVolumesVisible ?? true
+            },
+            {
+              label: 'Show Sound Emitters',
+              action: () => {
+                if (this._proxy) {
+                  this._proxy.soundEmittersVisible = !this._proxy.soundEmittersVisible;
+                }
+                return true;
+              },
+              checked: () => this._proxy?.soundEmittersVisible ?? true
             },
             {
               label: 'Texture viewer',
@@ -2217,6 +2238,7 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
     eventBus.on('edit_material_function', this.editMaterialFunction, this);
     eventBus.on('edit_ui', this.editUI, this);
     eventBus.on('edit_image_atlas', this.editImageAtlas, this);
+    eventBus.on('edit_sound_bank', this.editSoundBank, this);
     eventBus.on('edit_languages', this.editLanguages, this);
     this.reset();
     this._sceneHierarchy!.selectNode(this.controller.model.scene.rootNode);
@@ -2256,6 +2278,7 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
     eventBus.off('edit_material_function', this.editMaterialFunction, this);
     eventBus.off('edit_ui', this.editUI, this);
     eventBus.off('edit_image_atlas', this.editImageAtlas, this);
+    eventBus.off('edit_sound_bank', this.editSoundBank, this);
     eventBus.off('edit_languages', this.editLanguages, this);
     eventBus.off('edit_primitive', this.editPrimitive, this);
     this.endEditAll();
@@ -2278,6 +2301,7 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
           this._propGrid.refresh();
         }
       };
+      this._soundEmitterGizmo = new SoundEmitterGizmo(this._postGizmoRenderer);
       this.updateGizmoTransformSpace();
       this._leftDockPanel = new DockPannel(
         0,
@@ -2376,6 +2400,8 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
       this._navMeshGizmo = null;
       NavMeshService.context = null;
       NavMeshService.onStateChanged = null;
+      this._soundEmitterGizmo?.dispose();
+      this._soundEmitterGizmo = null;
       this._postGizmoRenderer.dispose();
       this._postGizmoRenderer = null;
     }
@@ -2731,6 +2757,18 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
     this._navMeshGizmo?.updateLinks(
       (this.controller.model.scene?.navLinks ?? []).filter((link) => !link.hidden)
     );
+    this._soundEmitterGizmo?.update(
+      this.controller.model.scene,
+      this.getSelectedSceneNodes(),
+      this.controller.model.scene?.mainCamera ?? null,
+      this._proxy?.getSoundEmitterProxies()
+    );
+    // Sounds tried out in the editor are heard from the viewport camera
+    const listener = getEngine().audio.listener;
+    const viewCamera = this.controller.model.scene?.mainCamera ?? null;
+    if (listener.target !== viewCamera) {
+      listener.target = viewCamera;
+    }
     const inspectedObj = this._propGrid.currentObject;
     if (inspectedObj instanceof JointDynamicsModifier) {
       this.selectSpringBone(inspectedObj);
@@ -3545,6 +3583,11 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
   private editImageAtlas(path: string) {
     Dialog.editImageAtlas(path).catch((err) => {
       void DlgMessage.messageBox('Error', `Open image atlas failed: ${err}`);
+    });
+  }
+  private editSoundBank(path: string) {
+    Dialog.editSoundBank(path).catch((err) => {
+      void DlgMessage.messageBox('Error', `Open sound bank failed: ${err}`);
     });
   }
   private editLanguages(path?: string, key?: string) {
@@ -4424,7 +4467,8 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
       (this._postGizmoRenderer.node ||
         this._postGizmoRenderer.drawGrid ||
         this._colliderGizmo?.active ||
-        this._navMeshGizmo?.active)
+        this._navMeshGizmo?.active ||
+        this._soundEmitterGizmo?.active)
     ) {
       this._postGizmoRenderer.camera = camera;
       compositor.appendPostEffect(this._postGizmoRenderer);

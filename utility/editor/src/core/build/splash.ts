@@ -5,6 +5,8 @@ import { ENGINE_LOGO_SVG } from './splash_logo';
 const ID = 'zephyr-splash';
 /** Class fading the splash screen out */
 const HIDDEN_CLASS = `${ID}-hidden`;
+/** Class of the splash screen waiting for a click */
+const PROMPT_CLASS = `${ID}-prompt`;
 /** Global the splash screen script puts its {@link LoadingScreen} in */
 export const SPLASH_SCREEN_GLOBAL = 'zephyrLoadingScreen';
 
@@ -24,7 +26,9 @@ function parseColor(color: string): [number, number, number] {
 
 /**
  * The editor's default splash screen: the engine logo, a progress bar, shown once there is
- * progress to show, and a message line.
+ * progress to show, and a message line. Besides {@link LoadingScreen} it has
+ * `prompt(text): Promise<void>`, which shows the text in place of the progress until the user
+ * clicks or presses a key.
  *
  * @remarks
  * `style` goes in the head and `markup` first in the body, so the browser draws it
@@ -85,6 +89,17 @@ export function generateSplashScreenHTML(background: string) {
         white-space: pre-wrap;
         opacity: 0.7;
       }
+      #${ID}.${PROMPT_CLASS} {
+        cursor: pointer;
+      }
+      #${ID}.${PROMPT_CLASS} #${ID}-message {
+        font-size: 18px;
+        animation: ${ID}-pulse 1.6s ease-in-out infinite;
+      }
+      @keyframes ${ID}-pulse {
+        0%, 100% { opacity: 1; }
+        50% { opacity: 0.45; }
+      }
     </style>`;
   const markup = `<div id="${ID}" role="status" aria-live="polite">
       <div id="${ID}-logo">${ENGINE_LOGO_SVG}</div>
@@ -105,9 +120,29 @@ export function generateSplashScreenHTML(background: string) {
           setMessage(text) {
             message.textContent = text;
           },
+          prompt(text) {
+            // Waits for a click or a key: browsers let a page play sound once the user interacts with it
+            progress.hidden = true;
+            message.textContent = text;
+            root.classList.add('${PROMPT_CLASS}');
+            return new Promise((resolve) => {
+              const done = (event) => {
+                if (event.type === 'keydown' && event.key === 'Escape') {
+                  return;
+                }
+                window.removeEventListener('click', done, true);
+                window.removeEventListener('keydown', done, true);
+                root.classList.remove('${PROMPT_CLASS}');
+                resolve();
+              };
+              window.addEventListener('click', done, true);
+              window.addEventListener('keydown', done, true);
+            });
+          },
           showError(text) {
             // Failures after the splash screen is gone are not startup failures
             if (!hidden) {
+              root.classList.remove('${PROMPT_CLASS}');
               root.setAttribute('role', 'alert');
               progress.remove();
               message.textContent = 'Startup failed: ' + text;

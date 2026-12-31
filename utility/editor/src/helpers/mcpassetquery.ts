@@ -3,6 +3,7 @@
  * describe one asset (size, dimensions, triangle counts, bounds, what it uses and what uses it)
  */
 import { getAtlasInfo } from './mcpatlas';
+import { getAudioAssetInfo } from './mcpaudio';
 import { getLanguageFileInfo } from './mcplanguage';
 import { getUIInfo } from './mcpui';
 import { AssetReferenceService, REFERENCING_EXTENSIONS } from '../core/services/assetreferences';
@@ -46,7 +47,7 @@ const ASSET_TYPES: Record<string, string[]> = {
   hair: ['.hair', '.zhair', '.abc', '.zabc'],
   navmesh: ['.znav'],
   font: ['.ttf', '.otf'],
-  audio: ['.wav', '.mp3'],
+  audio: ['.wav', '.mp3', '.ogg', '.oga', '.opus', '.m4a', '.aac', '.flac', '.weba', '.zsnd'],
   video: ['.mp4'],
   data: ['.json', '.txt']
 };
@@ -377,6 +378,8 @@ export async function getAssetInfo(params: any) {
       Object.assign(info, await getUIInfo(path));
     } else if (type === 'atlas') {
       Object.assign(info, await getAtlasInfo(path));
+    } else if (type === 'audio') {
+      Object.assign(info, await getAudioAssetInfo(path));
     } else if (type === 'language') {
       Object.assign(info, await getLanguageFileInfo(path));
     } else if (type === 'script' || type === 'data') {

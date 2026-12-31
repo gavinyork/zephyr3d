@@ -47,6 +47,7 @@ const projectSettings = obj(
     languages: arr(str('Path of a .zlang file'), 'Its languages, the default one first; see language_edit'),
     default_splash: bool('Whether the build shows the engine splash screen while starting'),
     splash_background: str("Splash screen color as #rrggbb; '' for the default"),
+    audio_unlock_prompt: str('When the build asks the player to click before it starts: auto, always or never'),
     preferred_rhi: arr(
       str('WebGPU or WebGL2'),
       'Rendering backends the build may use, in order of preference'
@@ -282,7 +283,7 @@ export default {
         layers: int('Layers of an array texture'),
         format: str('Texture pixel format'),
         mip_levels: int('Mip levels of the texture'),
-        import_settings: any('Import settings of the texture, as an object'),
+        import_settings: any('Import settings of the texture or audio file, as an object'),
         vertex_count: int('Vertices of the mesh'),
         triangle_count: int(
           'Triangles of the mesh or of all meshes of the prefab; null when not a triangle list'

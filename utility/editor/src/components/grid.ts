@@ -1991,7 +1991,8 @@ export class PropertyEditor extends Observable<{
                 this.inspectGroup(owner);
                 tmpProperty.str[0] = '';
                 Promise.resolve(value.set.call(object, tmpProperty)).then(() => {
-                  this.invalidateRows();
+                  // Other properties may show or hide with this one
+                  this.refresh();
                   this.dispatchEvent('object_property_changed', object, value);
                 });
               }
@@ -2339,7 +2340,7 @@ export class PropertyEditor extends Observable<{
               if (dropped instanceof SceneNode) {
                 value.str[0] = dropped?.persistentId ?? '';
                 Promise.resolve(prop.set.call(obj, value as RequireOptionals<PropertyValue>)).then(() => {
-                  this.invalidateRows();
+                  this.refresh();
                   this.dispatchEvent('object_property_changed', obj, prop);
                 });
               }
@@ -2359,7 +2360,7 @@ export class PropertyEditor extends Observable<{
               if (payload) {
                 value.str[0] = data[0].path;
                 Promise.resolve(prop.set.call(obj, value as RequireOptionals<PropertyValue>)).then(() => {
-                  this.invalidateRows();
+                  this.refresh();
                   this.dispatchEvent('object_property_changed', obj, prop);
                 });
               }

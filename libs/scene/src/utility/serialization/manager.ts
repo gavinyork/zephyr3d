@@ -97,6 +97,7 @@ import { getNavAgentClass, getNavAreaCostClass } from './scene/nav_agent';
 import { getNavAreaVolumeClass } from './scene/nav_area_volume';
 import { getNavLinkClass } from './scene/nav_link';
 import { getNavMeshVolumeClass } from './scene/navmesh_volume';
+import { getSoundEmitterClass } from './scene/sound_emitter';
 import { getMSDFTextClass, getMSDFTextSpriteClass, getTextSpriteClass } from './scene/text';
 import {
   getAnimationClass,
@@ -422,6 +423,7 @@ export class ResourceManager {
         getNavMeshVolumeClass(),
         getNavAreaVolumeClass(),
         getNavLinkClass(),
+        getSoundEmitterClass(),
         getCameraClass(),
         getPerspectiveCameraClass(),
         getOrthoCameraClass(),

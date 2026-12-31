@@ -49,6 +49,7 @@ import { FontAsset } from '../text';
 import type { MeshLodSettings } from './mesh_lod_builder';
 import type { AssetRequest, AssetRequestType } from './asset_preload';
 import { getRecordableOptions } from './asset_preload';
+import { AudioClip } from '../audio/clip';
 import { ImageAtlas, parseImageAtlas } from './image_atlas';
 
 /**
@@ -113,19 +114,23 @@ export type TextureFetchOptions<T extends BaseTexture> = BaseFetchOptions & {
  * Kinds of asset an {@link AssetSourceResolver} is asked about.
  * @public
  */
-export type AssetSourceKind = 'texture' | 'primitive';
+export type AssetSourceKind = 'texture' | 'primitive' | 'audio';
 
 /**
  * Supplies the data an asset is actually loaded from, in place of the file at
- * its path. The editor answers with compressed derived copies of source images
- * and meshes; a build answers from the manifest of the files it shipped.
+ * its path. The editor answers with compressed derived copies of source images,
+ * meshes and audio files; a build answers from the manifest of the files it shipped.
  * Returning null loads the file at the path as usual.
  * @public
  */
-export type AssetSourceResolver = (
-  url: string,
-  kind: AssetSourceKind
-) => Promise<Nullable<{ data: ArrayBuffer; mimeType: string }>>;
+export interface AssetSourceResolver {
+  (url: string, kind: AssetSourceKind): Promise<Nullable<{ data: ArrayBuffer; mimeType: string }>>;
+  /**
+   * Tells the path of the file the data is in, for what streams it from its URL instead of reading
+   * it whole, such as music. Null, or a resolver without this method, streams the file at the path.
+   */
+  locate?(url: string, kind: AssetSourceKind): Promise<Nullable<string>>;
+}
 
 export type ModelFetchOptions = BaseFetchOptions & {
   /**
@@ -228,7 +233,14 @@ type AssetCacheKind =
   | 'material'
   | 'primitive'
   | 'skeleton'
-  | 'json';
+  | 'json'
+  | 'audio';
+
+/**
+ * Decodes the contents of an audio file into a clip, null if it cannot be decoded.
+ * @public
+ */
+export type AudioClipDecoder = (data: ArrayBuffer, url: string) => Promise<Nullable<AudioClip>>;
 
 /**
  * Centralized asset manager for loading and caching resources.
@@ -247,12 +259,17 @@ type AssetCacheKind =
  */
 export class AssetManager {
   /**
-   * Optional redirect consulted before a texture or primitive is read, see
+   * Optional redirect consulted before a texture, primitive or audio file is read, see
    * {@link AssetSourceResolver}. Scene objects keep what they already loaded; call
    * invalidateAsset() on the path when the resolver's answer changes so later
    * loads pick it up.
    */
   assetSourceResolver: Nullable<AssetSourceResolver> = null;
+  /**
+   * Decodes audio files for {@link AssetManager.fetchAudioClip}; set by the audio system of the
+   * engine, null while there is no audio output.
+   */
+  audioDecoder: Nullable<AudioClipDecoder> = null;
   /** Where an asset is now, for cache keys: a moved one is the same asset under its old path */
   private resolveUrl(url: string, options?: BaseFetchOptions) {
     return (options?.overrideVFS ?? this.vfs).redirects
@@ -270,6 +287,19 @@ export class AssetManager {
     } catch (err) {
       console.warn(`Asset source resolver failed for ${url}, loading the file itself: ${err}`);
       return null;
+    }
+  }
+  /**
+   * Path of the file an asset is actually loaded from, for streaming it
+   * @internal
+   */
+  async locateAssetSource(url: string, kind: AssetSourceKind): Promise<string> {
+    url = this.resolveUrl(url);
+    try {
+      return (await this.assetSourceResolver?.locate?.(url, kind)) ?? url;
+    } catch (err) {
+      console.warn(`Asset source resolver failed for ${url}, streaming the file itself: ${err}`);
+      return url;
     }
   }
   /** @internal */
@@ -335,6 +365,10 @@ export class AssetManager {
   /** Atlases by the JSON data they were made of */
   private readonly _imageAtlases: WeakMap<object, ImageAtlas> = new WeakMap();
   /** @internal */
+  private _audioClips: {
+    [url: string]: Promise<Nullable<AudioClip>> | AudioClip;
+  };
+  /** @internal */
   private readonly _vfsIds = new WeakMap<VFS, number>();
   private _nextVfsId = 1;
   private readonly _cacheKeysByPath: Map<string, Set<string>>;
@@ -359,6 +393,7 @@ export class AssetManager {
     this._fontAssets = {};
     this._textDatas = {};
     this._jsonDatas = {};
+    this._audioClips = {};
     this._cacheKeysByPath = new Map();
     this._cachePathByKey = new Map();
     this._requestListeners = new Set();
@@ -379,6 +414,15 @@ export class AssetManager {
   /** Stops a listener added by {@link AssetManager.addRequestListener} */
   removeRequestListener(listener: (request: AssetRequest) => void) {
     this._requestListeners.delete(listener);
+  }
+  /**
+   * @internal Reports a fetch to the request listeners without making it: one the scene makes only
+   * when it runs, listed by the editor that loads it without running it
+   */
+  _recordRequest(type: AssetRequestType, url: string) {
+    if (this._requestListeners.size > 0) {
+      this.notifyRequest(type, this.resolveUrl(url), undefined);
+    }
   }
   /** @internal */
   private notifyRequest(type: AssetRequestType, url: string, options: unknown, replayable = true) {
@@ -425,6 +469,7 @@ export class AssetManager {
     this._binaryDatas = {};
     this._textDatas = {};
     this._jsonDatas = {};
+    this._audioClips = {};
     this._cacheKeysByPath.clear();
     this._cachePathByKey.clear();
   }
@@ -510,6 +555,8 @@ export class AssetManager {
         return this._skeletons;
       case 'json':
         return this._jsonDatas;
+      case 'audio':
+        return this._audioClips;
     }
   }
   // Scope requests to the file system that supplies their bytes. Explicit overrides
@@ -767,6 +814,64 @@ export class AssetManager {
   getFontAsset(url: string, options?: BaseFetchOptions): Nullable<FontAsset> {
     const hash = this.getScopedCacheKey(this.resolveUrl(url, options), options);
     return this._fontAssets[hash] instanceof Promise ? null : (this._fontAssets[hash] ?? null);
+  }
+  /**
+   * Fetches an audio file decoded into a clip, ready to play.
+   *
+   * @remarks
+   * Clips are cached until {@link AssetManager.releaseAudioClip}, as decoding takes time;
+   * a minute of stereo sound takes about 20 MB of memory decoded.
+   *
+   * @param url - Resource URL or VFS path.
+   * @returns The clip, or null if the file cannot be read or decoded, or there is no audio output.
+   */
+  async fetchAudioClip(url: string, options?: BaseFetchOptions): Promise<Nullable<AudioClip>> {
+    url = this.resolveUrl(url, options);
+    this.notifyRequest('audio', url, options);
+    const decoder = this.audioDecoder;
+    if (!decoder) {
+      return null;
+    }
+    const hash = this.getScopedCacheKey(url, options, true);
+    let P = this._audioClips[hash];
+    if (P instanceof AudioClip) {
+      return P;
+    }
+    if (!P) {
+      P = this.loadAudioData(url, options?.overrideVFS).then((data) => (data ? decoder(data, url) : null));
+      this.cacheRequest('audio', hash, url, P);
+      const clip = await P;
+      if (clip && this._audioClips[hash] === P) {
+        this._audioClips[hash] = clip;
+      }
+      return clip;
+    }
+    return P;
+  }
+  /**
+   * Gets an audio clip already loaded by {@link AssetManager.fetchAudioClip}.
+   * @param url - Resource URL or VFS path.
+   * @returns The clip, or null if it is not cached or still loading.
+   */
+  getAudioClip(url: string, options?: BaseFetchOptions): Nullable<AudioClip> {
+    const cached = this._audioClips[this.getScopedCacheKey(this.resolveUrl(url, options), options, true)];
+    return cached instanceof AudioClip ? cached : null;
+  }
+  private async loadAudioData(url: string, vfs?: VFS): Promise<Nullable<ArrayBuffer>> {
+    return (
+      (await this.resolveAssetSource(url, 'audio', vfs))?.data ?? (await this.loadBinaryData(url, null, vfs))
+    );
+  }
+  /**
+   * Drops an audio clip from the cache, so its memory can be freed once nothing plays it.
+   * @param url - Resource URL or VFS path.
+   * @returns `true` if a cache entry existed and was removed.
+   */
+  releaseAudioClip(url: string, options?: BaseFetchOptions) {
+    return this.removeCacheEntry(
+      'audio',
+      this.getScopedCacheKey(this.resolveUrl(url, options), options, true)
+    );
   }
   async fetchBluePrint(url: string, options?: BaseFetchOptions) {
     url = this.resolveUrl(url, options);

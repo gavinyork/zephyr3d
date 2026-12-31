@@ -105,7 +105,7 @@ export default {
   node_get_classes: wrapped(arr(str('Node class name'), 'Node classes the editor reports')),
   node_get_class: result({
     node_class: str(
-      'Class of the node: SceneNode, Mesh, Water, LocalFogVolume, NavMeshVolume, NavAreaVolume, NavLink, BatchGroup, ClipmapTerrain, FoliageSystem, Camera, PerspectiveCamera, OrthoCamera, DirectionalLight, PointLight, SpotLight, RectLight, ParticleSystem or ParticleEmitter'
+      'Class of the node: SceneNode, Mesh, Water, LocalFogVolume, NavMeshVolume, NavAreaVolume, NavLink, SoundEmitter, BatchGroup, ClipmapTerrain, FoliageSystem, Camera, PerspectiveCamera, OrthoCamera, DirectionalLight, PointLight, SpotLight, RectLight, ParticleSystem or ParticleEmitter'
     )
   }),
   node_create: result({

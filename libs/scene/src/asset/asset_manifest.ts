@@ -14,6 +14,8 @@ export interface AssetManifest {
   textures: Record<string, string>;
   /** Primitive (.zmsh) source path to shipped path */
   primitives?: Record<string, string>;
+  /** Audio file source path to shipped path */
+  audio?: Record<string, string>;
   /**
    * Paths of the baked mesh fields (`.zsdf` under {@link MESH_SDF_DIR}) the build
    * ships. A mesh whose field is not listed has none, so the player does not ask
@@ -45,10 +47,12 @@ const MIME_BY_EXTENSION: Record<string, string> = { '.ktx2': 'image/ktx2' };
 export function createManifestSourceResolver(vfs: VFS, manifest: AssetManifest): AssetSourceResolver {
   const tables: Record<AssetSourceKind, Record<string, string>> = {
     texture: manifest?.textures ?? {},
-    primitive: manifest?.primitives ?? {}
+    primitive: manifest?.primitives ?? {},
+    audio: manifest?.audio ?? {}
   };
-  return async (url: string, kind: AssetSourceKind) => {
-    const target = tables[kind]?.[vfs.normalizePath(url)];
+  const locate = async (url: string, kind: AssetSourceKind) => tables[kind]?.[vfs.normalizePath(url)] ?? null;
+  const resolve = async (url: string, kind: AssetSourceKind) => {
+    const target = await locate(url, kind);
     if (!target) {
       return null;
     }
@@ -56,6 +60,7 @@ export function createManifestSourceResolver(vfs: VFS, manifest: AssetManifest):
     const mimeType = MIME_BY_EXTENSION[target.slice(dot).toLowerCase()] ?? vfs.guessMIMEType(target);
     return { data: (await vfs.readFile(target, { encoding: 'binary' })) as ArrayBuffer, mimeType };
   };
+  return Object.assign(resolve, { locate });
 }
 
 /**

@@ -33,6 +33,7 @@ import {
   NavMeshVolume,
   NavAreaVolume,
   NavLink,
+  SoundEmitter,
   ParticleSystem,
   ParticleEmitter,
   BatchGroup,
@@ -87,6 +88,7 @@ import { getAssetInfo, searchAssets } from './mcpassetquery';
 import { callAssetReferenceTool } from './mcpassetreferences';
 import { AssetReferenceService } from '../core/services/assetreferences';
 import { generateTexture } from './mcptexture';
+import { callAudioTool } from './mcpaudio';
 import { callUITool } from './mcpui';
 import { saveAllSessions } from '../core/services/editedassets';
 import { LanguageSessions } from '../core/services/languagesessions';
@@ -170,6 +172,7 @@ type NodeClass =
   | 'NavMeshVolume'
   | 'NavAreaVolume'
   | 'NavLink'
+  | 'SoundEmitter'
   | 'BatchGroup'
   | 'ClipmapTerrain'
   | 'FoliageSystem'
@@ -736,6 +739,7 @@ const creatableNodeClasses: Record<string, new (scene: Scene) => SceneNode> = {
   NavMeshVolume,
   NavAreaVolume,
   NavLink,
+  SoundEmitter,
   ParticleSystem,
   ParticleEmitter,
   BatchGroup,
@@ -1212,13 +1216,15 @@ export function getNodeClassName(node: SceneNode): NodeClass {
                               ? 'NavAreaVolume'
                               : node.isNavLink()
                                 ? 'NavLink'
-                                : node instanceof PerspectiveCamera
-                                  ? 'PerspectiveCamera'
-                                  : node instanceof OrthoCamera
-                                    ? 'OrthoCamera'
-                                    : node.isCamera()
-                                      ? 'Camera'
-                                      : 'SceneNode';
+                                : node instanceof SoundEmitter
+                                  ? 'SoundEmitter'
+                                  : node instanceof PerspectiveCamera
+                                    ? 'PerspectiveCamera'
+                                    : node instanceof OrthoCamera
+                                      ? 'OrthoCamera'
+                                      : node.isCamera()
+                                        ? 'Camera'
+                                        : 'SceneNode';
 }
 
 function vec3ToArray(vec: { x: number; y: number; z: number }): [number, number, number] {
@@ -1645,7 +1651,13 @@ async function openPlayWindow(editor: Editor, params: any): Promise<any> {
   // Still unsettled when the time is up, the play window opens anyway: a scene that keeps
   // compiling would otherwise never play
   const settle = await waitForViewportSettled(editor, settleTimeout);
-  const opened = await play.open({ url: url.toString(), width, height, show: !hidden });
+  const opened = await play.open({
+    url: url.toString(),
+    width,
+    height,
+    show: !hidden,
+    audible: params.audible === true
+  });
   if (!opened.ok) {
     return { err: opened.err ?? 'The play window could not be opened' };
   }
@@ -3553,6 +3565,11 @@ ${err.stack}`
       return await getAssetInfo(params);
     case 'texture_generate':
       return await generateTexture(params);
+    case 'audio_get_info':
+    case 'audio_pack_bank':
+    case 'audio_set_compression':
+      // Cue fields are given as they are in the file
+      return new VerbatimJson((await callAudioTool(method, params)) as JsonValue);
     case 'ui_create':
     case 'ui_get_tree':
     case 'ui_edit':
@@ -4705,6 +4722,7 @@ ${err.stack}`
         'NavMeshVolume',
         'NavAreaVolume',
         'NavLink',
+        'SoundEmitter',
         'BatchGroup',
         'ClipmapTerrain',
         'FoliageSystem',

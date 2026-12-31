@@ -89,10 +89,12 @@ The raw-bridge escape hatches `editor_call` and `editor_eval` are rejected by
 `tools/call` and `call_tool` unless the editor is started with `EDITOR_MCP_ENABLE_UNSAFE_TOOLS=1`.
 
 The `play` toolset (`play_start`, `play_step`, `play_input`, `play_walk_to`, `play_query`,
-`play_logs`, `play_screenshot`, `play_status`, `play_stop`) runs a saved scene in a separate play window that
-the main process opens and destroys on request of the editor page. The play page connects to the
-MCP bridge in the `play` role with a token issued per session, never with the editor's token, and
-only answers play requests. Play windows of a headless editor stay hidden.
+`play_logs`, `play_audio_state`, `play_screenshot`, `play_status`, `play_stop`) runs a saved scene in a
+separate play window that the main process opens and destroys on request of the editor page. The play
+page connects to the MCP bridge in the `play` role with a token issued per session, never with the
+editor's token, and only answers play requests. Play windows of a headless editor stay hidden.
+Play windows are muted unless `play_start` is given `audible: true`, and so are the hidden windows
+that check builds; their sounds still play, so the audio state reads the same.
 
 The worker serves the English guides (`docs_list_guides`, `docs_search_guides`, `docs_read_guide`)
 from `apps/doc/web/en` when it runs from a checkout, else from `dist/assistant/zephyr-guides.json`,

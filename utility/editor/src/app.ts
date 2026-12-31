@@ -166,7 +166,9 @@ const editorApp = new Application({
     VFS: ProjectService.VFS,
     scriptsRoot: '/assets',
     editorMode,
-    enabled: !!project
+    enabled: !!project,
+    // Captures run without anyone listening
+    audio: headless ? { enabled: false } : undefined
   }
 });
 
