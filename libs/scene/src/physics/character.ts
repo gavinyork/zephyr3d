@@ -53,9 +53,13 @@ export interface CharacterSettings {
  *
  * Setting the node's position teleports the character: it is there at once,
  * from any update, having collided with nothing on the way, and it is up to the
- * caller that it overlaps nothing where it lands. {@link
+ * caller that it is not put into a wall. {@link
  * CharacterController.isGrounded} and {@link CharacterController.groundNormal}
  * keep what the last move found until the next one.
+ *
+ * Other characters, and bodies moved by scripts such as doors, may come to
+ * overlap it. The next moves take it out of them, moves of no length too, as
+ * long as there is room; a character that is never moved stays where it is.
  *
  * It pushes dynamic bodies it walks into, and raises trigger events like any
  * physics object. Contacts between it and static things may not be reported,
