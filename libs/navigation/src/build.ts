@@ -2,11 +2,11 @@ import type { AABB } from '@zephyr3d/base';
 import type { NavMeshSettings, NavMeshTile, NavMeshVolume } from '@zephyr3d/scene';
 import { NavMeshData } from '@zephyr3d/scene';
 import type { TileDivider, TileGrid } from './geometry';
-import { EVERYWHERE, getTilesAround, makeTileGrid, NavGeometry } from './geometry';
+import { EVERYWHERE, getTilesAround, makeInput, makeTileGrid, NavGeometry } from './geometry';
 import { getLoadedNavigation } from './init';
 import type { CollectedGeometry } from './sources';
 import { collectGeometry } from './sources';
-import type { TileInput, TileOutput } from './tile_builder';
+import type { TileOutput } from './tile_builder';
 import { buildTile } from './tile_builder';
 import { splitIdBits } from './tile_ids';
 import { getWorkerLimit, TileWorkers } from './tile_workers';
@@ -186,23 +186,6 @@ export function packMarks(grid: TileGrid, marks: CollectedGeometry['marks']) {
     }
   }
   return new Uint32Array(packed);
-}
-
-/** What a tile is built from, or null if there is nothing. @internal */
-export function makeInput(grid: TileGrid, divider: TileDivider, index: number): TileInput | null {
-  const x = index % grid.columns;
-  const z = Math.floor(index / grid.columns);
-  const content = divider.get(x, z);
-  return (
-    content && {
-      x,
-      z,
-      settings: grid.settings,
-      boundsMin: grid.boundsMin,
-      boundsMax: grid.boundsMax,
-      ...content
-    }
-  );
 }
 
 /** Builds tiles, each by the next worker that has nothing to do. */

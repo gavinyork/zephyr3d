@@ -18,11 +18,11 @@ Call `move` once per simulation step:
 
 `move(displacement)` takes the world space movement wanted for this step, works out the corrected result at once, moves the node, and returns:
 
-- `movement`: how far it actually moved;
-- `grounded` / `groundNormal`: whether it stands on something, and which way that faces;
+- `movement`: how far it actually moved, not counting how far a platform took it;
+- `grounded` / `groundNormal` / `groundVelocity`: whether it stands on something, which way that faces, and how fast it goes;
 - `collisions`: what the move ran into (`collider`, `node`, `point`, `normal`).
 
-The latest result is also available as `controller.isGrounded` and `controller.groundNormal`.
+The latest result is also available as `controller.isGrounded`, `controller.groundNormal` and `controller.groundVelocity`.
 
 ---
 
@@ -40,6 +40,21 @@ controller.move(new Vector3(vx * dt, vy * dt, vz * dt));
 ```
 
 **Keep a small downward speed while grounded (-1 above)** rather than 0: the controller only snaps to the ground, and slides down slopes that are too steep, when it is moving down.
+
+---
+
+## Lifts, Turntables and Rafts
+
+What moves takes along the characters that stand on it, and turns them with it. There is nothing to write for that. A platform is a node with a kinematic rigid body, and a script just moves the node:
+
+<<< @/../src/tut-80/main.js#platforms
+
+Nodes with a collider and no rigid body take characters along as well, and so do dynamic bodies such as crates and vehicles. Characters walk on all of them as on any ground, and also go along in steps in which `move` is not called.
+
+- Once off the platform, a character does not keep its speed by itself. Add `controller.groundVelocity` to a jump, or the platform moves away from under it. The example does so in the `move` code above.
+- Where a wall or a ceiling is in the way, the character stays there and the platform goes on under it.
+- If a script sets which way the character looks, that counts.
+- A character that stands on the head of another is not taken along.
 
 ---
 

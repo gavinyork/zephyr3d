@@ -153,6 +153,8 @@ export interface BackendBody {
   getRotation(out: Quaternion): Quaternion;
   getLinearVelocity(out: Vector3): Vector3;
   setLinearVelocity(v: Vector3): void;
+  /** How fast the body moves at a point in world space, turning included. */
+  getVelocityAt(point: Vector3, out: Vector3): Vector3;
   getAngularVelocity(out: Vector3): Vector3;
   setAngularVelocity(v: Vector3): void;
   /** Sets the force and torque applied during the following steps, replacing earlier ones. */
@@ -213,6 +215,8 @@ export interface CharacterHit {
 export interface CharacterMove {
   movement: Vector3;
   grounded: boolean;
+  /** Key of the collider it stands on, or null when not grounded. */
+  ground: number | null;
   hits: CharacterHit[];
 }
 
@@ -221,6 +225,11 @@ export interface BackendCharacter {
   configure(settings: CharacterSettings): void;
   /** Works out how far a collider can go towards `desired`, sliding and stepping. */
   move(collider: BackendCollider, desired: Vector3, filter: QueryPredicate): CharacterMove;
+  /**
+   * Works out how far a collider gets when what it stands on takes it along by `displacement`:
+   * past what is in the way, without stepping up, looking for the ground or pushing anything.
+   */
+  carry(collider: BackendCollider, displacement: Vector3, filter: QueryPredicate): Vector3;
   /** Forgets what the character stood on: it was put somewhere else, not moved there. */
   reset?(): void;
   dispose(): void;

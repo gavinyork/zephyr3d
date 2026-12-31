@@ -115,6 +115,7 @@ agent.on('linkstart', (crossing) => {
 ```
 - `Capacity` 1 for a ladder or anything else as narrow: one at a time, whichever way; the others stand in line clear of its ends. 0, the default, lets any number on it.
 - When a character does not get across (knocked off, something in the way, no key), call `crossing.fail()` instead of `finish()`, also without `takeOver()`: it looks for another way from where it is and leaves this link aside for 5 seconds, or as many as passed. Never leave a crossing taken over without either: the character, and those in line, would wait forever.
+- A lift: a link between the two floors with `Capacity` 1. In `linkstart` take over, wait for the lift, walk the character onto it with `character.move`, wait until it is up (the lift takes the character along), walk it off, then `finish()`.
 - Both the link and the agent tell of `linkstart` and `linkend`. `agent.crossing` is the link it is on, for animations: `agent.crossing?.link.motion === 'climb'`. A character stopped or sent elsewhere on a link gets to its end first.
 - On a link a character collides with nothing: put the ends where nothing is in between.
 

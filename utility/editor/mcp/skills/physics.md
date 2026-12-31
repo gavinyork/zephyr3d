@@ -72,6 +72,7 @@ Write and attach with `script_write_source` and `node_attach_script`; check with
 - Dynamic body, `host.physics.body`: `applyForce`, `applyImpulse`, `applyTorque`, `applyTorqueImpulse`, `setLinearVelocity`, `getLinearVelocity`, `setAngularVelocity`, `wakeUp()`.
 - Kinematic body: move the node (`host.position.setXYZ(...)`); never forces or velocities.
 - Character, `host.physics.character.move(displacement)`: world-space movement for this step. It applies no gravity: keep a vertical speed yourself and use -1 m/s while `isGrounded`, so it stays on the ground. Do not set the node position except to teleport; turn it about Y only.
+- Lifts, turntables, rafts: a kinematic body whose node a script moves. Characters on it go along and turn with it without any code; do not parent them to it. In a jump add `controller.groundVelocity`, or the platform moves away from under them.
 - Events, `host.physics.on(name, ev => ...)`: `collisionenter`/`collisionstay`/`collisionexit`, `triggerenter`/`triggerexit`; `ev.otherNode`, `ev.impulse`, `ev.normal`. Raised on the node with the body or character (or holding static colliders), not on child collider nodes. Kinematic-static and character-static contacts raise no collision events.
 - Queries: `host.scene.physicsWorld.raycast(origin, dir, maxDistance, { layerMask, exclude: host.physics })` returns `{ node, point, normal, distance }` or null, as of the last step.
 

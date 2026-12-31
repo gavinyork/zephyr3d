@@ -105,6 +105,10 @@ interface BodyEntry {
    * the node's own.
    */
   stepFrom: Vector3 | null;
+  /** For a character's body: what takes it along; null while it is not on anything that may move. */
+  rides: Rides | null;
+  /** Where a kinematic body is to be at the end of the current step. */
+  stepTo: Pose | null;
   /** World matrix the node had after the last write-back or read, to spot teleports. */
   lastMatrix: Float32Array;
   /** A sleeping body has had its resting pose written and needs no more writes. */
@@ -131,6 +135,59 @@ interface ColliderEntry {
    * instead of being rebuilt every frame.
    */
   followFrom: Pose | null;
+  /** Where that body is to be at the end of the current step. */
+  stepTo: Pose | null;
+}
+
+/** Something a character stands on, and the pose of its body that goes with a position of the character. */
+interface Ride {
+  ground: ColliderEntry;
+  /** Null until the ground begins to move, as most never does. */
+  pose: Pose | null;
+  /** Whether something kept the character from going along: it is drawn where it is, not on the ground. */
+  held: boolean;
+}
+
+/**
+ * What takes a character along, for each position kept of it (`prev`, `curr` and `stepFrom` of its
+ * body), or null for one where it stands on nothing that may move.
+ *
+ * Those are positions of the simulation. The ground is seen elsewhere: where a script put its node
+ * in this frame, or between two steps. The character is drawn on it there, or it would slide to
+ * and fro on the ground by what the two are apart.
+ */
+interface Rides {
+  prev: Ride | null;
+  curr: Ride | null;
+  stepFrom: Ride | null;
+  /** How far the ground went under it by each of the last steps, latest last. */
+  ways: Vector3[];
+  /** What it was last drawn on, and the rotation that had. */
+  drawnOn: ColliderEntry | null;
+  drawnRotation: Quaternion;
+}
+
+/**
+ * Steps over which the speed of the ground is taken. What a script moves at frame rate goes by
+ * whole frames in a step, now more and now fewer of them.
+ */
+const RIDE_STEPS = 8;
+/** What moves like the ground, up to this share of its way, is not in the way of who it takes along. */
+const RIDE_TOLERANCE = 0.1;
+/** Shorter ways of the ground are rounding. */
+const RIDE_MIN = 1e-6;
+
+/** Where a point is after what it is fixed to has gone from one pose to another. */
+function follow(from: Pose, to: Pose, point: Vector3, out: Vector3) {
+  if (from.rotation.equalsTo(to.rotation, 0)) {
+    // Without a trace of rounding, so that nothing drifts on what stands still
+    return Vector3.sub(to.position, from.position, out).addBy(point);
+  }
+  const local = Quaternion.conjugate(from.rotation, tmpQuat).transform(
+    Vector3.sub(point, from.position, out),
+    out
+  );
+  return to.rotation.transform(local, out).addBy(to.position);
 }
 
 /** */
@@ -611,12 +668,14 @@ export class PhysicsSimulation
       this._fixedUpdate(fixed);
       // Characters put somewhere by the fixed update are there for the step
       this._syncCharacters();
+      this._carryCharacters(true);
       for (const entry of this._bodies.values()) {
         entry.component._applyStepInputs(entry.body);
       }
       this._updateVehicles(fixed);
       this._backend!.step(fixed, this._onCollision);
       this._captureDynamicPoses();
+      this._carryCharacters(false);
     }
     if (steps > 0) {
       for (const entry of this._bodies.values()) {
@@ -898,41 +957,33 @@ export class PhysicsSimulation
       this._characters.set(component, controller);
     }
     const host = component.node!;
-    const pose = readWorldPose(host, newPose());
+    const { position, rotation } = bodyEntry.curr;
     if (!translationEquals(bodyEntry.lastMatrix, host)) {
       // Moved by something else since: start from where the node is.
-      this._teleport(bodyEntry, pose);
+      this._teleport(bodyEntry, readWorldPose(host, newPose()));
       controller.reset?.();
     } else {
       // The node shows a position between steps: go on from the simulated one.
       // Its rotation is the node's, set by scripts as they like.
-      pose.position.set(bodyEntry.curr.position);
+      readWorldPose(host, tmpPose);
+      rotation.set(tmpPose.rotation);
     }
-    bodyEntry.stepFrom ??= bodyEntry.curr.position.clone();
-    const ownKey = colliderEntry.key;
-    const layer = component.layer;
-    const result = controller.move(colliderEntry.collider, displacement, (key) => {
-      const entry = this._byKey.get(key);
-      return (
-        !!entry &&
-        key !== ownKey &&
-        entry.owner !== bodyEntry &&
-        this.getLayerCollision(layer, entry.component.layer)
-      );
-    });
-    pose.position.addBy(result.movement);
+    bodyEntry.stepFrom ??= position.clone();
+    const result = controller.move(
+      colliderEntry.collider,
+      displacement,
+      this._characterFilter(component, bodyEntry)
+    );
+    this._shiftCharacter(bodyEntry, result.movement);
     if (!this._inFixedUpdate) {
       // Moved at frame rate, not in a step: shown in full at once rather than
       // eased in over the next step.
       bodyEntry.prev.position.addBy(result.movement);
       bodyEntry.stepFrom.addBy(result.movement);
     }
-    host.setWorldPose(pose.position, pose.rotation);
-    bodyEntry.body.setPose(pose.position, pose.rotation);
-    copyPose(bodyEntry.curr, pose);
-    copyPose(bodyEntry.kinematicFrom, pose);
+    const groundVelocity = this._rideOn(component, bodyEntry, result.ground);
+    host.setWorldPose(position, rotation);
     storeMatrix(bodyEntry.lastMatrix, host);
-    this._backend!.syncColliders();
     let groundNormal: Vector3 | null = null;
     const collisions = [];
     for (const hit of result.hits) {
@@ -953,7 +1004,229 @@ export class PhysicsSimulation
     if (result.grounded && !groundNormal) {
       groundNormal = Vector3.axisPY();
     }
-    return { movement: result.movement, grounded: result.grounded, groundNormal, collisions };
+    return { movement: result.movement, grounded: result.grounded, groundNormal, groundVelocity, collisions };
+  }
+  /** What a character collides with. */
+  private _characterFilter(component: CharacterController, bodyEntry: BodyEntry) {
+    const { layer } = component;
+    return (key: number) => {
+      const entry = this._byKey.get(key);
+      return !!entry && entry.owner !== bodyEntry && this.getLayerCollision(layer, entry.component.layer);
+    };
+  }
+  /** Moves the body of a character, for the next move and for queries, but not its node. */
+  private _shiftCharacter(entry: BodyEntry, by: Vector3) {
+    const { position, rotation } = entry.curr;
+    position.addBy(by);
+    entry.body.setPose(position, rotation);
+    copyPose(entry.kinematicFrom, entry.curr);
+    this._backend!.syncColliders();
+  }
+
+  // ----------------------------------------------------- characters on moving ground
+
+  /** Notes what a character stands on after a move, and returns how fast that goes under it. */
+  private _rideOn(component: CharacterController, entry: BodyEntry, key: number | null) {
+    const velocity = new Vector3();
+    const ground = key === null ? null : (this._byKey.get(key) ?? null);
+    if (!ground || !this._takesAlong(ground, component)) {
+      if (entry.rides) {
+        entry.rides.curr = null;
+      }
+      return velocity;
+    }
+    const rides = (entry.rides ??= {
+      prev: null,
+      curr: null,
+      stepFrom: null,
+      ways: [],
+      drawnOn: null,
+      drawnRotation: new Quaternion()
+    });
+    const isNew = rides.curr?.ground !== ground;
+    if (isNew) {
+      rides.ways = [];
+    }
+    if (!ground.owner && !ground.followFrom) {
+      if (isNew) {
+        rides.curr = { ground, pose: null, held: false };
+      }
+      return velocity;
+    }
+    const pose = this._groundPose(ground);
+    rides.curr = { ground, pose, held: false };
+    const { position } = entry.curr;
+    if (rides.ways.length > 0) {
+      for (const way of rides.ways) {
+        velocity.addBy(way);
+      }
+      return velocity.scaleBy(1 / (rides.ways.length * this._fixedTimeStep));
+    }
+    const to = this._inFixedUpdate ? this._stepTarget(ground) : null;
+    return to
+      ? follow(pose, to, position, velocity)
+          .subBy(position)
+          .scaleBy(1 / this._fixedTimeStep)
+      : this._groundBody(ground).getVelocityAt(position, velocity);
+  }
+  /** Whether a character on a collider goes where that goes, if it ever does. */
+  private _takesAlong({ owner, component }: ColliderEntry, character: CharacterController) {
+    const node = owner ? owner.component.node! : component.node!;
+    const moves =
+      !owner ||
+      (owner.component.motionType !== 'static' && node.physics?.character?._ownedBody !== owner.component);
+    // As its child, it goes along anyway
+    return moves && !node.isParentOf(character.node);
+  }
+  /**
+   * The pose that goes with a position on some ground, or null while that has never moved. Asked for
+   * in every step and frame, so that the ground has not gone far when it is noted.
+   */
+  private _ridePose(ride: Ride) {
+    const { ground, pose } = ride;
+    if (!pose && (ground.followFrom || !matrixEquals(ground.lastMatrix, ground.component.node!))) {
+      ride.pose = this._groundPose(ground);
+    }
+    return ride.pose;
+  }
+  private _groundBody({ owner, implicitBody }: ColliderEntry) {
+    return owner?.body ?? implicitBody!;
+  }
+  /** Where a collider will be at the end of the step, or null when that is up to the physics. */
+  private _stepTarget({ owner, stepTo }: ColliderEntry) {
+    return owner ? (owner.component.motionType === 'kinematic' ? owner.stepTo : null) : stepTo;
+  }
+  /** Where what a character stands on is in the simulation. */
+  private _groundPose(ground: ColliderEntry) {
+    const body = this._groundBody(ground);
+    const pose = newPose();
+    body.getPosition(pose.position);
+    body.getRotation(pose.rotation);
+    return pose;
+  }
+  /**
+   * Takes characters along with what they stand on, all at once, so that they do not get in each
+   * other's way.
+   *
+   * @param isAhead - Before a step, along with what goes where a script has it go, so that they go
+   * with it during the step. After one, it is along with what the physics has moved.
+   */
+  private _carryCharacters(isAhead: boolean) {
+    for (const [component, controller] of this._characters) {
+      const entry = this._bodies.get(component._ownedBody);
+      const collider = this._colliders.get(component._ownedCollider)?.collider;
+      if (!controller || !collider || !entry?.rides?.curr) {
+        continue;
+      }
+      const { rides } = entry;
+      const ride = rides.curr!;
+      const { ground } = ride;
+      if (this._byKey.get(ground.key) !== ground) {
+        rides.curr = null;
+        continue;
+      }
+      const from = this._ridePose(ride);
+      const to = from && (isAhead ? this._stepTarget(ground) : this._groundPose(ground));
+      if (!to) {
+        continue;
+      }
+      const { position, rotation } = entry.curr;
+      const way = follow(from, to, position, new Vector3()).subBy(position);
+      if (isAhead) {
+        rides.ways.push(way);
+        if (rides.ways.length > RIDE_STEPS) {
+          rides.ways.shift();
+        }
+      }
+      if (way.magnitude < RIDE_MIN) {
+        // Adds up to the next time
+        continue;
+      }
+      const collides = this._characterFilter(component, entry);
+      const carried = controller.carry(
+        collider,
+        way,
+        (key) => collides(key) && !this._goesAlong(this._byKey.get(key)!, ground, position, way)
+      );
+      rides.curr = {
+        ground,
+        pose: { position: to.position.clone(), rotation: to.rotation.clone() },
+        held: Vector3.distance(carried, way) > way.magnitude * RIDE_TOLERANCE
+      };
+      if (isAhead) {
+        position.addBy(carried);
+        copyPose(entry.kinematicFrom, entry.curr);
+        entry.body.setKinematicTarget(position, rotation);
+      } else {
+        this._shiftCharacter(entry, carried);
+      }
+    }
+  }
+  /**
+   * Whether something moves as the ground of a character does: a part of the same thing, or something
+   * else that is on it. It only seems to be in the way, as it has not gone there yet.
+   */
+  private _goesAlong(other: ColliderEntry, ground: ColliderEntry, at: Vector3, way: Vector3) {
+    const { owner } = other;
+    if (other === ground || (owner && (owner === ground.owner || owner.rides?.curr?.ground === ground))) {
+      return true;
+    }
+    const to = this._stepTarget(other);
+    if (!to && owner?.component.motionType !== 'dynamic') {
+      return false;
+    }
+    const its = to
+      ? follow(this._groundPose(other), to, at, new Vector3()).subBy(at)
+      : owner!.body.getVelocityAt(at, new Vector3()).scaleBy(this._fixedTimeStep);
+    return Vector3.distance(its, way) <= way.magnitude * RIDE_TOLERANCE;
+  }
+  /** Where a character is seen at one of its positions, as what it stands on is drawn now. */
+  private _drawnPosition(position: Vector3, ride: Ride | null) {
+    const pose =
+      ride && !ride.held && this._byKey.get(ride.ground.key) === ride.ground ? this._ridePose(ride) : null;
+    return pose ? follow(pose, this._drawnPose(ride!.ground), position, new Vector3()) : position;
+  }
+  private _drawnPose({ owner, component }: ColliderEntry) {
+    const pose = newPose();
+    if (owner) {
+      return readWorldPose(owner.component.node!, pose);
+    }
+    getColliderWorldPose(component, pose.position, pose.rotation, tmpScale);
+    return pose;
+  }
+  /** How a character is turned once its ground has turned it as far as that has since it was last drawn. */
+  private _drawnRotation(host: SceneNode, rides: Rides | null) {
+    const ground = rides?.curr?.pose ? rides.curr.ground : null;
+    if (!ground || this._byKey.get(ground.key) !== ground) {
+      if (rides) {
+        rides.drawnOn = null;
+      }
+      return null;
+    }
+    const { rotation } = this._drawnPose(ground);
+    const last = rides!.drawnRotation;
+    if (rides!.drawnOn !== ground) {
+      rides!.drawnOn = ground;
+      last.set(rotation);
+      return null;
+    }
+    // It stays upright
+    const turn = Quaternion.multiply(
+      rotation,
+      Quaternion.conjugate(last, new Quaternion()),
+      new Quaternion()
+    );
+    const angle = 2 * Math.atan2(turn.y, turn.w);
+    if (Math.abs(Math.sin(angle / 2)) < 1e-6) {
+      return null;
+    }
+    last.set(rotation);
+    readWorldPose(host, tmpPose);
+    return Quaternion.multiply(
+      Quaternion.fromAxisAngle(Vector3.axisPY(), angle),
+      tmpPose.rotation,
+      new Quaternion()
+    );
   }
   _registerVehicle(component: Vehicle) {
     this._registeredVehicles.add(component);
@@ -1570,6 +1843,7 @@ export class PhysicsSimulation
     copyPose(entry.prev, pose);
     copyPose(entry.kinematicFrom, pose);
     entry.stepFrom?.set(pose.position);
+    entry.rides = null;
     storeMatrix(entry.lastMatrix, entry.component.node!);
     this._backend!.syncColliders();
   }
@@ -1597,6 +1871,8 @@ export class PhysicsSimulation
       curr: { position: pose.position.clone(), rotation: pose.rotation.clone() },
       kinematicFrom: { position: pose.position.clone(), rotation: pose.rotation.clone() },
       stepFrom: null,
+      rides: null,
+      stepTo: null,
       lastMatrix: new Float32Array(16),
       settled: false,
       disabled: false
@@ -1705,7 +1981,8 @@ export class PhysicsSimulation
       key: backend.colliderKey(collider),
       lastMatrix,
       scale,
-      followFrom: null
+      followFrom: null,
+      stepTo: null
     };
     this._colliders.set(component, entry);
     this._byKey.set(entry.key, entry);
@@ -1982,12 +2259,19 @@ export class PhysicsSimulation
         // A character's node shows a position between steps; its body stays
         // where the character last moved to.
         entry.body.setKinematicTarget(entry.curr.position, entry.curr.rotation);
+        if (entry.rides?.curr) {
+          // Before the step moves what has begun to move
+          this._ridePose(entry.rides.curr);
+        }
         continue;
       }
+      const to = (entry.stepTo ??= newPose());
       const target = readWorldPose(entry.component.node!, tmpPose);
       const from = entry.kinematicFrom;
       const p = Vector3.combine(from.position, target.position, 1 - t, t, tmpVec);
       const q = Quaternion.slerp(from.rotation, target.rotation, t, tmpQuat);
+      to.position.set(p);
+      to.rotation.set(q);
       entry.body.setKinematicTarget(p, q);
       if (t >= 1) {
         copyPose(from, target);
@@ -1999,6 +2283,9 @@ export class PhysicsSimulation
       const from = entry.followFrom!;
       const p = Vector3.combine(from.position, target.position, 1 - t, t, tmpVec);
       const q = Quaternion.slerp(from.rotation, target.rotation, t, tmpQuat);
+      const to = (entry.stepTo ??= newPose());
+      to.position.set(p);
+      to.rotation.set(q);
       entry.implicitBody!.setKinematicTarget(p, q);
       if (t >= 1) {
         copyPose(from, target);
@@ -2012,6 +2299,10 @@ export class PhysicsSimulation
         // A character moves in the fixed update before the step.
         entry.prev.position.set(entry.stepFrom);
         entry.stepFrom.set(entry.curr.position);
+        if (entry.rides) {
+          entry.rides.prev = entry.rides.stepFrom;
+          entry.rides.stepFrom = entry.rides.curr;
+        }
         continue;
       }
       if (entry.component.motionType !== 'dynamic') {
@@ -2023,14 +2314,12 @@ export class PhysicsSimulation
     }
   }
 
-  /** Writes dynamic bodies back to their nodes, `alpha` of the way from the previous step. */
+  /** Writes bodies back to their nodes, `alpha` of the way from the previous step. */
   private _writeBack(alpha: number) {
+    const characters: BodyEntry[] = [];
     for (const entry of this._bodies.values()) {
       if (entry.stepFrom) {
-        const host = entry.component.node!;
-        const p = Vector3.combine(entry.prev.position, entry.curr.position, 1 - alpha, alpha, tmpVec);
-        host.setWorldPose(p, null);
-        storeMatrix(entry.lastMatrix, host);
+        characters.push(entry);
         continue;
       }
       if (entry.component.motionType !== 'dynamic') {
@@ -2051,6 +2340,15 @@ export class PhysicsSimulation
         entry.settled = false;
       }
       storeMatrix(entry.lastMatrix, host);
+    }
+    // After what they stand on
+    for (const { component, prev, curr, rides, lastMatrix } of characters) {
+      const host = component.node!;
+      const from = this._drawnPosition(prev.position, rides?.prev ?? null);
+      const to = this._drawnPosition(curr.position, rides?.curr ?? null);
+      const p = Vector3.combine(from, to, 1 - alpha, alpha, tmpVec);
+      host.setWorldPose(p, this._drawnRotation(host, rides));
+      storeMatrix(lastMatrix, host);
     }
   }
 
@@ -2317,6 +2615,9 @@ export class PhysicsSimulation
     super.onDispose();
     this._scene.off('afterupdate', this._onAfterUpdate, this);
     this._scene.off('dispose', this._onSceneDispose, this);
+    for (const controller of this._characters.values()) {
+      controller?.dispose();
+    }
     this._backend?.dispose();
     this._backend = null;
     this._bodies.clear();

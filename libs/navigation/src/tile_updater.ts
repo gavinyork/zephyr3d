@@ -1,7 +1,6 @@
 import type { Vector3 } from '@zephyr3d/base';
-import { makeInput } from './build';
 import type { GroundBox, TileGrid, TileRange } from './geometry';
-import { getTileBox, getTilesAround, makeTileGrid } from './geometry';
+import { getTileBox, getTilesAround, makeInput, makeTileGrid } from './geometry';
 import type { LoadedNavMesh } from './loaded_nav_mesh';
 import type { SceneGround } from './scene_ground';
 import { getMark } from './sources';

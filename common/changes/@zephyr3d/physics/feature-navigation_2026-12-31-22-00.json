@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/physics",
+      "comment": "Character controllers go along with what they stand on when it moves, and turn with it: lifts, turntables, rafts, crates, vehicles.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@zephyr3d/physics"
+}

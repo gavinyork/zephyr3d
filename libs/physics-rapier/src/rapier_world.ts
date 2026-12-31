@@ -146,6 +146,10 @@ class RapierBody implements BackendBody {
   setLinearVelocity(v: Vector3) {
     this.body.setLinvel(vec(v), true);
   }
+  getVelocityAt(point: Vector3, out: Vector3) {
+    const v = this.body.velocityAtPoint(vec(point));
+    return out.setXYZ(v.x, v.y, v.z);
+  }
   getAngularVelocity(out: Vector3) {
     const v = this.body.angvel();
     return out.setXYZ(v.x, v.y, v.z);
@@ -331,38 +335,56 @@ const UP = { x: 0, y: 1, z: 0 };
  * itself the controller's casts along the floor graze it. The approach follows chichex/waica (MIT),
  * which works around the same fault.
  *
- * What scripts move, other characters among it, has to be out of the way before the controller moves
- * the character, see {@link RapierCharacter.keepApart}.
+ * The controller also makes a character next to a kinematic body follow that body's speed. It takes
+ * away what keeps the character off the body for that, so that it hits the body again and again and
+ * hardly gets along it. The controller is not told of bodies therefore, and treats all alike; what a
+ * character stands on takes it along by {@link RapierCharacter.carry}, and what is moved into it gets
+ * it out of the way by {@link RapierCharacter.keepApart}.
  */
 class RapierCharacter implements BackendCharacter {
+  /** Finds the way */
   private readonly _controller: RController;
+  /** Pushes the dynamic bodies that are in the way */
+  private readonly _pusher: RController;
   private _settings: CharacterSettings;
   /** Whether the character had footing after its last move; null until it moves, and after a teleport. */
   private _footing: boolean | null;
   constructor(
     private readonly R: RapierAPI,
     private readonly _world: RWorld,
+    noBodies: InstanceType<RapierAPI['RigidBodySet']>,
     settings: CharacterSettings
   ) {
-    this._controller = _world.createCharacterController(settings.skinWidth);
-    this._controller.setUp(UP);
-    this._controller.setSlideEnabled(true);
-    // The ground is snapped to in move()
-    this._controller.disableSnapToGround();
+    this._controller = new R.KinematicCharacterController(
+      settings.skinWidth,
+      _world.integrationParameters,
+      _world.broadPhase,
+      _world.narrowPhase,
+      noBodies,
+      _world.colliders
+    );
+    this._pusher = _world.createCharacterController(settings.skinWidth);
+    this._pusher.setApplyImpulsesToDynamicBodies(true);
+    for (const c of [this._controller, this._pusher]) {
+      c.setUp(UP);
+      c.setSlideEnabled(true);
+      // The ground is snapped to in move()
+      c.disableSnapToGround();
+      // Steps are walked up in move()
+      c.disableAutostep();
+    }
     this._settings = settings;
     this._footing = null;
     this.configure(settings);
   }
   configure(s: CharacterSettings) {
-    const c = this._controller;
     this._settings = s;
-    c.setOffset(s.skinWidth);
-    c.setMaxSlopeClimbAngle(s.slopeLimit);
-    c.setMinSlopeSlideAngle(s.slideSlope);
-    // Steps are walked up in move()
-    c.disableAutostep();
-    c.setApplyImpulsesToDynamicBodies(s.pushBodies);
-    c.setCharacterMass(s.characterMass);
+    for (const c of [this._controller, this._pusher]) {
+      c.setOffset(s.skinWidth);
+      c.setMaxSlopeClimbAngle(s.slopeLimit);
+      c.setMinSlopeSlideAngle(s.slideSlope);
+    }
+    this._pusher.setCharacterMass(s.characterMass);
   }
   reset() {
     this._footing = null;
@@ -388,10 +410,30 @@ class RapierCharacter implements BackendCharacter {
     result.movement.addBy(moved);
     return result;
   }
+  carry(collider: BackendCollider, displacement: Vector3, filter: QueryPredicate) {
+    if (displacement.magnitude <= NO_MOVE) {
+      return displacement.clone();
+    }
+    const m = this.slide(collider as RCollider, displacement, (other) => filter(other.handle));
+    return new Vector3(m.x, m.y, m.z);
+  }
   dispose() {
-    this._world.removeCharacterController(this._controller);
+    this._controller.free();
+    this._world.removeCharacterController(this._pusher);
   }
 
+  /** Slides the character along what is in the way, and returns how far it gets. */
+  private slide(self: RCollider, desired: Vector3, predicate: (other: RCollider) => boolean) {
+    this._controller.computeColliderMovement(
+      self,
+      vec(desired),
+      // Triggers are walked through, not around.
+      this.R.QueryFilterFlags.EXCLUDE_SENSORS,
+      undefined,
+      predicate
+    );
+    return this._controller.computedMovement();
+  }
   /** Moves the character from where its collider is. */
   private moveOn(self: RCollider, desired: Vector3, predicate: (other: RCollider) => boolean): CharacterMove {
     const skin = this._settings.skinWidth;
@@ -405,16 +447,9 @@ class RapierCharacter implements BackendCharacter {
     // large box it reads overlap where there is a hair of gap
     if (desired.magnitude > NO_MOVE) {
       const c = this._controller;
-      c.computeColliderMovement(
-        self,
-        vec(desired),
-        // Triggers are walked through, not around.
-        this.R.QueryFilterFlags.EXCLUDE_SENSORS,
-        undefined,
-        predicate
-      );
-      const m = c.computedMovement();
+      const m = this.slide(self, desired, predicate);
       moved.setXYZ(m.x, m.y, m.z);
+      const pushed = new Set<number>();
       for (let i = 0; i < c.numComputedCollisions(); i++) {
         const hit = c.computedCollision(i);
         if (hit?.collider) {
@@ -423,7 +458,19 @@ class RapierCharacter implements BackendCharacter {
             point: new Vector3(hit.witness1.x, hit.witness1.y, hit.witness1.z),
             normal: new Vector3(hit.normal1.x, hit.normal1.y, hit.normal1.z)
           });
+          if (isDynamic(hit.collider)) {
+            pushed.add(hit.collider.handle);
+          }
         }
+      }
+      if (this._settings.pushBodies && pushed.size > 0) {
+        this._pusher.computeColliderMovement(
+          self,
+          vec(desired),
+          this.R.QueryFilterFlags.EXCLUDE_SENSORS,
+          undefined,
+          (other) => pushed.has(other.handle)
+        );
       }
       if (hadFooting && !rising && this._settings.stepHeight > 0) {
         const step = this.stepUp(self, desired, moved, predicate);
@@ -447,7 +494,7 @@ class RapierCharacter implements BackendCharacter {
     if (grounded && !hits.some((hit) => hit.key === footing!.key)) {
       hits.push({ key: footing!.key, point: footing!.point, normal: footing!.normal });
     }
-    return { movement: moved, grounded, hits };
+    return { movement: moved, grounded, ground: grounded ? footing!.key : null, hits };
   }
 
   /**
@@ -455,10 +502,6 @@ class RapierCharacter implements BackendCharacter {
    * into them: other characters, doors, lifts. Null when nothing is too near.
    *
    * @remarks
-   * Rapier's controller gives a character the speed of a kinematic body it is nearer to than the skin,
-   * instead of its own, also away from it, so it is stuck there. It gets out of what it overlaps by
-   * itself when that is static or dynamic.
-   *
    * Goes through what is near as Rapier's `check_and_fix_penetrations` does, which only runs when the
    * character is not to move, but sweeps the way out, so that it does not lead into a wall.
    *
@@ -829,7 +872,10 @@ class RapierCharacter implements BackendCharacter {
 export class RapierWorld implements BackendWorld {
   private readonly _world: RWorld;
   private readonly _events: InstanceType<RapierAPI['EventQueue']>;
+  /** Stays empty, see {@link RapierCharacter} */
+  private readonly _noBodies: InstanceType<RapierAPI['RigidBodySet']>;
   constructor(private readonly R: RapierAPI) {
+    this._noBodies = new R.RigidBodySet();
     this._world = new R.World({ x: 0, y: -9.81, z: 0 });
     // autoDrain: events left undrained are dropped at the next step.
     this._events = new R.EventQueue(true);
@@ -987,7 +1033,7 @@ export class RapierWorld implements BackendWorld {
     }
   }
   createCharacter(settings: CharacterSettings): BackendCharacter {
-    return new RapierCharacter(this.R, this._world, settings);
+    return new RapierCharacter(this.R, this._world, this._noBodies, settings);
   }
   createVehicle(chassis: BackendBody, forwardAxis: number, wheels: VehicleWheelDesc[]): BackendVehicle {
     return new RapierVehicle(this.R, this._world, chassis as RapierBody, forwardAxis, wheels);
@@ -1199,6 +1245,7 @@ export class RapierWorld implements BackendWorld {
   }
   dispose() {
     this._events.free();
+    this._noBodies.free();
     this._world.free();
   }
   private _shape(shape: ShapeDesc): RShape {

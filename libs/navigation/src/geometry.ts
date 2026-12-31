@@ -427,6 +427,23 @@ export class TileDivider {
   }
 }
 
+/** What a tile is built from, or null if there is nothing. @internal */
+export function makeInput(grid: TileGrid, divider: TileDivider, index: number): TileInput | null {
+  const x = index % grid.columns;
+  const z = Math.floor(index / grid.columns);
+  const content = divider.get(x, z);
+  return (
+    content && {
+      x,
+      z,
+      settings: grid.settings,
+      boundsMin: grid.boundsMin,
+      boundsMax: grid.boundsMax,
+      ...content
+    }
+  );
+}
+
 /**
  * A solid grown to where characters stand that are in it with a part of them: by their radius to the
  * sides, and by their height below what they can not walk through. Below others, only their feet count.

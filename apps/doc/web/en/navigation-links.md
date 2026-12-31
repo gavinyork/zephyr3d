@@ -82,6 +82,22 @@ agent.on('linkstart', (crossing) => {
 
 When it does not get across, as it was knocked off or something is in the way, call `fail()`. The character looks for another way from where it is, and leaves this link aside for 5 seconds, or for as many as you pass to `fail`. Others are not affected. If there is no other way, the move ends as `'unreachable'`. You can also call it without taking over, such as for a character that has no key.
 
+### Taking a Lift
+
+What moves is not part of the nav mesh, so a lift is a link as well. Put its ends in front of the doors on the two floors, set `capacity` to 1, and have a script get the character across. While it stands in the lift there is no need to move it: [the lift takes it along](en/physics-character.md). Below, `cabin.goTo` and `walkTo` are functions of your own. The one waits until the lift is at some height, the other calls `move` in every physics step until the character is there:
+
+```js
+lift.on('linkstart', async (crossing) => {
+  crossing.takeOver();
+  const { node } = crossing.agent;
+  await cabin.goTo(crossing.start.y);
+  await walkTo(node, cabin.node.position);
+  await cabin.goTo(crossing.end.y);
+  await walkTo(node, crossing.end);
+  crossing.finish();
+});
+```
+
 Just to choose another animation there is no need for that. Look at `agent.crossing`, the link it is on, or `null`.
 
 ---

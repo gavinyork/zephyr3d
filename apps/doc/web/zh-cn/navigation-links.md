@@ -82,6 +82,22 @@ agent.on('linkstart', (crossing) => {
 
 没能过去就调用 `fail()`，例如半路被打了下来，或者前面有东西挡着。角色会从当前位置另找出路，5 秒内不再考虑这条连接，要改时间就传给 `fail`；别的角色不受影响。如果没有别的路，这次移动以 `'unreachable'` 结束。不接管也可以调用它，例如这个角色没有钥匙。
 
+### 坐电梯
+
+导航网格不包含会动的物体，所以电梯也用连接：两端放在两层楼的电梯口，`capacity` 设为 1，再由脚本带着角色走。角色站在电梯里时不用去移动它，[电梯会带着它走](zh-cn/physics-character.md)。下面的 `cabin.goTo` 和 `walkTo` 是你自己的函数，前者等电梯到达某个高度，后者每个物理步调用一次 `move`，直到走到：
+
+```js
+lift.on('linkstart', async (crossing) => {
+  crossing.takeOver();
+  const { node } = crossing.agent;
+  await cabin.goTo(crossing.start.y);
+  await walkTo(node, cabin.node.position);
+  await cabin.goTo(crossing.end.y);
+  await walkTo(node, crossing.end);
+  crossing.finish();
+});
+```
+
 只想切换动画时不必接管，看 `agent.crossing` 就行：它是正在过的连接，没有则为 `null`。
 
 ---

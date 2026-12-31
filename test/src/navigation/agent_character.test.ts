@@ -1,7 +1,7 @@
 import * as RAPIER from '@dimforge/rapier3d-simd-compat';
 import { Vector3 } from '@zephyr3d/base';
 import type { Scene } from '@zephyr3d/scene';
-import { CharacterController, NavAgent, NodePhysics, RigidBody, SceneNode } from '@zephyr3d/scene';
+import { CharacterController, Collider, NavAgent, NodePhysics, RigidBody, SceneNode } from '@zephyr3d/scene';
 import { initPhysics } from '@zephyr3d/physics';
 import { rapierPhysics } from '@zephyr3d/physics-rapier';
 import { bake, box, flat, gap, link, loadNavigation, stage, turn, v3, watch } from './helpers';
@@ -367,5 +367,71 @@ describe('a character on a link', () => {
     const move = watch(agent.moveTo(v3(5, 3, 0)));
     await run(scene, 10, () => !!move.result);
     expect([move.result, tries]).toEqual(['reached', 2]);
+  });
+
+  test('takes a lift: a script has it wait, get on, ride and get off', async () => {
+    const { scene, volume } = gap(3);
+    await bake(volume);
+    const lift = link(scene, [-1.4, 0, 0], [1.4, 3, 0]);
+    lift.capacity = 1;
+    const platform = new SceneNode(scene);
+    platform.position.setXYZ(0, 1.4, 0);
+    const collider = new Collider();
+    collider.size = new Vector3(1.9, 0.2, 2);
+    const body = Object.assign(new RigidBody(), { motionType: 'kinematic' });
+    platform.physics = new NodePhysics({ body, colliders: [collider] });
+    // It goes to a floor at 1.5 units per second
+    let floor = 0;
+    const top = () => platform.position.y + 0.1;
+    const isThere = () => Math.abs(top() - floor) < 1e-3;
+    const riders: (() => boolean)[] = [];
+    scene.physicsWorld!.on('fixedupdate', (dt) => {
+      const left = floor - top();
+      platform.position.y += Math.sign(left) * Math.min(Math.abs(left), 1.5 * dt);
+      for (const rider of riders.slice()) {
+        if (rider()) {
+          riders.splice(riders.indexOf(rider), 1);
+        }
+      }
+    });
+    lift.on('linkstart', (crossing) => {
+      crossing.takeOver();
+      const { controller, node } = all.find(({ agent }) => agent === crossing.agent)!;
+      /** Walks to some place, and tells when it is there */
+      const walkTo = (x: number, z: number) => {
+        const { x: atX, z: atZ } = node.getWorldPosition();
+        const left = Math.hypot(x - atX, z - atZ);
+        const step = left > 0.05 ? Math.min(2 / 60, left) / left : 0;
+        controller.move(new Vector3((x - atX) * step, -1 / 60, (z - atZ) * step));
+        return left <= 0.05;
+      };
+      const phases = [
+        () => ((floor = crossing.start.y), walkTo(crossing.start.x, 0) && isThere()),
+        () => walkTo(0, 0),
+        // Nothing moves it on the way
+        () => ((floor = crossing.end.y), isThere()),
+        () => walkTo(crossing.end.x, 0)
+      ];
+      riders.push(() => {
+        if (phases[0]()) {
+          phases.shift();
+        }
+        if (phases.length === 0) {
+          crossing.finish();
+        }
+        return phases.length === 0;
+      });
+    });
+    const all = [
+      character(scene, [-4, 0.1, 0]),
+      character(scene, [-5, 0.1, 0.5]),
+      character(scene, [4, 3.1, 0])
+    ];
+    const moves = all.map(({ agent, node }, i) =>
+      watch(agent.moveTo(node.position.x < 0 ? v3(6, 3, i * 1.5) : v3(-6, 0, 0)))
+    );
+    await run(scene, 40, () => moves.every(({ result }) => result));
+    expect(moves.map(({ result }) => result)).toEqual(all.map(() => 'reached'));
+    expect(all.map(({ node }) => Math.round(node.position.y))).toEqual([3, 3, 0]);
   });
 });
