@@ -103,7 +103,7 @@ A project made with the editor already knows its languages. In a project of your
 
 Click a language on the left of the languages window to see its settings on the right:
 
-- **Other files**: the file on the left is replaced by the one on the right. Use it for images with writing on them, such as a title. Atlases, fonts and whole `.zui` files can be replaced too.
+- **Other files**: the file on the left is replaced by the one on the right. Use it for images with writing on them, such as a title. Atlases, fonts, [sounds of controls](en/gui-controls.md#sounds) and whole `.zui` files can be replaced too. A sound bank needs cues of the same names as the one it stands in for.
 - **Font**: a font file for characters that the fonts of the interface do not have.
 - **Font Family**: the system fonts to use for them if there is no font file, such as `Yu Gothic, Hiragino Sans`. **Set it for Japanese**: some characters are drawn differently in Chinese and Japanese fonts, and without it players may see the Chinese form.
 

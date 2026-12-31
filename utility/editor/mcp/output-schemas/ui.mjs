@@ -16,6 +16,7 @@ const ISSUES = {
           'small',
           'missing_asset',
           'missing_region',
+          'missing_cue',
           'missing_element',
           'missing_style',
           'duplicate_style',

@@ -19,7 +19,8 @@ const UNLOCK_TIME = 0.3;
  * @internal
  */
 export function playUISound(audio: AudioSystem, path: string, cue: string, isPress: boolean) {
-  const play = () => void audio.play(path, { cue: cue || undefined, bus: 'UI' });
+  // Nobody would stop one that repeats
+  const play = () => void audio.play(path, { cue: cue || undefined, bus: 'UI', loop: false });
   if (audio.state === 'running') {
     play();
   } else if (isPress && audio.state !== 'unavailable') {

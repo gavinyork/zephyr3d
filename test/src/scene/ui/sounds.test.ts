@@ -55,7 +55,7 @@ async function setup({ locked = false, designMode = false } = {}) {
   jest.spyOn(system, 'play').mockImplementation((source, options) => {
     const name = String(source).replace(/^\/assets\/|\.wav$/g, '');
     played.push(options?.cue ? `${name}#${options.cue}` : name);
-    expect(options?.bus).toBe('UI');
+    expect([options?.bus, options?.loop]).toEqual(['UI', false]);
     return play(source, options);
   });
   const preload = jest.spyOn(system, 'preload');
@@ -352,6 +352,19 @@ describe('where sounds come from', () => {
     expect([button.clickSound, button.clickSoundCue]).toEqual(['/assets/ui.zsnd', 'click']);
     expect(button.isStyleSet('pressedSound')).toBe(false);
     expect(slider.changeSound).toBe(sound('change'));
+  });
+
+  test('the cues of a sound bank are offered for its property', async () => {
+    const { resourceManager } = await setup();
+    const props = resourceManager.getAllPropertiesByClass(resourceManager.getClassByConstructor(UIButton)!);
+    const prop = props.find(({ name }) => name === 'ClickSoundCue')!;
+    const button = Object.assign(new UIButton(), { clickSound: '/assets/ok.wav' });
+    expect([prop.isHidden!.call(button, 0, button), prop.options!.suggestions!(button)]).toEqual([true, []]);
+    button.clickSound = '/assets/ui.zsnd';
+    expect(prop.isHidden!.call(button, 0, button)).toBe(false);
+    prop.options!.suggestions!(button);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(prop.options!.suggestions!(button)).toEqual(['click', 'confirm', 'hover']);
   });
 
   test('a language has other files for them', async () => {

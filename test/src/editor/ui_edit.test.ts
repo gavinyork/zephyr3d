@@ -1,7 +1,7 @@
 import { MemoryFS } from '@zephyr3d/base';
 import { setApp } from '../../../libs/scene/src/app/api';
 import type { UICanvasSlot, UIHBox, UIPanel } from '@zephyr3d/scene';
-import { ResourceManager, UIBox, UICanvas, UIDocument } from '@zephyr3d/scene';
+import { Locale, ResourceManager, UIBox, UICanvas, UIDocument } from '@zephyr3d/scene';
 import {
   addElement,
   createElement,
@@ -490,6 +490,63 @@ test('layout problems are found on the screens they happen on', async () => {
   ]);
   document.updateLayout();
   expect(document.size).toEqual({ width: 1920, height: 1080 });
+  document.dispose();
+});
+
+test('sounds that are not in their sound bank are found, also in the bank another language has', async () => {
+  const bank = (...names: string[]) =>
+    JSON.stringify({
+      type: 'SoundBank',
+      data: {
+        source: '/assets/voice.wav',
+        cues: Object.fromEntries(names.map((name, i) => [name, { start: i, end: i + 1 }]))
+      }
+    });
+  await VFS.writeFile('/assets/voice.zsnd', bank('ok', 'cancel'), { encoding: 'utf8', create: true });
+  await VFS.writeFile('/assets/voice_zh.zsnd', bank('ok'), { encoding: 'utf8', create: true });
+  const button = (name: string, y: number, properties: Record<string, unknown>) => ({
+    class: 'Button',
+    name,
+    slot: { position: [0, y], size: [200, 60] },
+    properties: { clickSound: '/assets/voice.zsnd', ...properties }
+  });
+  const document = new UIDocument(
+    (await createElement({
+      class: 'Canvas',
+      children: [
+        button('fine', 0, { clickSoundCue: 'ok' }),
+        button('typo', 100, { clickSoundCue: 'okay' }),
+        button('whole', 200, {}),
+        button('german', 300, { clickSoundCue: 'cancel' }),
+        button('lost', 400, { clickSound: '/assets/lost.wav' })
+      ]
+    })) as UIPanel
+  );
+  const check = async (languages?: Parameters<typeof checkUIDocument>[4]) =>
+    (await checkUIDocument(document, [[1920, 1080]], VFS, undefined, languages))
+      .filter(({ kind }) => kind.startsWith('missing'))
+      .map(({ kind, name, message }) => `${kind} ${name}: ${message.replace(/^.*?(uses|plays)/, '$1')}`);
+  const always = [
+    'missing_asset lost: uses /assets/lost.wav as clickSound, which does not exist',
+    "missing_cue typo: plays 'okay' of /assets/voice.zsnd as clickSound, which is not in the bank",
+    'missing_cue whole: plays all of /assets/voice.zsnd as clickSound, set clickSoundCue to one of its sounds'
+  ];
+  expect((await check()).sort()).toEqual(always);
+  const zh = new Locale([
+    {
+      language: 'zh-CN',
+      name: '',
+      font: '',
+      fontFamily: '',
+      texts: {},
+      assets: { '/assets/voice.zsnd': '/assets/voice_zh.zsnd' }
+    }
+  ]);
+  const found = await check({ locales: [zh], table: { languages: [], rows: [] } as any });
+  expect(found).toContain(
+    "missing_cue german: plays 'cancel' of /assets/voice_zh.zsnd as clickSound, which is not in the bank"
+  );
+  expect(found.some((text) => text.startsWith('missing_cue fine'))).toBe(false);
   document.dispose();
 });
 
