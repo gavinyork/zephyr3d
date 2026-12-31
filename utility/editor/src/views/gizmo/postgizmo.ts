@@ -91,6 +91,7 @@ const tmpVecU = new Vector3();
 const tmpVecV = new Vector3();
 const tmpVecW = new Vector3();
 const tmpQuatR = new Quaternion();
+const tmpFillMatrix = new Matrix4x4();
 
 const discRadius = 1.05 / Math.sqrt(Math.PI);
 const gridLineSmoothStart = 0.5 + discRadius;
@@ -140,6 +141,18 @@ function updateValues(dst: Float32Array, src: ArrayLike<number>) {
   }
   return changed;
 }
+
+/**
+ * Triangles in one see-through color, counterclockwise seen from the front, e.g. a nav mesh. Those
+ * nearest to the camera are seen, fainter behind the objects of the scene.
+ */
+export type FillGizmo = {
+  primitive: Primitive;
+  /** From the space of the triangles to world space; the camera is the renderer's. */
+  worldMatrix: Matrix4x4;
+  color: Vector4;
+  enabled: boolean;
+};
 
 export type ShapeGizmo = {
   shapes: { primitive: Primitive; mvpMatrix: Matrix4x4; enabled: boolean }[];
@@ -281,6 +294,7 @@ export class PostGizmoRenderer extends makeObservable(AbstractPostEffect)<{
   private _transformSpace: TransformSpace;
   private _lineGizmos: LineGizmo[];
   private _shapeGizmos: ShapeGizmo[];
+  private readonly _fillGizmos: FillGizmo[];
   private _aaLineBatches: AALineBatch[];
   private readonly _aaLineBatchStates: Map<AALineBatch, AALineBatchState>;
   private readonly _screenSize: number;
@@ -331,6 +345,7 @@ export class PostGizmoRenderer extends makeObservable(AbstractPostEffect)<{
     this._hitInfo = null;
     this._lineGizmos = [];
     this._shapeGizmos = [];
+    this._fillGizmos = [];
     this._aaLineBatches = [];
     this._aaLineBatchStates = new Map();
     this._transformSpace = 'world';
@@ -494,6 +509,17 @@ export class PostGizmoRenderer extends makeObservable(AbstractPostEffect)<{
       this._shapeGizmos.push(shapeGizmo);
     }
   }
+  addFillGizmo(fillGizmo: FillGizmo) {
+    if (!this._fillGizmos.includes(fillGizmo)) {
+      this._fillGizmos.push(fillGizmo);
+    }
+  }
+  removeFillGizmo(fillGizmo: FillGizmo) {
+    const index = this._fillGizmos.indexOf(fillGizmo);
+    if (index >= 0) {
+      this._fillGizmos.splice(index, 1);
+    }
+  }
   removeLineGizmo(lineGizmo: LineGizmo) {
     const index = this._lineGizmos.indexOf(lineGizmo);
     if (index >= 0) {
@@ -636,6 +662,7 @@ export class PostGizmoRenderer extends makeObservable(AbstractPostEffect)<{
     }
     this.renderSelectionOutlines(ctx, destFramebuffer!.getDepthAttachment()!);
     this.renderLineGizmos(ctx, destFramebuffer!.getDepthAttachment()!);
+    this.renderFillGizmos(ctx, destFramebuffer!.getDepthAttachment()!);
     this.renderShapeGizmos(ctx, destFramebuffer!.getDepthAttachment()!);
     this.renderAALineBatches(ctx, destFramebuffer!.getDepthAttachment()!);
     PostGizmoRenderer._blendBlitter.renderStates = PostGizmoRenderer._blendRenderState;
@@ -1913,7 +1940,8 @@ export class PostGizmoRenderer extends makeObservable(AbstractPostEffect)<{
             pb.float(0.5),
             pb.float(1)
           );
-          this.$outputs.color = pb.vec4(pb.mul(this.color.rgb, this.alpha), this.alpha);
+          this.$l.opacity = pb.mul(this.alpha, this.color.a);
+          this.$outputs.color = pb.vec4(pb.mul(this.color.rgb, this.opacity), this.opacity);
         });
       }
     });
@@ -2217,7 +2245,22 @@ export class PostGizmoRenderer extends makeObservable(AbstractPostEffect)<{
       PostGizmoRenderer._primitives!['edit-rect'][0]!.draw();
     }
   }
-  private renderShapeGizmos(ctx: DrawContext, depthTex: BaseTexture) {
+  private renderFillGizmos(ctx: DrawContext, depthTex: BaseTexture) {
+    const fills = this._fillGizmos.filter((fill) => fill.enabled);
+    if (fills.length === 0) {
+      return;
+    }
+    const bindGroup = this.beginShapes(ctx, depthTex);
+    for (const fill of fills) {
+      bindGroup.setValue('color', fill.color);
+      bindGroup.setValue(
+        'mvpMatrix',
+        Matrix4x4.multiply(ctx.camera.viewProjectionMatrix, fill.worldMatrix, tmpFillMatrix)
+      );
+      fill.primitive.draw();
+    }
+  }
+  private beginShapes(ctx: DrawContext, depthTex: BaseTexture) {
     ctx.device.setRenderStates(PostGizmoRenderer._gizmoRenderState);
     PostGizmoRenderer._shapeGizmoBindGroup!.setValue('flip', this.needFlip(ctx.device) ? -1 : 1);
     PostGizmoRenderer._shapeGizmoBindGroup!.setValue('texSize', PostGizmoRenderer._texSize);
@@ -2228,11 +2271,15 @@ export class PostGizmoRenderer extends makeObservable(AbstractPostEffect)<{
     );
     ctx.device.setProgram(PostGizmoRenderer._shapeGizmoProgram);
     ctx.device.setBindGroup(0, PostGizmoRenderer._shapeGizmoBindGroup!);
+    return PostGizmoRenderer._shapeGizmoBindGroup!;
+  }
+  private renderShapeGizmos(ctx: DrawContext, depthTex: BaseTexture) {
+    const bindGroup = this.beginShapes(ctx, depthTex);
     for (const gizmo of this._shapeGizmos) {
-      PostGizmoRenderer._shapeGizmoBindGroup!.setValue('color', gizmo.color ?? Vector4.one());
+      bindGroup.setValue('color', gizmo.color ?? Vector4.one());
       for (const shape of gizmo.shapes) {
         if (shape.enabled) {
-          PostGizmoRenderer._shapeGizmoBindGroup!.setValue('mvpMatrix', shape.mvpMatrix);
+          bindGroup.setValue('mvpMatrix', shape.mvpMatrix);
           shape.primitive.draw();
         }
       }

@@ -30,6 +30,7 @@ import {
 } from '@zephyr3d/loaders';
 import { initPhysics, PhysicsSimulation } from '@zephyr3d/physics';
 import { rapierPhysics } from '@zephyr3d/physics-rapier';
+import { initNavigation } from '@zephyr3d/navigation';
 
 const searchParams = new URL(window.location.href).searchParams;
 const project = searchParams.get('project');
@@ -220,8 +221,12 @@ editorApp.ready().then(async () => {
   const physicsLoading = initPhysics(rapierPhysics).catch((err) => {
     console.error(`Physics is unavailable: ${err}`);
   });
+  // The editor builds nav meshes and tries paths on them; play and preview find ways with it
+  const navigationLoading = initNavigation().catch((err) => {
+    console.error(`Navigation is unavailable: ${err}`);
+  });
   if (editorMode !== 'editor') {
-    await physicsLoading;
+    await Promise.all([physicsLoading, navigationLoading]);
   }
   // With ?gpumarkers in the URL: the GPU commands are named by render graph pass and
   // profile scope in frame captures (PIX, RenderDoc). WebGPU only.

@@ -22,12 +22,20 @@ import {
 } from './script_attachment';
 import type { LightingMode } from '../utility/physical';
 import type { ScenePhysicsSettings } from './physics_settings';
+import type { NodePhysics } from '../physics/node_physics';
 import type { PhysicsWorld } from '../physics/world';
 import { getPhysicsWorldFactory } from '../physics/world';
 import type { VirtualTextureClient } from '../render/virtualtexture/virtual_texture_client';
 import type { ClipmapTerrain } from './terrain-cm/terrain-cm';
+import type { Mesh } from './mesh';
 import type { PunctualLight } from './light';
 import type { LocalFogVolume } from './local_fog_volume';
+import type { NavAgent } from '../navigation/nav_agent';
+import type { NavMeshVolume } from '../navigation/navmesh_volume';
+import type { NavAreaVolume } from '../navigation/nav_area_volume';
+import type { NavLink } from '../navigation/nav_link';
+import type { NavigationWorld } from '../navigation/world';
+import { getNavigationWorldFactory } from '../navigation/world';
 import { SceneSDF } from '../render/sdf/scene_sdf';
 import { SceneGI } from '../render/gi/scene_gi';
 import { RenderGraphExecutor } from '../render/rendergraph/executor';
@@ -136,6 +144,16 @@ export class Scene
   private _lights: PunctualLight[];
   /** @internal Local fog volumes attached under the root, in the order they were attached. */
   private _localFogVolumes: LocalFogVolume[];
+  /** @internal Nav mesh volumes attached under the root, in the order they were attached. */
+  private _navMeshVolumes: NavMeshVolume[];
+  /** @internal Nav area volumes attached under the root, in the order they were attached. */
+  private _navAreaVolumes: NavAreaVolume[];
+  /** @internal Nav links attached under the root, in the order they were attached. */
+  private _navLinks: NavLink[];
+  /** @internal Nav agents of nodes attached under the root, in the order they were attached. */
+  private _navAgents: NavAgent[];
+  /** @internal */
+  private _navigation: Nullable<NavigationWorld>;
   /** @internal Assets nodes are loading for themselves; see whenAssetsLoaded. */
   private _assetLoads: Set<Promise<unknown>>;
   /**
@@ -186,6 +204,13 @@ export class Scene
     this._terrains = [];
     this._lights = [];
     this._localFogVolumes = [];
+    this._nodePhysics = new Set();
+    this._meshes = new Set();
+    this._navMeshVolumes = [];
+    this._navAreaVolumes = [];
+    this._navLinks = [];
+    this._navAgents = [];
+    this._navigation = null;
     this._assetLoads = new Set();
     this._mainCamera = new DRef();
   }
@@ -335,6 +360,80 @@ export class Scene
     const index = this._localFogVolumes.indexOf(volume);
     if (index >= 0) {
       this._localFogVolumes.splice(index, 1);
+    }
+  }
+  /** Physics data of the nodes attached under the root, for whoever needs all colliders of the scene. */
+  readonly _nodePhysics: Set<NodePhysics>;
+  /** Meshes attached under the root. */
+  readonly _meshes: Set<Mesh>;
+  /** Nav mesh volumes attached under the root, in the order they were attached. */
+  get navMeshVolumes(): readonly NavMeshVolume[] {
+    return this._navMeshVolumes;
+  }
+  /** @internal Called by a nav mesh volume as it is attached under the root. */
+  _addNavMeshVolume(volume: NavMeshVolume) {
+    if (!this._navMeshVolumes.includes(volume)) {
+      this._navMeshVolumes.push(volume);
+    }
+  }
+  /** @internal Called by a nav mesh volume as it is detached. */
+  _removeNavMeshVolume(volume: NavMeshVolume) {
+    const index = this._navMeshVolumes.indexOf(volume);
+    if (index >= 0) {
+      this._navMeshVolumes.splice(index, 1);
+    }
+  }
+  /** Nav area volumes attached under the root, in the order they were attached. */
+  get navAreaVolumes(): readonly NavAreaVolume[] {
+    return this._navAreaVolumes;
+  }
+  /** @internal Called by a nav area volume as it is attached under the root. */
+  _addNavAreaVolume(volume: NavAreaVolume) {
+    if (!this._navAreaVolumes.includes(volume)) {
+      this._navAreaVolumes.push(volume);
+    }
+  }
+  /** @internal Called by a nav area volume as it is detached. */
+  _removeNavAreaVolume(volume: NavAreaVolume) {
+    const index = this._navAreaVolumes.indexOf(volume);
+    if (index >= 0) {
+      this._navAreaVolumes.splice(index, 1);
+    }
+  }
+  /** Nav links attached under the root, in the order they were attached. */
+  get navLinks(): readonly NavLink[] {
+    return this._navLinks;
+  }
+  /** @internal Called by a nav link as it is attached under the root. */
+  _addNavLink(link: NavLink) {
+    if (!this._navLinks.includes(link)) {
+      this._navLinks.push(link);
+    }
+  }
+  /** @internal Called by a nav link as it is detached. */
+  _removeNavLink(link: NavLink) {
+    const index = this._navLinks.indexOf(link);
+    if (index >= 0) {
+      this._navLinks.splice(index, 1);
+    }
+  }
+  /** Nav agents of the nodes attached under the root, in the order they were attached. */
+  get navAgents(): readonly NavAgent[] {
+    return this._navAgents;
+  }
+  /** @internal Called by a nav agent as its node is attached under the root. */
+  _addNavAgent(agent: NavAgent) {
+    if (!this._navAgents.includes(agent)) {
+      this._navAgents.push(agent);
+      // The agents are moved by it, also those nothing is asked of
+      void this.navigation;
+    }
+  }
+  /** @internal Called by a nav agent as its node is detached. */
+  _removeNavAgent(agent: NavAgent) {
+    const index = this._navAgents.indexOf(agent);
+    if (index >= 0) {
+      this._navAgents.splice(index, 1);
     }
   }
   /**
@@ -500,6 +599,20 @@ export class Scene
         node.physics?._hostAttached();
       });
     }
+  }
+  /**
+   * Finds ways through this scene on the nav meshes of its {@link NavMeshVolume} nodes and walks its
+   * {@link NavAgent}s along them, or null when the navigation package is not loaded.
+   *
+   * @remarks
+   * Created the first time it is read, by the implementation loaded with `initNavigation` of
+   * `@zephyr3d/navigation`.
+   */
+  get navigation(): Nullable<NavigationWorld> {
+    if (!this._navigation && !this.disposed) {
+      this._navigation = getNavigationWorldFactory()?.(this) ?? null;
+    }
+    return this._navigation;
   }
   /**
    * Attached script filename or identifier (engine-specific).
@@ -948,5 +1061,7 @@ export class Scene
     this._mainCamera.dispose();
     this._physicsWorld?.dispose();
     this._physicsWorld = null;
+    this._navigation?.dispose();
+    this._navigation = null;
   }
 }

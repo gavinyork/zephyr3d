@@ -18,11 +18,11 @@ Call `move` once per simulation step:
 
 `move(displacement)` takes the world space movement wanted for this step, works out the corrected result at once, moves the node, and returns:
 
-- `movement`: how far it actually moved;
-- `grounded` / `groundNormal`: whether it stands on something, and which way that faces;
+- `movement`: how far it actually moved, not counting how far a platform took it;
+- `grounded` / `groundNormal` / `groundVelocity`: whether it stands on something, which way that faces, and how fast it goes;
 - `collisions`: what the move ran into (`collider`, `node`, `point`, `normal`).
 
-The latest result is also available as `controller.isGrounded` and `controller.groundNormal`.
+The latest result is also available as `controller.isGrounded`, `controller.groundNormal` and `controller.groundVelocity`.
 
 ---
 
@@ -40,6 +40,21 @@ controller.move(new Vector3(vx * dt, vy * dt, vz * dt));
 ```
 
 **Keep a small downward speed while grounded (-1 above)** rather than 0: the controller only snaps to the ground, and slides down slopes that are too steep, when it is moving down.
+
+---
+
+## Lifts, Turntables and Rafts
+
+What moves takes along the characters that stand on it, and turns them with it. There is nothing to write for that. A platform is a node with a kinematic rigid body, and a script just moves the node:
+
+<<< @/../src/tut-80/main.js#platforms
+
+Nodes with a collider and no rigid body take characters along as well, and so do dynamic bodies such as crates and vehicles. Characters walk on all of them as on any ground, and also go along in steps in which `move` is not called.
+
+- Once off the platform, a character does not keep its speed by itself. Add `controller.groundVelocity` to a jump, or the platform moves away from under it. The example does so in the `move` code above.
+- Where a wall or a ceiling is in the way, the character stays there and the platform goes on under it.
+- If a script sets which way the character looks, that counts.
+- A character that stands on the head of another is not taken along.
 
 ---
 
@@ -67,7 +82,8 @@ In the example the 0.25 m steps can be walked up; the 0.5 m ledge is higher than
 - `move` sees the world as the last simulation step left it, like queries; several calls within one step each start from the latest position.
 - The character's node receives `triggerenter` on its `node.physics` when it walks into a trigger. It raises no `collisionenter` against static objects (kinematic and static bodies have no contact events between them); what it ran into is in the result of `move`.
 - The capsule turns with its node: turn the node about the vertical axis only, tilting it tilts the capsule.
-- Setting the node's position teleports the character (respawning, portals): it is there at once, whether set in `onUpdate` or `onFixedUpdate`, having collided with nothing on the way; making sure it overlaps nothing where it lands is up to you (an `overlap` query tells). Walk it with `move` as usual.
+- Setting the node's position teleports the character (respawning, portals): it is there at once, whether set in `onUpdate` or `onFixedUpdate`, having collided with nothing on the way; making sure it does not land in a wall is up to you (an `overlap` query tells). Walk it with `move` as usual.
+- A character that overlaps another one, or that a door or lift moved by a script has run into, is taken out of it by its next calls of `move`, also those that move it nowhere. One for which `move` is never called stays where it is.
 - After a teleport, `isGrounded` and `groundNormal` keep what the last `move` found until the next one.
 - Setting `node.physics` to `null` disposes the old `NodePhysics` along with its character controller, which cannot be reused afterwards; create a new one to enable it again.
 

@@ -82,10 +82,27 @@ export abstract class PhysicsPart extends makeObservable(Disposable)<PhysicsPart
       this._enterWorld();
     }
   }
-  /** Joins the world of the node's scene, if the node is in one and not hidden. */
+  /**
+   * Whether the part of a node counts, by what of the node and those below it is shown. A part that
+   * moves its node moves everything below it, so it stays while any of that is shown.
+   */
+  protected _isShown(node: SceneNode): boolean {
+    return node._isAnyShown();
+  }
+  /** The node, or something below it, was hidden or shown. */
+  _shownChanged() {
+    const node = this.node;
+    if (node && this._isShown(node)) {
+      this._enterWorld();
+    } else {
+      this._leaveWorld();
+    }
+  }
+  /** Joins the world of the node's scene, if the node is in one and shown, see {@link _isShown}. */
   _enterWorld() {
     const node = this.node;
-    if (this._world || !node?.attached || !node.scene || node.hidden) {
+    // A part owned by another one is on a node only while that one takes part
+    if (this._world || !node?.attached || !node.scene || !(this._ownerNode || this._isShown(node))) {
       return;
     }
     const world = node.scene.physicsWorld;

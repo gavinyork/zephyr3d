@@ -100,6 +100,14 @@ There are 16 collision layers, 0 to 15. `collider.layer` says which a collider i
 
 ---
 
+## Hidden Nodes
+
+Hiding a node (`showState`) switches its colliders off until it is shown again. Rigid bodies, characters, joints and vehicles move the node with everything below it, so they go on as long as a node below is set to be shown, only without the colliders of the hidden node; they stop when all of it is hidden.
+
+For something that blocks the way without being seen, do not hide a node: put a collider with a basic shape on a node without a mesh.
+
+---
+
 ## Limits
 
 - Changing a node's scale, or a collider's shape or size, while running rebuilds the collider, which costs more than moving it; do not do it every frame.

@@ -49,6 +49,10 @@
     - [Character Controller](en/physics-character.md)
     - [Camera Collision](en/physics-camera.md)
     - [Vehicles](en/physics-vehicle.md)
+  - Navigation
+    - [Navigation and Pathfinding](en/navigation.md)
+    - [Water, Ledges, Ladders and Doors](en/navigation-links.md)
+    - [Levels That Change](en/navigation-dynamic.md)
   - User Interface
     - [Game Interfaces](en/gui-intro.md)
     - [Layout and Screen Sizes](en/gui-layout.md)
@@ -133,6 +137,9 @@
 
   - Physics
     - [Physics in the Editor](en/editor/physics.md)
+
+  - Navigation
+    - [Navigation in the Editor](en/editor/navigation.md)
 
   - User Interface
     - [Making an Interface](en/editor/gui.md)

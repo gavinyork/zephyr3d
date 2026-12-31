@@ -44,6 +44,7 @@ const ASSET_TYPES: Record<string, string[]> = {
   language: ['.zlang'],
   script: ['.ts', '.js', '.mjs'],
   hair: ['.hair', '.zhair', '.abc', '.zabc'],
+  navmesh: ['.znav'],
   font: ['.ttf', '.otf'],
   audio: ['.wav', '.mp3'],
   video: ['.mp4'],

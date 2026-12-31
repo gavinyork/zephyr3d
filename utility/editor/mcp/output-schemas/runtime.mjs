@@ -150,6 +150,21 @@ export default {
     ),
     frame: int('Frames played so far')
   }),
+  play_walk_to: image({
+    ...PLAY_STATUS,
+    result: enumOf(
+      ['reached', 'unreachable', 'blocked', 'interrupted', 'timeout'],
+      'How the walk ended; unreachable: it went as near as it can'
+    ),
+    note: str('Why it did not get there, null if it did'),
+    seconds: num('How long it walked, in seconds of the game'),
+    stepped_frames: int('Frames the game went on meanwhile'),
+    position: vec('World position where it stands now [x, y, z]'),
+    distance_left: num('Straight distance from there to `to`; null when the node it went after is gone'),
+    new_errors: arr(PLAY_ERROR, 'Errors logged on the way, at most 5'),
+    width: int('Width of the screenshot in pixels; only with screenshot'),
+    height: int('Height of the screenshot in pixels; only with screenshot')
+  }),
   play_query: result({
     frame: int('Frames played so far'),
     time: num('Simulated time played so far, in seconds'),

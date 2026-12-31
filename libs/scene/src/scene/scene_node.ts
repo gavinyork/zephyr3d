@@ -21,10 +21,14 @@ import type { ParticleEmitter } from './particle/particle_emitter';
 import type { SkeletonRig, SkinBinding } from '../animation';
 import type { GPUClothComponent } from '../animation/cloth/gpu_cloth_component';
 import type { NodePhysics } from '../physics/node_physics';
+import type { NavAgent } from '../navigation/nav_agent';
 import { AnimationSet } from '../animation/animationset';
 import type { SharedModel } from '../asset';
 import type { Water } from './water';
 import type { LocalFogVolume } from './local_fog_volume';
+import type { NavMeshVolume } from '../navigation/navmesh_volume';
+import type { NavAreaVolume } from '../navigation/nav_area_volume';
+import type { NavLink } from '../navigation/nav_link';
 import type { HairNode } from './hair';
 import type { ClipmapTerrain } from './terrain-cm/terrain-cm';
 import type { Metadata } from 'draco3d';
@@ -40,8 +44,14 @@ import type { MSDFText } from './msdftext';
 
 /** Scratch for {@link SceneNode.setWorldPose}. */
 const tmpQuat = new Quaternion();
-/** Bit of what a node takes from its ancestors: {@link SceneNode.movedByPhysics} */
+// What a node takes from its ancestors, in one number
+/** Bit of {@link SceneNode.movedByPhysics} */
 const ANCESTRY_MOVED_BY_PHYSICS = 1;
+/** Bit of {@link SceneNode._movesByItself} */
+const ANCESTRY_MOVES_BY_ITSELF = 2;
+/** First bit of {@link SceneNode._resolvedWalkability}, an index in the list below */
+const ANCESTRY_WALKABILITY_SHIFT = 2;
+const WALKABILITIES = ['walkable', 'unwalkable', 'obstacle', 'ignored'] as const;
 
 /**
  * Iteration callback used by traversal helpers.
@@ -78,6 +88,22 @@ export type SceneNodeVisible = 'visible' | 'inherit' | 'hidden';
  * @public
  */
 export type ShadowMobility = 'auto' | 'static' | 'movable';
+
+/**
+ * How a node counts where characters can walk, see {@link NavMeshVolume}.
+ *
+ * - 'inherit': as its parent does; at the top of the scene, 'walkable'.
+ * - 'walkable': characters stand on it where it is flat enough, and go around it elsewhere.
+ * - 'unwalkable': characters go around it and never stand on it.
+ * - 'obstacle': as 'unwalkable', and also while it can move by itself, such as a crate with a rigid
+ *   body, which does not count otherwise. It is in the way wherever it lies still, on nav meshes that
+ *   follow the scene, see {@link NavMeshVolume.dynamic}. Characters never are, others walk around them
+ *   anyway.
+ * - 'ignored': as if it was not there, for things that move out of the way or can be walked through.
+ *
+ * @public
+ */
+export type NodeWalkability = 'inherit' | 'walkable' | 'unwalkable' | 'obstacle' | 'ignored';
 
 /** @internal */
 export interface SceneMeshAssetBinding {
@@ -228,9 +254,9 @@ export class SceneNode
    */
   private _hiddenState: number;
   /**
-   * @internal What the node takes from its ancestors, as last computed: ANCESTRY_MOVED_BY_PHYSICS or
-   * 0, -1 when it has to be computed again: when the node or an ancestor moved to another parent, or
-   * the physics of the node or an ancestor changed
+   * @internal What the node takes from its ancestors, as last computed, see the ANCESTRY constants; -1
+   * when it has to be computed again: when the node or an ancestor moved to another parent, or its
+   * physics, walkability or nav agent changed
    */
   private _ancestryState: number;
   /** @internal {@link SceneNode.batchGroupAbove} as last computed, valid along with _ancestryState */
@@ -241,6 +267,8 @@ export class SceneNode
   protected _gpuPickable: boolean;
   /** @internal How the node takes part in cached shadow maps. */
   protected _shadowMobility: ShadowMobility;
+  /** Whether characters can walk on it, see {@link SceneNode.walkability}. @internal */
+  protected _walkability: NodeWalkability;
   /** @internal Friendly name for debugging/UI. */
   protected _name: string;
   /** @internal Owning scene. */
@@ -307,6 +335,7 @@ export class SceneNode
   private _gpuClothComponents: GPUClothComponent[];
   /** @internal Physics data of this node. */
   private _physics: Nullable<NodePhysics>;
+  private _navAgent: Nullable<NavAgent>;
   /**
    * Construct a scene node.
    *
@@ -338,6 +367,7 @@ export class SceneNode
     this._pickable = false;
     this._gpuPickable = true;
     this._shadowMobility = 'auto';
+    this._walkability = 'inherit';
     this._placeToOctree = true;
     this._sealed = false;
     this._children = [];
@@ -360,6 +390,7 @@ export class SceneNode
     this._scripts = [];
     this._gpuClothComponents = [];
     this._physics = null;
+    this._navAgent = null;
     this._metaData = null;
     this._parent = null;
     this.reparent(scene?.rootNode ?? null);
@@ -538,6 +569,31 @@ export class SceneNode
       throw new Error('Physics data already belongs to another scene node.');
     }
     this._physics = value ?? null;
+    if (current) {
+      current._setNode(null);
+      current.dispose();
+    }
+    value?._setNode(this);
+    this.invalidateAncestry();
+  }
+  /**
+   * Walks this node through the scene on its nav meshes, or null.
+   *
+   * @remarks
+   * Replacing it disposes the previous one.
+   */
+  get navAgent(): Nullable<NavAgent> {
+    return this._navAgent;
+  }
+  set navAgent(value: Nullable<NavAgent>) {
+    const current = this._navAgent;
+    if (current === (value ?? null)) {
+      return;
+    }
+    if (value?.node && value.node !== this) {
+      throw new Error('Nav agent already belongs to another scene node.');
+    }
+    this._navAgent = value ?? null;
     if (current) {
       current._setNode(null);
       current.dispose();
@@ -755,6 +811,18 @@ export class SceneNode
   isLocalFogVolume(): this is LocalFogVolume {
     return false;
   }
+  /** Type guard: true if this node is a nav mesh volume. */
+  isNavMeshVolume(): this is NavMeshVolume {
+    return false;
+  }
+  /** Type guard: true if this node is a nav area volume. */
+  isNavAreaVolume(): this is NavAreaVolume {
+    return false;
+  }
+  /** Type guard: true if this node is a nav link. */
+  isNavLink(): this is NavLink {
+    return false;
+  }
   /** Type guard: true if this node is a mesh. */
   isMesh(): this is Mesh {
     return false;
@@ -890,6 +958,21 @@ export class SceneNode
     }
     return this._hiddenState === 1;
   }
+  /** @internal Whether the node or anything below it is shown */
+  _isAnyShown(): boolean {
+    return !this.hidden || this._children.some((child) => child.get()!._isAnyShown());
+  }
+  /**
+   * Tells the physics of this node and those above it, as far as they are hidden, that something
+   * below them was hidden, shown, added or removed
+   */
+  private notifyShownBelowChanged() {
+    let node: Nullable<SceneNode> = this;
+    while (node?.hidden) {
+      node._physics?._hostShownChanged();
+      node = node._parent;
+    }
+  }
   /** Has {@link SceneNode.hidden} computed again for the node and its descendants */
   private invalidateHidden() {
     if (this._hiddenState < 0) {
@@ -918,6 +1001,18 @@ export class SceneNode
   get movedByPhysics(): boolean {
     return (this.resolveAncestry() & ANCESTRY_MOVED_BY_PHYSICS) !== 0;
   }
+  /**
+   * Whether something of its own moves the node: the nearest rigid body on or above it is not static,
+   * or what is on or above it is a character. It is nothing to stand on or to walk around then, as it
+   * will not stay.
+   */
+  get _movesByItself(): boolean {
+    return (this.resolveAncestry() & ANCESTRY_MOVES_BY_ITSELF) !== 0;
+  }
+  /** {@link SceneNode.walkability} with 'inherit' resolved. */
+  get _resolvedWalkability(): Exclude<NodeWalkability, 'inherit'> {
+    return WALKABILITIES[this.resolveAncestry() >> ANCESTRY_WALKABILITY_SHIFT];
+  }
   /** @internal Told that the rigid body or character controller of the node may have changed */
   _physicsMotionChanged() {
     this.invalidateAncestry();
@@ -935,10 +1030,25 @@ export class SceneNode
         (body && body.motionType !== 'static') || physics?.character ? ANCESTRY_MOVED_BY_PHYSICS : 0;
       let group: Nullable<BatchGroup> = null;
       const parent = this._parent;
+      const above = parent?.resolveAncestry() ?? 0;
       if (parent) {
-        state |= parent.resolveAncestry() & ANCESTRY_MOVED_BY_PHYSICS;
+        state |= above & ANCESTRY_MOVED_BY_PHYSICS;
         group = parent.isBatchGroup() ? parent : parent._batchGroupAbove;
       }
+      const isCharacter = !!physics?.character || !!this._navAgent;
+      if (isCharacter) {
+        state |= ANCESTRY_MOVES_BY_ITSELF;
+      } else if (body) {
+        state |= body.motionType !== 'static' ? ANCESTRY_MOVES_BY_ITSELF : 0;
+      } else {
+        state |= above & ANCESTRY_MOVES_BY_ITSELF;
+      }
+      // In its own way, it would not get off the spot
+      const walkability = isCharacter ? 'ignored' : this._walkability;
+      state |=
+        (walkability === 'inherit'
+          ? above >> ANCESTRY_WALKABILITY_SHIFT
+          : WALKABILITIES.indexOf(walkability)) << ANCESTRY_WALKABILITY_SHIFT;
       this._batchGroupAbove = group;
       this._ancestryState = state;
     }
@@ -975,6 +1085,7 @@ export class SceneNode
           parent = parent.parent;
         }
         this.notifyHiddenChanged();
+        this._parent?.notifyShownBelowChanged();
       }
     }
   }
@@ -1005,6 +1116,19 @@ export class SceneNode
     if (val !== this._shadowMobility) {
       this._shadowMobility = val;
       this._scene?.notifyShadowCasterChanged(this);
+    }
+  }
+  /**
+   * How this node and those below it count where characters can walk, when a nav mesh is built, see
+   * {@link NodeWalkability}. Default 'inherit'.
+   */
+  get walkability(): NodeWalkability {
+    return this._walkability;
+  }
+  set walkability(val: NodeWalkability) {
+    if (val !== this._walkability) {
+      this._walkability = val;
+      this.invalidateAncestry();
     }
   }
   /**
@@ -1299,6 +1423,7 @@ export class SceneNode
       component.dispose();
     }
     this.physics = null;
+    this.navAgent = null;
     this.remove();
     this.removeChildren();
     this._animationSet.dispose();
@@ -1337,6 +1462,8 @@ export class SceneNode
         // Moved under a parent that is hidden while the old one was not, or the other way.
         this.notifyHiddenChanged();
       }
+      lastParent?.notifyShownBelowChanged();
+      newParent?.notifyShownBelowChanged();
       while (lastParent) {
         lastParent.dispatchEvent('noderemoved', this);
         lastParent = lastParent.parent;
@@ -1394,6 +1521,7 @@ export class SceneNode
         component.hostAttached();
       }
       child._physics?._hostAttached();
+      child._navAgent?._hostAttached();
     });
   }
   /** @internal */
@@ -1403,13 +1531,14 @@ export class SceneNode
         component.hostDetached();
       }
       child._physics?._hostDetached();
+      child._navAgent?._hostDetached();
       child._onDetached();
     });
   }
   /** @internal */
   notifyHiddenChanged() {
     this._visibleChanged();
-    this._physics?._hostHiddenChanged();
+    this._physics?._hostShownChanged();
     for (const child of this._children) {
       if (child.get()!.showState === 'inherit') {
         child.get()!.notifyHiddenChanged();
@@ -1741,7 +1870,10 @@ export class SceneNode
     this.parent = p ?? null;
     return this;
   }
-  /** @internal */
+  /**
+   * Another number once {@link SceneNode.worldMatrix} has changed since it was last read, which tells
+   * whether anything has moved the node without comparing the matrices.
+   */
   get transformTag() {
     return this._transformTag;
   }

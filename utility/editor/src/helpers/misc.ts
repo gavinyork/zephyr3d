@@ -1,6 +1,20 @@
-import { AABB } from '@zephyr3d/base';
+import { AABB, DRef } from '@zephyr3d/base';
 import type { SceneNode } from '@zephyr3d/scene';
 import { isEditorProxyNode } from './proxy';
+
+/**
+ * Runs a task that takes several frames, and keeps the nodes it works on from being disposed until it
+ * is done, though they may be taken out of the scene. Not for the scene being edited: nothing else
+ * holds a reference to it, so letting go of it would dispose of it.
+ */
+export async function whileHolding<T>(nodes: readonly SceneNode[], task: () => Promise<T>): Promise<T> {
+  const held = nodes.map((node) => new DRef(node));
+  try {
+    return await task();
+  } finally {
+    held.forEach((ref) => ref.dispose());
+  }
+}
 
 /**
  * World bounds of a node and its descendants. A terrain gives its own bounds alone; a batch group
@@ -28,10 +42,12 @@ export function calcHierarchyBoundingBoxWorld(node: SceneNode, bboxOut?: AABB): 
 
 /**
  * The children that count for the bounds of a node with all below it: not the wireframe of a local
- * fog volume, which follows the size of the volume only with the next frame.
+ * fog volume or a node for navigation, which follows its size only with the next frame.
  */
 export function childrenInBounds(node: SceneNode) {
-  return node.isLocalFogVolume() ? node.children.filter((child) => !isEditorProxyNode(child)) : node.children;
+  return node.isLocalFogVolume() || node.isNavMeshVolume() || node.isNavAreaVolume() || node.isNavLink()
+    ? node.children.filter((child) => !isEditorProxyNode(child))
+    : node.children;
 }
 
 function extendHierarchyBounds(node: SceneNode, bbox: AABB) {

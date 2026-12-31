@@ -5,7 +5,9 @@ import {
   CapsuleShape,
   CharacterController,
   Collider,
+  CylinderShape,
   DirectionalLight,
+  getDevice,
   getEngine,
   getInput,
   Mesh,
@@ -107,6 +109,50 @@ myApp.ready().then(async function () {
     crate.physics = new NodePhysics({ body, colliders: [collider] });
   }
 
+  // A tower of 3 m with a lift next to it, and a turntable.
+  const tower = block(scene, new Vector3(3, 3, 3), new Vector3(10, 1.5, 3), material(0.4, 0.45, 0.55));
+  sun.shadow.shadowRegion.addDynamicCaster(tower);
+  const moving = material(0.2, 0.45, 0.75);
+  const table = new Mesh(
+    scene,
+    new CylinderShape({ bottomRadius: 2.4, topRadius: 2.4, height: 0.2 }),
+    moving
+  );
+  table.position.setXYZ(-10, 0, 0);
+  const stripe = new Mesh(scene, new BoxShape({ sizeX: 4.4, sizeY: 0.02, sizeZ: 0.3 }), grey);
+  stripe.parent = table;
+  stripe.position.setXYZ(0, 0.205, 0);
+  const lift = new Mesh(scene, new BoxShape({ sizeX: 2.4, sizeY: 0.2, sizeZ: 2.4 }), moving);
+  lift.position.setXYZ(7.25, 0.1, 3);
+  sun.shadow.shadowRegion.addDynamicCaster(lift);
+
+  // #region platforms
+  // What stands on a kinematic body goes along with it. Scripts just move the nodes.
+  function platform(node, collider) {
+    const body = new RigidBody();
+    body.motionType = 'kinematic';
+    node.physics = new NodePhysics({ body, colliders: [collider] });
+  }
+  const disc = new Collider();
+  disc.shape = 'cylinder';
+  disc.radius = 2.4;
+  disc.height = 0.2;
+  disc.offset = new Vector3(0, 0.1, 0);
+  platform(table, disc);
+  const plate = new Collider();
+  plate.size = new Vector3(2.4, 0.2, 2.4);
+  platform(lift, plate);
+
+  let time = 0;
+  myApp.on('tick', () => {
+    time += getDevice().frameInfo.elapsedFrame * 0.001;
+    table.rotation = Quaternion.fromAxisAngle(Vector3.axisPY(), time * 0.7);
+    // Up and down, with a stop at both ends
+    const height = Math.min(1, Math.max(0, 0.5 - 0.9 * Math.cos(time * 0.8)));
+    lift.position.y = 0.1 + 2.8 * height;
+  });
+  // #endregion platforms
+
   // #region controller
   // The character goes in the node's character slot and brings its own
   // capsule: no RigidBody or Collider needed. Its node's origin is at the feet.
@@ -144,6 +190,7 @@ myApp.ready().then(async function () {
   // is told, sliding along walls, climbing steps and slopes, and staying on
   // the ground.
   let vy = 0;
+  let drift = Vector3.zero();
   const world = scene.physicsWorld;
   world.on('fixedupdate', (dt) => {
     const x =
@@ -154,12 +201,20 @@ myApp.ready().then(async function () {
     if (controller.isGrounded) {
       // A small downward speed keeps it pressed to the ground, so it slides
       // down slopes that are too steep.
-      vy = jump ? JUMP_SPEED : -1;
+      vy = -1;
+      drift = Vector3.zero();
+      if (jump) {
+        // Off something that moves, it keeps the speed that has
+        drift = controller.groundVelocity.clone();
+        vy = JUMP_SPEED + drift.y;
+      }
     } else {
       vy -= GRAVITY * dt;
     }
     jump = false;
-    controller.move(new Vector3((x / len) * WALK_SPEED * dt, vy * dt, (z / len) * WALK_SPEED * dt));
+    const vx = (x / len) * WALK_SPEED + drift.x;
+    const vz = (z / len) * WALK_SPEED + drift.z;
+    controller.move(new Vector3(vx * dt, vy * dt, vz * dt));
   });
   // #endregion move
 

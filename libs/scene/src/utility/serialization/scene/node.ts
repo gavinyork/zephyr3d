@@ -1,5 +1,10 @@
 import { SceneNode } from '../../../scene/scene_node';
-import type { SceneNodeVisible, SerializedMorphTargetGroup, ShadowMobility } from '../../../scene/scene_node';
+import type {
+  NodeWalkability,
+  SceneNodeVisible,
+  SerializedMorphTargetGroup,
+  ShadowMobility
+} from '../../../scene/scene_node';
 import { Scene } from '../../../scene/scene';
 import { defineProps, type SerializableClass } from '../types';
 import type { DiffPatch, DiffValue } from '@zephyr3d/base';
@@ -19,6 +24,7 @@ import type { ResourceManager } from '../manager';
 import { AnimationClip, JointDynamicsModifier, SpringModifier, GPUClothComponent } from '../../../animation';
 import { JSONArray, JSONData } from '../json';
 import { NodePhysics } from '../../../physics/node_physics';
+import { NavAgent } from '../../../navigation/nav_agent';
 import { ScriptAttachment, normalizeScriptAttachmentConfig } from '../../../scene/script_attachment';
 import { parseZABCBlob, attachZABCAnimationsToSceneNode } from '../../../asset/loaders/zabc/zabc_loader';
 import { restoreGeometryCacheMeshBinding } from '../../../animation/geometry_cache_utils';
@@ -430,6 +436,36 @@ export function getSceneNodeClass(manager: ResourceManager): SerializableClass {
               this.isHair() ||
               this.isClipmapTerrain() ||
               this.isMSDFText()
+            );
+          }
+        },
+        {
+          name: 'Walkability',
+          description:
+            'What characters finding their way make of this object and everything below it, once the nav mesh is built again. Walkable: they walk on it where it is flat enough and go around the rest. Unwalkable: they go around it and never stand on it, as with water or lava. Obstacle: they go around it wherever it lies still, also if it moves by itself like a crate with a rigid body, once Dynamic is turned on for the nav mesh volume. Ignored: they walk through it, as with grass, curtains or things that get out of the way. Inherit does as the parent does, and Walkable at the top',
+          type: 'string',
+          default: 'inherit',
+          options: {
+            enum: {
+              labels: ['Inherit', 'Walkable', 'Unwalkable', 'Obstacle', 'Ignored'],
+              values: ['inherit', 'walkable', 'unwalkable', 'obstacle', 'ignored']
+            }
+          },
+          get(this: SceneNode, value) {
+            value.str[0] = this.walkability;
+          },
+          set(this: SceneNode, value) {
+            this.walkability = value.str[0] as NodeWalkability;
+          },
+          isValid(this: SceneNode) {
+            return !(
+              this.isCamera() ||
+              this.isLight() ||
+              this.isLocalFogVolume() ||
+              this.isNavMeshVolume() ||
+              this.isNavAreaVolume() ||
+              this.isNavLink() ||
+              this === this.scene?.rootNode
             );
           }
         },
@@ -994,6 +1030,28 @@ export function getSceneNodeClass(manager: ResourceManager): SerializableClass {
           set(this: SceneNode, value) {
             const physics = value?.object[0];
             this.physics = physics instanceof NodePhysics ? physics : null;
+          }
+        },
+        {
+          name: 'NavAgent',
+          description:
+            'Lets the object walk by itself to where scripts send it: around obstacles, on a nav mesh, keeping clear of others',
+          type: 'object',
+          phase: 4,
+          default: null,
+          options: { objectTypes: [NavAgent] },
+          isNullable() {
+            return true;
+          },
+          isPersistent(this: SceneNode) {
+            return !this._prefabId || guessMimeType(this._prefabId) === mimeTypeOf('.zprefab');
+          },
+          get(this: SceneNode, value) {
+            value.object[0] = this.navAgent;
+          },
+          set(this: SceneNode, value) {
+            const agent = value?.object[0];
+            this.navAgent = agent instanceof NavAgent ? agent : null;
           }
         },
         {

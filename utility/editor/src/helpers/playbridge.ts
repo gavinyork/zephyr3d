@@ -11,12 +11,13 @@
  */
 import type { Nullable } from '@zephyr3d/base';
 import { Quaternion, Vector3 } from '@zephyr3d/base';
-import type { Application, SceneNode } from '@zephyr3d/scene';
-import { getDevice, getEngine, Scene } from '@zephyr3d/scene';
+import type { Application, NavMoveResult, SceneNode } from '@zephyr3d/scene';
+import { getDevice, getEngine, NavAgent, Scene } from '@zephyr3d/scene';
 import { canvasToDataUrl, captureOnNextFrame, flushPendingCaptures } from './capture';
 import { encodeBridgeResult, getNodeClassName, serializeEditablePropertyValue } from './mcpbridge';
 import { findMcpNode, mcpNodeId } from './mcpnodeid';
 import { getObjectEditableProperties } from './mcppropertyupdates';
+import { whileHolding } from './misc';
 import { findStickPoints, findUIPoint, queryUI, setUIValue } from './playui';
 
 export type PlayMode = 'step' | 'realtime';
@@ -39,8 +40,14 @@ const MAX_STEP_FRAMES = 3600;
 const MAX_QUERY_NODES = 200;
 const MAX_INPUT_EVENTS = 200;
 const MAX_FINGERS = 10;
+/** Longest walk of play_walk_to, in seconds of the game, unless it asks for another */
+const DEFAULT_WALK_SECONDS = 30;
+/** Seconds a walk that is over may take to get off a link */
+const LONGEST_CROSSING = 10;
 /** Longest wait for the GPU to take another frame, or to finish the frame to capture */
 const MAX_STALL_MS = 30000;
+/** Longest wait for nav meshes that follow the scene before a character sets out */
+const MAX_BUILD_MS = 10000;
 
 /** Reads the play options from the page URL, or null when the page is not a play session */
 export function readPlaySessionOptions(searchParams: URLSearchParams): Nullable<PlaySessionOptions> {
@@ -395,6 +402,8 @@ class PlaySession {
           return await this.screenshot();
         case 'play_input':
           return this.input(params);
+        case 'play_walk_to':
+          return await this.walkTo(params);
         case 'play_query':
           return this.query(params);
         default:
@@ -682,6 +691,143 @@ class PlaySession {
     );
   }
 
+  /** Walks a node to a place or another node with its nav agent, or with one it gets for that long */
+  private async walkTo(params: any) {
+    await this._started;
+    const walker = this.findOneNode(params.node, 'node');
+    if (typeof walker === 'string') {
+      return { err: walker };
+    }
+    let goal: Vector3 | SceneNode;
+    if (Array.isArray(params.to)) {
+      const [x, y, z] = params.to.map(Number);
+      if (params.to.length !== 3 || ![x, y, z].every(Number.isFinite)) {
+        return { err: '`to` must be a position [x, y, z], or the id or name of a node' };
+      }
+      goal = new Vector3(x, y, z);
+    } else {
+      const target = this.findOneNode(params.to, 'to');
+      if (typeof target === 'string') {
+        return { err: target };
+      }
+      goal = target;
+    }
+    if (this._options.mode === 'step') {
+      const longest = (MAX_STEP_FRAMES * this._options.fixedDt) / 1000;
+      if (Number(params.max_seconds) > longest) {
+        return { err: `At most ${longest} seconds per walk; walk a longer way in several calls` };
+      }
+    }
+    return await whileHolding(goal instanceof Vector3 ? [walker] : [walker, goal], () =>
+      this.walkHeldTo(walker, goal, params)
+    );
+  }
+
+  private async walkHeldTo(walker: SceneNode, goal: Vector3 | SceneNode, params: any) {
+    const scene = walker.scene;
+    const navigation = scene?.navigation;
+    if (!navigation || !scene.navMeshVolumes.some((volume) => volume.dynamic || !!volume.navMesh)) {
+      return { err: 'The scene has no nav mesh: nav_build, scene_save, then play_start again' };
+    }
+    const temporary = walker.navAgent ? null : new NavAgent();
+    if (temporary) {
+      // Which side is its front is not known
+      temporary.turnSpeed = 0;
+      walker.navAgent = temporary;
+    }
+    const agent = walker.navAgent!;
+    const seq = this._logSeq;
+    const startFrame = this._frame;
+    const startTime = this._time;
+    const maxSeconds = Number(params.max_seconds) > 0 ? Number(params.max_seconds) : DEFAULT_WALK_SECONDS;
+    const goalPosition = () => (goal instanceof Vector3 ? goal : goal.getWorldPosition());
+    let isStartOn = false;
+    let isGoalOn = false;
+    const { movesNode } = agent;
+    let result: Nullable<NavMoveResult | 'timeout'> = null;
+    try {
+      if (!agent._isActive) {
+        return {
+          err: `"${walker.name}" cannot walk: ${agent.enabled ? 'it is hidden' : 'its NavAgent is off'}`
+        };
+      }
+      // What was changed a moment ago may be on the way
+      const buildEnd = performance.now() + MAX_BUILD_MS;
+      while (navigation.isBuilding && performance.now() < buildEnd) {
+        if (this._options.mode === 'step') {
+          await this.stepFrames(1, this._options.fixedDt, false);
+        }
+        await new Promise<void>((resolve) => setTimeout(resolve, 1));
+      }
+      // Asked before it sets out, which is when the way is looked for
+      isStartOn = !!navigation.findNearestPoint(walker.getWorldPosition());
+      isGoalOn = !!navigation.findNearestPoint(goalPosition());
+      agent.movesNode = true;
+      const stopDistance = Number(params.stop_distance ?? NaN);
+      void agent.moveTo(goal, stopDistance >= 0 ? { stopDistance } : undefined).then((how) => (result = how));
+      await yieldTask();
+      const waitFor = async (isDone: () => boolean, seconds: number) => {
+        const end = this._time + seconds - 1e-6;
+        while (!isDone() && this._time < end) {
+          if (this._options.mode === 'step') {
+            await this.stepFrames(1, this._options.fixedDt, false);
+          } else {
+            await new Promise<void>((resolve) => setTimeout(resolve, 20));
+          }
+        }
+      };
+      await waitFor(() => !!result, maxSeconds);
+      if (!result) {
+        result = 'timeout';
+        agent.stop();
+      }
+      // Not left hanging on a ladder or in the air
+      await waitFor(() => !agent.crossing, LONGEST_CROSSING);
+    } finally {
+      if (temporary) {
+        if (walker.navAgent === temporary) {
+          walker.navAgent = null;
+        }
+      } else {
+        agent.movesNode = movesNode;
+      }
+    }
+    const seconds = Number((this._time - startTime).toFixed(3));
+    const steppedFrames = this._frame - startFrame;
+    const image = params.screenshot ? await this.screenshot() : null;
+    const position = walker.getWorldPosition();
+    const isGoalLeft = goal instanceof Vector3 || goal.attached;
+    let note: Nullable<string> = null;
+    if (result === 'timeout') {
+      note = `Still on its way after ${maxSeconds} seconds, and stopped there; call again to go on`;
+    } else if (result === 'interrupted') {
+      note = isGoalLeft
+        ? 'A script stopped it or sent it elsewhere on the way'
+        : 'What it went after was removed';
+    } else if (result === 'blocked') {
+      note =
+        'It did not get ahead for some seconds: something the nav mesh knows nothing of is in the way, such as an object that moves, or one added later while Dynamic of the volume is off, or the goal is taken';
+    } else if (result === 'unreachable') {
+      note = !isStartOn
+        ? 'It did not stand on a nav mesh when it set out'
+        : !isGoalOn
+          ? '`to` is not on a nav mesh: off the walkable ground, or too close to a wall or ledge'
+          : 'No way leads there; it went as near as it can. nav_query shows where the way ends';
+    }
+    return {
+      ...this.status(),
+      result,
+      note,
+      seconds,
+      steppedFrames,
+      position: [position.x, position.y, position.z].map((v) => Number(v.toFixed(3))),
+      distanceLeft: isGoalLeft ? Number(Vector3.distance(position, goalPosition()).toFixed(3)) : null,
+      newErrors: this.errorsSince(seq),
+      ...(image ? { width: image.width, height: image.height, dataUrl: image.dataUrl } : {}),
+      err: null
+    };
+  }
+
   private scenes(): Scene[] {
     const engine = getEngine();
     const scenes: Scene[] = [];
@@ -692,6 +838,38 @@ class PlaySession {
       }
     }
     return scenes;
+  }
+
+  /** The nodes of the running scenes with an id or a name */
+  private findNodes(ref: string): SceneNode[] {
+    const found: SceneNode[] = [];
+    for (const scene of this.scenes()) {
+      const byId = findMcpNode(scene, ref);
+      if (byId) {
+        found.push(byId);
+        continue;
+      }
+      scene.rootNode.iterate((node) => {
+        if (node.name === ref) {
+          found.push(node);
+        }
+        return false;
+      });
+    }
+    return found;
+  }
+
+  /** The only node with an id or a name, or what is wrong with it */
+  private findOneNode(ref: unknown, param: string): SceneNode | string {
+    if (typeof ref !== 'string' || !ref) {
+      return `play_walk_to requires \`${param}\`, the id or name of a node${param === 'to' ? ', or a position [x, y, z]' : ''}`;
+    }
+    const found = this.findNodes(ref);
+    return found.length === 1
+      ? found[0]
+      : found.length === 0
+        ? `The running scene has no node "${ref}"`
+        : `${found.length} nodes are named "${ref}"; use the id of one of them, which play_query lists`;
   }
 
   private describeNode(node: SceneNode, propertyNames: string[]) {
@@ -771,20 +949,7 @@ class PlaySession {
       }
     } else {
       for (const item of wanted) {
-        const found: SceneNode[] = [];
-        for (const scene of scenes) {
-          const byId = findMcpNode(scene, item);
-          if (byId) {
-            found.push(byId);
-            continue;
-          }
-          scene.rootNode.iterate((node) => {
-            if (node.name === item) {
-              found.push(node);
-            }
-            return false;
-          });
-        }
+        const found = this.findNodes(item);
         if (found.length === 0) {
           missing.push(item);
         }
