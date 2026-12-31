@@ -2,7 +2,7 @@
   "changes": [
     {
       "packageName": "@zephyr3d/editor",
-      "comment": "Add a window for user interfaces (.zui files): drag elements onto the screen, anchor and align them, see them on phones and other screens, and try them out. More windows cut up and pack image atlases (.zatlas), and themes (.ztheme) give all interfaces the same look. Interfaces can be opened with a scene.",
+      "comment": "Add a window for user interfaces (.zui files): drag elements onto the screen, anchor and align them, see them on phones and other screens, and try them out. More windows cut up and pack image atlases (.zatlas), and themes (.ztheme) give all interfaces the same look and sounds. Interfaces can be opened with a scene.",
       "type": "minor"
     },
     {

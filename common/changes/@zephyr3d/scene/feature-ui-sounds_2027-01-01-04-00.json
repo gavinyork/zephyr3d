@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Buttons, toggles, sliders and text fields can make sounds without a script: when the mouse or the focus moves onto them, when they are pressed or clicked, when a toggle is switched on or off and when a slider was changed. Set the sounds in a theme for all interfaces, for a style or for one element; without them, controls are silent.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}
