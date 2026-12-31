@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/physics",
+      "comment": "Characters can hold on to a wall, a ladder or a crate with CharacterController.grip and go along with it while it moves and turns, and queries can leave out several objects.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@zephyr3d/physics"
+}

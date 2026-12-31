@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Characters can hold on to things: CharacterController.grip has them go along with a wall, a ladder or a crate while that moves and turns, moveThrough moves them without colliding, as onto a ledge, and getPosition tells where they are in the simulation. The exclude option of physics queries takes several objects.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}

@@ -139,7 +139,10 @@ interface ColliderEntry {
   stepTo: Pose | null;
 }
 
-/** Something a character stands on, and the pose of its body that goes with a position of the character. */
+/**
+ * Something a character stands on or holds on to, and the pose of its body that goes with a position
+ * of the character.
+ */
 interface Ride {
   ground: ColliderEntry;
   /** Null until the ground begins to move, as most never does. */
@@ -937,11 +940,25 @@ export class PhysicsSimulation
   _configureCharacter(component: CharacterController) {
     this._characters.get(component)?.configure(component._settings());
   }
+  /** Where a character is in the simulation. Null when it is not simulated yet. */
+  _characterPosition(component: CharacterController, out: Vector3) {
+    const entry = this._bodies.get(component._ownedBody);
+    if (!entry || !translationEquals(entry.lastMatrix, component.node!)) {
+      // Put elsewhere by something else since: it is where its node is
+      return null;
+    }
+    out.set(entry.curr.position);
+    return out;
+  }
   /**
-   * Moves a character as far as it can go towards `displacement`, and moves
-   * its node there. Null when it is not simulated yet.
+   * Moves a character towards `displacement`, as far as it can go or, if it does not collide, all
+   * the way, and moves its node there. Null when it is not simulated yet.
    */
-  _moveCharacter(component: CharacterController, displacement: Vector3): CharacterMoveResult | null {
+  _moveCharacter(
+    component: CharacterController,
+    displacement: Vector3,
+    collides: boolean
+  ): CharacterMoveResult | null {
     if (this.disposed || !this._ensureBackend() || !this._characters.has(component)) {
       return null;
     }
@@ -969,11 +986,9 @@ export class PhysicsSimulation
       rotation.set(tmpPose.rotation);
     }
     bodyEntry.stepFrom ??= position.clone();
-    const result = controller.move(
-      colliderEntry.collider,
-      displacement,
-      this._characterFilter(component, bodyEntry)
-    );
+    const result = collides
+      ? controller.move(colliderEntry.collider, displacement, this._characterFilter(component, bodyEntry))
+      : { movement: displacement.clone(), grounded: false, ground: null, hits: [] };
     this._shiftCharacter(bodyEntry, result.movement);
     if (!this._inFixedUpdate) {
       // Moved at frame rate, not in a step: shown in full at once rather than
@@ -981,7 +996,8 @@ export class PhysicsSimulation
       bodyEntry.prev.position.addBy(result.movement);
       bodyEntry.stepFrom.addBy(result.movement);
     }
-    const groundVelocity = this._rideOn(component, bodyEntry, result.ground);
+    const grip = component.grip ? (this._colliders.get(component.grip)?.key ?? null) : result.ground;
+    const groundVelocity = this._rideOn(component, bodyEntry, grip);
     host.setWorldPose(position, rotation);
     storeMatrix(bodyEntry.lastMatrix, host);
     let groundNormal: Vector3 | null = null;
@@ -2544,18 +2560,14 @@ export class PhysicsSimulation
   private _queryFilter(options?: PhysicsQueryOptions): QueryPredicate {
     const mask = options?.layerMask ?? ALL_LAYERS;
     const triggers = !!options?.includeTriggers;
-    const exclude = options?.exclude ?? null;
+    const exclude = options?.exclude ? new Set([options.exclude].flat()) : null;
     return (key) => {
       const entry = this._byKey.get(key);
       if (!entry) {
         return false;
       }
       const c = entry.component;
-      return (
-        !!(mask & (1 << c.layer)) &&
-        (triggers || !c.isTrigger) &&
-        (!exclude || exclude !== this._objectOf(entry))
-      );
+      return !!(mask & (1 << c.layer)) && (triggers || !c.isTrigger) && !exclude?.has(this._objectOf(entry));
     };
   }
 

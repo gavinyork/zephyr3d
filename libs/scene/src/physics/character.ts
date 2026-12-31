@@ -71,6 +71,10 @@ export interface CharacterSettings {
  * }
  * ```
  *
+ * Climbing, it holds on to a wall instead: with {@link CharacterController.grip}
+ * set it goes along with that, and {@link CharacterController.moveThrough} takes
+ * it along ways a script has found to be clear, such as over an edge.
+ *
  * Other characters, and bodies moved by scripts such as doors, may come to
  * overlap it. The next moves take it out of them, moves of no length too, as
  * long as there is room; a character that is never moved stays where it is.
@@ -100,6 +104,7 @@ export class CharacterController extends PhysicsPart {
   private _grounded: boolean;
   private _groundNormal: Vector3 | null;
   private _groundVelocity: Vector3;
+  private _grip: Collider | null;
 
   constructor() {
     super();
@@ -116,6 +121,7 @@ export class CharacterController extends PhysicsPart {
     this._grounded = false;
     this._groundNormal = null;
     this._groundVelocity = Vector3.zero();
+    this._grip = null;
     this._ownedBody = new RigidBody();
     this._ownedBody.motionType = 'kinematic';
     this._ownedCollider = new Collider();
@@ -231,11 +237,40 @@ export class CharacterController extends PhysicsPart {
 
   /**
    * How fast the ground went under its feet at the last move, in units per
-   * second: the speed of the lift or the raft it stands on. Zero on ground that
-   * stands still, and in the air.
+   * second: the speed of the lift or the raft it stands on, or of what it holds
+   * on to, see {@link CharacterController.grip}. Zero on ground that stands still,
+   * and in the air.
    */
   get groundVelocity() {
     return this._groundVelocity;
+  }
+
+  /**
+   * What it holds on to instead of standing on something, such as a wall it
+   * climbs or a ladder: from the next move on it goes along with that, and is
+   * turned by it, as with ground that moves. Null, the default, when it stands on
+   * its feet.
+   */
+  get grip() {
+    return this._grip;
+  }
+  set grip(value: Collider | null) {
+    this._grip = value;
+  }
+
+  /**
+   * Where its feet are in the simulation, in world space.
+   *
+   * @remarks
+   * The node of a moving character is drawn between two steps, a little behind.
+   * Queries from a fixed update, which see the simulation too, are to start from
+   * here rather than from the node.
+   */
+  getPosition(out?: Vector3): Vector3 {
+    out ??= new Vector3();
+    return (
+      this.world?._characterPosition(this, out) ?? this.node?.getWorldPosition(out) ?? out.setXYZ(0, 0, 0)
+    );
   }
 
   /**
@@ -243,7 +278,25 @@ export class CharacterController extends PhysicsPart {
    * and moves its node there at once.
    */
   move(displacement: Vector3): CharacterMoveResult {
-    const result = this.world?._moveCharacter(this, displacement);
+    return this._move(displacement, true);
+  }
+
+  /**
+   * Moves the character by all of `displacement` (world space), through whatever
+   * is in the way: for scripts that have made sure that nothing is, or that know
+   * better, such as when it climbs over an edge.
+   *
+   * @remarks
+   * Unlike a change of the node's position it is a movement, seen as a smooth one.
+   * It ends in the air: {@link CharacterController.isGrounded} is false until the
+   * next {@link CharacterController.move}.
+   */
+  moveThrough(displacement: Vector3): void {
+    this._move(displacement, false);
+  }
+
+  private _move(displacement: Vector3, collides: boolean): CharacterMoveResult {
+    const result = this.world?._moveCharacter(this, displacement, collides);
     if (result) {
       this._grounded = result.grounded;
       this._groundNormal = result.groundNormal;

@@ -160,7 +160,12 @@ export interface PhysicsWorld extends IEventTarget<PhysicsWorldEventMap> {
   _registerCharacter(character: CharacterController): void;
   _unregisterCharacter(character: CharacterController): void;
   _configureCharacter(character: CharacterController): void;
-  _moveCharacter(character: CharacterController, displacement: Vector3): Nullable<CharacterMoveResult>;
+  _moveCharacter(
+    character: CharacterController,
+    displacement: Vector3,
+    collides: boolean
+  ): Nullable<CharacterMoveResult>;
+  _characterPosition(character: CharacterController, out: Vector3): Nullable<Vector3>;
   _registerVehicle(vehicle: Vehicle): void;
   _unregisterVehicle(vehicle: Vehicle): void;
   _registerWheel(wheel: Wheel): void;

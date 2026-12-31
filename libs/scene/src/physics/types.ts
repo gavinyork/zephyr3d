@@ -76,8 +76,8 @@ export interface PhysicsQueryOptions {
   layerMask?: number;
   /** Whether triggers can be hit. Default false. */
   includeTriggers?: boolean;
-  /** A physics object to ignore, such as the one asking: all its colliders are skipped. */
-  exclude?: Nullable<NodePhysics>;
+  /** Physics objects to ignore, such as the one asking: all their colliders are skipped. */
+  exclude?: Nullable<NodePhysics | readonly NodePhysics[]>;
 }
 
 /**
