@@ -24,6 +24,26 @@ Select the nav mesh node and click the edit button in the toolbar. Click the gro
 
 ---
 
+## Marking Water and Forbidden Ground
+
+Choose **Add → Nav Area Volume** in the main menu and put the box over the water, the mud or the edge of the cliff, so that it reaches into the ground. **Cost** is what walking there costs: with 3, one unit counts as three; characters go out of their way for ground below 1. With **Walkable** off nobody walks there. Give it an **Area** name, such as `water`, and add an entry with that name to **NavAgent → AreaCosts** of a character that is to count it differently, or to keep out.
+
+Build the nav mesh again after a change. Ground that costs more is violet, ground that costs less is blue, and boxes nobody may enter have a red outline.
+
+---
+
+## Placing Ledges, Ladders and Doors
+
+1. Choose **Add → Nav Link** in the main menu and click in the scene to put it down.
+2. Select it, click the edit button in the toolbar, then click the ground where it starts and where it ends.
+3. Set **Motion** to `Walk` (a door), `Jump` or `Climb` (a ladder). The line in the viewport is the way characters go. Turn **TwoWay** off where one can jump down but not back up; only one arrow is left then.
+
+The color of the line tells whether it can be used: **blue is fine, red means that an end is not near the nav mesh** or that the two are too far apart, and gray that it is turned off. **LinkStatus** in the property panel says so too. Links work without building the nav mesh again, as soon as they are moved. Try a way as described above to see it lead over the link.
+
+A doorway has to be closed for the nav mesh: give the shut door a collider that does not move, or put a **Nav Area Volume** with **Walkable** off into the doorway, and lead a link through it. For the script that opens the door, see [Open the Door First](en/navigation-links.md).
+
+---
+
 ## Letting a Character Walk
 
 1. Select the character's node and choose **Add Physics → Character** in the context menu. The origin of the model should be at the feet.

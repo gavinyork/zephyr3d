@@ -56,7 +56,7 @@ Give a node a `NavAgent`, and it can walk:
 | `'blocked'` | No progress for about five seconds: others have taken the goal, or something the nav mesh does not know of is in the way |
 | `'interrupted'` | It was sent elsewhere or stopped with `stop()`, or it or the node it went after was removed |
 
-Nothing leads up the red block in the example.
+Nothing leads up the red block in the example. To have characters jump over a gap, climb a ladder, open a door or keep out of the water, see [Water, Ledges, Ladders and Doors](en/navigation-links.md).
 
 To visit one place after another, put them in a row with `await`. **Leave the loop on `'interrupted'`**: other code has taken the character over, or it is no longer in the scene:
 
@@ -117,6 +117,6 @@ They return `null` when the start or the end is not near a nav mesh. Without the
 
 - Finding a way costs far more than walking it. `NavAgent` looks for a new way only when it has to, and spreads many searches in one frame over several. If you call `findPath` yourself, do not do so for every character in every frame.
 - If a character does not move, check in this order: is `moveTo` called, are its feet on the nav mesh (does `findNearestPoint` return `null`), is the node hidden.
-- Things that move, such as doors and lifts, do not close the nav mesh. Characters walk right up to a closed door and end with `'blocked'`.
+- Things that move, such as doors and lifts, do not close the nav mesh. Characters walk right up to a closed door and end with `'blocked'`. For how to do doors, see [Open the Door First](en/navigation-links.md).
 - When dozens of characters cross in the same place at once, those without a character controller overlap for a moment. Give them controllers where that must not happen.
 - `NavAgent` moves by the time each frame takes, whatever the frame rate, but two runs are not exactly the same.

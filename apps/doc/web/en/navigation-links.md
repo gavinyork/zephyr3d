@@ -1,0 +1,89 @@
+# Water, Ledges, Ladders and Doors
+
+A [nav mesh](en/navigation.md) only knows where one can stand. Games need to tell it two more things: that some ground can be walked on but had better not be, such as water or mud, and that some places can not be walked to, but jumped down to, climbed up to, or reached through a door. `NavAreaVolume` is for the first, `NavLink` for the second.
+
+Click the ground to send the blue character. It does not like getting wet and wades through the water only when that is much shorter; to the green ones water is like any other ground, and the orange ones never go in. The yard on the left can be entered through the door, or up the ladder and down the stairs. Lock the door and see where they go instead:
+
+<div class="showcase" case="tut-108"></div>
+
+---
+
+## Ground That Is Harder to Walk On
+
+A `NavAreaVolume` is a box. When ways are compared, the ground in it counts `cost` times its length:
+
+<<< @/../src/tut-108/main.js#water
+
+This stream is 3 units wide and counts as 12, so characters take the bridge when that is less than 9 units longer. With a `cost` below 1 they go out of their way for it instead, as for a road. With `walkable` set to `false` nobody walks there at all: the edge of a cliff, lava, the set behind the stage.
+
+The box turns with its node. It reaches one agent radius further out on each side, so that no part of the body gets in either. Where boxes overlap, the higher cost counts, and forbidden ground above all.
+
+> The boxes become part of the nav mesh, which has to be built again after a change. For ways that open and close during the game, use a `NavLink`, below.
+
+Costs decide **which way** characters take, not the line they follow across open ground: there they may cut a corner of the mud, and they do not keep to the middle of a road.
+
+### Different Costs for Different Characters
+
+Give the ground a name, its `area`, and single characters can count it their own way. `Infinity` keeps them out:
+
+<<< @/../src/tut-108/main.js#costs
+
+Replace `areaCosts` as a whole instead of changing an entry of it. The options of `findPath` and the other queries have a parameter of the same name.
+
+---
+
+## Jumps, Ladders and Doors
+
+A `NavLink` joins two places between which nobody can walk. Its `start` and `end` are points in the space of the node, both on the ground:
+
+<<< @/../src/tut-108/main.js#links
+
+`motion` is how characters get across:
+
+| Value | How they go |
+| --- | --- |
+| `'walk'` (default) | Straight, as through a door |
+| `'jump'` | In an arc that rises `jumpHeight` above the higher end |
+| `'climb'` | Straight up, then onto the ledge; the other way around on the way down |
+
+For a ledge one can only get down from, set `twoWay` to `false`. `cost` means the same as for ground: raise it if characters should rather not climb. `area` works in `areaCosts` too, for characters that can not use ladders.
+
+Links are not part of the nav mesh. They can be moved, turned on and off, added and removed at any time, **without building it again**. Locking the door takes one line, and those on their way there look for another way at once:
+
+<<< @/../src/tut-108/main.js#lock
+
+Both ends must be near the nav mesh, within two agent radii sideways, and not too far apart, about 12 units by default. When in doubt, ask `scene.navigation.isLinkConnected(link)`.
+
+### Open the Door First
+
+When a character gets to one end, both the link and the agent send a `linkstart` event. `waitFor` keeps it there until something is done, such as the door opening. Others walk around it meanwhile:
+
+<<< @/../src/tut-108/main.js#door
+
+Once it is across, `linkend` follows. The example counts with the two events how many are using the door, and shuts it when nobody is.
+
+The doorway itself must be **closed for the nav mesh**: in the example, the door is shut while that is built. If the doorway is open, characters walk through it like anywhere else and take no notice of the door.
+
+### Moves of Your Own
+
+To play an animation of climbing over, or to move the character yourself, take over in `linkstart`:
+
+```js
+agent.on('linkstart', (crossing) => {
+  crossing.takeOver();
+  // Get the character from crossing.start to crossing.end, then send it on
+  playVault(agent.node, crossing).then(() => crossing.finish());
+});
+```
+
+Just to choose another animation there is no need for that. Look at `agent.crossing`, the link it is on, or `null`.
+
+---
+
+## Good to Know
+
+- On a link, characters collide with nothing. Leave no obstacles between its ends.
+- A character stopped or sent elsewhere halfway gets to the other end first.
+- Who is on a link when it is turned off still gets across. When the character itself is removed or turned off, `linkend` is sent as well, with `crossing.completed` set to `false`.
+- There is room for 14 names of ground and links together.
+- A character after somebody who is jumping or climbing waits for them to land before it decides where to go.

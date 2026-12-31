@@ -51,6 +51,7 @@
     - [Vehicles](en/physics-vehicle.md)
   - Navigation
     - [Navigation and Pathfinding](en/navigation.md)
+    - [Water, Ledges, Ladders and Doors](en/navigation-links.md)
   - User Interface
     - [Game Interfaces](en/gui-intro.md)
     - [Layout and Screen Sizes](en/gui-layout.md)
