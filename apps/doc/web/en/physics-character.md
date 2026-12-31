@@ -39,7 +39,7 @@ if (controller.isGrounded) {
 controller.move(new Vector3(vx * dt, vy * dt, vz * dt));
 ```
 
-**Keep a small downward speed while grounded (-1 above)** rather than 0: the controller only snaps to the ground, and slides down slopes that are too steep, when it is moving down.
+**Keep a small downward speed while grounded (-1 above)** rather than 0: the controller only snaps to the ground, and slides down slopes that are too steep, when it is moving down. How large it is makes no difference on slopes it can stand on: it walks those at full speed, up, down and along.
 
 ---
 

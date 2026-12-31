@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/physics-rapier",
+      "comment": "Characters no longer get stuck under the edge of low ceilings, in gaps about as wide as they are, or between steep slopes; they walk slopes they can stand on at full speed, up, down and along, instead of slowing down or drifting downhill; and they no longer sink into boxes of a kilometer and more.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/physics-rapier"
+}

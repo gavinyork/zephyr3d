@@ -287,6 +287,31 @@ class RapierVehicle implements BackendVehicle {
   }
 }
 
+/** What is left of a move that goes into a surface, along it. */
+function slideAlong(move: Vector3, normal: Vector3) {
+  return Vector3.combine(move, normal, 1, -Math.min(0, Vector3.dot(move, normal)), new Vector3());
+}
+
+/** A surface as an upright wall; a flat ceiling as it is. */
+function flattened(normal: Vector3) {
+  const level = new Vector3(normal.x, 0, normal.z);
+  return level.magnitude > 1e-2 ? level.inplaceNormalize() : normal;
+}
+
+/** The surface a move goes into the most, or null when it goes into none. */
+function mostAgainst(move: Vector3, normals: readonly Vector3[]) {
+  let most = -1e-6;
+  let found: Vector3 | null = null;
+  for (const normal of normals) {
+    const into = Vector3.dot(move, normal);
+    if (into < most) {
+      most = into;
+      found = normal;
+    }
+  }
+  return found;
+}
+
 /** What holds a character up where a move leaves it: a surface facing up. */
 interface Footing {
   /** How far above it the character's feet are; negative when sunk into it. */
@@ -302,18 +327,30 @@ const PROBE_LIFT = 0.25;
 const NO_MOVE = 1e-5;
 /** The least upward lean of a normal that faces up, about 89.94 degrees from up: the controller's own test for a contact it stands on. */
 const FACING_UP = 1e-3;
+/** Beyond the skin, how far ahead a move looks, as a multiple of the skin: what it meets at a flat angle is near it before it is on its way. */
+const LOOK_AHEAD = 8;
+/** Most surfaces one move slides along. */
+const SLIDE_PASSES = 8;
+/** How much of what it lacks of the skin a character gets back each time it meets what it slides along: at a flat angle it comes nearer to that unseen. */
+const SKIN_REGAIN = 0.25;
+/** Two surfaces are the same one, or two sides of a gap, when the sine of the angle between them is smaller: they have no line in common to go along. */
+const NO_CREASE = 0.02;
+/** A character pressed down that gets on by less than this share of the way is held up. */
+const HELD_SHARE = 0.6;
 /** Farther than any collider reaches from its centre. */
 const FAR = 1e4;
+/** The least upward lean of ground that is level enough for the bottom of a round character to be right above where it touches it: within 2.5 degrees. */
+const LEVEL = 0.999;
 /** Beyond the skin, how far above a surface facing up a character still has footing on it. */
 const FOOTING_EXTRA = 0.05;
 /**
- * Beyond the skin the controller keeps from a step's face, how far forward a step up moves the
+ * Beyond the skin kept from a step's face, how far forward a step up moves the
  * character at least, however slowly it walks: less leaves its rounded bottom below the step's edge.
  */
 const STEP_MIN_FORWARD = 0.02;
 /** Cosine of the most a step up turns from the way the character walks, toward the contact it walks into: 75 degrees. */
 const STEP_TURN_COS = Math.cos((75 * Math.PI) / 180);
-/** Beyond the skin, how far a character is taken away from what it is too near to, so that it does not touch it again at once. */
+/** How much more than needed a character keeps to what it is taken away from or lifted up to, so that it does not touch it again at once. */
 const APART_EXTRA = 1e-3;
 /** Most a character is taken out of what it overlaps by one move, as a share of its height. */
 const APART_MAX = 0.25;
@@ -322,72 +359,71 @@ const APART_PASSES = 4;
 const DOWN = { x: 0, y: -1, z: 0 };
 const UP = { x: 0, y: 1, z: 0 };
 
+/** A surface a character met on its way. */
+interface SlideHit {
+  collider: RCollider;
+  point: Vector3;
+  normal: Vector3;
+}
+
 /**
- * Rapier's character controller, with the ground found and snapped to here.
+ * Moves a character by shape casts: along what is in its way, up steps, and after the ground.
  *
  * @remarks
- * Rapier's own snap to the ground, and its push out of whatever a character overlaps when it asks
- * for no move, cast with the skin as the distance to keep. A cast that starts within that distance
- * of a large box misses it or hits it far too low (dimforge/rapier#1066, dimforge/parry#476), so a
- * character sinks into a large floor, or sticks on it. Here the controller only slides, steps and
- * climbs; the ground under the character is then read with a cast that keeps no distance, which
- * reads a large box right, and the character rests on it at twice the skin, since at the skin
- * itself the controller's casts along the floor graze it. The approach follows chichex/waica (MIT),
- * which works around the same fault.
+ * Rapier's own character controller casts with the skin as the distance to keep. A cast that starts
+ * within that distance of a large box misses it or hits it far too low (dimforge/rapier#1066,
+ * dimforge/parry#476), so a character sinks into a large floor, or sticks on it. Between two surfaces
+ * that are both nearer than the skin, or wedged on two edges, it goes from one to the other until it
+ * runs out of passes, and does not move at all. Under the edge of a low ceiling it is led down into
+ * the ground, and then held between the two.
  *
- * The controller also makes a character next to a kinematic body follow that body's speed. It takes
- * away what keeps the character off the body for that, so that it hits the body again and again and
- * hardly gets along it. The controller is not told of bodies therefore, and treats all alike; what a
- * character stands on takes it along by {@link RapierCharacter.carry}, and what is moved into it gets
- * it out of the way by {@link RapierCharacter.keepApart}.
+ * Here the casts keep no distance, which reads a large box right and lets a character go along what is
+ * nearer than the skin, and the skin is taken off the way afterwards. What is too steep to walk up and
+ * what is slid down follow the rules of Rapier's controller. Where two surfaces are in the way it goes
+ * along the line they meet in, and what holds it from going down holds it up, as in Jolt Physics'
+ * CharacterVirtual (MIT). The ground is read with a cast of its own and the character rests on it at
+ * twice the skin, which follows chichex/waica (MIT).
+ *
+ * Rapier's controller still pushes the dynamic bodies that are in the way. What a character stands on
+ * takes it along by {@link RapierCharacter.carry}, and what is moved into it gets it out of the way by
+ * {@link RapierCharacter.keepApart}.
  */
 class RapierCharacter implements BackendCharacter {
-  /** Finds the way */
-  private readonly _controller: RController;
   /** Pushes the dynamic bodies that are in the way */
   private readonly _pusher: RController;
   private _settings: CharacterSettings;
   /** Whether the character had footing after its last move; null until it moves, and after a teleport. */
   private _footing: boolean | null;
+  /** Whether that is flat enough to stand on without sliding down. */
+  private _isStanding: boolean;
   constructor(
     private readonly R: RapierAPI,
     private readonly _world: RWorld,
-    noBodies: InstanceType<RapierAPI['RigidBodySet']>,
     settings: CharacterSettings
   ) {
-    this._controller = new R.KinematicCharacterController(
-      settings.skinWidth,
-      _world.integrationParameters,
-      _world.broadPhase,
-      _world.narrowPhase,
-      noBodies,
-      _world.colliders
-    );
-    this._pusher = _world.createCharacterController(settings.skinWidth);
-    this._pusher.setApplyImpulsesToDynamicBodies(true);
-    for (const c of [this._controller, this._pusher]) {
-      c.setUp(UP);
-      c.setSlideEnabled(true);
-      // The ground is snapped to in move()
-      c.disableSnapToGround();
-      // Steps are walked up in move()
-      c.disableAutostep();
-    }
+    const pusher = _world.createCharacterController(settings.skinWidth);
+    pusher.setApplyImpulsesToDynamicBodies(true);
+    pusher.setUp(UP);
+    pusher.setSlideEnabled(true);
+    pusher.disableSnapToGround();
+    pusher.disableAutostep();
+    this._pusher = pusher;
     this._settings = settings;
     this._footing = null;
+    this._isStanding = false;
     this.configure(settings);
   }
   configure(s: CharacterSettings) {
     this._settings = s;
-    for (const c of [this._controller, this._pusher]) {
-      c.setOffset(s.skinWidth);
-      c.setMaxSlopeClimbAngle(s.slopeLimit);
-      c.setMinSlopeSlideAngle(s.slideSlope);
-    }
-    this._pusher.setCharacterMass(s.characterMass);
+    const pusher = this._pusher;
+    pusher.setOffset(s.skinWidth);
+    pusher.setMaxSlopeClimbAngle(s.slopeLimit);
+    pusher.setMinSlopeSlideAngle(s.slideSlope);
+    pusher.setCharacterMass(s.characterMass);
   }
   reset() {
     this._footing = null;
+    this._isStanding = false;
   }
   move(collider: BackendCollider, desired: Vector3, filter: QueryPredicate): CharacterMove {
     const self = collider as RCollider;
@@ -414,25 +450,117 @@ class RapierCharacter implements BackendCharacter {
     if (displacement.magnitude <= NO_MOVE) {
       return displacement.clone();
     }
-    const m = this.slide(collider as RCollider, displacement, (other) => filter(other.handle));
-    return new Vector3(m.x, m.y, m.z);
+    const self = collider as RCollider;
+    const predicate = (other: RCollider) => filter(other.handle);
+    return this.slide(self, self.translation(), displacement, predicate, displacement.y <= 0).moved;
   }
   dispose() {
-    this._controller.free();
     this._world.removeCharacterController(this._pusher);
   }
 
-  /** Slides the character along what is in the way, and returns how far it gets. */
-  private slide(self: RCollider, desired: Vector3, predicate: (other: RCollider) => boolean) {
-    this._controller.computeColliderMovement(
-      self,
-      vec(desired),
-      // Triggers are walked through, not around.
-      this.R.QueryFilterFlags.EXCLUDE_SENSORS,
-      undefined,
-      predicate
-    );
-    return this._controller.computedMovement();
+  /**
+   * How far a character gets from a place, sliding along what is in the way.
+   *
+   * @param isStanding - Whether it stands on the ground: what its head meets does not lead it down
+   *   into that then, but is in its way like a wall.
+   */
+  private slide(
+    self: RCollider,
+    from: { x: number; y: number; z: number },
+    desired: Vector3,
+    predicate: (other: RCollider) => boolean,
+    isStanding: boolean
+  ): { moved: Vector3; hits: SlideHit[] } {
+    const skin = this._settings.skinWidth;
+    const moved = new Vector3();
+    const hits: SlideHit[] = [];
+    // The surfaces it met since it last got on
+    let met: Vector3[] = [];
+    let left = desired;
+    for (let pass = 0; pass < SLIDE_PASSES; pass++) {
+      const length = left.magnitude;
+      if (length <= NO_MOVE) {
+        break;
+      }
+      const dir = Vector3.scale(left, 1 / length);
+      const at = { x: from.x + moved.x, y: from.y + moved.y, z: from.z + moved.z };
+      const hit = this.castAlong(self, at, dir, length + skin * LOOK_AHEAD, predicate);
+      const approach = hit ? -(hit.normal1.x * dir.x + hit.normal1.y * dir.y + hit.normal1.z * dir.z) : 0;
+      if (!hit || approach <= 1e-4) {
+        moved.addBy(left);
+        break;
+      }
+      const free = Math.max(0, hit.time_of_impact - skin / approach);
+      if (free >= length) {
+        moved.addBy(left);
+        break;
+      }
+      const normal = new Vector3(hit.normal1.x, hit.normal1.y, hit.normal1.z);
+      hits.push({
+        collider: hit.collider,
+        point: new Vector3(hit.witness1.x, hit.witness1.y, hit.witness1.z),
+        normal
+      });
+      moved.addBy(Vector3.scale(dir, free));
+      left = Vector3.scale(left, 1 - free / length);
+      if (free > 1e-4) {
+        met = [];
+      }
+      const surface = isStanding && normal.y < -FACING_UP ? flattened(normal) : normal;
+      let next = this.along(left, surface, desired, isStanding);
+      if (surface !== normal) {
+        // Nor up along the ground against it
+        next.y = Math.min(next.y, 0);
+      }
+      const other = mostAgainst(next, met);
+      if (other) {
+        // Between the two only along the line they meet in, and not even there against a third
+        const crease = Vector3.cross(surface, other, new Vector3());
+        const sine = crease.magnitude;
+        if (sine > NO_CREASE) {
+          next = Vector3.scale(crease, Vector3.dot(next, crease) / (sine * sine));
+          if (mostAgainst(next, met)) {
+            break;
+          }
+        }
+      } else {
+        const gap = hit.time_of_impact * approach;
+        if (gap < skin && next.magnitude > NO_MOVE) {
+          next = Vector3.combine(next, normal, 1, (skin - gap) * SKIN_REGAIN, new Vector3());
+        }
+      }
+      // Never back
+      if (Vector3.dot(next, desired) <= 0) {
+        break;
+      }
+      met.push(surface);
+      left = next;
+    }
+    return { moved, hits };
+  }
+  /**
+   * What is left of a move along a surface it goes into: neither up what is too steep to walk up, unless
+   * it is to rise, nor down what is flat enough to stand on by its own weight alone. Standing, it walks
+   * up the latter as fast as on level ground.
+   */
+  private along(left: Vector3, normal: Vector3, desired: Vector3, isStanding: boolean) {
+    const { slopeLimit, slideSlope } = this._settings;
+    const holds = normal.y >= Math.cos(slideSlope);
+    if (isStanding && holds) {
+      return new Vector3(left.x, -(left.x * normal.x + left.z * normal.z) / normal.y, left.z);
+    }
+    const tangent = slideAlong(left, normal);
+    if (normal.y < 0) {
+      return tangent;
+    }
+    const isWall = normal.y <= Math.cos(slopeLimit);
+    const level = new Vector3(-normal.z, 0, normal.x);
+    const size = level.magnitude;
+    const sideways =
+      size > 1e-6 ? Vector3.scale(level, Vector3.dot(tangent, level) / (size * size)) : Vector3.zero();
+    const climbs = tangent.y > 0 && desired.y <= 0;
+    const slips = tangent.y < 0 && desired.x * normal.x + desired.z * normal.z <= 0;
+    return (isWall && climbs) || (holds && slips) ? sideways : tangent;
   }
   /** Moves the character from where its collider is. */
   private moveOn(self: RCollider, desired: Vector3, predicate: (other: RCollider) => boolean): CharacterMove {
@@ -441,26 +569,19 @@ class RapierCharacter implements BackendCharacter {
     const footingReach = skin + FOOTING_EXTRA;
     const rising = desired.y > 0;
     const hadFooting = this._footing ?? this.hasFooting(self, Vector3.zero(), predicate);
+    const isStanding = hadFooting && !rising && this._isStanding;
     const hits: CharacterMove['hits'] = [];
-    const moved = new Vector3();
-    // With no move, the controller pushes the character out of what it overlaps, and beside a
-    // large box it reads overlap where there is a hair of gap
-    if (desired.magnitude > NO_MOVE) {
-      const c = this._controller;
-      const m = this.slide(self, desired, predicate);
-      moved.setXYZ(m.x, m.y, m.z);
+    let moved = new Vector3();
+    // Standing, it goes after the ground below: pressed down it would be under what it is lifted into again
+    const way = isStanding ? new Vector3(desired.x, 0, desired.z) : desired;
+    if (way.magnitude > NO_MOVE) {
+      const slid = this.slide(self, self.translation(), way, predicate, isStanding);
+      moved = slid.moved;
       const pushed = new Set<number>();
-      for (let i = 0; i < c.numComputedCollisions(); i++) {
-        const hit = c.computedCollision(i);
-        if (hit?.collider) {
-          hits.push({
-            key: hit.collider.handle,
-            point: new Vector3(hit.witness1.x, hit.witness1.y, hit.witness1.z),
-            normal: new Vector3(hit.normal1.x, hit.normal1.y, hit.normal1.z)
-          });
-          if (isDynamic(hit.collider)) {
-            pushed.add(hit.collider.handle);
-          }
+      for (const { collider, point, normal } of slid.hits) {
+        hits.push({ key: collider.handle, point, normal });
+        if (isDynamic(collider)) {
+          pushed.add(collider.handle);
         }
       }
       if (this._settings.pushBodies && pushed.size > 0) {
@@ -473,7 +594,7 @@ class RapierCharacter implements BackendCharacter {
         );
       }
       if (hadFooting && !rising && this._settings.stepHeight > 0) {
-        const step = this.stepUp(self, desired, moved, predicate);
+        const step = this.stepUp(self, desired, moved, slid.hits, predicate);
         if (step) {
           moved.addBy(step);
         }
@@ -483,10 +604,15 @@ class RapierCharacter implements BackendCharacter {
     // Snapped when it had footing as the move began and does not rise: down a step or a slope, or
     // off an edge it walks over, as far as the snap reaches, or up out of ground it sank into
     if (hadFooting && !rising && footing && footing.gap - restGap <= this._settings.snapToGround) {
-      moved.y += restGap - footing.gap;
-      footing = { ...footing, gap: restGap };
+      const lift = this.headroom(self, moved, restGap - footing.gap, predicate);
+      moved.y += lift;
+      footing = { ...footing, gap: footing.gap + lift };
+    }
+    if (!rising && !(footing && footing.gap <= footingReach) && (hadFooting || hits.length > 0)) {
+      footing = this.heldBy(self, moved, predicate) ?? footing;
     }
     this._footing = !!footing && footing.gap <= footingReach;
+    this._isStanding = this._footing && footing!.normal.y >= Math.cos(this._settings.slideSlope);
     // Grounded as the controller counts it, on anything facing up within reach, steep or not: a
     // character on a slope too steep to stand on keeps a small downward speed and slides off it.
     // A character rising from a jump is not
@@ -572,15 +698,15 @@ class RapierCharacter implements BackendCharacter {
   }
 
   /**
-   * Walks the character up a step the controller stopped it at, after the controller's move: up by
+   * Walks the character up a step it was stopped at, after it slid along that: up by
    * as much as the step height, forward by what the move fell short of, and down onto the step,
    * which must be no lower than where it started and not too steep to stand on. Returns how much
    * further it moves, or null when it does not step.
    *
    * @remarks
-   * Follows the stair walk of Jolt Physics' CharacterVirtual (MIT). The controller's own step moves
-   * the character forward by no more than what is left of the move, so at a walk the rounded bottom
-   * lands on the step's edge and slides back off it. Here it steps forward at least
+   * Follows the stair walk of Jolt Physics' CharacterVirtual (MIT). Moved forward by no more
+   * than what is left of the move, at a walk the rounded bottom would land on the step's edge and
+   * slide back off it. Therefore it steps forward at least
    * {@link STEP_MIN_FORWARD} past the skin it keeps from the step's face, and where it lands on the
    * edge, the floor is read the step's least width further on, which it is let to stand on when that
    * floor is not too steep. The forward pass is a straight cast, where Jolt's slides.
@@ -589,6 +715,7 @@ class RapierCharacter implements BackendCharacter {
     self: RCollider,
     desired: Vector3,
     moved: Vector3,
+    hits: readonly SlideHit[],
     predicate: (other: RCollider) => boolean
   ): Vector3 | null {
     const s = this._settings;
@@ -612,15 +739,12 @@ class RapierCharacter implements BackendCharacter {
     const into: { x: number; z: number }[] = [];
     let dir = forward;
     let best = STEP_TURN_COS;
-    const c = this._controller;
-    for (let i = 0; i < c.numComputedCollisions(); i++) {
-      const hit = c.computedCollision(i);
-      const n = hit?.normal1;
-      if (!n || !hit.collider || n.y >= minUp || n.x * forward.x + n.z * forward.z >= 0) {
+    for (const { collider, normal: n } of hits) {
+      if (n.y >= minUp || n.x * forward.x + n.z * forward.z >= 0) {
         continue;
       }
       const len = Math.hypot(n.x, n.z);
-      if (len < 1e-6 || isDynamic(hit.collider)) {
+      if (len < 1e-6 || isDynamic(collider)) {
         continue;
       }
       const way = { x: -n.x / len, z: -n.z / len };
@@ -659,7 +783,7 @@ class RapierCharacter implements BackendCharacter {
       return null;
     }
     const over = { x: raised.x + dir.x * ahead, y: raised.y, z: raised.z + dir.z * ahead };
-    const land = this.castDown(self, over, lift, predicate);
+    const land = this.castAlong(self, over, DOWN, lift, predicate);
     if (!land || land.time_of_impact <= 0 || isDynamic(land.collider)) {
       return null;
     }
@@ -673,12 +797,8 @@ class RapierCharacter implements BackendCharacter {
       if (further * further <= ahead * ahead + 1e-8) {
         return null;
       }
-      const test = this.castDown(
-        self,
-        { x: raised.x + dir.x * further, y: raised.y, z: raised.z + dir.z * further },
-        lift,
-        predicate
-      );
+      const beyond = { x: raised.x + dir.x * further, y: raised.y, z: raised.z + dir.z * further };
+      const test = this.castAlong(self, beyond, DOWN, lift, predicate);
       if (!test || test.normal1.y < minUp) {
         return null;
       }
@@ -747,39 +867,70 @@ class RapierCharacter implements BackendCharacter {
     const next = { x: at.x + moved.x, y: at.y + moved.y, z: at.z + moved.z };
     const skin = this._settings.skinWidth;
     const reach = Math.max(skin + FOOTING_EXTRA, this._settings.snapToGround + skin * 2);
-    const lifted = this.castDown(
+    const under = this.groundUnder(self, next, reach, predicate);
+    const footingAt = (lift: number) => {
+      const from = { x: next.x, y: next.y + lift, z: next.z };
+      const hit = this.castAlong(self, from, DOWN, lift + reach, predicate);
+      // A hit at the very start is the lifted collider overlapping something, which a cast misreads
+      if (!hit || (lift > 0 && hit.time_of_impact <= skin)) {
+        return null;
+      }
+      const key = hit.collider.handle;
+      const footing = this.footingOn(hit.time_of_impact - lift, key, hit.witness1, hit.normal1);
+      // The lowest point of the character is what touches level ground. The top of a box of a kilometer
+      // is read more than a hand off by the cast, but not by the ray
+      return footing && footing.normal.y > LEVEL && under?.key === key ? under : footing;
+    };
+    const footing = footingAt(PROBE_LIFT);
+    if (footing) {
+      return footing;
+    }
+    return under && under.gap < 0 ? under : (footingAt(0) ?? under);
+  }
+  /** How much of a way up or down the character can take where `moved` leaves it; down, all of it. */
+  private headroom(self: RCollider, moved: Vector3, lift: number, predicate: (other: RCollider) => boolean) {
+    if (lift <= APART_EXTRA) {
+      return lift;
+    }
+    const at = self.translation();
+    const above = this.castAlong(
       self,
-      { x: next.x, y: next.y + PROBE_LIFT, z: next.z },
-      PROBE_LIFT + reach,
+      { x: at.x + moved.x, y: at.y + moved.y, z: at.z + moved.z },
+      UP,
+      lift + APART_EXTRA,
       predicate
     );
-    // A hit at the very start is the lifted collider overlapping something, which a cast misreads
-    if (lifted && lifted.time_of_impact > skin) {
-      return this.footingOn(
-        lifted.time_of_impact - PROBE_LIFT,
-        lifted.collider.handle,
-        lifted.witness1,
-        lifted.normal1
-      );
-    }
-    const sunk = this.sunkInto(self, next, predicate);
-    if (sunk || !lifted) {
-      return sunk;
-    }
-    const unlifted = this.castDown(self, next, reach, predicate);
-    return unlifted
-      ? this.footingOn(unlifted.time_of_impact, unlifted.collider.handle, unlifted.witness1, unlifted.normal1)
-      : null;
+    return above ? Math.min(lift, Math.max(0, above.time_of_impact - APART_EXTRA)) : lift;
   }
   /**
-   * The ground a character at `next` sank into, or null when its feet are above what lies under its
-   * centre: read with rays along the vertical through its centre, which read a large box right where
-   * a cast that starts inside it does not. A box it overlaps from the side is not under its centre,
-   * so it is not lifted onto it.
+   * What holds the character up where `moved` leaves it with no ground under it: the edges or slopes it
+   * is wedged between, which are found by trying to get down.
    */
-  private sunkInto(
+  private heldBy(self: RCollider, moved: Vector3, predicate: (other: RCollider) => boolean): Footing | null {
+    const at = self.translation();
+    const from = { x: at.x + moved.x, y: at.y + moved.y, z: at.z + moved.z };
+    const down = this.slide(self, from, new Vector3(0, -FOOTING_EXTRA, 0), predicate, false);
+    if (down.moved.magnitude >= FOOTING_EXTRA * HELD_SHARE) {
+      return null;
+    }
+    let best: SlideHit | null = null;
+    for (const hit of down.hits) {
+      if (hit.normal.y > (best?.normal.y ?? FACING_UP)) {
+        best = hit;
+      }
+    }
+    return best && this.footingOn(this._settings.skinWidth, best.collider.handle, best.point, best.normal);
+  }
+  /**
+   * The ground under the middle of a character at `next`, as far down as `reach` below its feet, or
+   * above them when it sank into that: read with rays along the vertical through its centre, which read
+   * a large box right where a cast that starts inside it does not. A box it overlaps from the side is
+   * not under its centre, so it is not lifted onto it.
+   */
+  private groundUnder(
     self: RCollider,
     next: { x: number; y: number; z: number },
+    reach: number,
     predicate: (other: RCollider) => boolean
   ): Footing | null {
     const R = this.R;
@@ -791,7 +942,7 @@ class RapierCharacter implements BackendCharacter {
     const flags = R.QueryFilterFlags.EXCLUDE_SENSORS;
     const down = this._world.castRayAndGetNormal(
       new R.Ray(next, DOWN),
-      below,
+      below + reach,
       true,
       flags,
       undefined,
@@ -827,28 +978,6 @@ class RapierCharacter implements BackendCharacter {
       z: -up.normal.z
     });
   }
-  /** The collider cast straight down from `from`, keeping no distance to what it hits. */
-  private castDown(
-    self: RCollider,
-    from: { x: number; y: number; z: number },
-    reach: number,
-    predicate: (other: RCollider) => boolean
-  ) {
-    return this._world.castShape(
-      from,
-      self.rotation(),
-      DOWN,
-      self.shape,
-      0,
-      reach,
-      true,
-      this.R.QueryFilterFlags.EXCLUDE_SENSORS,
-      undefined,
-      self,
-      undefined,
-      predicate
-    );
-  }
   /** What holds the character up `gap` above a surface, or null when the surface does not face up. */
   private footingOn(
     gap: number,
@@ -873,9 +1002,7 @@ export class RapierWorld implements BackendWorld {
   private readonly _world: RWorld;
   private readonly _events: InstanceType<RapierAPI['EventQueue']>;
   /** Stays empty, see {@link RapierCharacter} */
-  private readonly _noBodies: InstanceType<RapierAPI['RigidBodySet']>;
   constructor(private readonly R: RapierAPI) {
-    this._noBodies = new R.RigidBodySet();
     this._world = new R.World({ x: 0, y: -9.81, z: 0 });
     // autoDrain: events left undrained are dropped at the next step.
     this._events = new R.EventQueue(true);
@@ -1033,7 +1160,7 @@ export class RapierWorld implements BackendWorld {
     }
   }
   createCharacter(settings: CharacterSettings): BackendCharacter {
-    return new RapierCharacter(this.R, this._world, this._noBodies, settings);
+    return new RapierCharacter(this.R, this._world, settings);
   }
   createVehicle(chassis: BackendBody, forwardAxis: number, wheels: VehicleWheelDesc[]): BackendVehicle {
     return new RapierVehicle(this.R, this._world, chassis as RapierBody, forwardAxis, wheels);
@@ -1245,7 +1372,6 @@ export class RapierWorld implements BackendWorld {
   }
   dispose() {
     this._events.free();
-    this._noBodies.free();
     this._world.free();
   }
   private _shape(shape: ShapeDesc): RShape {

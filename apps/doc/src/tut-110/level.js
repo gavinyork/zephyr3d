@@ -40,11 +40,15 @@ export function buildLevel(scene, sun) {
     return mesh;
   }
   /** A box by the middle of its top and its size */
-  function block(top, size, mat = grey, { turn = 0, layer = 0, motionType = null } = {}) {
+  function block(top, size, mat = grey, { turn = 0, lean = 0, layer = 0, motionType = null } = {}) {
     const [sizeX, sizeY, sizeZ] = size;
     const mesh = shown(new Mesh(scene, new BoxShape({ sizeX, sizeY, sizeZ }), mat));
     mesh.position.setXYZ(top[0], top[1] - sizeY / 2, top[2]);
-    mesh.rotation = Quaternion.fromAxisAngle(Vector3.axisPY(), radians(turn));
+    mesh.rotation = Quaternion.multiply(
+      Quaternion.fromAxisAngle(Vector3.axisPY(), radians(turn)),
+      Quaternion.fromAxisAngle(Vector3.axisPX(), radians(lean)),
+      new Quaternion()
+    );
     const collider = new Collider();
     collider.size = new Vector3(sizeX, sizeY, sizeZ);
     collider.layer = layer;
@@ -139,6 +143,23 @@ export function buildLevel(scene, sun) {
   for (let i = 0; i < 3; i++) {
     const crate = block([3 + i * 1.1, 0.8 + 0.01, 5], [0.8, 0.8, 0.8], wood, { motionType: 'dynamic' });
     crate.physics.body.mass = 15;
+  }
+
+  // Behind the start to the left: tight spots. A roof that is too low, one that is just high enough and one
+  // that comes down, a gap hardly wider than the character, and a ditch too steep to stand in
+  block([-5, 2, 11], [3, 0.3, 3], blue);
+  block([-9, 2.2, 11], [3, 0.3, 3], blue);
+  block([-13, 2, 11], [3, 0.2, 3], blue, { lean: 20 });
+  for (const x of [-6.45, -3.55, -10.45, -7.55]) {
+    block([x, x < -7 ? 1.9 : 1.7, 12.45], [0.1, x < -7 ? 1.9 : 1.7, 0.1], dark);
+  }
+  block([-6.31, 1.2, 16], [2, 1.2, 2]);
+  block([-3.69, 1.2, 16], [2, 1.2, 2]);
+  block([-9.4, 1.2, 16], [2, 1.2, 2.4]);
+  for (const side of [-1, 1]) {
+    const [sin, cos] = [Math.sin(radians(60)), Math.cos(radians(60))];
+    const top = 0.1 + 0.7 * sin - 0.2 * cos + 0.2;
+    block([-12, top, 16 + side * (0.7 * cos + 0.2 * sin)], [3.2, 0.4, 1.4], grey, { lean: -side * 60 });
   }
 
   // #region moving
