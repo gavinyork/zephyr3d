@@ -71,6 +71,25 @@ export function readPlaySessionOptions(searchParams: URLSearchParams): Nullable<
   };
 }
 
+/**
+ * Sends a pointer event to an element, at a point of the page. The browser gives events made by a
+ * script an `offsetX` and `offsetY` that are off where the screen is scaled, such as to 125%, so they
+ * get the right ones here.
+ */
+function dispatchPointerEvent(
+  target: HTMLElement,
+  type: 'pointerdown' | 'pointerup' | 'pointermove',
+  init: PointerEventInit & { clientX: number; clientY: number }
+) {
+  const rect = target.getBoundingClientRect();
+  const event = new PointerEvent(type, { bubbles: true, cancelable: true, ...init });
+  Object.defineProperties(event, {
+    offsetX: { value: init.clientX - rect.left },
+    offsetY: { value: init.clientY - rect.top }
+  });
+  target.dispatchEvent(event);
+}
+
 interface PlayLogEntry {
   seq: number;
   level: string;
@@ -652,21 +671,17 @@ class PlaySession {
     } else {
       this._fingers.set(finger, { x, y });
     }
-    target.dispatchEvent(
-      new PointerEvent(type, {
-        clientX: rect.left + x,
-        clientY: rect.top + y,
-        button: type === 'pointermove' ? -1 : 0,
-        buttons: type === 'pointerup' ? 0 : 1,
-        // Far from the mouse, which is 1
-        pointerId: 100 + finger,
-        pointerType: 'touch',
-        isPrimary: this._fingers.size < 2,
-        bubbles: true,
-        cancelable: true,
-        ...this.modifiers()
-      })
-    );
+    dispatchPointerEvent(target, type, {
+      clientX: rect.left + x,
+      clientY: rect.top + y,
+      button: type === 'pointermove' ? -1 : 0,
+      buttons: type === 'pointerup' ? 0 : 1,
+      // Far from the mouse, which is 1
+      pointerId: 100 + finger,
+      pointerType: 'touch',
+      isPrimary: this._fingers.size < 2,
+      ...this.modifiers()
+    });
   }
 
   private dispatchPointer(
@@ -681,22 +696,18 @@ class PlaySession {
       // MouseEvent.buttons bits: primary 1, secondary 2, auxiliary (middle) 4
       buttons |= held === 0 ? 1 : held === 1 ? 4 : held === 2 ? 2 : 1 << held;
     }
-    target.dispatchEvent(
-      new PointerEvent(type, {
-        ...point,
-        button,
-        buttons,
-        movementX: movement.x,
-        movementY: movement.y,
-        // The mouse is pointer 1 in Chromium
-        pointerId: 1,
-        pointerType: 'mouse',
-        isPrimary: true,
-        bubbles: true,
-        cancelable: true,
-        ...this.modifiers()
-      })
-    );
+    dispatchPointerEvent(target, type, {
+      ...point,
+      button,
+      buttons,
+      movementX: movement.x,
+      movementY: movement.y,
+      // The mouse is pointer 1 in Chromium
+      pointerId: 1,
+      pointerType: 'mouse',
+      isPrimary: true,
+      ...this.modifiers()
+    });
   }
 
   /** Walks a node to a place or another node with its nav agent, or with one it gets for that long */
