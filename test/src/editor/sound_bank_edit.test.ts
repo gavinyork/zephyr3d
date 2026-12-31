@@ -10,6 +10,13 @@ import {
   writeSoundBank
 } from '../../../utility/editor/src/core/services/soundbanksession';
 import { probeAudioFormat } from '../../../utility/editor/src/helpers/audioinfo';
+import {
+  encodeWav,
+  getCueNames,
+  getPackedCueTimes,
+  mixChannels,
+  packSounds
+} from '../../../utility/editor/src/helpers/audiopack';
 
 const VFS = new MemoryFS();
 setApp({ engine: { VFS, resourceManager: new ResourceManager(VFS) } } as any);
@@ -199,5 +206,57 @@ describe('headers of audio files', () => {
     const mp3 = bytes('ID3', [4, 0, 0, 0, 0, 0, 2], [0, 0], [0xff, 0xfb, 0x94, 0xc0], [0, 0]);
     expect(probeAudioFormat(mp3)).toEqual({ codec: 'MP3', channels: 1, sampleRate: 48000, bitDepth: 0 });
     expect(probeAudioFormat(bytes('{"type":"SoundBank"}'))).toBeNull();
+  });
+});
+
+describe('packing audio files into a sound bank', () => {
+  const ramp = (length: number, value = 0.5) => new Float32Array(length).fill(value);
+
+  test('names of cues from files', () => {
+    expect(getCueNames(['/a/click.wav', '/b/click.ogg', '/c/hover.mp3', '/d/click.flac', 'noext'])).toEqual([
+      'click',
+      'click_2',
+      'hover',
+      'click_3',
+      'noext'
+    ]);
+  });
+
+  test('sounds one after another with silence between, exact to the sample', () => {
+    const pack = packSounds(
+      [
+        { name: 'a', channels: [ramp(100, 0.25)] },
+        { name: 'b', channels: [ramp(50, 0.5), ramp(50, -0.5)] }
+      ],
+      1000,
+      0.01
+    );
+    expect(pack.cues).toEqual([
+      { name: 'a', startFrame: 0, endFrame: 100 },
+      { name: 'b', startFrame: 110, endFrame: 160 }
+    ]);
+    // Stereo as one of them is; mono on both sides
+    expect(pack.channels.length).toBe(2);
+    expect([pack.channels[0][0], pack.channels[1][0], pack.channels[0][105], pack.channels[1][120]]).toEqual([
+      0.25, 0.25, 0, -0.5
+    ]);
+    expect(getPackedCueTimes(pack.cues[1], 1000)).toEqual({ start: 0.11, end: 0.16 });
+    expect(() => packSounds([{ name: 'empty', channels: [new Float32Array(0)] }], 1000, 0)).toThrow(
+      'empty has no sound in it'
+    );
+  });
+
+  test('channels mixed as Web Audio does', () => {
+    const quad = [ramp(1, 0.2), ramp(1, 0.4), ramp(1, 0.6), ramp(1, 0.8)];
+    expect(mixChannels(quad, 2).map((c) => c[0])).toEqual([0.4, 0.6].map(Math.fround));
+    expect(mixChannels([ramp(1, 0.2), ramp(1, 0.6)], 1)[0][0]).toBeCloseTo(0.4);
+  });
+
+  test('a WAV file of 16 bit samples the editor reads back', () => {
+    const wav = encodeWav([new Float32Array([0, 1, -1, 2]), new Float32Array([0.5, -0.5, 0, 0])], 22050);
+    expect(probeAudioFormat(wav)).toEqual({ codec: 'PCM', channels: 2, sampleRate: 22050, bitDepth: 16 });
+    const view = new DataView(wav);
+    expect([wav.byteLength, view.getUint32(4, true), view.getUint32(40, true)]).toEqual([44 + 16, 52, 16]);
+    expect([...new Int16Array(wav, 44, 8)]).toEqual([0, 16384, 32767, -16384, -32768, 0, 32767, 0]);
   });
 });

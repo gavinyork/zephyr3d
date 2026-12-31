@@ -85,6 +85,7 @@ import { AtlasSessions, createAtlasFrom } from '../core/services/atlassessions';
 import { isAudioPath } from '../core/services/audioassets';
 import { createSoundBankFrom, SoundBankSessions } from '../core/services/soundbanksessions';
 import { DlgAudioPreview } from '../views/dlg/audiopreviewdlg';
+import { DlgPackSoundBank } from '../views/dlg/packsoundbankdlg';
 import { LanguageSessions } from '../core/services/languagesessions';
 import { getDesktopAPI, isDesktopApp } from '../core/services/desktop';
 import { ElectronFS } from '../core/services/electronfs';
@@ -612,19 +613,23 @@ export class ContentListView extends ListView<{}, FileInfo | DirectoryInfo> {
           );
         }
       }
-      const audioPath =
-        selectedItems.length === 1 &&
-        !('subDir' in selectedItems[0]) &&
-        isAudioPath(selectedItems[0].meta.path)
-          ? selectedItems[0].meta.path
-          : '';
-      if (audioPath && !this.renderer.VFS.readOnly) {
+      const audioPaths = selectedItems.every((item) => !('subDir' in item) && isAudioPath(item.meta.path))
+        ? selectedItems.map((item) => (item as FileInfo).meta.path)
+        : [];
+      if (audioPaths.length > 0 && !this.renderer.VFS.readOnly) {
         ImGui.Separator();
-        if (ImGui.MenuItem('Create Sound Bank')) {
-          createSoundBankFrom(audioPath).then(
+        if (audioPaths.length === 1 && ImGui.MenuItem('Create Sound Bank')) {
+          createSoundBankFrom(audioPaths[0]).then(
             (path) => eventBus.dispatchEvent('edit_sound_bank', path),
             (err) => DlgMessage.messageBox('Sound Bank', err instanceof Error ? err.message : `${err}`)
           );
+        }
+        if (audioPaths.length > 1 && ImGui.MenuItem(`Pack Into Sound Bank (${audioPaths.length} files)...`)) {
+          void DlgPackSoundBank.pack(audioPaths).then((path) => {
+            if (path) {
+              eventBus.dispatchEvent('edit_sound_bank', path);
+            }
+          });
         }
       }
       const meshPaths = selectedItems.every(
