@@ -1767,6 +1767,126 @@ export default class extends RuntimeScript<NavLink> {
   );
 }
 
+/** A nav mesh that is made from the running scene and follows what falls and is built there */
+async function navigationDynamicChecks() {
+  const near = (a, b, tolerance) =>
+    Array.isArray(a) && a.length === b.length && a.every((v, i) => Math.abs(v - b[i]) <= tolerance);
+  const value = (result) => result?.result ?? result?.value ?? result;
+  await callTool('scene_create', { path: '/assets/nav/nav_dynamic_e2e.zscn' });
+  const box = async (name, position, scale, preset) => {
+    const id = structured(await callTool('mesh_create_shape', { shape: 'box', name }))?.node?.id;
+    await callTool('node_set_local_transform', { id, position, scale });
+    await callTool('node_set_physics', { node_id: id, preset });
+    return id;
+  };
+  const floor = await box('Floor', [0, -0.5, 0], [20, 1, 20], 'static_collider');
+  const crate = await box('Crate', [-1.5, 2.5, 0], [2, 1, 2], 'dynamic_body');
+  await callTool('node_set_properties', { id: crate, properties: [{ property_name: 'Walkability', value: 'obstacle' }] });
+  const volume = structured(await callTool('node_create', { class: 'NavMeshVolume', name: 'Nav Mesh' }))?.node_id;
+  await callTool('node_set_properties', {
+    id: volume,
+    properties: [
+      { property_name: 'Size', value: [24, 8, 24] },
+      { property_name: 'Dynamic', value: true }
+    ]
+  });
+  const player = structured(await callTool('node_create', { class: 'SceneNode', name: 'Player', position: [-6, 0.05, 0] }))
+    ?.node_id;
+  await callTool('node_set_physics', { node_id: player, preset: 'character' });
+  await callTool('script_write_source', {
+    path: '/assets/scripts/e2e_level.ts',
+    content: `import { Vector3 } from '@zephyr3d/base';
+import { Collider, NodePhysics, RuntimeScript, SceneNode } from '@zephyr3d/scene';
+
+/** Tells when one can walk through the level, and builds a wall behind the player */
+export default class extends RuntimeScript<SceneNode> {
+  private host: SceneNode | null = null;
+  private isAsked = false;
+  private isWalled = false;
+  onAttached(host: SceneNode) {
+    this.host = host;
+  }
+  onUpdate() {
+    const scene = this.host?.scene;
+    const navigation = scene?.navigation;
+    const player = scene?.findNodeByName('Player');
+    if (!scene || !navigation || !player) return;
+    if (!this.isAsked) {
+      this.isAsked = true;
+      void navigation.whenBuilt().then(() => {
+        const path = navigation.findPath(new Vector3(-6, 0, 5), new Vector3(6, 0, 5));
+        console.error(\`level ready: \${path?.complete} \${path?.length.toFixed(1)}\`);
+      });
+    }
+    if (!this.isWalled && player.position.x > 4.5) {
+      this.isWalled = true;
+      const wall = new SceneNode(scene);
+      wall.position.setXYZ(2.5, 1, -1.5);
+      const collider = new Collider();
+      collider.size = new Vector3(1, 2, 17);
+      wall.physics = new NodePhysics({ colliders: [collider] });
+    }
+  }
+}
+`
+  });
+  await callTool('node_attach_script', { node_id: floor, script_path: '/assets/scripts/e2e_level.ts' });
+  await callTool('scene_save', {});
+  await sleep(1000);
+  const edited = value(
+    await evalInEditor(`
+      const { navMeshVolumes, navigation } = controller.model.scene;
+      const [text] = controller.view.getNavMeshAccessors(navMeshVolumes[0]);
+      const value = { num: [], str: [], bool: [], object: [] };
+      text.get.call(navMeshVolumes[0], value);
+      return [value.str[0], navigation.enabled, navigation.getNavMesh(navMeshVolumes[0])];`)
+  );
+  const asked = structured(await callTool('nav_query', { from: [-5, 0, 0], to: [5, 0, 0] }));
+  check(
+    'N: the editor tells that the game makes the nav mesh, and leaves that to it',
+    /made when the game starts/.test(edited?.[0] ?? '') &&
+      edited[1] === false &&
+      edited[2] === null &&
+      /nav_build/.test(asked?.err ?? ''),
+    JSON.stringify({ edited, asked })
+  );
+  const started = structured(await callTool('play_start', { mode: 'step', timeout_ms: 90000 }));
+  // The crate falls and comes to rest on the straight way
+  await callTool('play_step', { seconds: 2 });
+  const there = structured(await callTool('play_walk_to', { node: 'Player', to: [6, 0, 0] }));
+  const fallen = structured(await callTool('play_query', { nodes: ['Crate'] }))?.nodes?.[0]?.world_position;
+  const back = structured(await callTool('play_walk_to', { node: 'Player', to: [-6, 0, 0] }));
+  const logs = structured(await callTool('play_logs', { level: 'error' }));
+  await callTool('play_stop', {});
+  check(
+    'N: in play characters go around what has fallen on their way, and around a wall built behind them',
+    !started?.err &&
+      (logs?.entries ?? []).length === 1 &&
+      /level ready: true 12\.0/.test(JSON.stringify(logs.entries[0])) &&
+      there?.result === 'reached' &&
+      near(fallen, [-1.5, 0.5, 0], 0.05) &&
+      back?.result === 'reached' &&
+      near(back.position, [-6, 0.02, 0], 0.2) &&
+      back.seconds > there.seconds + 1,
+    JSON.stringify({ started, there, fallen, back, logs }).slice(0, 3000)
+  );
+  await callTool('project_set_settings', { startup_scene: '/assets/nav/nav_dynamic_e2e.zscn' });
+  const shipped = structured(await callTool('project_build', { check_timeout_ms: 90000 }));
+  check(
+    'N: the finished game can make its nav mesh, too',
+    !shipped?.err &&
+      shipped?.check?.status === 'started' &&
+      // Its hidden window hardly draws any frames, so it may not be that far yet
+      shipped.check.errors.every(({ message }) => /level ready: true 12\.0/.test(message)) &&
+      shipped.check.missing_files.length === 0 &&
+      ['recast/recast-navigation.wasm.wasm', 'recast/nav_worker.js'].every((name) =>
+        fs.existsSync(path.join(shipped.dist_path, NAVIGATION_PACKAGE, name))
+      ),
+    JSON.stringify(shipped).slice(0, 1500)
+  );
+  await callTool('project_set_settings', { startup_scene: '/assets/play_e2e.zscn' });
+}
+
 const TEMPLATE_HUD = '/assets/ui/hud.zui';
 
 /** Each project template: creates a project that builds without errors, and its scripts play */
@@ -2398,6 +2518,7 @@ async function phaseB() {
     await largeResultChecks();
     await navigationChecks();
     await navigationLinkChecks();
+    await navigationDynamicChecks();
   } finally {
     await stopEditor(instance);
     mock.server.close();

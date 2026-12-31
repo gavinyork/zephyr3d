@@ -138,6 +138,10 @@ export class NavMeshService {
       this._scene = scene;
       this.noteChange();
     }
+    // Agents stay where they are put, and nav meshes as they were built, until the game runs
+    if (scene && scene.navMeshVolumes.length > 0 && scene.navigation?.enabled) {
+      scene.navigation.enabled = false;
+    }
     // Undoing and redoing are not reported as changes of the scene
     if (commands.revision !== this._commandRevision) {
       this._commandRevision = commands.revision;

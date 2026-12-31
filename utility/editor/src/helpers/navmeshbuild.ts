@@ -7,14 +7,17 @@ import { DlgProgress } from '../views/dlg/progressdlg';
 export function describeNavMesh(volume: NavMeshVolume) {
   const navMesh = volume.navMesh;
   if (!navMesh) {
-    return 'Not built';
+    return volume.dynamic ? 'Not built: made when the game starts' : 'Not built';
   }
   if (navMesh.polygonCount === 0) {
     return 'Empty: there is no ground to walk on';
   }
   const state = NavMeshService.getState(volume);
   const size = `${navMesh.polygonCount} polygons, ${Math.max(1, Math.round(navMesh.byteLength / 1024))} KB`;
-  return state === 'outdated' ? `Out of date (${size})` : state === 'current' ? `Up to date (${size})` : size;
+  if (state === 'outdated') {
+    return `Out of date${volume.dynamic ? ' until the game starts' : ''} (${size})`;
+  }
+  return state === 'current' ? `Up to date (${size})` : size;
 }
 
 /** How a link stands, in a line for the user */

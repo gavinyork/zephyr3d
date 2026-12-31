@@ -4081,7 +4081,7 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
       {
         name: 'NavMeshStatus',
         description:
-          'Whether there is a nav mesh, and whether it still fits the scene and the settings above. Out of date, characters may walk through what was put there since, or not find ways that are open now',
+          'Whether there is a nav mesh, and whether it still fits the scene and the settings above. Out of date, characters may walk through what was put there since, or not find ways that are open now, unless Dynamic is turned on',
         type: 'string',
         readonly: true,
         isPersistent,

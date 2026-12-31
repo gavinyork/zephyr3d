@@ -2,7 +2,7 @@
   "changes": [
     {
       "packageName": "@zephyr3d/editor",
-      "comment": "Add nav meshes: a volume that says where characters walk and how large they are, with a button that builds its nav mesh, a view of it that tells when it is out of date, a tool to try the way between two places, and MCP tools to build and to ask it. Characters that walk by themselves have a NavAgent property, and the MCP tool play_walk_to brings one to where something is to be tested in play mode. Nav area volumes mark ground that costs more or that nobody walks on, and nav links, set with two clicks, lead over gaps, up ladders and through doors; both are drawn in the scene view, which tells links that do not connect. Exported games ship the pathfinding only if they use it.",
+      "comment": "Add nav meshes: a volume that says where characters walk and how large they are, with a button that builds its nav mesh, a view of it that tells when it is out of date, a tool to try the way between two places, and MCP tools to build and to ask it. Characters that walk by themselves have a NavAgent property, and the MCP tool play_walk_to brings one to where something is to be tested in play mode. Nav area volumes mark ground that costs more or that nobody walks on, and nav links, set with two clicks, lead over gaps, up ladders and through doors; both are drawn in the scene view, which tells links that do not connect. With Dynamic turned on, the nav mesh follows what changes while the game runs. Exported games ship the pathfinding only if they use it.",
       "type": "minor"
     }
   ],

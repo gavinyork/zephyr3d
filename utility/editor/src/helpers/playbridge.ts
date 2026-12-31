@@ -46,6 +46,8 @@ const DEFAULT_WALK_SECONDS = 30;
 const LONGEST_CROSSING = 10;
 /** Longest wait for the GPU to take another frame, or to finish the frame to capture */
 const MAX_STALL_MS = 30000;
+/** Longest wait for nav meshes that follow the scene before a character sets out */
+const MAX_BUILD_MS = 10000;
 
 /** Reads the play options from the page URL, or null when the page is not a play session */
 export function readPlaySessionOptions(searchParams: URLSearchParams): Nullable<PlaySessionOptions> {
@@ -724,7 +726,7 @@ class PlaySession {
   private async walkHeldTo(walker: SceneNode, goal: Vector3 | SceneNode, params: any) {
     const scene = walker.scene;
     const navigation = scene?.navigation;
-    if (!navigation || !scene.navMeshVolumes.some((volume) => !!volume.navMesh)) {
+    if (!navigation || !scene.navMeshVolumes.some((volume) => volume.dynamic || !!volume.navMesh)) {
       return { err: 'The scene has no nav mesh: nav_build, scene_save, then play_start again' };
     }
     const temporary = walker.navAgent ? null : new NavAgent();
@@ -739,9 +741,8 @@ class PlaySession {
     const startTime = this._time;
     const maxSeconds = Number(params.max_seconds) > 0 ? Number(params.max_seconds) : DEFAULT_WALK_SECONDS;
     const goalPosition = () => (goal instanceof Vector3 ? goal : goal.getWorldPosition());
-    // Asked before it sets out, which is when the way is looked for
-    const isStartOn = !!navigation.findNearestPoint(walker.getWorldPosition());
-    const isGoalOn = !!navigation.findNearestPoint(goalPosition());
+    let isStartOn = false;
+    let isGoalOn = false;
     const { movesNode } = agent;
     let result: Nullable<NavMoveResult | 'timeout'> = null;
     try {
@@ -750,6 +751,17 @@ class PlaySession {
           err: `"${walker.name}" cannot walk: ${agent.enabled ? 'it is hidden' : 'its NavAgent is off'}`
         };
       }
+      // What was changed a moment ago may be on the way
+      const buildEnd = performance.now() + MAX_BUILD_MS;
+      while (navigation.isBuilding && performance.now() < buildEnd) {
+        if (this._options.mode === 'step') {
+          await this.stepFrames(1, this._options.fixedDt, false);
+        }
+        await new Promise<void>((resolve) => setTimeout(resolve, 1));
+      }
+      // Asked before it sets out, which is when the way is looked for
+      isStartOn = !!navigation.findNearestPoint(walker.getWorldPosition());
+      isGoalOn = !!navigation.findNearestPoint(goalPosition());
       agent.movesNode = true;
       const stopDistance = Number(params.stop_distance ?? NaN);
       void agent.moveTo(goal, stopDistance >= 0 ? { stopDistance } : undefined).then((how) => (result = how));
@@ -794,7 +806,7 @@ class PlaySession {
         : 'What it went after was removed';
     } else if (result === 'blocked') {
       note =
-        'It did not get ahead for some seconds: something the nav mesh knows nothing of is in the way, such as an object that moves or was added later, or the goal is taken';
+        'It did not get ahead for some seconds: something the nav mesh knows nothing of is in the way, such as an object that moves, or one added later while Dynamic of the volume is off, or the goal is taken';
     } else if (result === 'unreachable') {
       note = !isStartOn
         ? 'It did not stand on a nav mesh when it set out'

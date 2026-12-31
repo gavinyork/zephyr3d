@@ -8,7 +8,7 @@ description: Nav meshes, pathfinding and characters that walk by themselves thro
 ## Basics
 - A `NavMeshVolume` node is a box and the size of one kind of character. `nav_build` works out where such characters can walk inside it and keeps that, the nav mesh, in a `.znav` file. In the game, a `NavAgent` walks a character on it to where a script sends it.
 - Nothing sets out by itself: a script calls `node.navAgent.moveTo(goal)` (example below). Play sessions and builds load the navigation library when the project uses it; scripts need no setup.
-- The nav mesh does not follow changes of the scene. Run `nav_build` again after moving, adding or removing anything on the ground, then `scene_save`.
+- The nav mesh does not follow changes you make to the scene. Run `nav_build` again after moving, adding or removing anything on the ground, then `scene_save`. What changes while the game runs is another matter: "Levels that change" below.
 - Tools (toolset `navigation`, run with call_tool): `nav_build`, `nav_query`.
 
 ## Workflow
@@ -22,7 +22,7 @@ description: Nav meshes, pathfinding and characters that walk by themselves thro
 8. `scene_save`. `editor_screenshot` with the volume selected shows the nav mesh: green, orange once it is out of date.
 
 ## What counts as ground
-- Not part of it: nodes with a dynamic or kinematic body and what hangs on them, characters, triggers, hidden nodes. Doors and lifts that move are therefore open ground.
+- Not part of it: nodes with a dynamic or kinematic body and what hangs on them, characters, triggers, hidden nodes. Doors and lifts that move are therefore open ground, and crates are walked into (but see `obstacle` below).
 - `Walkability` of any node, for it and all below it: `ignored` leaves it out (grass, small props), `unwalkable` keeps it as an obstacle nobody stands on (tables, water basins), `walkable` ends either for a part.
 - Characters keep `AgentRadius` away from walls and ledges, so a passage must be wider than twice the radius, by about one voxel more (`VoxelSize`, a third of the radius by default).
 - Boxes, spheres, capsules, cylinders and convex colliders are solid. Mesh colliders are hollow: a closed room has ground inside that no path leads to.
@@ -87,6 +87,15 @@ export default class extends RuntimeScript<SceneNode> {
 - `Area`, such as `water`, names the kind of ground, so that single characters can count it otherwise: `agent.areaCosts = { water: 1, lava: Infinity }` in a script (`Infinity` keeps off), `AreaCosts` of the `NavAgent`, `area_costs` of `nav_query` (null keeps off). At most 14 names for ground and links together.
 - Costs choose between ways, such as a ford and a bridge. They do not shape the line across open ground: there a character may cut a corner of the expensive part, and does not follow a cheap path exactly.
 
+## Levels that change while the game runs
+- `Dynamic` of the `NavMeshVolume`: the running game takes in what is added, removed, moved, shown or hidden on the ground, a few frames later, by workers in the background. Characters whose way is closed go around by themselves. For what players build and tear down, collapsing bridges, levels made by a script. Leave it off where nothing changes.
+- What moves does not count until it has stood still for half a second. Things with a dynamic or kinematic body (crates, boulders, vehicles) never count unless their `Walkability` is `obstacle`; characters never do, they avoid each other anyway.
+- With `Source` `meshes`, everything visible counts: set the model of a player who has neither a `CharacterController` nor a `NavAgent` to `ignored`, or the ground under it is closed wherever it stands.
+- Without a nav mesh, all of it is made when the game starts, such as for rooms put together at random. Otherwise run `nav_build` all the same: the game then starts with it and only builds what differs.
+- `scene.navigation.whenBuilt()` resolves once it is up to date. Await it after making a level, before asking for places in it: `await navigation.whenBuilt(); const spot = navigation.findRandomPoint(entrance, 20);`. Several characters must not be put on the same spot: with controllers that overlap, neither gets off it.
+- A character on its way takes a shorter one that has opened only when it looks for a way again: call `agent.stop()` and `moveTo` once more where that matters.
+- For a door use a `NavLink` instead: it costs nothing to open and shut, and characters wait for it.
+
 ## Jumps, ladders and doors
 - A `NavLink` joins two places between which nobody can walk: `Start` and `End`, on the ground, in the space of its node. `Motion`: `walk` (a door), `jump` (an arc, `JumpHeight` above the higher end), `climb` (up a ladder, then onto the ledge). `TwoWay` false for a drop one can not get back up.
 - Links need no `nav_build` and work at once, also when a script moves them, turns them off or adds them. Both ends must be within twice the agent radius of the nav mesh, on the same floor, and no further apart than one tile (128 voxels, 12.8 m by default). `unconnected_links` of `nav_build` lists those that are not.
@@ -109,7 +118,7 @@ agent.on('linkstart', (crossing) => {
 
 ## When a path is wrong
 - `path.complete` false: compare the end of `points` with the target. The gap there is too narrow, the step too high, the slope too steep, or the parts have no ground between them and need a `NavLink`. `notes` names links that are not connected.
-- A path through an object: it has no static collider, or the nav mesh is out of date (`outdated_volumes`).
+- A path through an object: it has no static collider, or the nav mesh is out of date (`outdated_volumes`). Something that appears or falls there while the game runs needs `Dynamic` on the volume, with a rigid body also `Walkability` `obstacle`.
 - The character stops at a corner: its controller is wider than `AgentRadius`.
 - It does not move at all: no script calls `moveTo`, its feet are off the nav mesh (`nav_query { from: <its id> }`), or it is hidden.
 - No ground at all: the box of the volume does not reach the floor, or the floor has no collider.
