@@ -1634,7 +1634,13 @@ async function openPlayWindow(editor: Editor, params: any): Promise<any> {
   // Still unsettled when the time is up, the play window opens anyway: a scene that keeps
   // compiling would otherwise never play
   const settle = await waitForViewportSettled(editor, settleTimeout);
-  const opened = await play.open({ url: url.toString(), width, height, show: !hidden });
+  const opened = await play.open({
+    url: url.toString(),
+    width,
+    height,
+    show: !hidden,
+    audible: params.audible === true
+  });
   if (!opened.ok) {
     return { err: opened.err ?? 'The play window could not be opened' };
   }

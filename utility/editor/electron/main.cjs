@@ -3603,7 +3603,7 @@ function closePlayWindow() {
  * Opens the play window of an MCP play session on a preview page URL of this editor. The page
  * connects back to the MCP bridge with its session token; the editor's own token is stripped.
  */
-function createPlayWindow({ url, width, height, show }) {
+function createPlayWindow({ url, width, height, show, audible }) {
   closePlayWindow();
   const webPreferences = editorWebPreferences();
   // The session paces frames with tasks that a background window would throttle
@@ -3619,6 +3619,8 @@ function createPlayWindow({ url, width, height, show }) {
     webPreferences
   });
   playWindow = win;
+  // Sessions run by an agent make no sound unless asked to; the game still plays them
+  win.webContents.setAudioMuted(!audible);
   // Both windows drawing would share the GPU: the editor stops drawing its viewport meanwhile
   previewWindows.add(win);
   notifyPreviewState();
@@ -3683,7 +3685,8 @@ ipcMain.handle(PLAY_CHANNEL, async (event, payload) => {
         url: args.url,
         width: size(args.width, 960, 320, 2560),
         height: size(args.height, 540, 240, 1600),
-        show: args.show !== false
+        show: args.show !== false,
+        audible: args.audible === true
       });
       return { ok: true };
     }
@@ -3770,6 +3773,8 @@ async function checkBuild({ scope, timeoutMs, width, height }) {
       backgroundThrottling: false
     }
   });
+  // Nobody listens to a hidden window
+  win.webContents.setAudioMuted(true);
   // Both drawing would share the GPU: the editor stops drawing its viewport meanwhile
   previewWindows.add(win);
   notifyPreviewState();

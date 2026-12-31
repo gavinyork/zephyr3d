@@ -174,6 +174,28 @@ export class AudioSystem extends Observable<AudioSystemEventMap> {
   get state() {
     return this._state;
   }
+  /**
+   * Whether the output not running keeps sounds from being heard: some wait for it to run, or will
+   * once loaded, or were dropped because of it. False while it runs and where there is no output.
+   *
+   * @remarks
+   * A game may ask the player to click when this is true, as the loading screen of a build does:
+   * the click starts the output, and the sounds waiting play then.
+   */
+  get heldBack(): boolean {
+    if (this._state === 'running' || this._state === 'unavailable') {
+      return false;
+    }
+    if (this._blockedReported || this._deferred.size > 0 || this._mediaRetries.size > 0) {
+      return true;
+    }
+    for (const handle of this._handles) {
+      if (handle.state === 'pending' && handle._wantsDeferral) {
+        return true;
+      }
+    }
+    return false;
+  }
   /** The Web Audio context, for nodes of one's own; null while there is no audio output. */
   get context() {
     return this._context;

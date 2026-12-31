@@ -56,6 +56,9 @@ export type PipelineRecordingOptions = {
   profile?: string;
 };
 
+/** When a build asks the player to click before it starts, see ProjectSettings.audioUnlockPrompt */
+export type AudioUnlockPrompt = 'auto' | 'always' | 'never';
+
 export type ProjectSettings = {
   title?: string;
   favicon?: string;
@@ -71,6 +74,11 @@ export type ProjectSettings = {
   defaultSplash?: boolean;
   /** CSS color of the splash screen */
   splashBackground?: string;
+  /**
+   * When the build asks the player to click before it starts, which browsers need to let a page play
+   * sound: auto when the startup scene plays sound that is held back, always, or never; defaults to auto
+   */
+  audioUnlockPrompt?: AudioUnlockPrompt;
   preferredRHI?: string[];
   enableMSAA?: boolean;
   renderScale?: number;

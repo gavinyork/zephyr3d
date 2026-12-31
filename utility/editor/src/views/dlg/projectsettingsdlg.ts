@@ -107,6 +107,8 @@ export class DlgProjectSettings extends DialogRenderer<ProjectSettings> {
   private static readonly RENDER_SCALE_LABELS = ['System', '1.0', '1.25', '1.5', '2.0'];
   private static readonly TOUCH_CONTROLS = ['auto', 'always', 'never'] as const;
   private static readonly TOUCH_CONTROLS_LABELS = ['Auto', 'Always', 'Never'];
+  private static readonly AUDIO_UNLOCK_PROMPTS = ['auto', 'always', 'never'] as const;
+  private static readonly AUDIO_UNLOCK_PROMPT_LABELS = ['Auto', 'Always', 'Never'];
   private _vfs: VFS;
   private _info: ProjectInfo;
   private _settings: ProjectSettings;
@@ -173,6 +175,20 @@ export class DlgProjectSettings extends DialogRenderer<ProjectSettings> {
       if (ImGui.ColorEdit3('Splash Background', splashBackground)) {
         this._settings.splashBackground = rgbToCSSColor(splashBackground);
       }
+    }
+
+    const { AUDIO_UNLOCK_PROMPTS, AUDIO_UNLOCK_PROMPT_LABELS } = DlgProjectSettings;
+    const unlockPrompt = [AUDIO_UNLOCK_PROMPTS.indexOf(this._settings.audioUnlockPrompt ?? 'auto')] as [
+      number
+    ];
+    if (ImGui.Combo('Click To Start', unlockPrompt, AUDIO_UNLOCK_PROMPT_LABELS)) {
+      const mode = AUDIO_UNLOCK_PROMPTS[unlockPrompt[0]];
+      this._settings.audioUnlockPrompt = mode === 'auto' ? undefined : mode;
+    }
+    if (ImGui.IsItemHovered()) {
+      ImGui.SetTooltip(
+        'Browsers keep a page silent until the player clicks or presses a key. When the build shows "Click to start" before it starts.\nAuto: when the startup scene plays sound that would not be heard. Always: whenever the page is still silent. Never: the game handles it.'
+      );
     }
 
     const startupScene = [this._settings.startupScene ?? ''] as [string];

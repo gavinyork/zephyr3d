@@ -2082,6 +2082,12 @@ const BASE_TOOLS = [
           description: 'Show the engine splash screen with the loading progress while the build starts.'
         },
         splash_background: { type: 'string', description: 'Splash screen color as #rrggbb.' },
+        audio_unlock_prompt: {
+          type: 'string',
+          enum: ['auto', 'always', 'never'],
+          description:
+            'When the build shows "Click to start" before it starts, as browsers keep a page silent until the player clicks or presses a key: auto when the startup scene plays sound that would not be heard, always whenever the page is still silent, never to leave it to the game.'
+        },
         preferred_rhi: {
           type: 'array',
           items: { type: 'string', enum: ['WebGPU', 'WebGL2'] },
@@ -3822,6 +3828,11 @@ const BASE_TOOLS = [
           type: 'number',
           default: 30000,
           description: 'Longest wait for the editor viewport to finish compiling shaders; the play window opens anyway after it.'
+        },
+        audible: {
+          type: 'boolean',
+          default: false,
+          description: 'Let the play window be heard. It is muted by default, so a session run by an agent makes no sound; sounds still play inside the game, so audio state and events can be checked either way.'
         },
         timeout_ms: { type: 'number', default: 60000 }
       }
@@ -7317,6 +7328,7 @@ const handlers = {
       'touch_controls',
       'default_splash',
       'splash_background',
+      'audio_unlock_prompt',
       'preferred_rhi',
       'enable_msaa',
       'render_scale',
@@ -8649,6 +8661,7 @@ const handlers = {
         width: args.width,
         height: args.height,
         language: args.language,
+        audible: args.audible === true,
         settle_timeout_ms: settleTimeoutMs,
         play_token: token,
         play_port: bridge.port

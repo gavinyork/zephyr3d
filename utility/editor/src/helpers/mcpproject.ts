@@ -13,6 +13,7 @@ const RENDER_SCALES = [0, 1, 1.25, 1.5, 2];
 const RHI_NAMES: Record<string, string> = { webgpu: 'WebGPU', webgl2: 'WebGL2', webgl: 'WebGL2' };
 const SCRIPT_EXTENSIONS = ['.ts', '.js'];
 const TOUCH_CONTROLS = ['auto', 'always', 'never'];
+const AUDIO_UNLOCK_PROMPTS = ['auto', 'always', 'never'];
 
 /** Project settings as the tools name them */
 function describeSettings(settings: ProjectSettings) {
@@ -26,6 +27,7 @@ function describeSettings(settings: ProjectSettings) {
     languages: [...(settings.languages ?? [])],
     default_splash: settings.defaultSplash !== false,
     splash_background: settings.splashBackground ?? '',
+    audio_unlock_prompt: settings.audioUnlockPrompt ?? 'auto',
     preferred_rhi: [...(settings.preferredRHI ?? [])],
     enable_msaa: !!settings.enableMSAA,
     render_scale: settings.renderScale ?? 0,
@@ -142,6 +144,14 @@ export async function setProjectSettingsTool(editor: Editor, params: any) {
       }
       settings.splashBackground = color;
       changed.push('splash_background');
+    }
+    if (has('audio_unlock_prompt')) {
+      if (!AUDIO_UNLOCK_PROMPTS.includes(params.audio_unlock_prompt)) {
+        throw new Error(`audio_unlock_prompt must be one of ${AUDIO_UNLOCK_PROMPTS.join(', ')}`);
+      }
+      settings.audioUnlockPrompt =
+        params.audio_unlock_prompt === 'auto' ? undefined : params.audio_unlock_prompt;
+      changed.push('audio_unlock_prompt');
     }
     if (has('preferred_rhi')) {
       const list = Array.isArray(params.preferred_rhi) ? params.preferred_rhi : [params.preferred_rhi];

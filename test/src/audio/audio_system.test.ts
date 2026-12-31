@@ -118,6 +118,36 @@ describe('unlocking', () => {
     expect(music.state).toBe('playing');
     expect(lastSource().started!.offset).toBeCloseTo(3.5, 6);
   });
+  test('held back tells whether the locked output keeps sounds from being heard', async () => {
+    install();
+    const { system, vfs } = setup();
+    await settle();
+    expect([system.state, system.heldBack]).toEqual(['locked', false]);
+    // A repeating sound still loading will wait once loaded
+    await vfs.writeFile('/loop.ogg', new Uint8Array([0x52, 1]).buffer);
+    const loading = system.play('/loop.ogg', { loop: true });
+    expect([loading.state, system.heldBack]).toEqual(['pending', true]);
+    loading.stop();
+    await waitFor(() => loading.state === 'ended');
+    expect(system.heldBack).toBe(false);
+    // A dropped one-shot, then a waiting loop
+    system.play(clip(1));
+    expect(system.heldBack).toBe(true);
+    system.play(clip(10), { loop: true });
+    await interact();
+    expect([system.state, system.heldBack]).toEqual(['running', false]);
+  });
+  test('nothing is held back where autoplay is allowed or there is no output', async () => {
+    install();
+    FakeContext.autoplay = true;
+    const { system } = setup();
+    await settle();
+    system.play(clip(10), { loop: true });
+    expect(system.heldBack).toBe(false);
+    const off = setup({ enabled: false }).system;
+    off.play(clip(10), { loop: true });
+    expect(off.heldBack).toBe(false);
+  });
 });
 
 describe('playing', () => {

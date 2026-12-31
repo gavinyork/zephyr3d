@@ -304,13 +304,15 @@ export type ZephyrEditorDesktopAPI = {
   play?: {
     /**
      * Opens the play window on a preview page URL of this editor, closing the one open before.
-     * @param options - Content size of the window; `show: false` keeps it hidden (headless editor)
+     * @param options - Content size of the window; `show: false` keeps it hidden (headless editor);
+     *   `audible: true` lets it be heard, it is muted otherwise
      */
     open(options: {
       url: string;
       width: number;
       height: number;
       show: boolean;
+      audible?: boolean;
     }): Promise<{ ok: boolean; err?: string }>;
     /** Closes the play window; `closed` is false when none was open */
     close(): Promise<{ closed: boolean }>;
