@@ -1,0 +1,20 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Add sound: getEngine().audio plays sound effects and voices with volume, pitch, fades and loops, and getEngine().audio.music streams music and crossfades from one track to the next. Buses such as Music, SFX and Voice have volumes of their own for the settings of a game, and sounds wait where the browser keeps a page silent until the player clicks.",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Add SoundEmitter nodes, sounds that come from a place in the scene: they fade with distance, can be louder in front of them, muffled by the air from afar and shifted in pitch as they pass by, and are heard from the camera or from a node of your choice. Limits on how many play at once keep crowded scenes clear.",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Add sound banks: a .zsnd file names parts of one audio file as cues, so that many short sounds load at once, each with its own loop, volume and markers.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}

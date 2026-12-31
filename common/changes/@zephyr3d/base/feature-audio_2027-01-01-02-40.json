@@ -1,0 +1,15 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/base",
+      "comment": "Every VFS has getURL now, which gives the URL a file can be streamed from, or null where files have none, such as in memory. HttpFS.getURL is typed to return null as well.",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/base",
+      "comment": "VFS.guessMIMEType knows .ogg, .oga, .opus, .m4a, .aac, .flac, .weba and .zsnd files.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/base"
+}
