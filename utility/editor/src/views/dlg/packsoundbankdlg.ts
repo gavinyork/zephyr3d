@@ -77,15 +77,34 @@ export class DlgPackSoundBank extends DialogRenderer<string | null> {
     ImGui.TextWrapped(
       `The ${this._paths.length} files are put one after another into one audio file, with a sound bank that has a cue for each.`
     );
-    const listHeight = Math.min(this._paths.length, 8) * ImGui.GetTextLineHeightWithSpacing() + 8;
-    if (ImGui.BeginChild('##PackFiles', new ImGui.ImVec2(0, listHeight), true)) {
+    // A row for the header and one for each file, up to 8; long names are cut at their column
+    const listHeight = (Math.min(this._paths.length, 8) + 1) * ImGui.GetTextLineHeightWithSpacing() + 8;
+    const flags =
+      ImGui.TableFlags.Resizable |
+      ImGui.TableFlags.RowBg |
+      ImGui.TableFlags.BordersOuter |
+      ImGui.TableFlags.BordersInnerV |
+      ImGui.TableFlags.ScrollY;
+    if (ImGui.BeginTable('##PackFiles', 2, flags, new ImGui.ImVec2(0, listHeight))) {
+      ImGui.TableSetupScrollFreeze(0, 1);
+      ImGui.TableSetupColumn('Cue', ImGui.TableColumnFlags.WidthStretch);
+      ImGui.TableSetupColumn('File', ImGui.TableColumnFlags.WidthStretch);
+      ImGui.TableHeadersRow();
       this._paths.forEach((path, i) => {
+        ImGui.TableNextRow();
+        ImGui.TableNextColumn();
         ImGui.Text(names[i]);
-        ImGui.SameLine(160);
+        if (ImGui.IsItemHovered()) {
+          ImGui.SetTooltip(names[i]);
+        }
+        ImGui.TableNextColumn();
         ImGui.TextDisabled(vfs.basename(path));
+        if (ImGui.IsItemHovered()) {
+          ImGui.SetTooltip(path);
+        }
       });
+      ImGui.EndTable();
     }
-    ImGui.EndChild();
     const label = (text: string, tooltip: string) => {
       ImGui.AlignTextToFramePadding();
       ImGui.Text(text);
