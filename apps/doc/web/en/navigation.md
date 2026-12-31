@@ -35,7 +35,7 @@ Four sizes decide where characters get to:
 
 Characters of very different sizes, such as people and giants, need a `NavMeshVolume` each; every character takes the one that fits its radius.
 
-A nav mesh shows the scene **as it was when it was built**; moving a wall later does not change it. It is built in background threads, but a large scene still takes some seconds. For a finished game, build it in the editor and save it with the scene, rather than when the page opens as in this example.
+A nav mesh shows the scene **as it was when it was built**; moving a wall later does not change it, unless you [let it follow the scene](en/navigation-dynamic.md). It is built in background threads, but a large scene still takes some seconds. For a finished game, build it in the editor and save it with the scene, rather than when the page opens as in this example.
 
 ---
 
@@ -117,6 +117,6 @@ They return `null` when the start or the end is not near a nav mesh. Without the
 
 - Finding a way costs far more than walking it. `NavAgent` looks for a new way only when it has to, and spreads many searches in one frame over several. If you call `findPath` yourself, do not do so for every character in every frame.
 - If a character does not move, check in this order: is `moveTo` called, are its feet on the nav mesh (does `findNearestPoint` return `null`), is the node hidden.
-- Things that move, such as doors and lifts, do not close the nav mesh. Characters walk right up to a closed door and end with `'blocked'`. For how to do doors, see [Open the Door First](en/navigation-links.md).
+- Things that move, such as doors, lifts and crates, do not close the nav mesh. Characters walk right up to them and end with `'blocked'`. For how to do doors, see [Open the Door First](en/navigation-links.md); for crates, see [Levels That Change](en/navigation-dynamic.md).
 - When dozens of characters cross in the same place at once, those without a character controller overlap for a moment. Give them controllers where that must not happen.
 - `NavAgent` moves by the time each frame takes, whatever the frame rate, but two runs are not exactly the same.

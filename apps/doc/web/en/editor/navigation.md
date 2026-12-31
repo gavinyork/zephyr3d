@@ -16,6 +16,8 @@ While the node is selected, the viewport shows the nav mesh. Green means that it
 
 If the area is smaller than expected, a floor may have no collider, the box may not reach far enough, or a passage may be too narrow. For grass and small props that should not be in the way, set **Walkability** to `Ignored`.
 
+If the level changes during the game, with walls being built, rocks falling or bridges collapsing, turn on **Dynamic**: once the game runs, the nav mesh follows the scene and characters find another way. Crates and rocks with a rigid body also need **Walkability** set to `Obstacle`; characters walk around them once they lie still. While you edit, the nav mesh is not updated by itself, so **Rebuild Nav Mesh** is still needed. See [Levels That Change](en/navigation-dynamic.md).
+
 ---
 
 ## Trying a Way

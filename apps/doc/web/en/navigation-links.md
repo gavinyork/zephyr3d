@@ -18,7 +18,7 @@ This stream is 3 units wide and counts as 12, so characters take the bridge when
 
 The box turns with its node. It reaches one agent radius further out on each side, so that no part of the body gets in either. Where boxes overlap, the higher cost counts, and forbidden ground above all.
 
-> The boxes become part of the nav mesh, which has to be built again after a change. For ways that open and close during the game, use a `NavLink`, below.
+> The boxes become part of the nav mesh, which has to be built again after a change, or does so by itself if it [follows the scene](en/navigation-dynamic.md). For ways that open and close during the game, use a `NavLink`, below.
 
 Costs decide **which way** characters take, not the line they follow across open ground: there they may cut a corner of the mud, and they do not keep to the middle of a road.
 

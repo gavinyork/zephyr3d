@@ -52,6 +52,7 @@
   - 导航
     - [导航与寻路](zh-cn/navigation.md)
     - [水面、跳台、梯子和门](zh-cn/navigation-links.md)
+    - [会变的关卡](zh-cn/navigation-dynamic.md)
   - 用户界面
     - [游戏界面](zh-cn/gui-intro.md)
     - [布局与屏幕适配](zh-cn/gui-layout.md)
