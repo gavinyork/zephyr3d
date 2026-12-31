@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/navigation",
+      "comment": "New package: works out where characters can walk in a scene, from its colliders or its visible meshes and with several workers at once, keeps that up to date in the background while the scene changes, finds their way, also over ground that costs more and over jumps, ladders and doors, and walks those with a NavAgent past each other, with Recast and Detour.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@zephyr3d/navigation"
+}

@@ -1,8 +1,12 @@
 import { Matrix4x4, Quaternion, Vector3 } from '@zephyr3d/base';
-import type { CharacterController, Collider, ColliderOutline } from '@zephyr3d/scene';
+import type { CharacterController, Collider, ColliderGeometry, ColliderOutline } from '@zephyr3d/scene';
+import {
+  buildColliderShape,
+  colliderNeedsGeometry,
+  fetchColliderGeometry,
+  getColliderGeometrySource
+} from '@zephyr3d/scene';
 import type { BackendWorld, ShapeDesc } from './backend';
-import { fetchGeometry, geometrySource, needsGeometry, type ColliderGeometry } from './geometry';
-import { buildColliderShape } from './shapes';
 
 /** Lines per circle. */
 const CIRCLE_SEGMENTS = 48;
@@ -62,7 +66,7 @@ export function getColliderOutlineKey(target: Collider | CharacterController): s
       break;
     default:
       try {
-        const source = geometrySource(collider);
+        const source = getColliderGeometrySource(collider);
         if (source.kind === 'mesh') {
           parts.push(objectId(source.primitive), source.lod);
         } else if (source.kind === 'terrain') {
@@ -95,8 +99,8 @@ export async function getColliderOutline(
     return null;
   }
   let geometry: ColliderGeometry | null = null;
-  if (needsGeometry(collider)) {
-    geometry = await fetchGeometry(collider, geometrySource(collider));
+  if (colliderNeedsGeometry(collider)) {
+    geometry = await fetchColliderGeometry(collider, getColliderGeometrySource(collider));
     if (!collider.node?.attached) {
       return null;
     }

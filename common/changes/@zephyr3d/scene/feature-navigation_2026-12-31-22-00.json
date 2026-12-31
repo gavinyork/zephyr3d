@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Character controllers go along with what they stand on when it moves, and turn with it: lifts, turntables, rafts, crates, vehicles. CharacterController.groundVelocity tells how fast that is, to add it to a jump.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}

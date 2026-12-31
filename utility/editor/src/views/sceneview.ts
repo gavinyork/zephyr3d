@@ -25,6 +25,9 @@ import {
   SpotLight,
   Water,
   LocalFogVolume,
+  NavAreaVolume,
+  NavLink,
+  NavMeshVolume,
   SoundEmitter,
   ClipmapTerrain,
   FoliageSystem,
@@ -90,6 +93,9 @@ import {
 import { drawPhysicsPresetItems } from './physicsmenu';
 import { DlgCollisionLayers } from './dlg/collisionlayersdlg';
 import { ColliderGizmo } from './gizmo/collidergizmo';
+import { NavMeshGizmo } from './gizmo/navmeshgizmo';
+import { NavMeshService } from '../core/services/navmeshes';
+import { buildNavMeshes, describeNavLink, describeNavMesh } from '../helpers/navmeshbuild';
 import { SoundEmitterGizmo } from './gizmo/soundemittergizmo';
 import { NodeProxy } from '../helpers/proxy';
 import { ExposureAssistant } from './exposureassistant';
@@ -226,6 +232,8 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
   private _sdfViewExposure: number;
   private _showColliders: boolean;
   private _colliderGizmo: Nullable<ColliderGizmo>;
+  private _showNavMeshes: boolean;
+  private _navMeshGizmo: Nullable<NavMeshGizmo>;
   private _soundEmitterGizmo: Nullable<SoundEmitterGizmo>;
   /** Whether the gizmo renderer was added to the compositor for the frame being drawn. */
   private _gizmoEffectAppended: boolean;
@@ -308,6 +316,8 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
     this._sdfViewExposure = 1;
     this._showColliders = false;
     this._colliderGizmo = null;
+    this._showNavMeshes = false;
+    this._navMeshGizmo = null;
     this._soundEmitterGizmo = null;
     this._gizmoEffectAppended = false;
     this._frameRenderHooks = [];
@@ -405,6 +415,16 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
     );
     this._propGrid.setExtraPropertiesProvider('collision-layers', (object) =>
       this.getCollisionLayerAccessors(object)
+    );
+    this._propGrid.setExtraPropertiesProvider(
+      'nav-mesh',
+      (object) => this.getNavMeshAccessors(object),
+      'class'
+    );
+    this._propGrid.setExtraPropertiesProvider(
+      'nav-link',
+      (object) => this.getNavLinkAccessors(object),
+      'class'
     );
     this._postGizmoRenderer = null;
     this._leftDockPanel = null;
@@ -821,6 +841,27 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
               }
             },
             {
+              label: 'Nav Mesh Volume',
+              action: () => {
+                this.handleAddNode(NavMeshVolume, 'Add nav mesh volume');
+                return true;
+              }
+            },
+            {
+              label: 'Nav Area Volume',
+              action: () => {
+                this.handleAddNode(NavAreaVolume, 'Add nav area volume');
+                return true;
+              }
+            },
+            {
+              label: 'Nav Link',
+              action: () => {
+                this.handleAddNode(NavLink, 'Add nav link');
+                return true;
+              }
+            },
+            {
               label: 'Sound Emitter',
               action: () => {
                 this.handleAddNode(SoundEmitter, 'Add sound emitter');
@@ -948,6 +989,14 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
                 return true;
               },
               checked: () => this._showColliders
+            },
+            {
+              label: 'Show Nav Meshes',
+              action: () => {
+                this._showNavMeshes = !this._showNavMeshes;
+                return true;
+              },
+              checked: () => this._showNavMeshes
             },
             {
               label: 'Show Local Fog Volumes',
@@ -2241,6 +2290,17 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
       this._postGizmoRenderer = new PostGizmoRenderer(this.controller.model.scene.mainCamera!, null);
       this._postGizmoRenderer.mode = 'select';
       this._colliderGizmo = new ColliderGizmo(this._postGizmoRenderer, () => this._propGrid.refresh());
+      this._navMeshGizmo = new NavMeshGizmo(this._postGizmoRenderer);
+      NavMeshService.context = () => ({
+        scene: this.controller.model.scene,
+        scenePath: this.controller.scenePath,
+        commands: this._cmdManager
+      });
+      NavMeshService.onStateChanged = (node) => {
+        if (this._propGrid.object === node) {
+          this._propGrid.refresh();
+        }
+      };
       this._soundEmitterGizmo = new SoundEmitterGizmo(this._postGizmoRenderer);
       this.updateGizmoTransformSpace();
       this._leftDockPanel = new DockPannel(
@@ -2336,6 +2396,10 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
       this._postGizmoRenderer.off('end_scale', this.handleEndScaleNode, this);
       this._colliderGizmo?.dispose();
       this._colliderGizmo = null;
+      this._navMeshGizmo?.dispose();
+      this._navMeshGizmo = null;
+      NavMeshService.context = null;
+      NavMeshService.onStateChanged = null;
       this._soundEmitterGizmo?.dispose();
       this._soundEmitterGizmo = null;
       this._postGizmoRenderer.dispose();
@@ -2639,7 +2703,7 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
     if (selectedNode?.isCamera() && selectedNode !== this.controller.model.scene.mainCamera) {
       this._proxy!.updateProxy(selectedNode);
     }
-    this._proxy?.updateFogVolumes();
+    this._proxy?.updateVolumes();
     this._postGizmoRenderer!.updateHitInfo(this._mousePosX, this._mousePosY);
     const placeNode = this._nodeToBePlaced.get();
     if (this._mousePosX >= 0 && this._mousePosY >= 0) {
@@ -2687,6 +2751,11 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
       this._showColliders ? this.controller.model.scene : null,
       this.getSelectedSceneNodes(),
       this.controller.model.scene?.mainCamera ?? null
+    );
+    NavMeshService.update();
+    this._navMeshGizmo?.update(this.getShownNavMeshVolumes());
+    this._navMeshGizmo?.updateLinks(
+      (this.controller.model.scene?.navLinks ?? []).filter((link) => !link.hidden)
     );
     this._soundEmitterGizmo?.update(
       this.controller.model.scene,
@@ -3224,9 +3293,9 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
     if (this._suspendMultiPropertySync || !(object instanceof SceneNode) || !prop?.set) {
       return;
     }
-    // Physics data and cloth components belong to one node each; copying them
-    // would hand one instance to several nodes. Add Physics adds one per node.
-    if (prop.name === 'Physics' || prop.name === 'GPUClothComponents') {
+    // Physics data, cloth components and nav agents belong to one node each; copying
+    // them would hand one instance to several nodes. Add Physics adds one per node.
+    if (prop.name === 'Physics' || prop.name === 'GPUClothComponents' || prop.name === 'NavAgent') {
       return;
     }
     if (this._propGrid.object !== object) {
@@ -4035,6 +4104,68 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
       }
     ];
   }
+  /** All of them, or without the menu item those selected and the one a path is tried on */
+  private getShownNavMeshVolumes(): readonly NavMeshVolume[] {
+    const volumes = this.controller.model.scene?.navMeshVolumes ?? [];
+    if (this._showNavMeshes || volumes.length === 0) {
+      return volumes;
+    }
+    const selected = this.getSelectedSceneNodes();
+    const edited = this._currentEditTool.get()?.getTarget();
+    return volumes.filter((volume) => volume === edited || selected.includes(volume));
+  }
+  /** How the nav mesh of a volume stands, and what builds it */
+  private getNavMeshAccessors(object: unknown): PropertyAccessor[] {
+    if (!(object instanceof NavMeshVolume)) {
+      return [];
+    }
+    const isPersistent = () => false;
+    return [
+      {
+        name: 'NavMeshStatus',
+        description:
+          'Whether there is a nav mesh, and whether it still fits the scene and the settings above. Out of date, characters may walk through what was put there since, or not find ways that are open now, unless Dynamic is turned on',
+        type: 'string',
+        readonly: true,
+        isPersistent,
+        get(value: PropertyValue) {
+          value.str[0] = describeNavMesh(object);
+        }
+      },
+      {
+        name: 'BuildNavMesh',
+        description: 'Works out where characters of this size can walk in the box, as the scene is now',
+        type: 'command',
+        isPersistent,
+        get(value: PropertyValue) {
+          value.str[0] = object.navMesh ? 'Rebuild Nav Mesh' : 'Build Nav Mesh';
+        },
+        command: () => {
+          void buildNavMeshes([object]);
+          return false;
+        }
+      }
+    ];
+  }
+  /** Whether a link can be used where it is */
+  private getNavLinkAccessors(object: unknown): PropertyAccessor[] {
+    if (!(object instanceof NavLink)) {
+      return [];
+    }
+    return [
+      {
+        name: 'LinkStatus',
+        description:
+          'Whether both ends are near ground characters can walk on. Click the pencil to put them where you click',
+        type: 'string',
+        readonly: true,
+        isPersistent: () => false,
+        get(value: PropertyValue) {
+          value.str[0] = describeNavLink(object);
+        }
+      }
+    ];
+  }
   private async editCollisionLayers(scene: Scene) {
     const settings = scene.physicsSettings;
     if (!settings) {
@@ -4336,6 +4467,7 @@ export class SceneView extends BaseView<SceneModel, SceneController> {
       (this._postGizmoRenderer.node ||
         this._postGizmoRenderer.drawGrid ||
         this._colliderGizmo?.active ||
+        this._navMeshGizmo?.active ||
         this._soundEmitterGizmo?.active)
     ) {
       this._postGizmoRenderer.camera = camera;

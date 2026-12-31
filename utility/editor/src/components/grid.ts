@@ -143,6 +143,15 @@ class PropertyGroup {
       }
     });
   }
+  /** Moves the properties from an index on to the end of the first class' section, before the next title */
+  moveToFirstSection(from: number) {
+    const isTitle = (p: PropertyGroup['properties'][number]) =>
+      !(p instanceof PropertyGroup) && p.property.value === null;
+    const next = this.properties.findIndex((p, i) => i > 0 && isTitle(p));
+    if (next > 0 && next < from) {
+      this.properties.splice(next, 0, ...this.properties.splice(from));
+    }
+  }
   addRawProperty(
     name: string,
     type: PropertyType,
@@ -376,6 +385,7 @@ export class PropertyEditor extends Observable<{
   private _scrollToTopRequested: boolean;
   private _restoreScrollY: Nullable<number>;
   private _restoreScrollFrames: number;
+  private readonly _classPropertiesProviders: Set<string>;
   private readonly _extraPropertiesProviders: Map<
     string,
     (object: any) => PropertyAccessor<any>[] | Promise<PropertyAccessor<any>[]>
@@ -412,6 +422,7 @@ export class PropertyEditor extends Observable<{
     this._restoreScrollY = null;
     this._restoreScrollFrames = 0;
     this._extraPropertiesProviders = new Map();
+    this._classPropertiesProviders = new Set();
     this._extraPropertiesVersion = 0;
   }
   get object(): any {
@@ -566,14 +577,24 @@ export class PropertyEditor extends Observable<{
     }
     this.refresh();
   }
+  /**
+   * Adds properties that the class of the object doesn't have. They come last, or right after the properties
+   * of the object's own class if they belong with those.
+   */
   setExtraPropertiesProvider(
     id: string,
-    provider: Nullable<(object: any) => PropertyAccessor<any>[] | Promise<PropertyAccessor<any>[]>>
+    provider: Nullable<(object: any) => PropertyAccessor<any>[] | Promise<PropertyAccessor<any>[]>>,
+    placement: 'end' | 'class' = 'end'
   ) {
     if (provider) {
       this._extraPropertiesProviders.set(id, provider);
     } else {
       this._extraPropertiesProviders.delete(id);
+    }
+    if (provider && placement === 'class') {
+      this._classPropertiesProviders.add(id);
+    } else {
+      this._classPropertiesProviders.delete(id);
     }
     this.refresh();
   }
@@ -629,20 +650,23 @@ export class PropertyEditor extends Observable<{
     if (!object || this._extraPropertiesProviders.size === 0) {
       return true;
     }
-    const results = await Promise.all(
-      [...this._extraPropertiesProviders.values()].map((provider) => Promise.resolve(provider(object)))
-    );
+    const providers = [...this._extraPropertiesProviders];
+    const results = await Promise.all(providers.map(([, provider]) => Promise.resolve(provider(object))));
     if (version !== this._extraPropertiesVersion || object !== this.object) {
       return false;
     }
-    for (const extraProps of results) {
+    results.forEach((extraProps, i) => {
+      const count = targetGroup.properties.length;
       for (const prop of extraProps ?? []) {
         if (prop.isHidden?.call(object, -1, object)) {
           continue;
         }
         targetGroup.addProperty(object, prop);
       }
-    }
+      if (this._classPropertiesProviders.has(providers[i][0])) {
+        targetGroup.moveToFirstSection(count);
+      }
+    });
     if (targetGroup === this._rootGroup) {
       this.invalidateRows();
     }

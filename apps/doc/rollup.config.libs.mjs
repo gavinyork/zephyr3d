@@ -61,6 +61,7 @@ function getNoopTarget() {
 // Files a package fetches beside its own module at runtime (new URL(..., import.meta.url));
 // bundled into `tut/lib`, the module moves, so they have to move with it.
 const runtimeFiles = {
+  navigation: ['recast/recast-navigation.wasm.wasm', 'recast/nav_worker.js', 'recast/LICENSE'],
   'physics-rapier': ['rapier/rapier_wasm3d_bg.wasm', 'rapier/LICENSE']
 };
 

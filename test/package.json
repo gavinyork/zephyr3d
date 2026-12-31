@@ -76,6 +76,7 @@
     "fake-indexeddb": "^6.2.5",
     "@types/jest": "^30.0.0",
     "@zephyr3d/physics": "workspace:^0.2.1",
+    "@zephyr3d/navigation": "workspace:^0.0.0",
     "@zephyr3d/physics-rapier": "workspace:^0.1.5"
   }
 }

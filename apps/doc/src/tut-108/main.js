@@ -1,19 +1,23 @@
-import { MemoryFS, Quaternion, Vector3, Vector4 } from '@zephyr3d/base';
+import { AABB, Vector3, Vector4 } from '@zephyr3d/base';
 import {
-  Scene,
   Application,
-  OrbitCameraController,
-  PerspectiveCamera,
-  DirectionalLight,
-  Mesh,
-  PlaneShape,
-  SphereShape,
   BoxShape,
-  PBRMetallicRoughnessMaterial,
-  SoundEmitter,
+  CapsuleShape,
+  DirectionalLight,
+  getDevice,
+  getEngine,
   getInput,
-  getEngine
+  Mesh,
+  NavAgent,
+  NavAreaVolume,
+  NavLink,
+  NavMeshVolume,
+  OrbitCameraController,
+  PBRMetallicRoughnessMaterial,
+  PerspectiveCamera,
+  Scene
 } from '@zephyr3d/scene';
+import { buildNavMesh, initNavigation } from '@zephyr3d/navigation';
 import { backendWebGL2 } from '@zephyr3d/backend-webgl';
 import { backendWebGPU } from '@zephyr3d/backend-webgpu';
 
@@ -22,384 +26,240 @@ const myApp = new Application({
   canvas: document.querySelector('#my-canvas')
 });
 
-// #region synth
-// The sounds of this example are synthesized into WAV files, so that it needs
-// no downloads. A game loads its own files the same way, by path.
-const RATE = 44100;
-
-function encodeWav(samples) {
-  const buffer = new ArrayBuffer(44 + samples.length * 2);
-  const view = new DataView(buffer);
-  const text = (offset, s) => [...s].forEach((c, i) => view.setUint8(offset + i, c.charCodeAt(0)));
-  text(0, 'RIFF');
-  view.setUint32(4, 36 + samples.length * 2, true);
-  text(8, 'WAVE');
-  text(12, 'fmt ');
-  view.setUint32(16, 16, true);
-  view.setUint16(20, 1, true); // PCM
-  view.setUint16(22, 1, true); // mono
-  view.setUint32(24, RATE, true);
-  view.setUint32(28, RATE * 2, true);
-  view.setUint16(32, 2, true);
-  view.setUint16(34, 16, true);
-  text(36, 'data');
-  view.setUint32(40, samples.length * 2, true);
-  for (let i = 0; i < samples.length; i++) {
-    view.setInt16(44 + i * 2, Math.max(-1, Math.min(1, samples[i])) * 32767, true);
-  }
-  return buffer;
+function material(r, g, b) {
+  const m = new PBRMetallicRoughnessMaterial();
+  m.albedoColor = new Vector4(r, g, b, 1);
+  m.metallic = 0;
+  m.roughness = 0.8;
+  return m;
 }
-
-/** Adds a tone into `out`, fading out completely by its end so that nothing spills over */
-function addTone(out, start, length, freqAt, gain, shape = Math.sin) {
-  const first = Math.round(start * RATE);
-  const count = Math.round(length * RATE);
-  let phase = 0;
-  for (let i = 0; i < count && first + i < out.length; i++) {
-    const t = i / RATE;
-    phase += (2 * Math.PI * freqAt(t / length)) / RATE;
-    const attack = Math.min(1, t / 0.004);
-    const decay = Math.pow(1 - i / count, 3);
-    out[first + i] += shape(phase) * gain * attack * decay;
-  }
-}
-
-const note = (n) => 440 * Math.pow(2, (n - 69) / 12);
-// Rich in high harmonics, so that muffling is easy to hear
-const bright = (p) =>
-  Math.sin(p) * 0.6 + Math.sin(2 * p) * 0.25 + Math.sin(3 * p) * 0.15 + Math.sin(5 * p) * 0.1;
-const square = (p) => (Math.sin(p) >= 0 ? 0.5 : -0.5);
-
-// A tune of four bars that repeats
-function makeRadio() {
-  const beat = 0.3;
-  const tune = [72, 76, 79, 76, 74, 77, 81, 77, 72, 76, 79, 84, 83, 79, 74, 71];
-  const out = new Float32Array(Math.round(tune.length * beat * RATE));
-  tune.forEach((n, i) => {
-    addTone(out, i * beat, beat, () => note(n), 0.3, bright);
-    if (i % 4 === 0) {
-      addTone(out, i * beat, 4 * beat, () => note(n - 24), 0.3, bright);
-    }
-  });
-  return out;
-}
-
-// Hi-hats and an arpeggio: the hi-hats are the first to go when muffled
-function makeSpeaker() {
-  const beat = 0.25;
-  const out = new Float32Array(Math.round(8 * beat * RATE));
-  for (let i = 0; i < 8; i++) {
-    const first = Math.round(i * beat * RATE);
-    const count = Math.round(0.06 * RATE);
-    for (let j = 0; j < count; j++) {
-      out[first + j] += (Math.random() * 2 - 1) * 0.4 * Math.pow(1 - j / count, 4);
-    }
-    addTone(out, i * beat, beat, () => note([64, 67, 71, 76][i % 4] + 12), 0.2, square);
-  }
-  return out;
-}
-
-// An engine: a buzz of 90 Hz throbbing 15 times a second, both a whole number
-// of times in the second the loop lasts, so it has no seam
-function makeEngine() {
-  const out = new Float32Array(RATE);
-  for (let i = 0; i < out.length; i++) {
-    const p = (2 * Math.PI * 90 * i) / RATE;
-    let v = 0;
-    for (let k = 1; k <= 24; k++) {
-      v += Math.sin(k * p) / k;
-    }
-    out[i] = v * 0.22 * (0.75 + 0.25 * Math.sin((2 * Math.PI * 15 * i) / RATE));
-  }
-  return out;
-}
-
-// Water: noise, which repeats without a seam
-function makeFountain() {
-  const out = new Float32Array(3 * RATE);
-  for (let i = 0; i < out.length; i++) {
-    out[i] = (Math.random() * 2 - 1) * 0.3 * (0.8 + 0.2 * Math.sin((2 * Math.PI * i) / (0.5 * RATE)));
-  }
-  return out;
-}
-
-function makePing() {
-  const out = new Float32Array(Math.round(0.25 * RATE));
-  addTone(out, 0, 0.25, () => 1568, 0.5, bright);
-  return out;
-}
-
-const sounds = new MemoryFS();
-await sounds.writeFile('/radio.wav', encodeWav(makeRadio()));
-await sounds.writeFile('/speaker.wav', encodeWav(makeSpeaker()));
-await sounds.writeFile('/engine.wav', encodeWav(makeEngine()));
-await sounds.writeFile('/fountain.wav', encodeWav(makeFountain()));
-await sounds.writeFile('/ping.wav', encodeWav(makePing()));
-// #endregion synth
 
 myApp.ready().then(async function () {
-  getEngine().VFS.mount('/sounds', sounds);
-  const audio = getEngine().audio;
-  await audio.preload(['/sounds/ping.wav']);
-
-  // #region scene
-  function material(r, g, b) {
-    const m = new PBRMetallicRoughnessMaterial();
-    m.albedoColor = new Vector4(r, g, b, 1);
-    m.metallic = 0;
-    m.roughness = 0.7;
-    return m;
-  }
   const scene = new Scene();
-  const sun = new DirectionalLight(scene);
-  sun.lookAt(new Vector3(1, 2, 1), Vector3.zero(), Vector3.axisPY());
-  new Mesh(scene, new PlaneShape({ size: 160 }), material(0.3, 0.32, 0.3));
-  const player = new Mesh(scene, new SphereShape({ radius: 0.4 }), material(1, 0.55, 0.1));
-  player.position.setXYZ(0, 0.4, 12);
-  const camera = new PerspectiveCamera(scene, Math.PI / 3, 0.1, 500);
-  camera.lookAt(new Vector3(0, 5, 22), new Vector3(0, 1, 12), Vector3.axisPY());
-  const orbit = new OrbitCameraController({ center: new Vector3(0, 1, 12) });
-  camera.controller = orbit;
+  const camera = new PerspectiveCamera(scene, Math.PI / 3, 0.1, 200);
+  camera.lookAt(new Vector3(5, 15, 14), new Vector3(-1, 0, -0.5), Vector3.axisPY());
+  camera.controller = new OrbitCameraController({ center: new Vector3(-1, 0, -0.5) });
   scene.mainCamera = camera;
-  getInput().use(camera.handleEvent, camera);
-  // #endregion scene
+  const sun = new DirectionalLight(scene);
+  sun.lookAt(new Vector3(7, 12, 5), Vector3.zero(), Vector3.axisPY());
+  sun.castShadow = true;
+  sun.shadow.shadowRegion.setLimit(new AABB(new Vector3(-13, -1, -11), new Vector3(13, 5, 11)));
 
-  // #region emitters
-  // Sounds placed in the scene: each plays from where its node is, here the
-  // mesh it is a child of. The listener is the main camera by default.
-  function emitter(parent, sound, attenuation) {
-    const node = new SoundEmitter(scene);
-    node.parent = parent;
-    node.sound = sound;
-    node.loop = true;
-    // Full volume within the radius, fading out over the falloff distance beyond
-    node.setAttenuation(attenuation);
-    // Repeating sounds asked for before the user interacted start on the first click
-    return node;
+  function block(size, position, mat) {
+    const [sizeX, sizeY, sizeZ] = size;
+    const mesh = new Mesh(scene, new BoxShape({ sizeX, sizeY, sizeZ }), mat);
+    mesh.position.setXYZ(...position);
+    mesh.pickable = true;
+    sun.shadow.shadowRegion.addStaticCaster(mesh);
+    return mesh;
   }
 
-  const radioMesh = new Mesh(
-    scene,
-    new BoxShape({ sizeX: 1, sizeY: 0.7, sizeZ: 0.5 }),
-    material(0.2, 0.8, 0.3)
-  );
-  radioMesh.position.setXYZ(-8, 0.35, 0);
-  const radio = emitter(radioMesh, '/sounds/radio.wav', { radius: 1, falloffDistance: 40 });
+  // Two banks with a stream between them, and a bridge over it
+  const grass = material(0.14, 0.16, 0.12);
+  const stone = material(0.3, 0.27, 0.22);
+  const brick = material(0.3, 0.13, 0.08);
+  const wood = material(0.35, 0.2, 0.09);
+  block([14, 1, 20], [-5, -0.5, 0], grass);
+  block([7, 1, 20], [8.5, -0.5, 0], grass);
+  block([3, 0.6, 20], [3.5, -0.55, 0], stone);
+  block([3.8, 0.15, 2], [3.5, 0.075, -7.5], wood);
+  const stream = block([3, 0.02, 20], [3.5, -0.08, 0], material(0.03, 0.2, 0.42));
+  // One walks through the water, not on it
+  stream.walkability = 'ignored';
 
-  // A loudspeaker: loud in front (its -Z axis, where the black cone is), quiet
-  // and muffled behind
-  const speakerMesh = new Mesh(
-    scene,
-    new BoxShape({ sizeX: 1, sizeY: 1.6, sizeZ: 0.8 }),
-    material(0.9, 0.9, 0.9)
-  );
-  speakerMesh.position.setXYZ(8, 0.8, 0);
-  const cone = new Mesh(scene, new SphereShape({ radius: 0.3 }), material(0.05, 0.05, 0.05));
-  cone.parent = speakerMesh;
-  cone.position.setXYZ(0, 0.2, -0.35);
-  const speaker = emitter(speakerMesh, '/sounds/speaker.wav', { radius: 1, falloffDistance: 40 });
-  speaker.directional = true;
-  speaker.setDirectivity({ innerAngle: 60, outerAngle: 200, outerVolume: 0.2, outerLowpass: 800 });
-
-  // A car driving round, its engine bent in pitch as it passes
-  const car = new Mesh(scene, new BoxShape({ sizeX: 1.8, sizeY: 1, sizeZ: 4 }), material(0.85, 0.15, 0.1));
-  const engine = emitter(car, '/sounds/engine.wav', { radius: 2, falloffDistance: 50 });
-  engine.doppler = 1;
-  const track = { x: 0, z: -16, radius: 14, speed: 20 };
-  let carAngle = 0;
-
-  // Far away and heard within 3 + 15 m only: out of range it stops, using no
-  // voice, and starts again once back in range
-  const fountainMesh = new Mesh(scene, new SphereShape({ radius: 1.5 }), material(0.2, 0.45, 1));
-  fountainMesh.position.setXYZ(0, 1.5, -60);
-  const fountain = emitter(fountainMesh, '/sounds/fountain.wav', { radius: 3, falloffDistance: 15 });
-
-  const emitters = { Radio: radio, Speaker: speaker, Car: engine, Fountain: fountain };
-  // #endregion emitters
-
-  // #region log
-  const logLines = [];
-  function log(text) {
-    logLines.push(`${audio.currentTime.toFixed(2).padStart(7)}  ${text}`);
-    if (logLines.length > 14) {
-      logLines.shift();
-    }
-    document.querySelector('#log').textContent = logLines.join('\n');
+  // A wall with a doorway, and a terrace across it: stairs lead up to that on the far side
+  block([0.4, 2, 11], [-5, 1, -4.5], brick);
+  block([0.4, 2, 7], [-5, 1, 6.5], brick);
+  block([6, 2, 5], [-5, 1, -7.5], stone);
+  for (let i = 0; i < 8; i++) {
+    const height = 0.25 * (i + 1);
+    block([2.4, height, 0.4], [-6.8, height / 2, -1.9 - 0.4 * i], stone);
   }
-  audio.on('statechange', (state) => log(`audio ${state}`));
-  audio.on('blocked', () => log('audio blocked: waiting for the user'));
-  for (const [name, node] of Object.entries(emitters)) {
-    node.on('soundplay', () => log(`${name} plays`));
-    node.on('soundended', (_sound, reason) => log(`${name} ended: ${reason}`));
+
+  // The ladder stands in nobody's way
+  for (const z of [-9.3, -8.7]) {
+    block([0.08, 2.6, 0.08], [-1.94, 1.3, z], wood).walkability = 'ignored';
   }
-  // #endregion log
-
-  // #region listener
-  // Third person: distances are measured from the player, so sounds near it
-  // are as loud as they would be to it, while directions follow the camera
-  document.querySelector('#third-check').addEventListener('change', (ev) => {
-    audio.listener.attenuationTarget = ev.target.checked ? player : null;
-  });
-  document.querySelector('#panning-select').addEventListener('change', (ev) => {
-    for (const node of Object.values(emitters)) {
-      node.panning = ev.target.value;
-    }
-  });
-  const spots = [new Vector3(0, 0.4, 12), new Vector3(0, 0.4, -46)];
-  let spot = 0;
-  document.querySelector('#teleport').addEventListener('click', () => {
-    spot = 1 - spot;
-    player.position.set(spots[spot]);
-    // The listener jumped: its speed counts as zero, so the car does not swoop
-    // in pitch. Jumps faster than 300 m/s count as cuts by themselves.
-    audio.listener.notifyCut();
-  });
-  // #endregion listener
-
-  // #region settings
-  document.querySelector('#air-check').addEventListener('change', (ev) => {
-    radio.setAttenuation({
-      airAbsorption: ev.target.checked,
-      airAbsorptionDistanceMin: 4,
-      airAbsorptionDistanceMax: 30,
-      airAbsorptionFrequencyMax: 1200
-    });
-  });
-  // Up close the radio loses its direction and seems to come from all round
-  // (measured from the camera: zoom in to hear it)
-  document.querySelector('#surround-check').addEventListener('change', (ev) => {
-    radio.setAttenuation({
-      nonSpatializedRadiusStart: ev.target.checked ? 4 : 0,
-      nonSpatializedRadiusEnd: ev.target.checked ? 1.5 : 0
-    });
-  });
-  document.querySelector('#directional-check').addEventListener('change', (ev) => {
-    speaker.directional = ev.target.checked;
-  });
-  const facingRange = document.querySelector('#facing-range');
-  const spinCheck = document.querySelector('#spin-check');
-  const dopplerRange = document.querySelector('#doppler-range');
-  dopplerRange.addEventListener('input', () => {
-    engine.doppler = Number(dopplerRange.value);
-  });
-  const driveCheck = document.querySelector('#drive-check');
-  document.querySelector('#virtual-select').addEventListener('change', (ev) => {
-    fountain.virtualization = ev.target.value;
-  });
-  // #endregion settings
-
-  // #region pings
-  // At most 4 pings at once: the farthest give way to nearer ones
-  audio.defineConcurrency('pings', { maxCount: 4, rule: 'stopFarthestThenOldest' });
-  function pingAround(radius) {
-    const a = Math.random() * Math.PI * 2;
-    const r = Math.random() * radius;
-    const p = player.position;
-    return audio.play('/sounds/ping.wav', {
-      position: new Vector3(p.x + Math.cos(a) * r, 1, p.z + Math.sin(a) * r),
-      attenuation: { radius: 1, falloffDistance: 20 },
-      pitch: 0.8 + Math.random() * 0.5,
-      concurrency: 'pings'
-    });
+  for (let i = 0; i < 8; i++) {
+    block([0.06, 0.06, 0.6], [-1.94, 0.25 + i * 0.25, -9], wood).walkability = 'ignored';
   }
-  document.querySelector('#ping').addEventListener('click', () => pingAround(8));
-  document.querySelector('#storm').addEventListener('click', async () => {
-    const handles = [];
-    for (let i = 0; i < 24; i++) {
-      handles.push(pingAround(30));
-      await new Promise((resolve) => setTimeout(resolve, 40));
-    }
-    const reasons = await Promise.all(handles.map((h) => h.ended));
-    const count = (r) => reasons.filter((x) => x === r).length;
-    log(
-      `storm: ${count('finished')} finished, ${count('stolen')} stolen, ${count('rejected')} rejected, ${count('inaudible')} out of range`
-    );
-  });
-  // #endregion pings
+  // The place to jump down from
+  block([0.5, 0.02, 0.9], [-2.3, 2.01, -6], material(0.75, 0.6, 0.05)).walkability = 'ignored';
 
-  // #region tick
-  const keys = new Set();
-  window.addEventListener('keydown', (ev) => keys.add(ev.code));
-  window.addEventListener('keyup', (ev) => keys.delete(ev.code));
-  window.addEventListener('blur', () => keys.clear());
-  const status = document.querySelector('#status');
-  const hint = document.querySelector('#hint');
-  let fountainVirtual = false;
-  myApp.on('tick', (dt) => {
-    const s = dt * 0.001;
-    // WASD moves the player along the ground, relative to the camera
-    const m = camera.worldMatrix;
-    let fx = -m[8];
-    let fz = -m[10];
-    const fl = Math.hypot(fx, fz) || 1;
-    fx /= fl;
-    fz /= fl;
-    let mx = 0;
-    let mz = 0;
-    if (keys.has('KeyW')) {
-      mx += fx;
-      mz += fz;
-    }
-    if (keys.has('KeyS')) {
-      mx -= fx;
-      mz -= fz;
-    }
-    if (keys.has('KeyA')) {
-      mx += fz;
-      mz -= fx;
-    }
-    if (keys.has('KeyD')) {
-      mx -= fz;
-      mz += fx;
-    }
-    const p = player.position;
-    const ml = Math.hypot(mx, mz);
-    if (ml > 0) {
-      const step = ((keys.has('ShiftLeft') ? 24 : 8) * s) / ml;
-      player.position.setXYZ(p.x + mx * step, 0.4, p.z + mz * step);
-    }
-    // The camera orbits the player
-    orbit.center = new Vector3(p.x, 1, p.z);
-
-    if (driveCheck.checked) {
-      carAngle += (track.speed / track.radius) * s;
-    }
-    car.position.setXYZ(
-      track.x + Math.cos(carAngle) * track.radius,
-      0.5,
-      track.z + Math.sin(carAngle) * track.radius
-    );
-    car.rotation = Quaternion.fromAxisAngle(Vector3.axisPY(), Math.PI - carAngle);
-
-    if (spinCheck.checked) {
-      facingRange.value = String(((Number(facingRange.value) + 40 * s + 180) % 360) - 180);
-    }
-    speakerMesh.rotation = Quaternion.fromAxisAngle(
-      Vector3.axisPY(),
-      (Number(facingRange.value) * Math.PI) / 180
-    );
-    document.querySelector('#facing-value').textContent = `${Math.round(Number(facingRange.value))}°`;
-    document.querySelector('#doppler-value').textContent = Number(dopplerRange.value).toFixed(1);
-
-    const virtual = !!fountain.currentSound?.virtual;
-    if (virtual !== fountainVirtual) {
-      fountainVirtual = virtual;
-      log(virtual ? 'Fountain out of range: stopped' : 'Fountain in range: playing');
-    }
-    const from = audio.listener.attenuationPosition;
-    const lines = [`State     ${audio.state}`, `Voices    ${audio.playingCount} / ${audio.maxVoices}`];
-    for (const [name, node] of Object.entries(emitters)) {
-      const sound = node.currentSound;
-      const where = sound?.position;
-      const distance = where ? `${Vector3.distance(where, from).toFixed(1).padStart(6)} m` : '';
-      const state = !sound ? '-' : sound.virtual ? 'out of range' : sound.state;
-      lines.push(`${name.padEnd(9)} ${state.padEnd(13)}${distance}`);
-    }
-    status.textContent = lines.join('\n');
-    hint.hidden = audio.state !== 'locked' && audio.state !== 'interrupted';
-  });
-  // #endregion tick
+  // Shut, the door closes the way through the wall
+  const red = material(0.5, 0.03, 0.02);
+  const doorPanel = block([0.2, 1.9, 2], [-5, 0.95, 2], wood);
+  sun.shadow.shadowRegion.removeCaster(doorPanel);
+  sun.shadow.shadowRegion.addDynamicCaster(doorPanel);
 
   getEngine().setRenderable(scene, 0);
   myApp.run();
+
+  // #region water
+  // Getting wet counts four times the way
+  const water = new NavAreaVolume(scene);
+  water.position.setXYZ(3.5, -0.3, 0);
+  water.size = new Vector3(3, 0.5, 20);
+  water.area = 'water';
+  water.cost = 4;
+  // #endregion water
+
+  await initNavigation();
+  const volume = new NavMeshVolume(scene);
+  volume.position.setXYZ(0, 1.5, 0);
+  volume.size = new Vector3(26, 5, 22);
+  volume.source = 'meshes';
+  volume.navMesh = await buildNavMesh(volume);
+
+  // #region links
+  // Up and down the ladder
+  const ladder = new NavLink(scene);
+  ladder.start = new Vector3(-1.6, 0, -9);
+  ladder.end = new Vector3(-2.4, 2, -9);
+  ladder.motion = 'climb';
+  ladder.speed = 1.2;
+  // One at a time
+  ladder.capacity = 1;
+
+  // Off the terrace, which is too high to jump back up
+  const drop = new NavLink(scene);
+  drop.start = new Vector3(-2.4, 2, -6);
+  drop.end = new Vector3(-0.6, 0, -6);
+  drop.motion = 'jump';
+  drop.jumpHeight = 0.4;
+  drop.twoWay = false;
+
+  // Through the wall, where the door is
+  const doorway = new NavLink(scene);
+  doorway.start = new Vector3(-5.6, 0, 2);
+  doorway.end = new Vector3(-4.4, 0, 2);
+  // #endregion links
+
+  // #region door
+  let users = 0;
+  let openness = 0;
+  let waiting = [];
+  doorway.on('linkstart', (crossing) => {
+    users++;
+    // Whoever is here stands in front of the door until the promise is fulfilled
+    crossing.waitFor(new Promise((resolve) => waiting.push(resolve)));
+  });
+  doorway.on('linkend', () => {
+    users--;
+  });
+  myApp.on('tick', () => {
+    const step = getDevice().frameInfo.elapsedFrame * 0.002;
+    openness = Math.min(1, Math.max(0, openness + (users > 0 ? step : -step)));
+    doorPanel.position.z = 2 - openness * 1.8;
+    if (openness === 1) {
+      waiting.forEach((resolve) => resolve());
+      waiting = [];
+    }
+  });
+  // #endregion door
+
+  const body = new CapsuleShape({ radius: 0.3, height: 1.2, anchor: 0 });
+  const nose = new BoxShape({ sizeX: 0.3, sizeY: 0.12, sizeZ: 0.16 });
+  const dark = material(0.08, 0.09, 0.1);
+  function addCharacter(mat, x, z, speed) {
+    const node = new Mesh(scene, body, mat);
+    node.position.setXYZ(x, 0, z);
+    node.navAgent = Object.assign(new NavAgent(), { speed });
+    const eyes = new Mesh(scene, nose, dark);
+    eyes.reparent(node);
+    eyes.position.setXYZ(0, 1.45, 0.26);
+    sun.shadow.shadowRegion.addDynamicCaster(node);
+    return node;
+  }
+  const hero = addCharacter(material(0.02, 0.16, 0.8), -1, 6, 4);
+  const orange = material(0.85, 0.26, 0.02);
+  const green = material(0.03, 0.4, 0.08);
+  const timid = [addCharacter(orange, -9, 7, 2.2), addCharacter(orange, 8, 2, 2.6)];
+  const swimmers = [addCharacter(green, 9, -3, 2.4), addCharacter(green, -8, 3, 2.8)];
+
+  // #region costs
+  for (const node of swimmers) {
+    // At home in the water
+    node.navAgent.areaCosts = { water: 1 };
+  }
+  for (const node of timid) {
+    // Never sets a foot in it
+    node.navAgent.areaCosts = { water: Infinity };
+  }
+  // #endregion costs
+
+  // On both banks, behind the wall and up on the terrace
+  const places = [
+    [9, 7],
+    [10, -8],
+    [7, 0],
+    [0, 8],
+    [-2, -2],
+    [-9, 8],
+    [-10, -3],
+    [-9.5, -9],
+    [-5, -9, 2]
+  ].map(([x, z, y = 0]) => new Vector3(x, y, z));
+  async function roam(node) {
+    for (;;) {
+      const place = places[Math.floor(Math.random() * places.length)];
+      if ((await node.navAgent.moveTo(place, { stopDistance: 0.5 })) === 'interrupted') {
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 500 + Math.random() * 1000));
+    }
+  }
+  [...timid, ...swimmers].forEach(roam);
+
+  const status = document.querySelector('#status');
+  const agent = hero.navAgent;
+  // #region crossing
+  agent.on('linkstart', ({ link }) => {
+    status.textContent = { walk: 'Waiting for the door', climb: 'On the ladder', jump: 'Jumping' }[
+      link.motion
+    ];
+  });
+  agent.on('linkend', () => {
+    status.textContent = 'On its way';
+  });
+  // #endregion crossing
+  async function walkTo(place) {
+    const result = await agent.moveTo(place);
+    if (result !== 'interrupted') {
+      status.textContent = {
+        reached: 'There',
+        unreachable: 'No way leads there',
+        blocked: 'Somebody is in the way'
+      }[result];
+    }
+  }
+
+  const lock = document.querySelector('#lock');
+  lock.addEventListener('click', () => {
+    // #region lock
+    // Whoever is on the way to the door looks for another way at once
+    doorway.enabled = !doorway.enabled;
+    // #endregion lock
+    lock.classList.toggle('active', !doorway.enabled);
+    lock.setAttribute('aria-pressed', String(!doorway.enabled));
+    doorPanel.material = doorway.enabled ? wood : red;
+  });
+
+  // A click walks there, dragging turns the camera
+  let pressed = null;
+  getInput().use((ev, type) => {
+    if (type === 'pointerdown') {
+      pressed = ev.button === 0 ? [ev.offsetX, ev.offsetY] : null;
+    } else if (type === 'pointerup' && pressed) {
+      const moved = Math.hypot(ev.offsetX - pressed[0], ev.offsetY - pressed[1]);
+      const hit = moved < 6 ? scene.raycast(camera.constructRay(ev.offsetX, ev.offsetY)) : null;
+      if (hit) {
+        status.textContent = 'On its way';
+        walkTo(hit.point);
+      }
+    }
+    return false;
+  });
+  getInput().use(camera.handleEvent, camera);
+  status.textContent = 'Click where the blue one is to go';
 });

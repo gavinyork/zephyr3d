@@ -1,17 +1,21 @@
-import { MemoryFS, PathRedirects, Vector3, Vector4 } from '@zephyr3d/base';
+import { AABB, Quaternion, Vector3, Vector4 } from '@zephyr3d/base';
 import {
-  Scene,
   Application,
-  OrbitCameraController,
-  PerspectiveCamera,
+  BoxShape,
+  CapsuleShape,
+  CylinderShape,
   DirectionalLight,
-  Mesh,
-  PlaneShape,
-  SphereShape,
-  PBRMetallicRoughnessMaterial,
+  getEngine,
   getInput,
-  getEngine
+  Mesh,
+  NavAgent,
+  NavMeshVolume,
+  OrbitCameraController,
+  PBRMetallicRoughnessMaterial,
+  PerspectiveCamera,
+  Scene
 } from '@zephyr3d/scene';
+import { buildNavMesh, initNavigation } from '@zephyr3d/navigation';
 import { backendWebGL2 } from '@zephyr3d/backend-webgl';
 import { backendWebGPU } from '@zephyr3d/backend-webgpu';
 
@@ -20,396 +24,206 @@ const myApp = new Application({
   canvas: document.querySelector('#my-canvas')
 });
 
-// #region synth
-// The sounds of this example are synthesized into WAV files, so that it needs
-// no downloads. A game loads its own files the same way, by path.
-const RATE = 44100;
-
-function encodeWav(samples) {
-  const buffer = new ArrayBuffer(44 + samples.length * 2);
-  const view = new DataView(buffer);
-  const text = (offset, s) => [...s].forEach((c, i) => view.setUint8(offset + i, c.charCodeAt(0)));
-  text(0, 'RIFF');
-  view.setUint32(4, 36 + samples.length * 2, true);
-  text(8, 'WAVE');
-  text(12, 'fmt ');
-  view.setUint32(16, 16, true);
-  view.setUint16(20, 1, true); // PCM
-  view.setUint16(22, 1, true); // mono
-  view.setUint32(24, RATE, true);
-  view.setUint32(28, RATE * 2, true);
-  view.setUint16(32, 2, true);
-  view.setUint16(34, 16, true);
-  text(36, 'data');
-  view.setUint32(40, samples.length * 2, true);
-  for (let i = 0; i < samples.length; i++) {
-    view.setInt16(44 + i * 2, Math.max(-1, Math.min(1, samples[i])) * 32767, true);
-  }
-  return buffer;
+function material(r, g, b) {
+  const m = new PBRMetallicRoughnessMaterial();
+  m.albedoColor = new Vector4(r, g, b, 1);
+  m.metallic = 0;
+  m.roughness = 0.8;
+  return m;
 }
-
-/** Adds a tone into `out`, fading out completely by its end so that nothing spills over */
-function addTone(out, start, length, freqAt, gain, shape = Math.sin) {
-  const first = Math.round(start * RATE);
-  const count = Math.round(length * RATE);
-  let phase = 0;
-  for (let i = 0; i < count && first + i < out.length; i++) {
-    const t = i / RATE;
-    phase += (2 * Math.PI * freqAt(t / length)) / RATE;
-    const attack = Math.min(1, t / 0.004);
-    const decay = Math.pow(1 - i / count, 3);
-    out[first + i] += shape(phase) * gain * attack * decay;
-  }
-}
-
-const square = (p) => (Math.sin(p) >= 0 ? 0.6 : -0.6);
-const note = (n) => 440 * Math.pow(2, (n - 69) / 12);
-
-// Two pieces of music: a bar of intro, then bars that repeat. Every note dies
-// away within its eighth, so the end of each meets its start cleanly.
-function makeMusic(beat, intro, chords, arpShape) {
-  const eighth = beat / 2;
-  const introLength = 4 * beat;
-  const out = new Float32Array(Math.round((introLength + chords.length * 4 * beat) * RATE));
-  intro.forEach((n, i) => addTone(out, i * eighth, eighth, () => note(n), 0.18, arpShape));
-  chords.forEach((chord, bar) => {
-    const t0 = introLength + bar * 4 * beat;
-    for (let i = 0; i < 8; i++) {
-      addTone(out, t0 + i * eighth, eighth, () => note(chord[i % 4] + 12), 0.14, arpShape);
-    }
-    for (let b = 0; b < 4; b++) {
-      // Kick on every beat, bass through the bar
-      addTone(out, t0 + b * beat, 0.22, (x) => 130 - 80 * x, 0.55);
-    }
-    addTone(out, t0, 4 * beat, () => note(chord[0] - 12), 0.25);
-  });
-  // Markers on each beat of the repeating part, reported while it plays
-  const markers = [];
-  for (let i = 0; i < chords.length * 4; i++) {
-    markers.push({ name: i % 4 === 0 ? 'bar' : 'beat', time: introLength + i * beat });
-  }
-  return { samples: out, intro: introLength, markers };
-}
-const softSquare = (p) => Math.sin(p) * 0.7 + Math.sin(3 * p) * 0.2;
-const MUSIC_A = makeMusic(
-  0.5,
-  [57, 60, 64, 69, 72, 76, 81, 84],
-  [
-    [57, 60, 64, 67],
-    [53, 57, 60, 65],
-    [55, 59, 62, 67]
-  ],
-  Math.sin
-);
-const MUSIC_B = makeMusic(
-  0.6,
-  [84, 79, 76, 72, 67, 64, 60, 55],
-  [
-    [48, 52, 55, 60],
-    [45, 48, 52, 57],
-    [41, 45, 48, 53],
-    [43, 47, 50, 55]
-  ],
-  softSquare
-);
-
-function makeBlip() {
-  const out = new Float32Array(Math.round(0.12 * RATE));
-  addTone(out, 0, 0.12, () => 880, 0.4);
-  return out;
-}
-
-// Four effects in one file, half a second apart: played as regions of it
-const REGIONS = [
-  { offset: 0, duration: 0.4 },
-  { offset: 0.5, duration: 0.4 },
-  { offset: 1, duration: 0.4 },
-  { offset: 1.5, duration: 0.4 }
-];
-function makeSprite() {
-  const out = new Float32Array(2 * RATE);
-  addTone(out, 0, 0.08, () => 988, 0.3, square);
-  addTone(out, 0.08, 0.32, () => 1319, 0.3, square);
-  addTone(out, 0.5, 0.4, (x) => 1400 - 1200 * x, 0.3, square);
-  addTone(out, 1, 0.4, (x) => 300 + 500 * x, 0.3, square);
-  const first = 1.5 * RATE;
-  let brown = 0;
-  for (let i = 0; i < 0.4 * RATE; i++) {
-    brown = (brown + 0.08 * (Math.random() * 2 - 1)) / 1.02;
-    out[first + i] = brown * 3 * Math.pow(1 - i / (0.4 * RATE), 2);
-  }
-  return out;
-}
-
-// Wind: brown noise swelling every three seconds. Its end is crossfaded into
-// its start so the loop has no seam.
-function makeAmbient() {
-  const length = 6 * RATE;
-  const fade = RATE;
-  const noise = new Float32Array(length + fade);
-  let brown = 0;
-  for (let i = 0; i < noise.length; i++) {
-    brown = (brown + 0.02 * (Math.random() * 2 - 1)) / 1.02;
-    noise[i] = brown * 3.5;
-  }
-  const out = new Float32Array(length);
-  for (let i = 0; i < length; i++) {
-    let v = noise[i];
-    if (i < fade) {
-      const a = i / fade;
-      v = noise[i] * Math.sqrt(a) + noise[length + i] * Math.sqrt(1 - a);
-    }
-    out[i] = v * (0.6 + 0.4 * Math.sin((2 * Math.PI * i) / (3 * RATE)));
-  }
-  return out;
-}
-
-const sounds = new MemoryFS();
-await sounds.writeFile('/music-a.wav', encodeWav(MUSIC_A.samples));
-await sounds.writeFile('/music-b.wav', encodeWav(MUSIC_B.samples));
-await sounds.writeFile('/blip.wav', encodeWav(makeBlip()));
-await sounds.writeFile('/sprite.wav', encodeWav(makeSprite()));
-await sounds.writeFile('/ambient.wav', encodeWav(makeAmbient()));
-// #endregion synth
 
 myApp.ready().then(async function () {
-  getEngine().VFS.mount('/sounds', sounds);
-  const audio = getEngine().audio;
-
   const scene = new Scene();
-  const sun = new DirectionalLight(scene);
-  sun.lookAt(new Vector3(1, 2, 1), Vector3.zero(), Vector3.axisPY());
-  const ground = new PBRMetallicRoughnessMaterial();
-  ground.albedoColor = new Vector4(0.3, 0.3, 0.32, 1);
-  ground.metallic = 0;
-  ground.roughness = 0.9;
-  new Mesh(scene, new PlaneShape({ size: 40 }), ground);
-  const ballMaterial = new PBRMetallicRoughnessMaterial();
-  ballMaterial.metallic = 0;
-  ballMaterial.roughness = 0.4;
-  const ball = new Mesh(scene, new SphereShape({ radius: 1 }), ballMaterial);
-  ball.position.setXYZ(0, 1.5, 0);
   const camera = new PerspectiveCamera(scene, Math.PI / 3, 0.1, 200);
-  camera.lookAt(new Vector3(0, 3, 8), new Vector3(0, 1.2, 0), Vector3.axisPY());
-  camera.controller = new OrbitCameraController({ center: new Vector3(0, 1.2, 0) });
+  camera.lookAt(new Vector3(3, 15, 16), new Vector3(0, 0, 0), Vector3.axisPY());
+  camera.controller = new OrbitCameraController({ center: new Vector3(0, 0, 0) });
   scene.mainCamera = camera;
-  getInput().use(camera.handleEvent, camera);
+  const sun = new DirectionalLight(scene);
+  sun.lookAt(new Vector3(-7, 12, 5), Vector3.zero(), Vector3.axisPY());
+  sun.castShadow = true;
+  sun.shadow.shadowRegion.setLimit(new AABB(new Vector3(-13, -1, -13), new Vector3(13, 5, 13)));
 
-  // #region log
-  const logLines = [];
-  function log(text) {
-    logLines.push(`${audio.currentTime.toFixed(2).padStart(7)}  ${text}`);
-    if (logLines.length > 18) {
-      logLines.shift();
+  function block(size, position, mat, rotation) {
+    const [sizeX, sizeY, sizeZ] = size;
+    const mesh = new Mesh(scene, new BoxShape({ sizeX, sizeY, sizeZ }), mat);
+    mesh.position.setXYZ(...position);
+    if (rotation) {
+      mesh.rotation = rotation;
     }
-    document.querySelector('#log').textContent = logLines.join('\n');
+    mesh.pickable = true;
+    sun.shadow.shadowRegion.addStaticCaster(mesh);
+    return mesh;
   }
-  function watch(handle, label, quiet = []) {
-    for (const type of ['ready', 'buffering', 'play', 'pause', 'resume', 'loop', 'marker', 'ended']) {
-      if (!quiet.includes(type)) {
-        handle.on(type, (...args) => log(`${label} ${type}${args.length ? ' ' + args.join(' ') : ''}`));
-      }
-    }
-  }
-  audio.on('statechange', (state) => log(`audio ${state}`));
-  audio.on('unlocked', () => log('audio unlocked'));
-  audio.on('blocked', () => log('audio blocked: waiting for the user'));
-  // #endregion log
 
-  // Clips are decoded before they play: load them ahead so they start at once
-  await audio.preload(['/sounds/blip.wav', '/sounds/sprite.wav', '/sounds/ambient.wav']);
-
-  // #region music
-  // A file moved in the editor keeps working by its old path; a build ships
-  // such redirects in its manifest
-  const vfs = getEngine().VFS;
-  if (!vfs.redirects) {
-    vfs.redirects = new PathRedirects();
+  // A yard with a terrace, which a ramp and a flight of stairs lead to
+  const ground = material(0.14, 0.16, 0.12);
+  const stone = material(0.3, 0.27, 0.22);
+  const brick = material(0.3, 0.13, 0.08);
+  block([25, 0.5, 25], [0, -0.25, 0], ground);
+  block([9, 2, 7], [-7, 1, -8], stone);
+  block(
+    [Math.hypot(7, 2), 0.2, 3],
+    [0.97, 0.904, -8],
+    stone,
+    Quaternion.fromAxisAngle(Vector3.axisPZ(), -Math.atan2(2, 7))
+  );
+  for (let i = 0; i < 8; i++) {
+    const height = 0.25 * (i + 1);
+    block([3, height, 0.4], [-9, height / 2, -1.5 - 0.4 * i], stone);
   }
-  vfs.redirects.load([['/sounds/old/music-a.wav', '/sounds/music-a.wav']]);
-  const tracks = {
-    a: { name: 'A', path: '/sounds/music-a.wav', intro: MUSIC_A.intro, markers: MUSIC_A.markers },
-    b: { name: 'B', path: '/sounds/music-b.wav', intro: MUSIC_B.intro, markers: MUSIC_B.markers },
-    old: {
-      name: 'A (old path)',
-      path: '/sounds/old/music-a.wav',
-      intro: MUSIC_A.intro,
-      markers: MUSIC_A.markers
-    }
-  };
-  const trackSelect = document.querySelector('#track-select');
-  const streamCheck = document.querySelector('#stream-check');
-  const curveSelect = document.querySelector('#curve-select');
-  const fadeRange = document.querySelector('#fade-range');
-  const pitchRange = document.querySelector('#pitch-range');
-  const loopCheck = document.querySelector('#loop-check');
-  let music = null;
-  let pulse = 0;
-  let flash = 0;
-  function playTrack() {
-    const track = tracks[trackSelect.value];
-    const stream = streamCheck.checked;
-    // Crossfades from the track playing. Repeating sounds asked for before the
-    // user interacted wait and start then
-    const handle = getEngine().audio.music.play(track.path, {
-      crossfade: Number(fadeRange.value),
-      crossfadeCurve: curveSelect.value,
-      fadeIn: Number(fadeRange.value),
-      fadeInCurve: curveSelect.value,
-      loop: loopCheck.checked,
-      // Decoded, the intro plays once and the bars after it repeat; streamed,
-      // the whole file repeats
-      loopStart: stream || !track.intro ? undefined : track.intro,
-      stream,
-      pitch: Number(pitchRange.value),
-      markers: track.markers
-    });
-    if (handle === music) {
-      return;
-    }
-    music = handle;
-    watch(handle, `music ${track.name}`, ['marker']);
-    handle.on('marker', (name) => {
-      pulse = 1;
-      if (name === 'bar') {
-        flash = 1;
-      }
-    });
+  // Walls with gaps, and pillars
+  block([14, 1.6, 0.4], [2, 0.8, 2], brick);
+  block([0.4, 1.6, 6], [5, 0.8, 5.2], brick);
+  block([9, 1.6, 0.4], [-5.5, 0.8, 7], brick);
+  const pillar = new CylinderShape({ topRadius: 0.5, bottomRadius: 0.5, height: 2.4 });
+  for (const [x, z] of [
+    [-3, -1.5],
+    [1, -1.5],
+    [5, -1.5],
+    [9, -1.5],
+    [9, 5]
+  ]) {
+    const mesh = new Mesh(scene, pillar, brick);
+    mesh.position.setXYZ(x, 0, z);
+    mesh.pickable = true;
+    sun.shadow.shadowRegion.addStaticCaster(mesh);
   }
-  audio.music.on('trackchange', (handle) => log(`music now ${handle.streaming ? 'streamed' : 'decoded'}`));
-  document.querySelector('#music-play').addEventListener('click', playTrack);
-  trackSelect.addEventListener('change', playTrack);
-  document.querySelector('#music-pause').addEventListener('click', () => {
-    if (music?.state === 'paused') {
-      audio.music.resume();
-    } else {
-      audio.music.pause();
-    }
-  });
-  document.querySelector('#music-stop').addEventListener('click', () => {
-    audio.music.stop({ fadeOut: Number(fadeRange.value), curve: curveSelect.value });
-  });
-  pitchRange.addEventListener('input', () => {
-    if (music) {
-      music.pitch = Number(pitchRange.value);
-    }
-  });
-  loopCheck.addEventListener('change', () => {
-    if (music) {
-      music.loop = loopCheck.checked;
-    }
-  });
-  function addTrack(key, name, path) {
-    tracks[key] = { name, path, intro: 0, markers: [] };
-    let option = trackSelect.querySelector(`option[value="${key}"]`);
-    if (!option) {
-      option = document.createElement('option');
-      option.value = key;
-      trackSelect.appendChild(option);
-    }
-    option.textContent = name;
-    trackSelect.value = key;
-    playTrack();
-  }
-  let ownFiles = 0;
-  document.querySelector('#file-input').addEventListener('change', async (ev) => {
-    const file = ev.target.files[0];
-    if (!file) {
-      return;
-    }
-    const dot = file.name.lastIndexOf('.');
-    const path = `/own-${++ownFiles}${dot >= 0 ? file.name.slice(dot).toLowerCase() : ''}`;
-    await sounds.writeFile(path, await file.arrayBuffer());
-    addTrack(`own-${ownFiles}`, file.name, `/sounds${path}`);
-  });
-  // Files of other sites stream only if their server allows it (CORS)
-  document.querySelector('#url-play').addEventListener('click', () => {
-    const url = document.querySelector('#url-input').value.trim();
-    if (url) {
-      addTrack('url', url.slice(url.lastIndexOf('/') + 1) || url, url);
-    }
-  });
-  // #endregion music
-
-  // #region effects
-  const sfxPitch = () => 0.8 + Math.random() * 0.45;
-  document.querySelector('#blip').addEventListener('click', () => {
-    audio.play('/sounds/blip.wav', { pitch: sfxPitch() });
-  });
-  // More sounds than voices: the oldest effects give way, the music never does
-  document.querySelector('#burst').addEventListener('click', async () => {
-    const t = audio.currentTime;
-    const handles = [];
-    for (let i = 0; i < 48; i++) {
-      handles.push(
-        audio.play('/sounds/sprite.wav', {
-          ...REGIONS[3],
-          pitch: sfxPitch(),
-          when: t + i * 0.01,
-          volume: 0.3
-        })
-      );
-    }
-    const reasons = await Promise.all(handles.map((h) => h.ended));
-    const count = (r) => reasons.filter((x) => x === r).length;
-    log(`burst: ${count('finished')} finished, ${count('stolen')} stolen, ${count('rejected')} rejected`);
-  });
-  for (const button of document.querySelectorAll('[data-region]')) {
-    button.addEventListener('click', () => {
-      audio.play('/sounds/sprite.wav', REGIONS[Number(button.dataset.region)]);
-    });
-  }
-  let ambient = null;
-  document.querySelector('#ambient').addEventListener('click', () => {
-    if (ambient && ambient.state !== 'stopping') {
-      ambient.stop({ fadeOut: 2, curve: 'logarithmic' });
-      ambient = null;
-    } else {
-      ambient = audio.play('/sounds/ambient.wav', { bus: 'Ambient', loop: true, fadeIn: 2, priority: 5 });
-      watch(ambient, 'ambient', ['loop']);
-    }
-  });
-  // #endregion effects
-
-  // #region buses
-  const busesDiv = document.querySelector('#buses');
-  for (const bus of audio.buses) {
-    const row = document.createElement('label');
-    row.innerHTML = `<span>${bus.name}</span><input type="range" min="-40" max="6" step="1" value="0" /><span class="value">0 dB</span><input type="checkbox" title="Mute" />`;
-    const [range, value, mute] = [row.children[1], row.children[2], row.children[3]];
-    range.addEventListener('input', () => {
-      bus.volumeDb = Number(range.value) <= -40 ? -Infinity : Number(range.value);
-      value.textContent = Number(range.value) <= -40 ? '-∞' : `${range.value} dB`;
-    });
-    mute.addEventListener('change', () => {
-      bus.muted = mute.checked;
-    });
-    busesDiv.appendChild(row);
-  }
-  // #endregion buses
-
-  const fadeValue = document.querySelector('#fade-value');
-  const pitchValue = document.querySelector('#pitch-value');
-  const status = document.querySelector('#status');
-  const hint = document.querySelector('#hint');
-  myApp.on('tick', (dt) => {
-    fadeValue.textContent = `${Number(fadeRange.value).toFixed(1)} s`;
-    pitchValue.textContent = Number(pitchRange.value).toFixed(2);
-    const time = music
-      ? `${music.time.toFixed(2)} / ${music.duration.toFixed(2)} s  ${music.state}  ${music.streaming ? 'streamed' : 'decoded'}`
-      : '-';
-    status.textContent = `State   ${audio.state}\nVoices  ${audio.playingCount} / ${audio.maxVoices}\nMusic   ${time}`;
-    hint.hidden = audio.state !== 'locked' && audio.state !== 'interrupted';
-    // The ball beats with the markers of the music
-    pulse *= Math.exp(-dt * 0.008);
-    flash *= Math.exp(-dt * 0.004);
-    ball.scale.setXYZ(1 + 0.25 * pulse, 1 + 0.25 * pulse, 1 + 0.25 * pulse);
-    ballMaterial.albedoColor = new Vector4(0.3 + 0.7 * flash, 0.4, 0.9 - 0.5 * flash, 1);
-  });
-
-  // Asked before the user interacted: starts on the first click or key press
-  playTrack();
+  // Nothing leads up here
+  block([3, 1.8, 3], [9.5, 0.9, -9], material(0.45, 0.04, 0.03));
 
   getEngine().setRenderable(scene, 0);
   myApp.run();
+
+  // #region bake
+  // Loads the library, once for all scenes
+  await initNavigation();
+
+  // The box in which characters walk, and how large they are
+  const volume = new NavMeshVolume(scene);
+  volume.position.setXYZ(0, 1.5, 0);
+  volume.size = new Vector3(26, 5, 26);
+  volume.agentRadius = 0.3;
+  volume.agentHeight = 1.8;
+  // This scene has no physics: what is seen is what counts
+  volume.source = 'meshes';
+  volume.navMesh = await buildNavMesh(volume);
+  // #endregion bake
+
+  const body = new CapsuleShape({ radius: 0.3, height: 1.2, anchor: 0 });
+  const nose = new BoxShape({ sizeX: 0.3, sizeY: 0.12, sizeZ: 0.16 });
+  const dark = material(0.08, 0.09, 0.1);
+
+  // #region agent
+  function addCharacter(mat, x, z, speed) {
+    // Its origin is at its feet, and its front faces +Z
+    const node = new Mesh(scene, body, mat);
+    node.position.setXYZ(x, 0, z);
+    const agent = new NavAgent();
+    agent.speed = speed;
+    node.navAgent = agent;
+    // #endregion agent
+    const eyes = new Mesh(scene, nose, dark);
+    eyes.reparent(node);
+    eyes.position.setXYZ(0, 1.45, 0.26);
+    sun.shadow.shadowRegion.addDynamicCaster(node);
+    return node;
+  }
+  const blue = material(0.02, 0.16, 0.8);
+  const hero = addCharacter(blue, 0, 9.5, 4.5);
+  const orange = material(0.85, 0.26, 0.02);
+  const others = Array.from({ length: 10 }, (_, i) => {
+    const angle = (i / 10) * Math.PI * 2;
+    return addCharacter(orange, 1.5 + Math.cos(angle) * 3.5, -4 + Math.sin(angle) * 1.2, 2 + (i % 4) * 0.4);
+  });
+
+  // #region walk
+  const status = document.querySelector('#status');
+  async function walkTo(place) {
+    const result = await hero.navAgent.moveTo(place);
+    // After another click it is on its next move already
+    if (result !== 'interrupted') {
+      status.textContent = {
+        reached: 'There',
+        unreachable: 'No way leads there',
+        blocked: 'Somebody is in the way'
+      }[result];
+    }
+  }
+  // #endregion walk
+
+  let mode = 'roam';
+  // #region roam
+  const pause = (seconds) => new Promise((resolve) => setTimeout(resolve, seconds * 1000));
+  async function roam(node) {
+    while (mode === 'roam') {
+      // A place that can be reached from here
+      const place = scene.navigation.findRandomPoint(node.position, 12);
+      if (place && (await node.navAgent.moveTo(place)) === 'interrupted') {
+        return;
+      }
+      await pause(0.5 + Math.random());
+    }
+  }
+  others.forEach(roam);
+  // #endregion roam
+
+  // #region follow
+  myApp.on('tick', () => {
+    for (const node of others) {
+      // Those that are near enough stay where they are
+      if (mode === 'follow' && Vector3.distance(node.position, hero.position) > 4) {
+        // Goes after the node as it moves; told again while on the way, it just goes on
+        node.navAgent.moveTo(hero, { stopDistance: 1 });
+      }
+    }
+  });
+  // #endregion follow
+
+  // The way it has found, as a row of dots
+  const dot = new CylinderShape({ topRadius: 0.14, bottomRadius: 0.14, height: 0.04 });
+  const dots = Array.from({ length: 24 }, () => new Mesh(scene, dot, blue));
+  myApp.on('tick', () => {
+    const points = hero.navAgent.path?.points ?? [];
+    dots.forEach((mesh, i) => {
+      const point = points[i + 1];
+      mesh.showState = point ? 'visible' : 'hidden';
+      if (point) {
+        mesh.position.setXYZ(point.x, point.y + 0.03, point.z);
+        const size = i === points.length - 2 ? 2.2 : 1;
+        mesh.scale.setXYZ(size, 1, size);
+      }
+    });
+  });
+
+  const buttons = [...document.querySelectorAll('#ui button')];
+  buttons.forEach((button) =>
+    button.addEventListener('click', () => {
+      if (mode !== button.dataset.mode) {
+        mode = button.dataset.mode;
+        buttons.forEach((other) => other.classList.toggle('active', other === button));
+        others.forEach((node) => node.navAgent.stop());
+        if (mode === 'roam') {
+          others.forEach(roam);
+        }
+      }
+    })
+  );
+
+  // A click walks there, dragging turns the camera
+  let pressed = null;
+  getInput().use((ev, type) => {
+    if (type === 'pointerdown') {
+      pressed = ev.button === 0 ? [ev.offsetX, ev.offsetY] : null;
+    } else if (type === 'pointerup' && pressed) {
+      const moved = Math.hypot(ev.offsetX - pressed[0], ev.offsetY - pressed[1]);
+      const hit = moved < 6 ? scene.raycast(camera.constructRay(ev.offsetX, ev.offsetY)) : null;
+      if (hit) {
+        status.textContent = 'On its way';
+        walkTo(hit.point);
+      }
+    }
+    return false;
+  });
+  getInput().use(camera.handleEvent, camera);
+  status.textContent = 'Click where the blue one is to go';
 });

@@ -53,9 +53,27 @@ export interface CharacterSettings {
  *
  * Setting the node's position teleports the character: it is there at once,
  * from any update, having collided with nothing on the way, and it is up to the
- * caller that it overlaps nothing where it lands. {@link
- * CharacterController.isGrounded} and {@link CharacterController.groundNormal}
- * keep what the last move found until the next one.
+ * caller that it is not put into a wall. {@link
+ * CharacterController.isGrounded}, {@link CharacterController.groundNormal} and
+ * {@link CharacterController.groundVelocity} keep what the last move found until
+ * the next one.
+ *
+ * Ground that moves takes it along, and turns it: lifts, rafts, crates and
+ * vehicles, but not other characters. It rides on them from the move that ends
+ * there until one that leaves them, also in between, and moves on them as on
+ * any ground. A character that jumps off keeps nothing of that speed by itself;
+ * add {@link CharacterController.groundVelocity} to the jump for that:
+ *
+ * ```ts
+ * if (jump && this.controller.isGrounded) {
+ *   this.velocity.set(this.controller.groundVelocity);
+ *   this.velocity.y += 5;
+ * }
+ * ```
+ *
+ * Other characters, and bodies moved by scripts such as doors, may come to
+ * overlap it. The next moves take it out of them, moves of no length too, as
+ * long as there is room; a character that is never moved stays where it is.
  *
  * It pushes dynamic bodies it walks into, and raises trigger events like any
  * physics object. Contacts between it and static things may not be reported,
@@ -81,6 +99,7 @@ export class CharacterController extends PhysicsPart {
   private _characterMass: number;
   private _grounded: boolean;
   private _groundNormal: Vector3 | null;
+  private _groundVelocity: Vector3;
 
   constructor() {
     super();
@@ -96,6 +115,7 @@ export class CharacterController extends PhysicsPart {
     this._characterMass = 70;
     this._grounded = false;
     this._groundNormal = null;
+    this._groundVelocity = Vector3.zero();
     this._ownedBody = new RigidBody();
     this._ownedBody.motionType = 'kinematic';
     this._ownedCollider = new Collider();
@@ -210,6 +230,15 @@ export class CharacterController extends PhysicsPart {
   }
 
   /**
+   * How fast the ground went under its feet at the last move, in units per
+   * second: the speed of the lift or the raft it stands on. Zero on ground that
+   * stands still, and in the air.
+   */
+  get groundVelocity() {
+    return this._groundVelocity;
+  }
+
+  /**
    * Moves the character by `displacement` (world space) as far as it can go,
    * and moves its node there at once.
    */
@@ -218,6 +247,7 @@ export class CharacterController extends PhysicsPart {
     if (result) {
       this._grounded = result.grounded;
       this._groundNormal = result.groundNormal;
+      this._groundVelocity = result.groundVelocity;
       return result;
     }
     // Not simulated (no scene, or physics not loaded): nothing to collide with.
@@ -225,7 +255,13 @@ export class CharacterController extends PhysicsPart {
     if (host) {
       host.setWorldPose(Vector3.add(host.getWorldPosition(), displacement, new Vector3()));
     }
-    return { movement: displacement.clone(), grounded: false, groundNormal: null, collisions: [] };
+    return {
+      movement: displacement.clone(),
+      grounded: false,
+      groundNormal: null,
+      groundVelocity: Vector3.zero(),
+      collisions: []
+    };
   }
 
   _settings(): CharacterSettings {

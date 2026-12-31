@@ -93,6 +93,10 @@ import {
 } from './scene/water';
 import { getHairNodeClass } from './scene/hair';
 import { getLocalFogVolumeClass } from './scene/local_fog_volume';
+import { getNavAgentClass, getNavAreaCostClass } from './scene/nav_agent';
+import { getNavAreaVolumeClass } from './scene/nav_area_volume';
+import { getNavLinkClass } from './scene/nav_link';
+import { getNavMeshVolumeClass } from './scene/navmesh_volume';
 import { getSoundEmitterClass } from './scene/sound_emitter';
 import { getMSDFTextClass, getMSDFTextSpriteClass, getTextSpriteClass } from './scene/text';
 import {
@@ -135,6 +139,8 @@ import type { UIElement } from '../../ui/element';
 import { UICanvas } from '../../ui/panels';
 import { registerScriptElements } from '../../ui/script_element';
 import type { UITheme } from '../../ui/theme';
+import type { NavMeshData } from '../../navigation/navmesh_data';
+import { readZnav } from '../../asset/znav_binary';
 import { getScriptAttachmentClass } from './scene/script';
 import {
   ConstantBooleanNode,
@@ -325,6 +331,8 @@ export class ResourceManager {
   private _embeddedDir: Nullable<string> = null;
   /** Themes by the JSON data they were made of */
   private readonly _uiThemes: WeakMap<object, Promise<UITheme>> = new WeakMap();
+  /** The nav meshes of files, by the content they were made from */
+  private readonly _navMeshes: WeakMap<ArrayBuffer, NavMeshData> = new WeakMap();
   /**
    * Create a ResourceManager bound to a virtual file system.
    *
@@ -352,6 +360,8 @@ export class ResourceManager {
         getAABBClass(),
         getScenePhysicsSettingsClass(),
         getNodePhysicsClass(),
+        getNavAgentClass(),
+        getNavAreaCostClass(),
         getRigidBodyClass(),
         getColliderClass(),
         getJointClass(),
@@ -410,6 +420,9 @@ export class ResourceManager {
         getPointLightClass(),
         getRectLightClass(),
         getLocalFogVolumeClass(),
+        getNavMeshVolumeClass(),
+        getNavAreaVolumeClass(),
+        getNavLinkClass(),
         getSoundEmitterClass(),
         getCameraClass(),
         getPerspectiveCameraClass(),
@@ -1231,6 +1244,26 @@ export class ResourceManager {
    */
   async fetchImageAtlas(path: string, options?: BaseFetchOptions) {
     return this._assetManager.fetchImageAtlas(path, options);
+  }
+  /**
+   * Load a nav mesh, a `.znav` file.
+   *
+   * @param path - Path of the file
+   * @returns The nav mesh, the same one for the same file
+   * @throws If the file can not be read or is not a nav mesh
+   */
+  async fetchNavMesh(path: string, options?: BaseFetchOptions): Promise<NavMeshData> {
+    const data = await this._assetManager.fetchBinaryData(path, null, null, options);
+    if (!data) {
+      throw new Error(`Nav mesh not found: ${path}`);
+    }
+    let navMesh = this._navMeshes.get(data);
+    if (!navMesh) {
+      navMesh = readZnav(data);
+      this._navMeshes.set(data, navMesh);
+      this._allocated.set(navMesh, path);
+    }
+    return navMesh;
   }
   /**
    * Load a theme for user interfaces, a `.ztheme` file.

@@ -121,12 +121,17 @@ export interface CharacterCollision {
  * @public
  */
 export interface CharacterMoveResult {
-  /** How far the character actually moved, world space. */
+  /**
+   * How far the character actually moved, world space. How far moving ground took it is not part of
+   * it, see {@link CharacterMoveResult.groundVelocity}.
+   */
   movement: Vector3;
   /** Whether it ended standing on something. */
   grounded: boolean;
   /** Direction of the ground under it, or null when not grounded. */
   groundNormal: Nullable<Vector3>;
+  /** How fast the ground goes under its feet, in units per second; zero when it stands still or there is none. */
+  groundVelocity: Vector3;
   collisions: CharacterCollision[];
 }
 

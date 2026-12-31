@@ -30,6 +30,9 @@ import {
   RiverSpline,
   Water,
   LocalFogVolume,
+  NavMeshVolume,
+  NavAreaVolume,
+  NavLink,
   SoundEmitter,
   ParticleSystem,
   ParticleEmitter,
@@ -146,6 +149,7 @@ import { findMcpNode, mcpNodeId, mcpNodeIdOrNull } from './mcpnodeid';
 import { findNodes, sceneChildren, sceneOutline } from './mcpoutline';
 import { captureSceneViews } from './mcpcapture';
 import { childrenInBounds } from './misc';
+import { buildSceneNavMeshes, queryNavigation } from './mcpnavigation';
 import {
   AssetFile,
   copyAssetFile,
@@ -165,6 +169,9 @@ type NodeClass =
   | 'Mesh'
   | 'Water'
   | 'LocalFogVolume'
+  | 'NavMeshVolume'
+  | 'NavAreaVolume'
+  | 'NavLink'
   | 'SoundEmitter'
   | 'BatchGroup'
   | 'ClipmapTerrain'
@@ -729,6 +736,9 @@ const creatableNodeClasses: Record<string, new (scene: Scene) => SceneNode> = {
   RiverSpline,
   Water,
   LocalFogVolume,
+  NavMeshVolume,
+  NavAreaVolume,
+  NavLink,
   SoundEmitter,
   ParticleSystem,
   ParticleEmitter,
@@ -1200,15 +1210,21 @@ export function getNodeClassName(node: SceneNode): NodeClass {
                         ? 'Water'
                         : node.isLocalFogVolume()
                           ? 'LocalFogVolume'
-                          : node instanceof SoundEmitter
-                            ? 'SoundEmitter'
-                            : node instanceof PerspectiveCamera
-                              ? 'PerspectiveCamera'
-                              : node instanceof OrthoCamera
-                                ? 'OrthoCamera'
-                                : node.isCamera()
-                                  ? 'Camera'
-                                  : 'SceneNode';
+                          : node.isNavMeshVolume()
+                            ? 'NavMeshVolume'
+                            : node.isNavAreaVolume()
+                              ? 'NavAreaVolume'
+                              : node.isNavLink()
+                                ? 'NavLink'
+                                : node instanceof SoundEmitter
+                                  ? 'SoundEmitter'
+                                  : node instanceof PerspectiveCamera
+                                    ? 'PerspectiveCamera'
+                                    : node instanceof OrthoCamera
+                                      ? 'OrthoCamera'
+                                      : node.isCamera()
+                                        ? 'Camera'
+                                        : 'SceneNode';
 }
 
 function vec3ToArray(vec: { x: number; y: number; z: number }): [number, number, number] {
@@ -2707,6 +2723,18 @@ async function dispatch(editor: Editor, method: string, params: any): Promise<an
       }
     case 'terrain_sample_height':
       return sampleTerrainHeight(getSceneController(editor), params);
+    case 'nav_build':
+      try {
+        return await buildSceneNavMeshes(getSceneController(editor), params);
+      } catch (err) {
+        return { results: null, err: `${err instanceof Error ? err.message : err}` };
+      }
+    case 'nav_query':
+      try {
+        return await queryNavigation(getSceneController(editor), params);
+      } catch (err) {
+        return { err: `${err instanceof Error ? err.message : err}` };
+      }
     case 'sdf_bake':
       try {
         return await bakeMeshSDFs(getSceneController(editor), params);
@@ -4690,6 +4718,9 @@ ${err.stack}`
         'Mesh',
         'Water',
         'LocalFogVolume',
+        'NavMeshVolume',
+        'NavAreaVolume',
+        'NavLink',
         'SoundEmitter',
         'BatchGroup',
         'ClipmapTerrain',

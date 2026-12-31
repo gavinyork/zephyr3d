@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "A rigid body, character, joint or vehicle on a hidden node goes on moving the nodes below it that are set to be shown, instead of stopping where it is. The colliders of the hidden node itself stay out of the simulation, as before.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}

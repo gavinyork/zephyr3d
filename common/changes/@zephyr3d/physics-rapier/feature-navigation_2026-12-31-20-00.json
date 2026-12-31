@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/physics-rapier",
+      "comment": "Fixed character controllers getting stuck when they overlap or touch another character, or a door, lift or other body moved by a script: they are now moved out of each other, and can walk away. Along walls moved by scripts they walk as fast as along any other.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/physics-rapier"
+}

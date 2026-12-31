@@ -32,7 +32,10 @@ const EMOJI_TO_PRIVATE_MAP: Record<string, number> = {
   '🛣️': 0xe01b, // road
   '🏞️': 0xe01c, // river
   '☁️': 0xe01d, // fog volume
-  '🎼': 0xe01e // sound bank
+  '🧭': 0xe01e, // nav mesh
+  '🚧': 0xe01f, // nav area
+  '🔗': 0xe020, // nav link
+  '🎼': 0xe021 // sound bank
 };
 
 export function initEmojiMapping() {

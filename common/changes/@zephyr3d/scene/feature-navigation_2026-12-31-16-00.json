@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Nav meshes can follow the scene while the game runs: with NavMeshVolume.dynamic, characters find their way around what is built, torn down or moved, and levels put together by code need no nav mesh beforehand. SceneNode.walkability set to 'obstacle' has them walk around crates and other things with a rigid body once these lie still. NavigationWorld.whenBuilt tells when a new level is ready, getNavMesh gives the nav mesh as it is now.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}

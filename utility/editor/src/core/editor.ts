@@ -29,7 +29,7 @@ import { closeAllSessions } from './services/editedassets';
 import { getLanguageInfos } from './services/languagesessions';
 import { ZipDownloader } from '../helpers/downloader';
 import { CodeEditor } from '../components/codeeditor';
-import { buildForEndUser, projectUsesPhysics } from './build/build';
+import { buildForEndUser, getUsedPackages } from './build/build';
 import type { BuildAssetReport } from './build/build';
 import { initLogView } from '../components/logview';
 import { loadTypes } from './build/loadtypes';
@@ -130,6 +130,7 @@ export class Editor {
     '@zephyr3d/scene',
     '@zephyr3d/physics',
     '@zephyr3d/physics-rapier',
+    '@zephyr3d/navigation',
     '@zephyr3d/imgui',
     '@zephyr3d/backend-webgl',
     '@zephyr3d/backend-webgpu',
@@ -1247,9 +1248,9 @@ export class Editor {
       return null;
     }
     options ??= settings.build ?? {};
-    const physics = await projectUsesPhysics(ProjectService.VFS);
+    const packages = await getUsedPackages(ProjectService.VFS);
     const languages = await getLanguageInfos();
-    const srcIndexTS = generateIndexTS(settings, physics, options.debugOverlayHotkey, languages);
+    const srcIndexTS = generateIndexTS(settings, packages, options.debugOverlayHotkey, languages);
     const srcVFS = new MemoryFS();
     const distVFS = new MemoryFS();
     // eslint-disable-next-line no-restricted-syntax -- not project assets
@@ -1277,7 +1278,7 @@ export class Editor {
       ({ assetReport, scriptReport } = await buildForEndUser({
         input: '/src/index.ts',
         distDir: '/dist',
-        physics,
+        packages,
         minify: !!options.minify,
         onProgress
       }));

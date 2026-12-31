@@ -10,6 +10,7 @@
     "../../libs/loaders/src/**/*.ts",
     "../../libs/imgui/src/**/*.ts",
     "../../libs/scene/src/**/*.ts",
+    "../../libs/navigation/src/**/*.ts",
     "../../libs/backend-webgl/src/**/*.ts",
     "../../libs/backend-webgpu/src/**/*.ts"
   ],

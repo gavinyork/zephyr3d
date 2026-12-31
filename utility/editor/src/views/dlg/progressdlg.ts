@@ -9,6 +9,8 @@ export class DlgProgress extends DialogRenderer<void> {
   private _twoLevel: boolean;
   private _barSize: ImGui.ImVec2;
   private _message: string;
+  /** Called by a Cancel button, which there is only with it */
+  onCancel: (() => void) | null = null;
   constructor(id: string, width: number, twoLevel = false) {
     super(id, width, 0, false, true, true);
     this._current = 0;
@@ -40,6 +42,9 @@ export class DlgProgress extends DialogRenderer<void> {
     ImGui.ProgressBar(this._current / this._total, this._barSize, '');
     if (this._twoLevel) {
       ImGui.ProgressBar(this._current2 / this._total2, this._barSize, '');
+    }
+    if (this.onCancel && ImGui.Button('Cancel')) {
+      this.onCancel();
     }
   }
 }

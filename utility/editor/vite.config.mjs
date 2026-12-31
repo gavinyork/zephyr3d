@@ -16,14 +16,16 @@ const packageNames = [
   'loaders',
   'physics',
   'physics-rapier',
+  'navigation',
   'imgui',
   'backend-webgl',
   'backend-webgpu'
 ];
 const runtimeSourcePackageNames = ['base', 'device', 'scene', 'loaders', 'physics', 'backend-webgl', 'backend-webgpu'];
-// The Rapier engine runs from its build in development too: its WebAssembly is
-// located beside the module (dist/rapier/), and only the build has it. The alias
-// pins the editor's own import to the same file the import map gives scripts.
+// The Rapier engine and the navigation run from their builds in development too: their
+// WebAssembly and workers are located beside the module (dist/rapier/, dist/recast/), and only
+// the build has them. The alias pins the editor's own import to the same file the import map
+// gives scripts.
 const sourceAliases = {
   ...Object.fromEntries(
     runtimeSourcePackageNames.map((name) => [
@@ -31,7 +33,8 @@ const sourceAliases = {
       resolve(__dirname, `../../libs/${name}/src/index.ts`)
     ])
   ),
-  '@zephyr3d/physics-rapier': resolve(__dirname, '../../libs/physics-rapier/dist/index.js')
+  '@zephyr3d/physics-rapier': resolve(__dirname, '../../libs/physics-rapier/dist/index.js'),
+  '@zephyr3d/navigation': resolve(__dirname, '../../libs/navigation/dist/index.js')
 };
 const monacoSourceRoots = {
   base: resolve(__dirname, '../../libs/base/src'),
@@ -40,6 +43,7 @@ const monacoSourceRoots = {
   loaders: resolve(__dirname, '../../libs/loaders/src'),
   physics: resolve(__dirname, '../../libs/physics/src'),
   'physics-rapier': resolve(__dirname, '../../libs/physics-rapier/src'),
+  navigation: resolve(__dirname, '../../libs/navigation/src'),
   imgui: resolve(__dirname, '../../libs/imgui/src'),
   'backend-webgl': resolve(__dirname, '../../libs/backend-webgl/src'),
   'backend-webgpu': resolve(__dirname, '../../libs/backend-webgpu/src'),
@@ -220,9 +224,9 @@ export default defineConfig(({ command }) => {
     optimizeDeps: {
       // Locates its WebAssembly with new URL('bindings_wasm_bg.wasm', import.meta.url).
       // Pre-bundling moves the module into node_modules/.vite/deps without the .wasm,
-      // and the dev server answers the miss with index.html. The Rapier engine finds
-      // its WebAssembly the same way.
-      exclude: ['@rollup/browser', '@zephyr3d/physics-rapier']
+      // and the dev server answers the miss with index.html. The Rapier engine and the
+      // navigation find their WebAssembly the same way.
+      exclude: ['@rollup/browser', '@zephyr3d/physics-rapier', '@zephyr3d/navigation']
     },
     build: {
       outDir: 'dist',

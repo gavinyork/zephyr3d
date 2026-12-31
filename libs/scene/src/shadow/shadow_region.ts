@@ -32,6 +32,8 @@ export class ShadowRegion extends Disposable {
   private readonly _staticRegion: AABB;
   /** @internal */
   private readonly _dynamicRegion: AABB;
+  /** Whether dynamic casters have changed since {@link ShadowRegion._dynamicRegion} was worked out */
+  private _dynamicRegionDirty: boolean;
   /** @internal */
   private readonly _region: AABB;
   /** @internal */
@@ -50,6 +52,7 @@ export class ShadowRegion extends Disposable {
     this._limit = null;
     this._staticRegion = new AABB().beginExtend();
     this._dynamicRegion = new AABB().beginExtend();
+    this._dynamicRegionDirty = false;
     this._region = new AABB().beginExtend();
     this._staticCasters = [];
     this._dynamicCasters = [];
@@ -117,6 +120,7 @@ export class ShadowRegion extends Disposable {
    * @returns The combined dynamic caster region, or `null` if no valid dynamic caster region exists.
    */
   get dynamicRegion(): Nullable<AABB> {
+    this.updateDynamicRegion();
     return this._dynamicRegion.isValid() ? this._dynamicRegion : null;
   }
 
@@ -161,18 +165,16 @@ export class ShadowRegion extends Disposable {
     if (!this.isShadowCaster(caster) || this.hasCaster(caster)) {
       return this;
     }
+    // Worked out once it is read, not for each of the casters that move in a frame
     const callback = () => {
-      this.rebuildDynamicRegion();
+      this._dynamicRegionDirty = true;
     };
     caster.on('bvchanged', callback);
     this._dynamicCasters.push({
       ref: new DWeakRef(caster),
       callback
     });
-    const aabb = this.getCasterAABB(caster);
-    if (aabb) {
-      this.extendRegion(this._dynamicRegion, aabb);
-    }
+    this._dynamicRegionDirty = true;
     return this;
   }
 
@@ -216,7 +218,7 @@ export class ShadowRegion extends Disposable {
     }
     if (changed) {
       this.rebuildStaticRegion();
-      this.rebuildDynamicRegion();
+      this._dynamicRegionDirty = true;
     }
     return this;
   }
@@ -236,6 +238,7 @@ export class ShadowRegion extends Disposable {
     this._dynamicCasters.length = 0;
     this._staticRegion.beginExtend();
     this._dynamicRegion.beginExtend();
+    this._dynamicRegionDirty = false;
   }
 
   /**
@@ -288,7 +291,11 @@ export class ShadowRegion extends Disposable {
   }
 
   /** @internal */
-  private rebuildDynamicRegion() {
+  private updateDynamicRegion() {
+    if (!this._dynamicRegionDirty) {
+      return;
+    }
+    this._dynamicRegionDirty = false;
     this._dynamicRegion.beginExtend();
     for (let i = this._dynamicCasters.length - 1; i >= 0; i--) {
       const entry = this._dynamicCasters[i];
@@ -315,6 +322,7 @@ export class ShadowRegion extends Disposable {
     if (this._staticRegion.isValid()) {
       this.extendRegion(this._region, this._staticRegion);
     }
+    this.updateDynamicRegion();
     if (this._dynamicRegion.isValid()) {
       this.extendRegion(this._region, this._dynamicRegion);
     }
