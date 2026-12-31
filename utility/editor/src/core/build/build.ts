@@ -271,7 +271,7 @@ async function meshGpuBytes(vfs: VFS, sourcePath: string, derived: ArrayBuffer) 
 }
 
 /**
- * Ships a texture or mesh: its derived copy (KTX2, binary .zmsh) under a
+ * Ships a texture, mesh or audio file: its derived copy (KTX2, binary .zmsh, Ogg Opus) under a
  * content-hashed name next to where the source was, or the source itself when
  * it is not compressed. Returns the shipped path, which goes into the manifest
  * when it differs from the source.
@@ -471,8 +471,14 @@ export async function buildForEndUser(options: {
     version: 1,
     textures: {},
     primitives: {},
+    audio: {},
     meshSDFs: [],
     redirects: Object.fromEntries(vfs.redirects?.entries() ?? [])
+  };
+  const manifestTables: Record<AssetSourceKind, Record<string, string>> = {
+    texture: manifest.textures,
+    primitive: manifest.primitives,
+    audio: manifest.audio
   };
   const assetReport: BuildAssetReport[] = [];
   for (let i = 0; i < assetFiles.length; i++) {
@@ -482,7 +488,7 @@ export async function buildForEndUser(options: {
     if (kind && !file.path.startsWith('/assets/@builtins/')) {
       const shipped = await shipDerivedAsset(vfs, distDir, file.path, kind, assetReport);
       if (shipped !== file.path) {
-        (kind === 'texture' ? manifest.textures : manifest.primitives)[file.path] = shipped;
+        manifestTables[kind][file.path] = shipped;
       }
       continue;
     }
@@ -518,7 +524,11 @@ export async function buildForEndUser(options: {
   if (precompilePipelines) {
     await shipPipelineCache(vfs, distDir);
   }
-  await shipScenePreloads(vfs, distDir, preloadLists, { ...manifest.textures, ...manifest.primitives });
+  await shipScenePreloads(vfs, distDir, preloadLists, {
+    ...manifest.textures,
+    ...manifest.primitives,
+    ...manifest.audio
+  });
 
   const settings = await ProjectService.getCurrentProjectSettings();
   // The page and the loading screen use these before the redirects are read

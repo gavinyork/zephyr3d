@@ -1,6 +1,6 @@
 import type { VFS } from '@zephyr3d/base';
 import type { AssetPreloadData, AssetRequest } from '@zephyr3d/scene';
-import { getEngine } from '@zephyr3d/scene';
+import { getEngine, isSoundBankPath } from '@zephyr3d/scene';
 import { isAssistantCheckpointPath } from './checkpoints';
 
 // The assets a scene fetches while it loads, kept beside it as `<scene>.zpreload`,
@@ -169,12 +169,30 @@ export async function shipScenePreloads(
     }
     return size;
   };
+  // Loading a sound bank loads the audio file its sounds are in
+  const bankSizes = new Map<string, number>();
+  const bankSizeOf = async (url: string) => {
+    let size = bankSizes.get(url);
+    if (size === undefined) {
+      size = await sizeOf(url);
+      try {
+        const json = JSON.parse((await vfs.readFile(url, { encoding: 'utf8' })) as string);
+        if (typeof json?.data?.source === 'string') {
+          size += await sizeOf(json.data.source);
+        }
+      } catch {
+        // The engine tells about broken banks when it loads them
+      }
+      bankSizes.set(url, size);
+    }
+    return size;
+  };
   for (const [scenePath, data] of lists) {
     const groups: AssetPreloadData['groups'] = {};
     for (const [name, requests] of Object.entries(data.groups)) {
       groups[name] = [];
       for (const request of requests) {
-        const bytes = await sizeOf(request.url);
+        const bytes = await (isSoundBankPath(request.url) ? bankSizeOf : sizeOf)(request.url);
         groups[name].push(bytes > 0 ? { ...request, bytes } : request);
       }
     }

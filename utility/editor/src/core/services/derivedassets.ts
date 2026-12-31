@@ -1,17 +1,25 @@
 import type { VFS } from '@zephyr3d/base';
-import type { AssetSourceKind, MeshImportSettings, TextureImportSettings } from '@zephyr3d/scene';
+import type {
+  AssetSourceKind,
+  AudioImportSettings,
+  MeshImportSettings,
+  TextureImportSettings
+} from '@zephyr3d/scene';
 import {
   ASSET_META_EXTENSION,
   getEngine,
   isAssetMetaPath,
   isSRGBTextureUsage,
   meshNeedsDerivedCopy,
+  readAudioImportSettings,
   readMeshImportSettings,
   readTextureImportSettings,
   readZmshBinary,
   resolveTextureCompression
 } from '@zephyr3d/scene';
 import { isTextureSourcePath } from './assetmeta';
+import { isAudioPath } from './audioassets';
+import { encodeAudio } from './audioencoder';
 import { encodeDerivedPrimitive, getPrimitiveTriangleCount, isCompressiblePrimitive } from './meshencoder';
 import type { EncodeRequest, EncodeResponse } from '../../workers/basis_encode';
 
@@ -19,6 +27,8 @@ const TEXTURE_ENCODER_ID = 'basisu-v2_50';
 const TEXTURE_PIPELINE_VERSION = 1;
 const MESH_ENCODER_ID = 'meshopt-1.3';
 const MESH_PIPELINE_VERSION = 1;
+const AUDIO_ENCODER_ID = 'webcodecs-opus';
+const AUDIO_PIPELINE_VERSION = 1;
 
 export const DERIVED_CACHE_ROOT = '/.cache';
 const DERIVED_DIR = '/.cache/derived';
@@ -26,7 +36,8 @@ const INDEX_PATH = '/.cache/derived/source-index.json';
 
 const KINDS = {
   texture: { dir: `${DERIVED_DIR}/textures`, ext: '.ktx2', mimeType: 'image/ktx2' },
-  primitive: { dir: `${DERIVED_DIR}/meshes`, ext: '.zmsh', mimeType: 'application/octet-stream' }
+  primitive: { dir: `${DERIVED_DIR}/meshes`, ext: '.zmsh', mimeType: 'application/octet-stream' },
+  audio: { dir: `${DERIVED_DIR}/audio`, ext: '.ogg', mimeType: 'audio/ogg' }
 } as const;
 
 export interface DerivedAssetStatus {
@@ -35,6 +46,8 @@ export interface DerivedAssetStatus {
   derivedSize?: number;
   loaded?: boolean;
   error?: string;
+  /** Uncompressed although the settings ask for it, as a compressed copy would be no better */
+  sourceOnly?: boolean;
   /** Meshes: triangles of the source */
   sourceTriangles?: number;
   /** Meshes: levels of detail in the derived copy, the source included, once it is ready */
@@ -48,8 +61,9 @@ interface SourceIndexEntry {
   /** Meshes: triangles of the source, measured when first needed */
   triangles?: number;
   /**
-   * Meshes: settings key that, when encoded, turned out to have nothing to derive (no level of
-   * detail could be made and no compression asked for), so the source ships as it is
+   * Settings key that, when encoded, turned out to have nothing to derive, so the source ships as it
+   * is. Meshes: no level of detail could be made and no compression asked for. Audio: the source is
+   * compressed already, or smaller than the copy
    */
   sourceOnly?: string;
 }
@@ -70,7 +84,10 @@ export function getDerivedAssetKind(path: string): AssetSourceKind | null {
   if (isTextureSourcePath(path)) {
     return 'texture';
   }
-  return path.toLowerCase().endsWith('.zmsh') ? 'primitive' : null;
+  if (path.toLowerCase().endsWith('.zmsh')) {
+    return 'primitive';
+  }
+  return isAudioPath(path) ? 'audio' : null;
 }
 
 function textureSettingsKey(settings: TextureImportSettings) {
@@ -87,6 +104,10 @@ function meshSettingsKey(settings: MeshImportSettings) {
     key.push(settings.lodMinTriangles, settings.lodReduction, settings.lodPixelError);
   }
   return JSON.stringify(key);
+}
+
+function audioSettingsKey(settings: AudioImportSettings) {
+  return JSON.stringify([settings.compression, settings.quality, settings.channels]);
 }
 
 export class DerivedAssetService {
@@ -131,7 +152,9 @@ export class DerivedAssetService {
     this._derivedLevels.clear();
     this._done = 0;
     getEngine().resourceManager.assetManager.assetSourceResolver = vfs
-      ? (url, kind) => this.resolve(url, kind)
+      ? Object.assign((url: string, kind: AssetSourceKind) => this.resolve(url, kind), {
+          locate: (url: string, kind: AssetSourceKind) => this.locate(url, kind)
+        })
       : null;
     if (vfs && !vfs.readOnly) {
       vfs.on('changed', this.handleVFSChanged, this);
@@ -214,7 +237,13 @@ export class DerivedAssetService {
     const sourceTriangles = mesh ? ((await this.getSourceTriangles(vfs, path)) ?? undefined) : undefined;
     const target = await this.getDerivedPath(vfs, path);
     if (!target) {
-      return { state: 'uncompressed', sourceSize, sourceTriangles };
+      const sourceOnly = this._index[path]?.sourceOnly;
+      return {
+        state: 'uncompressed',
+        sourceSize,
+        sourceTriangles,
+        sourceOnly: !!sourceOnly && sourceOnly === (await this.getSettingsKey(vfs, path))
+      };
     }
     if (await vfs.exists(target)) {
       const derivedSize = (await vfs.stat(target)).size;
@@ -299,6 +328,18 @@ export class DerivedAssetService {
    */
   private static async resolve(url: string, kind: AssetSourceKind) {
     const vfs = this._vfs;
+    const target = await this.locate(url, kind);
+    return target && vfs
+      ? {
+          data: (await vfs.readFile(target, { encoding: 'binary' })) as ArrayBuffer,
+          mimeType: KINDS[kind].mimeType
+        }
+      : null;
+  }
+
+  /** Path of the derived copy the asset source resolver answers with */
+  private static async locate(url: string, kind: AssetSourceKind) {
+    const vfs = this._vfs;
     if (!vfs || !url.startsWith('/assets/') || getDerivedAssetKind(url) !== kind) {
       return null;
     }
@@ -307,9 +348,8 @@ export class DerivedAssetService {
       return null;
     }
     if (await vfs.exists(target)) {
-      const data = (await vfs.readFile(target, { encoding: 'binary' })) as ArrayBuffer;
       this._served.set(url, target);
-      return { data, mimeType: KINDS[kind].mimeType };
+      return target;
     }
     if (!this._failed.has(url)) {
       this.enqueue(url);
@@ -327,34 +367,56 @@ export class DerivedAssetService {
       this.enqueue(path);
     } else if (invalidate) {
       // Settings went back to an already cached variant, or to no compression
-      getEngine().resourceManager.assetManager.invalidateAsset(path);
+      this.invalidate(path);
+    }
+  }
+
+  /** Has later loads of an asset ask again which copy to use */
+  private static invalidate(path: string) {
+    getEngine().resourceManager.assetManager.invalidateAsset(path);
+    if (getDerivedAssetKind(path) === 'audio') {
+      // Sound banks keep the clip they play
+      getEngine().audio.releaseClip(path);
+    }
+  }
+
+  /** What a derived copy is made with, or null if the settings of the asset ask for none */
+  private static async getSettingsKey(vfs: VFS, path: string): Promise<string | null> {
+    switch (getDerivedAssetKind(path)) {
+      case 'texture': {
+        const settings = await readTextureImportSettings(vfs, path);
+        return resolveTextureCompression(settings) === 'none'
+          ? null
+          : `${textureSettingsKey(settings)}|${TEXTURE_ENCODER_ID}|${TEXTURE_PIPELINE_VERSION}`;
+      }
+      case 'primitive': {
+        const settings = await readMeshImportSettings(vfs, path);
+        // The source triangle count only matters for a level of detail chain alone
+        const triangles =
+          settings.compression === 'none' && settings.lodEnabled
+            ? ((await this.getSourceTriangles(vfs, path)) ?? 0)
+            : 0;
+        return meshNeedsDerivedCopy(settings, triangles)
+          ? `${meshSettingsKey(settings)}|${MESH_ENCODER_ID}|${MESH_PIPELINE_VERSION}`
+          : null;
+      }
+      case 'audio': {
+        const settings = await readAudioImportSettings(vfs, path);
+        return settings.compression === 'none'
+          ? null
+          : `${audioSettingsKey(settings)}|${AUDIO_ENCODER_ID}|${AUDIO_PIPELINE_VERSION}`;
+      }
+      default:
+        return null;
     }
   }
 
   /** Cache path for the current source content and settings, or null if the asset ships as its source */
   private static async getDerivedPath(vfs: VFS, path: string) {
     const kind = getDerivedAssetKind(path);
-    if (!kind) {
+    const settingsKey = await this.getSettingsKey(vfs, path);
+    if (!kind || !settingsKey) {
       return null;
-    }
-    let settingsKey: string;
-    if (kind === 'texture') {
-      const settings = await readTextureImportSettings(vfs, path);
-      if (resolveTextureCompression(settings) === 'none') {
-        return null;
-      }
-      settingsKey = `${textureSettingsKey(settings)}|${TEXTURE_ENCODER_ID}|${TEXTURE_PIPELINE_VERSION}`;
-    } else {
-      const settings = await readMeshImportSettings(vfs, path);
-      // The source triangle count only matters for a level of detail chain alone
-      const triangles =
-        settings.compression === 'none' && settings.lodEnabled
-          ? ((await this.getSourceTriangles(vfs, path)) ?? 0)
-          : 0;
-      if (!meshNeedsDerivedCopy(settings, triangles)) {
-        return null;
-      }
-      settingsKey = `${meshSettingsKey(settings)}|${MESH_ENCODER_ID}|${MESH_PIPELINE_VERSION}`;
     }
     const entry = await this.getSourceEntry(vfs, path);
     if (!entry || this._notCompressible.get(path) === entry.hash || entry.sourceOnly === settingsKey) {
@@ -362,12 +424,6 @@ export class DerivedAssetService {
     }
     const key = await sha1Hex(`${entry.hash}|${settingsKey}`);
     return `${KINDS[kind].dir}/${key.slice(0, 2)}/${key}${KINDS[kind].ext}`;
-  }
-
-  /** Settings key of a mesh as getDerivedPath builds it */
-  private static async getMeshSettingsKey(vfs: VFS, path: string) {
-    const settings = await readMeshImportSettings(vfs, path);
-    return `${meshSettingsKey(settings)}|${MESH_ENCODER_ID}|${MESH_PIPELINE_VERSION}`;
   }
 
   /** Content hash of a source, recomputed only when its size or modification time changed */
@@ -512,9 +568,16 @@ export class DerivedAssetService {
     if (!target || (await vfs.exists(target))) {
       return;
     }
-    let data: ArrayBuffer;
-    if (getDerivedAssetKind(path) === 'texture') {
+    let data: ArrayBuffer | null;
+    const kind = getDerivedAssetKind(path);
+    const settingsKey = await this.getSettingsKey(vfs, path);
+    if (kind === 'texture') {
       data = await this.encodeTexture(vfs, path);
+    } else if (kind === 'audio') {
+      data = await encodeAudio(
+        (await vfs.readFile(path, { encoding: 'binary' })) as ArrayBuffer,
+        await readAudioImportSettings(vfs, path)
+      );
     } else {
       const json = (await vfs.readFile(path, { encoding: 'utf8' })) as string;
       if (!isCompressiblePrimitive(JSON.parse(json))) {
@@ -522,18 +585,21 @@ export class DerivedAssetService {
         this._notCompressible.set(path, (await this.getSourceHash(vfs, path)) ?? '');
         return;
       }
-      const settingsKey = await this.getMeshSettingsKey(vfs, path);
-      const encoded = await encodeDerivedPrimitive(json, await readMeshImportSettings(vfs, path));
-      if (!encoded) {
-        // Simplification made no level the settings allow: the source ships as it is
-        const entry = await this.getSourceEntry(vfs, path);
-        if (entry && this._vfs === vfs) {
-          entry.sourceOnly = settingsKey;
-          this.scheduleIndexSave();
+      data = await encodeDerivedPrimitive(json, await readMeshImportSettings(vfs, path));
+    }
+    if (!data) {
+      // A mesh whose simplification made no level the settings allow, or audio better left alone:
+      // the source ships as it is
+      const entry = await this.getSourceEntry(vfs, path);
+      if (entry && settingsKey && this._vfs === vfs) {
+        entry.sourceOnly = settingsKey;
+        this.scheduleIndexSave();
+        if (this._served.delete(path)) {
+          // A copy made with other settings is loaded
+          this.invalidate(path);
         }
-        return;
       }
-      data = encoded;
+      return;
     }
     // The project may have been closed while encoding
     if (this._vfs !== vfs) {
@@ -542,7 +608,7 @@ export class DerivedAssetService {
     await vfs.makeDirectory(target.slice(0, target.lastIndexOf('/')), true);
     await vfs.writeFile(target, data, { encoding: 'binary', create: true });
     // Later loads of this path now resolve to the compressed copy
-    getEngine().resourceManager.assetManager.invalidateAsset(path);
+    this.invalidate(path);
   }
 
   private static async encodeTexture(vfs: VFS, path: string) {

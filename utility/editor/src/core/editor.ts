@@ -2190,7 +2190,8 @@ function summarizeAssetReport(report: BuildAssetReport[]) {
   const lines: string[] = [];
   for (const [kind, label] of [
     ['texture', 'Textures'],
-    ['primitive', 'Meshes']
+    ['primitive', 'Meshes'],
+    ['audio', 'Audio']
   ] as const) {
     const items = report.filter((t) => t.kind === kind);
     if (items.length === 0) {
@@ -2204,7 +2205,7 @@ function summarizeAssetReport(report: BuildAssetReport[]) {
       }`,
       `  Download: ${formatBytes(sum(items, (t) => t.sourceBytes))} -> ${formatBytes(sum(items, (t) => t.shippedBytes))}`
     );
-    if (compressed.length > 0) {
+    if (compressed.length > 0 && kind !== 'audio') {
       const before =
         kind === 'texture'
           ? sum(compressed, (t) => (t.width * t.height * 16) / 3)
