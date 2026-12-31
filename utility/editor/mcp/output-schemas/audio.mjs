@@ -1,6 +1,6 @@
 // Output schemas of the audio tools.
 
-import { arr, bool, int, num, obj, result, str } from './schema.mjs';
+import { any, arr, bool, int, num, obj, result, str } from './schema.mjs';
 
 const CUE = {
   name: str('Name of the cue'),
@@ -29,6 +29,10 @@ export default {
     bit_depth: int('Bits per sample of uncompressed and lossless files'),
     bytes: int('Size of the file'),
     peak_db: num('Loudest sample in decibels, 0 the loudest possible'),
+    import_settings: any('How builds ship the file: compression (none or opus), quality and channels'),
+    compressed_bytes: int('Size of the compressed copy builds ship; null while it is being made'),
+    ships_as_source: bool('True when it ships as it is although compression is on, as a copy would be no better'),
+    compress_error: str('Why the compressed copy could not be made'),
     sounds: arr(
       obj({ start: num('Seconds'), end: num('Seconds'), peak_db: num('Loudest sample in decibels') }),
       'The parts that are not silent; only with find_sounds'
@@ -64,5 +68,21 @@ export default {
       'A cue for each file, in their order'
     ),
     note: str('What to do next')
+  }),
+  audio_set_compression: result({
+    files: arr(
+      obj({
+        path: str('The audio file'),
+        import_settings: any('Its settings now: compression, quality and channels'),
+        bytes: int('Size of the file'),
+        shipped_bytes: int('Size of what builds ship for it'),
+        ships: str('opus for a compressed copy, source for the file itself'),
+        error: str('Why no copy could be made; absent when nothing went wrong')
+      }),
+      'The files, in the order given'
+    ),
+    bytes: int('Size of all of the files'),
+    shipped_bytes: int('Size of what builds ship for all of them'),
+    note: str('What it means')
   })
 };

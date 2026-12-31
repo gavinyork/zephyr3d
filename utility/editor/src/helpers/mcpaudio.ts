@@ -1,10 +1,13 @@
 /**
- * The audio_* tools of the editor MCP bridge: what audio files and sound banks hold, and packing audio files
- * into a sound bank.
+ * The audio_* tools of the editor MCP bridge: what audio files and sound banks hold, packing audio files
+ * into a sound bank, and compressing them in builds.
  */
-import { isSoundBankPath } from '@zephyr3d/scene';
+import type { AudioImportSettings } from '@zephyr3d/scene';
+import { getOpusBitrate, isSoundBankPath } from '@zephyr3d/scene';
 import { currentAssetPath } from '../core/services/assetfiles';
 import { AudioAssets, isAudioPath } from '../core/services/audioassets';
+import { changeAudioSettings, getAudioSettings } from '../core/services/audiosettings';
+import { DerivedAssetService } from '../core/services/derivedassets';
 import { ProjectService } from '../core/services/project';
 import type { CueRow, SoundBankContent } from '../core/services/soundbanksession';
 import { checkCue, getCueLength, readSoundBank, roundTime } from '../core/services/soundbanksession';
@@ -16,6 +19,7 @@ import { message } from './mcpsessions';
 const MAX_SOUNDS = 200;
 const MAX_CUES = 500;
 const MAX_PACKED = 200;
+const MAX_COMPRESSED = 200;
 const DEFAULT_THRESHOLD_DB = -45;
 const DEFAULT_MIN_GAP = 0.1;
 
@@ -79,6 +83,21 @@ function cueFields(cue: CueRow) {
   return { name, ...fields };
 }
 
+/** Import settings of an audio file, and the size it ships with as far as it is known */
+async function describeCompression(path: string) {
+  const settings = await getAudioSettings(path);
+  if (settings.compression === 'none') {
+    return { import_settings: settings };
+  }
+  const status = await DerivedAssetService.getStatus(path);
+  return {
+    import_settings: settings,
+    compressed_bytes: status.derivedSize ?? null,
+    ...(status.sourceOnly ? { ships_as_source: true } : {}),
+    ...(status.error ? { compress_error: status.error } : {})
+  };
+}
+
 async function describeAudio(path: string, params: any) {
   const decoded = await AudioAssets.decode(path);
   const buffer = decoded.clip.buffer;
@@ -92,7 +111,8 @@ async function describeAudio(path: string, params: any) {
     channels: decoded.info?.channels || buffer.numberOfChannels,
     bit_depth: decoded.info?.bitDepth || null,
     bytes: decoded.size,
-    peak_db: toDecibels(getPeak(channels))
+    peak_db: toDecibels(getPeak(channels)),
+    ...(await describeCompression(path))
   };
   if (params.find_sounds === true) {
     const thresholdDb = Number.isFinite(Number(params.threshold_db))
@@ -234,6 +254,9 @@ async function pack(params: any) {
   if (!(gap >= 0 && gap <= 10)) {
     throw new Error('`gap_ms` must be from 0 to 10000');
   }
+  if (params.compress !== undefined && typeof params.compress !== 'boolean') {
+    throw new Error('`compress` must be true or false');
+  }
   const paths = getSoundPackPaths(bankPath);
   const replaced = await findSoundPackConflicts(paths.bank);
   if (replaced.length > 0 && params.overwrite !== true) {
@@ -241,7 +264,7 @@ async function pack(params: any) {
       `${replaced.join(' and ')} exist${replaced.length > 1 ? '' : 's'}; pass overwrite: true to replace`
     );
   }
-  const packed = await packSoundBank(sources, paths.bank, { sampleRate, gap });
+  const packed = await packSoundBank(sources, paths.bank, { sampleRate, gap, compress: params.compress });
   return {
     bank: packed.bank,
     audio: packed.audio,
@@ -259,9 +282,92 @@ async function pack(params: any) {
   };
 }
 
+/** A setting out of a list, undefined when it is not given */
+function chooseSetting<T extends string>(params: any, name: string, values: readonly T[]): T | undefined {
+  const value = params[name];
+  if (value !== undefined && !values.includes(value)) {
+    throw new Error(`\`${name}\` must be ${values.map((v) => `"${v}"`).join(' or ')}`);
+  }
+  return value;
+}
+
+async function setCompression(params: any) {
+  const vfs = ProjectService.VFS;
+  if (!Array.isArray(params.paths) || params.paths.length === 0) {
+    throw new Error('`paths` must be a list of audio files');
+  }
+  if (params.paths.length > MAX_COMPRESSED) {
+    throw new Error(`At most ${MAX_COMPRESSED} files can be given at once`);
+  }
+  if (vfs.readOnly) {
+    throw new Error('The project can not be written to');
+  }
+  const compression = chooseSetting(params, 'compression', ['none', 'opus'] as const);
+  if (!compression) {
+    throw new Error('`compression` must be given: "opus" or "none"');
+  }
+  const changes: Partial<AudioImportSettings> = { compression };
+  const quality = chooseSetting(params, 'quality', ['low', 'normal', 'high'] as const);
+  const channels = chooseSetting(params, 'channels', ['auto', 'mono'] as const);
+  if (quality) {
+    changes.quality = quality;
+  }
+  if (channels) {
+    changes.channels = channels;
+  }
+  // All of them are checked before any is changed
+  const paths: string[] = [];
+  for (const item of params.paths) {
+    const path = typeof item === 'string' ? currentAssetPath(vfs.normalizePath(item.trim())) : '';
+    if (isSoundBankPath(path)) {
+      throw new Error(`${path} is a sound bank: give the audio file it names as its source`);
+    }
+    if (!path.startsWith('/assets/') || !isAudioPath(path)) {
+      throw new Error(`${JSON.stringify(item)} is no audio file under /assets`);
+    }
+    if (!(await vfs.exists(path))) {
+      throw new Error(`${path} does not exist`);
+    }
+    paths.push(path);
+  }
+  const files: Record<string, unknown>[] = [];
+  let before = 0;
+  let after = 0;
+  for (const path of paths) {
+    const settings = await changeAudioSettings(path, changes);
+    let error: string | null = null;
+    try {
+      await DerivedAssetService.getDerivedFile(path);
+    } catch (err) {
+      error = message(err);
+    }
+    const { sourceSize = 0, derivedSize } = await DerivedAssetService.getStatus(path);
+    before += sourceSize;
+    after += derivedSize ?? sourceSize;
+    files.push({
+      path,
+      import_settings: settings,
+      bytes: sourceSize,
+      shipped_bytes: derivedSize ?? sourceSize,
+      ships: derivedSize === undefined ? 'source' : 'opus',
+      ...(error ? { error } : {})
+    });
+  }
+  return {
+    files,
+    bytes: before,
+    shipped_bytes: after,
+    note:
+      compression === 'none'
+        ? 'Builds ship these files as they are.'
+        : `Builds ship the compressed copies, about ${getOpusBitrate(quality ?? 'normal', 2) / 1000} kbps for stereo${quality ? '' : ' at normal quality'}; the files, their paths and the times of cues stay as they are. Files with ships: source are Opus already or would not get smaller, or see error.`
+  };
+}
+
 const TOOLS: Record<string, (params: any) => Promise<Record<string, unknown>>> = {
   audio_get_info: getInfo,
-  audio_pack_bank: pack
+  audio_pack_bank: pack,
+  audio_set_compression: setCompression
 };
 
 export async function callAudioTool(method: string, params: any): Promise<Record<string, unknown>> {
@@ -295,6 +401,7 @@ export async function getAudioAssetInfo(path: string) {
     codec: decoded.info?.codec ?? null,
     sample_rate: decoded.info?.sampleRate || null,
     channels: decoded.info?.channels || decoded.clip.buffer.numberOfChannels,
+    ...(await describeCompression(path)),
     note: 'audio_get_info finds the sounds in it'
   };
 }

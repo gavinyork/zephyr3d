@@ -3567,6 +3567,7 @@ ${err.stack}`
       return await generateTexture(params);
     case 'audio_get_info':
     case 'audio_pack_bank':
+    case 'audio_set_compression':
       // Cue fields are given as they are in the file
       return new VerbatimJson((await callAudioTool(method, params)) as JsonValue);
     case 'ui_create':

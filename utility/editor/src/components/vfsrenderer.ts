@@ -85,6 +85,7 @@ import { AtlasSessions, createAtlasFrom } from '../core/services/atlassessions';
 import { isAudioPath } from '../core/services/audioassets';
 import { createSoundBankFrom, SoundBankSessions } from '../core/services/soundbanksessions';
 import { DlgAudioPreview } from '../views/dlg/audiopreviewdlg';
+import { DlgAudioSettings } from '../views/dlg/audiosettingsdlg';
 import { DlgPackSoundBank } from '../views/dlg/packsoundbankdlg';
 import { LanguageSessions } from '../core/services/languagesessions';
 import { getDesktopAPI, isDesktopApp } from '../core/services/desktop';
@@ -618,6 +619,11 @@ export class ContentListView extends ListView<{}, FileInfo | DirectoryInfo> {
         : [];
       if (audioPaths.length > 0 && !this.renderer.VFS.readOnly) {
         ImGui.Separator();
+        if (
+          ImGui.MenuItem(`Audio Settings${audioPaths.length > 1 ? ` (${audioPaths.length} files)` : ''}...`)
+        ) {
+          void DlgAudioSettings.editAudioSettings(audioPaths);
+        }
         if (audioPaths.length === 1 && ImGui.MenuItem('Create Sound Bank')) {
           createSoundBankFrom(audioPaths[0]).then(
             (path) => eventBus.dispatchEvent('edit_sound_bank', path),

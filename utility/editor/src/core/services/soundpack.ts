@@ -3,6 +3,7 @@ import type { PackSource } from '../../helpers/audiopack';
 import { encodeWav, getCueNames, getPackedCueTimes, packSounds } from '../../helpers/audiopack';
 import { currentAssetPath, occupiedPathError, writeAsset } from './assetfiles';
 import { isAudioPath } from './audioassets';
+import { changeAudioSettings } from './audiosettings';
 import { ProjectService } from './project';
 import { writeSoundBank } from './soundbanksession';
 
@@ -11,6 +12,11 @@ export type SoundPackSettings = {
   sampleRate: number;
   /** Seconds of silence between the sounds */
   gap: number;
+  /**
+   * Whether builds ship the audio file compressed, as Ogg Opus; left out, a file that is replaced keeps
+   * its import settings
+   */
+  compress?: boolean;
 };
 
 /** The files packing makes: the sound bank, and the audio file beside it */
@@ -94,6 +100,9 @@ export async function packSoundBank(
   // Exact to the sample, not rounded
   const cues = pack.cues.map((cue) => ({ name: cue.name, ...getPackedCueTimes(cue, pack.sampleRate) }));
   await writeAsset(audio, encodeWav(pack.channels, pack.sampleRate), vfs);
+  if (settings.compress !== undefined) {
+    await changeAudioSettings(audio, { compression: settings.compress ? 'opus' : 'none' });
+  }
   await writeAsset(bank, writeSoundBank({ source: audio, cues }), vfs);
   return {
     bank,

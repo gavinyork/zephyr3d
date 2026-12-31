@@ -283,7 +283,7 @@ export default {
         layers: int('Layers of an array texture'),
         format: str('Texture pixel format'),
         mip_levels: int('Mip levels of the texture'),
-        import_settings: any('Import settings of the texture, as an object'),
+        import_settings: any('Import settings of the texture or audio file, as an object'),
         vertex_count: int('Vertices of the mesh'),
         triangle_count: int(
           'Triangles of the mesh or of all meshes of the prefab; null when not a triangle list'

@@ -3,14 +3,14 @@ import { DialogRenderer } from '../../components/modal';
 import { formatTime, WaveformView } from '../../components/waveform';
 import { FontGlyph } from '../../core/fontglyph';
 import { AudioAssets } from '../../core/services/audioassets';
+import type { DerivedAssetStatus } from '../../core/services/derivedassets';
+import { DerivedAssetService } from '../../core/services/derivedassets';
+import { ProjectService } from '../../core/services/project';
+import { formatBytes } from '../../helpers/audioinfo';
 import { PreviewPlayer } from '../../helpers/previewplayer';
+import { DlgAudioSettings } from './audiosettingsdlg';
 
 const TITLE = 'Audio Preview##AudioPreview';
-
-/** Text of the size of a file */
-export function formatBytes(bytes: number) {
-  return bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : `${Math.ceil(bytes / 1024)} KB`;
-}
 
 /** Shows the waveform of an audio file and plays it. There is one, showing the file last opened. */
 export class DlgAudioPreview extends DialogRenderer<void> {
@@ -20,7 +20,13 @@ export class DlgAudioPreview extends DialogRenderer<void> {
   private readonly _view: WaveformView;
   /** Where it plays from when started */
   private _cursor = 0;
+  /** The file playing, or played last */
+  private _playing = '';
   private _loop = false;
+  /** Whether the copy builds ship is played instead of the file, to compare them */
+  private _compressed = false;
+  private _status: DerivedAssetStatus | null = null;
+  private _statusTime = 0;
 
   /** Shows a file, in the window that is there if there is one */
   static preview(path: string) {
@@ -50,11 +56,48 @@ export class DlgAudioPreview extends DialogRenderer<void> {
       this._player.stop();
       this._path = path;
       this._cursor = 0;
+      this._status = null;
+      this._statusTime = 0;
       this._view.fit();
     }
   }
+  /** The compressed copy, null if there is none or it is not made yet */
+  private get compressedFile() {
+    return this._status?.file ?? null;
+  }
+  /** The file that is shown and played: the compressed copy once it is asked for and decoded */
+  private get shown() {
+    const file = this._compressed && this.compressedFile;
+    return file && AudioAssets.get(file) ? file : this._path;
+  }
+  /** Looks for the compressed copy about once a second: it is made in the background */
+  private updateStatus() {
+    const now = performance.now();
+    if (now - this._statusTime > 1000) {
+      this._statusTime = now;
+      const path = this._path;
+      const set = (status: DerivedAssetStatus | null) => {
+        if (path === this._path) {
+          this._status = status;
+        }
+      };
+      DerivedAssetService.getStatus(path).then(set, () => set(null));
+    }
+    const shown = this.shown;
+    if (shown !== this._playing && this._player.active) {
+      // The other one goes on where this one was
+      const position = this._player.position ?? 0;
+      if (this._player.paused) {
+        this._player.stop();
+        this._cursor = position;
+      } else {
+        this.play(position);
+      }
+    }
+  }
   private play(from: number) {
-    const decoded = AudioAssets.get(this._path);
+    this._playing = this.shown;
+    const decoded = AudioAssets.get(this._playing);
     if (decoded) {
       const duration = decoded.clip.duration;
       this._player.play(decoded.clip, {
@@ -74,7 +117,8 @@ export class DlgAudioPreview extends DialogRenderer<void> {
   }
 
   doRender() {
-    const decoded = AudioAssets.get(this._path);
+    this.updateStatus();
+    const decoded = AudioAssets.get(this.shown);
     const error = AudioAssets.getError(this._path);
     ImGui.AlignTextToFramePadding();
     ImGui.Text(this._path);
@@ -160,5 +204,30 @@ export class DlgAudioPreview extends DialogRenderer<void> {
     ImGui.AlignTextToFramePadding();
     const position = player.position ?? this._cursor;
     ImGui.Text(`${formatTime(position)} / ${formatTime(duration)}`);
+    this.renderCompression();
+  }
+  /** Switch between the file and its compressed copy, and the settings the copy is made with */
+  private renderCompression() {
+    const status = this._status;
+    if (status?.state === 'ready') {
+      ImGui.SameLine(0, 24);
+      const compressed = [this._compressed] as [boolean];
+      if (ImGui.Checkbox(`Compressed (${formatBytes(status.derivedSize ?? 0)})`, compressed)) {
+        this._compressed = compressed[0];
+      }
+      if (ImGui.IsItemHovered()) {
+        ImGui.SetTooltip('Play the copy builds ship; switch while it plays to compare them');
+      }
+    } else if (status?.state === 'pending') {
+      ImGui.SameLine(0, 24);
+      ImGui.AlignTextToFramePadding();
+      ImGui.TextDisabled('Being compressed...');
+    }
+    if (status && status.state !== 'unavailable' && !ProjectService.VFS.readOnly) {
+      ImGui.SameLine(0, 24);
+      if (ImGui.Button('Audio Settings...')) {
+        void DlgAudioSettings.editAudioSettings([this._path]);
+      }
+    }
   }
 }

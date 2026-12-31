@@ -10,6 +10,11 @@ export type AudioFormatInfo = {
   bitDepth: number;
 };
 
+/** Text of the size of a file */
+export function formatBytes(bytes: number) {
+  return bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : `${Math.ceil(bytes / 1024)} KB`;
+}
+
 const MP3_RATES = [
   [11025, 12000, 8000], // MPEG 2.5
   [0, 0, 0],

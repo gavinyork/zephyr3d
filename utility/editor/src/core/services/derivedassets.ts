@@ -45,6 +45,8 @@ export interface DerivedAssetStatus {
   sourceSize?: number;
   derivedSize?: number;
   loaded?: boolean;
+  /** Path of the derived copy, once it is ready */
+  file?: string;
   error?: string;
   /** Uncompressed although the settings ask for it, as a compressed copy would be no better */
   sourceOnly?: boolean;
@@ -251,6 +253,7 @@ export class DerivedAssetService {
         state: 'ready',
         sourceSize,
         derivedSize,
+        file: target,
         loaded: this._served.get(path) === target,
         sourceTriangles,
         lodLevels: mesh ? await this.getDerivedLevels(vfs, target) : undefined

@@ -18,6 +18,7 @@ export class DlgPackSoundBank extends DialogRenderer<string | null> {
   private readonly _bank: [string];
   private _rate: number;
   private readonly _gap: [number];
+  private readonly _compress: [boolean] = [false];
   private _busy = false;
 
   /**
@@ -37,7 +38,11 @@ export class DlgPackSoundBank extends DialogRenderer<string | null> {
     this._gap = [DEFAULT_PACK_GAP * 1000];
   }
   private get settings(): SoundPackSettings {
-    return { sampleRate: this._rate, gap: Math.max(0, this._gap[0]) / 1000 };
+    return {
+      sampleRate: this._rate,
+      gap: Math.max(0, this._gap[0]) / 1000,
+      compress: this._compress[0]
+    };
   }
   private get pathError() {
     const path = this._bank[0].trim();
@@ -138,6 +143,8 @@ export class DlgPackSoundBank extends DialogRenderer<string | null> {
     }
     label('Gap', 'Silence between two sounds, so that compressing the file does not blend their edges');
     ImGui.DragFloat('##PackGap', this._gap, 1, 0, 1000, '%.0f ms');
+    label('Compress', 'Changed later in the Audio Settings of the audio file');
+    ImGui.Checkbox('As Ogg Opus in builds', this._compress);
     ImGui.Separator();
     const disabled = this._busy || !!error;
     if (disabled) {

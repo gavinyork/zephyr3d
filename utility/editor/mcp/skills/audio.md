@@ -16,7 +16,8 @@ description: Add sounds and music to a game: audio files, sound banks (.zsnd) ho
 2. Short sounds used together: `audio_pack_bank { sources: [...], bank: "/assets/sounds/footsteps" }` makes `footsteps.wav` and `footsteps.zsnd` with a cue per file named after it. A recording with many sounds in one file: `audio_get_info { path, find_sounds: true }` lists the parts that are not silent; write a bank with a cue for each (format below).
 3. `audio_get_info` on the bank: `invalid_cues` must be 0; fix what `problems` lists.
 4. A sound from a place: `node_create { class: "SoundEmitter" }`, then `node_set_properties` with `Sound` (the file or the bank) and `Cue` (for a bank). A sound heard the same everywhere, such as music or the clicks of a menu: set `Spatial` false, or play it from a script.
-5. Test with `play_start`, `play_step`, then `play_audio_state`: the sounds that play, their `heard_volume` and `distance`. The play window is muted unless `play_start { audible: true }`; nothing else changes.
+5. Uncompressed files (`.wav`, `.flac`): `audio_set_compression { paths, compression: "opus" }` before the game is published, or tell the user what it would save (below).
+6. Test with `play_start`, `play_step`, then `play_audio_state`: the sounds that play, their `heard_volume` and `distance`. The play window is muted unless `play_start { audible: true }`; nothing else changes.
 
 ## Sound bank format
 A `.zsnd` file is JSON, written with `asset_write_file`:
@@ -46,6 +47,13 @@ A `.zsnd` file is JSON, written with `asset_write_file`:
 - Space: `Spatial` (3D, default true), `Attenuate`, `DistanceModel`, `Shape` with `Radius` (heard at full volume within it, meters) and `FalloffDistance` (meters beyond it to silence), `Directional` (louder in front of the node, which faces -Z).
 - `Priority`, `ConcurrencyGroup` and `Virtualization` for scenes with many sounds.
 - A looping emitter out of range plays on unheard (virtual) and is heard again when the listener comes back.
+
+## Smaller downloads
+- Files ship as they are unless their import settings ask for compression. `audio_set_compression { paths: [...], compression: "opus" }` has builds ship an Ogg Opus copy, about a tenth of the size of a WAV file. Paths, scenes and scripts stay as they are.
+- `quality`: `normal` (96 kbps stereo) suits most sounds, `high` music, `low` speech and noises. `channels: "mono"` for stereo files played as 3D sounds, which are heard in mono anyway.
+- The copy is exactly as long as the file: cues, loops and markers stay in place. For a sound bank, give its source, or pack with `audio_pack_bank { compress: true }`.
+- MP3 and Ogg Vorbis files are compressed already and lose some quality when compressed again; do it only to files worth making smaller. Ogg Opus files ship as they are.
+- In the editor the user can compare a file with its copy in Audio Preview (double-click the file).
 
 ## From a script
 ```ts

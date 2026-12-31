@@ -12,7 +12,7 @@ import type { CueRow, SoundBankContent, SoundBankEditSession } from '../../core/
 import { checkCue, getCueLength, roundTime } from '../../core/services/soundbanksession';
 import { SoundBankSessions } from '../../core/services/soundbanksessions';
 import { PreviewPlayer } from '../../helpers/previewplayer';
-import { formatBytes } from './audiopreviewdlg';
+import { formatBytes } from '../../helpers/audioinfo';
 import { DlgOpenFile } from './openfiledlg';
 import { SessionDialog } from './sessiondialog';
 

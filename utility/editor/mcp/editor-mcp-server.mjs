@@ -3802,7 +3802,7 @@ const BASE_TOOLS = [
   {
     name: 'audio_get_info',
     description:
-      'What an audio file or a sound bank (.zsnd) holds. An audio file: length in seconds, codec, sample rate, channels, bit depth, size and its loudest sample in decibels; find_sounds: true also lists the parts that are not silent, such as the sounds of a file with many one after another, to make them cues of a sound bank. A sound bank: its source (the audio file the cues are parts of) and whether it can be played, and each cue with its fields as in the file, the seconds it plays and its problems: fields the engine ignores or that leave the cue out, and parts that do not fit into the source. Shows the cues the user sees in the editor when they have changes there that are not saved. Returns { path, kind, err } and the fields of its kind.',
+      'What an audio file or a sound bank (.zsnd) holds. An audio file: length in seconds, codec, sample rate, channels, bit depth, size and its loudest sample in decibels, its import settings (whether builds ship a compressed copy, see audio_set_compression) and compressed size; find_sounds: true also lists the parts that are not silent, such as the sounds of a file with many one after another, to make them cues of a sound bank. A sound bank: its source (the audio file the cues are parts of) and whether it can be played, and each cue with its fields as in the file, the seconds it plays and its problems: fields the engine ignores or that leave the cue out, and parts that do not fit into the source. Shows the cues the user sees in the editor when they have changes there that are not saved. Returns { path, kind, err } and the fields of its kind.',
     inputSchema: {
       type: 'object',
       required: ['path'],
@@ -3842,7 +3842,36 @@ const BASE_TOOLS = [
         },
         sample_rate: { type: 'integer', default: 48000, description: 'Samples per second of the WAV file, from 8000 to 96000.' },
         gap_ms: { type: 'number', default: 50, description: 'Milliseconds of silence between two sounds.' },
+        compress: {
+          type: 'boolean',
+          description: 'Whether builds ship the WAV file compressed as Ogg Opus, at normal quality; see audio_set_compression. Off for new files unless true; a file that is replaced keeps its settings when left out.'
+        },
         overwrite: { type: 'boolean', default: false, description: 'Replace the two files when they exist.' },
+        timeout_ms: { type: 'number', default: 120000 }
+      }
+    }
+  },
+  {
+    name: 'audio_set_compression',
+    description:
+      'Choose whether builds ship audio files compressed as Ogg Opus, off by default. It takes WAV and FLAC files to about a tenth of their size. The files and their paths stay as they are; only the copy a build ships is compressed, and it is exactly as long, so the cues of sound banks and loops stay in place. For a sound bank give the audio file it names as its source. The copies are made now, to tell their size. Files that are Opus already, or would not get smaller, ship as they are. Returns { files: [{ path, import_settings, bytes, shipped_bytes, ships, error }], bytes, shipped_bytes, err }.',
+    inputSchema: {
+      type: 'object',
+      required: ['paths', 'compression'],
+      properties: {
+        paths: { type: 'array', items: { type: 'string' }, description: 'The audio files, at most 200.' },
+        compression: { type: 'string', enum: ['opus', 'none'] },
+        quality: {
+          type: 'string',
+          enum: ['low', 'normal', 'high'],
+          description:
+            'low 64, normal 96, high 128 kbps for stereo; 40, 64 and 80 for mono. Normal for new settings: low suits speech and noises, high music. Stays as it is when left out.'
+        },
+        channels: {
+          type: 'string',
+          enum: ['auto', 'mono'],
+          description: 'auto keeps mono and stereo; mono mixes stereo into one channel, which 3D sounds lose nothing by. Stays as it is when left out.'
+        },
         timeout_ms: { type: 'number', default: 120000 }
       }
     }
@@ -6067,8 +6096,8 @@ const TOOLSETS = [
   {
     name: 'audio',
     description:
-      'Sounds of the game: what an audio file or a sound bank (.zsnd) holds and what is wrong with its cues, find the sounds in a recording, pack audio files into a sound bank. Sound banks are written with asset_write_file and played by SoundEmitter nodes or scripts; play_audio_state in the play toolset tells what plays.',
-    tools: ['audio_get_info', 'audio_pack_bank']
+      'Sounds of the game: what an audio file or a sound bank (.zsnd) holds and what is wrong with its cues, find the sounds in a recording, pack audio files into a sound bank, compress audio files in builds. Sound banks are written with asset_write_file and played by SoundEmitter nodes or scripts; play_audio_state in the play toolset tells what plays.',
+    tools: ['audio_get_info', 'audio_pack_bank', 'audio_set_compression']
   },
   {
     name: 'performance',
@@ -8933,7 +8962,16 @@ const handlers = {
       'bank',
       'sample_rate',
       'gap_ms',
+      'compress',
       'overwrite'
+    ]);
+  },
+  async audio_set_compression(args) {
+    return sendUITool('audio_set_compression', { timeout_ms: 120000, ...args }, [
+      'paths',
+      'compression',
+      'quality',
+      'channels'
     ]);
   },
   async play_logs(args) {
