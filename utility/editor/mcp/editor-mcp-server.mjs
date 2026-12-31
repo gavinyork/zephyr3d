@@ -2183,7 +2183,7 @@ const BASE_TOOLS = [
   {
     name: 'asset_search',
     description:
-      "Find project assets. query: words that must all appear in the path (name or folder), case-insensitive, best name matches first. type: one or more of texture, model (source .glb/.gltf/.fbx/.obj/.vrm to import), animation, prefab (placeable .zprefab), mesh (.zmsh), material (.zmtl), blueprint, scene, script, hair, font, ui (user interfaces, .zui), atlas (image atlases, .zatlas), theme (looks of user interfaces, .ztheme), audio, video, data, other. path: directory to search (default /assets; built-in assets only when it is under /assets/@builtins). referencing: an asset path; only assets whose content names it (scenes, prefabs, materials, blueprints): who uses this texture/material/mesh. Returns { total, assets: [{ path, type, bytes, modified }], err }; use asset_info for details.",
+      "Find project assets. query: words that must all appear in the path (name or folder), case-insensitive, best name matches first. type: one or more of texture, model (source .glb/.gltf/.fbx/.obj/.vrm to import), animation, prefab (placeable .zprefab), mesh (.zmsh), material (.zmtl), blueprint, scene, script, hair, font, ui (user interfaces, .zui), atlas (image atlases, .zatlas), theme (looks of user interfaces, .ztheme), audio (audio files and sound banks, .zsnd), video, data, other. path: directory to search (default /assets; built-in assets only when it is under /assets/@builtins). referencing: an asset path; only assets whose content names it (scenes, prefabs, materials, blueprints): who uses this texture/material/mesh. Returns { total, assets: [{ path, type, bytes, modified }], err }; use asset_info for details.",
     inputSchema: {
       type: 'object',
       properties: {
@@ -3797,6 +3797,54 @@ const BASE_TOOLS = [
     }
   },
   {
+    name: 'audio_get_info',
+    description:
+      'What an audio file or a sound bank (.zsnd) holds. An audio file: length in seconds, codec, sample rate, channels, bit depth, size and its loudest sample in decibels; find_sounds: true also lists the parts that are not silent, such as the sounds of a file with many one after another, to make them cues of a sound bank. A sound bank: its source (the audio file the cues are parts of) and whether it can be played, and each cue with its fields as in the file, the seconds it plays and its problems: fields the engine ignores or that leave the cue out, and parts that do not fit into the source. Shows the cues the user sees in the editor when they have changes there that are not saved. Returns { path, kind, err } and the fields of its kind.',
+    inputSchema: {
+      type: 'object',
+      required: ['path'],
+      properties: {
+        path: { type: 'string', description: 'The audio file (.wav, .ogg, .mp3, .flac, .m4a...) or .zsnd file.' },
+        find_sounds: { type: 'boolean', default: false, description: 'List the parts of an audio file that are not silent.' },
+        threshold_db: {
+          type: 'number',
+          default: -45,
+          description: 'Quietest level counted as sound with find_sounds, in decibels below the loudest possible; raise it, such as to -30, for recordings with noise between the sounds.'
+        },
+        min_gap: {
+          type: 'number',
+          default: 0.1,
+          description: 'Shortest silence in seconds that splits two sounds with find_sounds; longer for sounds that fade out and come back, such as footsteps with an echo.'
+        },
+        timeout_ms: { type: 'number', default: 30000 }
+      }
+    }
+  },
+  {
+    name: 'audio_pack_bank',
+    description:
+      'Pack audio files into a sound bank: they are put one after another into one WAV file, with silence between them, and a .zsnd beside it with a cue for each, named after the file (with a number after names that come again) and exact to the sample. One file loaded at once instead of many, for short sounds such as footsteps, hits and clicks. The files are resampled to the sample rate; mono ones stay mono unless one of them is stereo. Returns { bank, audio, replaced, duration, sample_rate, channels, cues: [{ name, source, start, end }], err }.',
+    inputSchema: {
+      type: 'object',
+      required: ['sources', 'bank'],
+      properties: {
+        sources: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'The audio files, in the order they are put in.'
+        },
+        bank: {
+          type: 'string',
+          description: 'Path of the sound bank to make, with or without .zsnd, such as /assets/sounds/footsteps; the WAV file gets the same name.'
+        },
+        sample_rate: { type: 'integer', default: 48000, description: 'Samples per second of the WAV file, from 8000 to 96000.' },
+        gap_ms: { type: 'number', default: 50, description: 'Milliseconds of silence between two sounds.' },
+        overwrite: { type: 'boolean', default: false, description: 'Replace the two files when they exist.' },
+        timeout_ms: { type: 'number', default: 120000 }
+      }
+    }
+  },
+  {
     name: 'play_start',
     description:
       'Run a scene in play mode, the way Live Preview runs it (scripts, physics, animation), in a play window that the play tools control. The scene is loaded from its file: when it is the current scene and has unsaved changes it is saved first. mode step (default) renders frames only when play_step asks, on a fixed clock, so a run is reproducible and keys held with play_input stay down across steps; mode realtime runs on its own for a person to watch. A session already running is stopped first. Before the play window opens, the editor waits for its viewport to finish compiling the shaders of a scene just opened or changed (settle in the result). Returns the session status after the first frame, with startup errors, or err.',
@@ -3935,6 +3983,17 @@ const BASE_TOOLS = [
         since: { type: 'integer', default: 0 },
         level: { type: 'string', enum: ['all', 'warning', 'error'], default: 'all' },
         limit: { type: 'integer', default: 100 }
+      }
+    }
+  },
+  {
+    name: 'play_audio_state',
+    description:
+      'Sound of the running game: whether the audio output runs (state; held_back when the browser keeps sounds silent until the player clicks), the listener, the sounds that have not ended with source file or sound bank and cue, bus, volume, heard_volume (distance and direction included), position, distance in meters and node of 3D sounds, whether they repeat or are virtual (out of range, unheard), and all buses with their volumes. Sounds play on the audio clock in real time, also between the steps of a step session, so a short sound may have ended by the next call. The play window is muted unless play_start was given audible: true, which changes nothing here. Returns { frame, time, state, held_back, playing_count, max_voices, listener, sounds, sound_count, truncated, buses, err }.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        limit: { type: 'integer', default: 50, description: 'Most sounds to list, up to 200.' }
       }
     }
   },
@@ -5453,6 +5512,8 @@ const READONLY_TOOL_NAMES = new Set([
   'play_query',
   'play_screenshot',
   'play_logs',
+  'play_audio_state',
+  'audio_get_info',
   'terrain_get_info',
   'physics_list_presets',
   'node_get_physics',
@@ -5901,8 +5962,15 @@ const TOOLSETS = [
       'play_input',
       'play_query',
       'play_screenshot',
-      'play_logs'
+      'play_logs',
+      'play_audio_state'
     ]
+  },
+  {
+    name: 'audio',
+    description:
+      'Sounds of the game: what an audio file or a sound bank (.zsnd) holds and what is wrong with its cues, find the sounds in a recording, pack audio files into a sound bank. Sound banks are written with asset_write_file and played by SoundEmitter nodes or scripts; play_audio_state in the play toolset tells what plays.',
+    tools: ['audio_get_info', 'audio_pack_bank']
   },
   {
     name: 'performance',
@@ -8716,6 +8784,21 @@ const handlers = {
   },
   async play_screenshot() {
     return bridge.send('play_screenshot', {}, 30000, 'play');
+  },
+  async play_audio_state(args) {
+    return bridge.send('play_audio_state', { limit: args.limit }, 10000, 'play');
+  },
+  async audio_get_info(args) {
+    return sendUITool('audio_get_info', args, ['path', 'find_sounds', 'threshold_db', 'min_gap']);
+  },
+  async audio_pack_bank(args) {
+    return sendUITool('audio_pack_bank', { timeout_ms: 120000, ...args }, [
+      'sources',
+      'bank',
+      'sample_rate',
+      'gap_ms',
+      'overwrite'
+    ]);
   },
   async play_logs(args) {
     return bridge.send('play_logs', { since: args.since, level: args.level, limit: args.limit }, 10000, 'play');

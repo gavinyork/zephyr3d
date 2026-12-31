@@ -21,6 +21,8 @@ type Entry = {
   /** The file was changed meanwhile, and is decoded again when it is asked for */
   stale: boolean;
   loading: boolean;
+  /** Settles when the decoding going on is done */
+  done: Promise<void> | null;
 };
 
 /** Whether a file is one the audio system plays */
@@ -58,13 +60,40 @@ export class AudioAssets {
     path = currentAssetPath(path, vfs);
     let entry = this._entries.get(path);
     if (!entry) {
-      entry = { decoded: null, error: '', stale: true, loading: false };
+      entry = { decoded: null, error: '', stale: true, loading: false, done: null };
       this._entries.set(path, entry);
     }
     if (entry.stale && !entry.loading) {
-      void this.load(vfs, path, entry);
+      entry.done = this.load(vfs, path, entry);
     }
     return entry.decoded;
+  }
+  /**
+   * An audio file decoded, once it is.
+   * @throws If there is no project or the file can not be decoded
+   */
+  static async decode(path: string): Promise<DecodedAudio> {
+    const vfs = this._vfs;
+    if (!vfs) {
+      throw new Error('No project is open');
+    }
+    path = currentAssetPath(path, vfs);
+    // Again if the file changed while it was decoded
+    for (let tries = 0; tries < 3; tries++) {
+      const decoded = this.get(path);
+      const entry = this._entries.get(path)!;
+      if (decoded && !entry.stale && !entry.loading) {
+        return decoded;
+      }
+      await entry.done;
+      if (entry.decoded && !entry.stale) {
+        return entry.decoded;
+      }
+      if (entry.error && !entry.stale) {
+        throw new Error(`${path} can not be decoded: ${entry.error}`);
+      }
+    }
+    throw new Error(`${path} keeps changing`);
   }
   /** Why a file can not be decoded, empty if it can */
   static getError(path: string) {

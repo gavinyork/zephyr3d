@@ -136,3 +136,69 @@ export function encodeWav(channels: readonly Float32Array[], sampleRate: number)
   }
   return buffer;
 }
+
+/** A part of an audio file that is not silent, in sample frames; peak is the loudest sample, 0 to 1 */
+export type FoundSound = { startFrame: number; endFrame: number; peak: number };
+
+/**
+ * Finds the parts of an audio file that are not silent, such as the sounds of a file with many of them
+ * one after another: from the first sample at least as loud as the threshold to the last, the samples
+ * of all channels counted. Silences shorter than minGap do not split a sound.
+ *
+ * @param threshold - Quietest sample counted as sound, 0 to 1
+ * @param minGap - Shortest silence between two sounds, in sample frames
+ */
+export function findSounds(
+  channels: readonly Float32Array[],
+  threshold: number,
+  minGap: number
+): FoundSound[] {
+  const length = channels[0]?.length ?? 0;
+  const gap = Math.max(1, Math.round(minGap));
+  const sounds: FoundSound[] = [];
+  let start = -1;
+  let last = -1;
+  let peak = 0;
+  for (let i = 0; i < length; i++) {
+    let level = 0;
+    for (const channel of channels) {
+      const value = Math.abs(channel[i]);
+      if (value > level) {
+        level = value;
+      }
+    }
+    if (level < threshold || level === 0) {
+      continue;
+    }
+    if (start >= 0 && i - last > gap) {
+      sounds.push({ startFrame: start, endFrame: last + 1, peak });
+      start = -1;
+    }
+    if (start < 0) {
+      start = i;
+      peak = 0;
+    }
+    last = i;
+    if (level > peak) {
+      peak = level;
+    }
+  }
+  if (start >= 0) {
+    sounds.push({ startFrame: start, endFrame: last + 1, peak });
+  }
+  return sounds;
+}
+
+/** The loudest sample of any channel, 0 to 1 */
+export function getPeak(channels: readonly Float32Array[]) {
+  let peak = 0;
+  for (const channel of channels) {
+    for (let i = 0; i < channel.length; i++) {
+      const value = Math.abs(channel[i]);
+      if (value > peak) {
+        peak = value;
+      }
+    }
+  }
+  return peak;
+}

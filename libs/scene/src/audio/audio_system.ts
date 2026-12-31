@@ -460,6 +460,7 @@ export class AudioSystem extends Observable<AudioSystemEventMap> {
     const bus = this.resolveBus(opts.bus);
     if (typeof source === 'string' && opts.stream && this.canStream(source, opts)) {
       const stream = new StreamSound(this, bus, opts, source);
+      stream._sourcePath = source;
       this.setupSpatial(stream, opts);
       if (!this.ensureContext()) {
         stream._dispose('unavailable');
@@ -473,6 +474,9 @@ export class AudioSystem extends Observable<AudioSystemEventMap> {
       return stream;
     }
     const handle = new BufferSound(this, bus, opts);
+    if (typeof source === 'string') {
+      handle._sourcePath = source;
+    }
     this.setupSpatial(handle, opts);
     if (!this.ensureContext()) {
       handle._dispose('unavailable');
@@ -956,6 +960,7 @@ export class AudioSystem extends Observable<AudioSystemEventMap> {
   }
   private playBank(source: SoundBank | string, options: PlayOptions): SoundHandle {
     const handle = new BufferSound(this, this.resolveBus(options.bus), options);
+    handle._sourcePath = source instanceof SoundBank ? source.path : source;
     this.setupSpatial(handle, options);
     if (!this.ensureContext()) {
       handle._dispose('unavailable');
@@ -1027,7 +1032,7 @@ export class AudioSystem extends Observable<AudioSystemEventMap> {
       distanceSq: h._spatial?.distanceSq ?? 0,
       order: h._startOrder,
       priority: h._priority,
-      volume: h._heardVolume,
+      volume: h.heardVolume,
       handle: h
     });
     const incoming = entry(handle);

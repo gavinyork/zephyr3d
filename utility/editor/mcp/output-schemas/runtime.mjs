@@ -246,6 +246,58 @@ export default {
     error_count: int('Errors logged since the session started'),
     warning_count: int('Warnings logged since the session started')
   }),
+  play_audio_state: result({
+    frame: int('Frames played so far'),
+    time: num('Simulated time played so far, in seconds'),
+    state: str('Audio output: running, locked (waits for the player to click), suspended, interrupted or unavailable'),
+    held_back: bool('Whether sounds are kept silent because the output does not run'),
+    playing_count: int('Sounds using a voice'),
+    max_voices: int('Most sounds that use a voice at once'),
+    listener: obj(
+      {
+        position: vec('Where it hears directions from [x, y, z]'),
+        forward: vec('Direction it faces [x, y, z]'),
+        hearing_position: vec('Where distances are measured from [x, y, z]'),
+        target: obj({ id: str('Persistent id'), name: str('Name') }, 'Node it follows, null for the camera'),
+        hearing_target: obj({ id: str('Persistent id'), name: str('Name') }, 'Node distances are measured from')
+      },
+      'The listener'
+    ),
+    sounds: arr(
+      obj({
+        id: int('Number of the sound, in the order sounds were asked to play'),
+        source: str('Audio file or sound bank asked to play'),
+        cue: str('Cue of the sound bank, null for files'),
+        music: bool('Whether it is the music of the music player'),
+        state: str('pending (loading or waiting for the output), playing, paused or stopping'),
+        bus: str('Bus it plays through'),
+        volume: num('Its volume'),
+        heard_volume: num('Its volume where the listener is, distance and direction included, before buses'),
+        loop: bool('Whether it repeats'),
+        time: num('Seconds played within the part it plays'),
+        duration: num('Length of the part it plays in seconds, 0 until known'),
+        streaming: bool('Whether it is streamed from its file'),
+        spatial: bool('Whether it is a 3D sound'),
+        virtual: bool('Whether a repeating 3D sound plays on unheard, out of range or crowded out'),
+        position: vec('Where a 3D sound is [x, y, z]'),
+        distance: num('Meters from where the listener hears, 3D sounds'),
+        node: obj({ id: str('Persistent id'), name: str('Name') }, 'Node a 3D sound follows')
+      }),
+      'Sounds that have not ended, oldest first'
+    ),
+    sound_count: int('Sounds that have not ended'),
+    truncated: bool('Whether there are more sounds than were listed'),
+    buses: arr(
+      obj({
+        name: str('Name'),
+        parent: str('Bus it plays into, null for Master'),
+        volume: num('Its volume'),
+        effective_volume: num('Its volume right now, muting and the buses it plays into included'),
+        muted: bool('Whether it is muted')
+      }),
+      'All buses, Master first'
+    )
+  }),
 
   editor_frame_timing: result({
     frames: int('Frames measured'),

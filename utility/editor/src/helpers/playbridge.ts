@@ -17,6 +17,7 @@ import { canvasToDataUrl, captureOnNextFrame, flushPendingCaptures } from './cap
 import { encodeBridgeResult, getNodeClassName, serializeEditablePropertyValue } from './mcpbridge';
 import { findMcpNode, mcpNodeId } from './mcpnodeid';
 import { getObjectEditableProperties } from './mcppropertyupdates';
+import { describeAudioState } from './playaudio';
 import { findStickPoints, findUIPoint, queryUI, setUIValue } from './playui';
 
 export type PlayMode = 'step' | 'realtime';
@@ -397,6 +398,13 @@ class PlaySession {
           return this.input(params);
         case 'play_query':
           return this.query(params);
+        case 'play_audio_state':
+          return {
+            frame: this._frame,
+            time: Number(this._time.toFixed(6)),
+            ...describeAudioState(params),
+            err: null
+          };
         default:
           return { err: `Unknown play request ${method}` };
       }

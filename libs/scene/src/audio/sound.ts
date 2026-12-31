@@ -53,6 +53,8 @@ export abstract class SoundHandle extends Observable<SoundEventMap> {
   _concurrencyName: Nullable<string>;
   /** @internal The group it counts in while playing */
   _group: Nullable<ConcurrencyGroupState>;
+  /** @internal VFS path of the file or sound bank asked to play, empty for a clip given */
+  _sourcePath: string;
   /** @internal */
   protected _options: Readonly<PlayOptions>;
   /** @internal */
@@ -130,6 +132,7 @@ export abstract class SoundHandle extends Observable<SoundEventMap> {
     this._spatial = null;
     this._concurrencyName = options.concurrency ?? null;
     this._group = null;
+    this._sourcePath = '';
     this._rateScale = 1;
     this._virtual = false;
     this._virtualFrom = 0;
@@ -196,6 +199,32 @@ export abstract class SoundHandle extends Observable<SoundEventMap> {
   /** Bus the sound plays through */
   get bus() {
     return this._bus;
+  }
+  /**
+   * What was asked to play: the VFS path of the audio file or sound bank, or the name of the clip
+   * given.
+   */
+  get source(): string {
+    return this._sourcePath || (this.clip?.name ?? '');
+  }
+  /** Cue of the sound bank played, null when it is not a part of a bank */
+  get cue(): Nullable<string> {
+    return this._options.cue ?? null;
+  }
+  /**
+   * How loud the sound is where the listener hears it: its volume, times how much a 3D sound fades
+   * with distance and direction, before the volumes of buses. 0 for a 3D sound in another scene than
+   * the listener.
+   */
+  get heardVolume(): number {
+    return this._volume * (this._spatial?.gain ?? 1);
+  }
+  /**
+   * Distance in meters from where the listener hears to a 3D sound, as of the last frame it played;
+   * null for other sounds.
+   */
+  get distance(): Nullable<number> {
+    return this._spatial ? Math.sqrt(this._spatial.distanceSq) : null;
   }
   /** Why the sound ended, once it did: what {@link SoundHandle.ended} resolves to. */
   get endReason() {
@@ -415,10 +444,6 @@ export abstract class SoundHandle extends Observable<SoundEventMap> {
     if (Math.abs(scale - this._rateScale) > (this.streaming ? STREAM_RATE_EPSILON : RATE_EPSILON)) {
       this.changeRate(this._pitch, scale);
     }
-  }
-  /** @internal Volume heard, distance included, for concurrency rules */
-  get _heardVolume() {
-    return this._volume * (this._spatial?.gain ?? 1);
   }
   /** @internal Ends the sound at once */
   _dispose(reason: SoundEndReason = 'disposed') {

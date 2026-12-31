@@ -423,6 +423,8 @@ describe('3D sounds', () => {
     const pan = panGainOf(handle);
     expect(pan.connections[0]).toBe(panner);
     expect(pan.gain.value).toBeCloseTo(1 - 6 / 36);
+    expect(handle.distance).toBeCloseTo(10);
+    expect(handle.heardVolume).toBeCloseTo(1 - 6 / 36);
     // Set at once when built
     expect(pan.gain.calls.map((c) => c[0])).toEqual(['cancel', 'set']);
     // Turning to face it: it is ahead, the panner glides there
@@ -434,7 +436,13 @@ describe('3D sounds', () => {
     system.listener.setManual(new Vector3(-12, 0, 0), new Vector3(1, 0, 0));
     system._update(1);
     expect(pan.gain.value).toBeCloseTo(0.5);
+    expect(handle.distance).toBeCloseTo(22);
+    expect(handle.heardVolume).toBeCloseTo(0.5);
     expect(handle.position!.x).toBe(10);
+    // A clip given has no path, and other sounds no distance
+    expect(handle.source).toBe(handle.clip!.name);
+    expect(handle.cue).toBeNull();
+    expect(system.play(clip(2)).distance).toBeNull();
   });
   test('HRTF panning', async () => {
     const { system } = await running();
@@ -756,10 +764,15 @@ describe('sound banks', () => {
     expect(handle.volume).toBeCloseTo(0.4);
     expect(handle.bus.name).toBe('UI');
     expect(handle.duration).toBe(1);
+    expect(handle.source).toBe('/ui.zsnd');
+    expect(handle.cue).toBe('hover');
+    expect(handle.heardVolume).toBeCloseTo(0.4);
     // Loaded now: plays at once, repeating within the cue
     const bank = system.getLoadedBank('/ui.zsnd')!;
     const engine = system.play(bank, { cue: 'engine' });
-    const source = lastSource();
+    expect(engine.source).toBe('/ui.zsnd');
+    expect(system.play('/ui.ogg').source).toBe('/ui.ogg');
+    const source = FakeSource.all[1];
     expect(engine.loop).toBe(true);
     expect(source.loop).toBe(true);
     expect(source.loopStart).toBe(5);

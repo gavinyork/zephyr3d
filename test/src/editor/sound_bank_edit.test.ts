@@ -12,6 +12,8 @@ import {
 import { probeAudioFormat } from '../../../utility/editor/src/helpers/audioinfo';
 import {
   encodeWav,
+  findSounds,
+  getPeak,
   getCueNames,
   getPackedCueTimes,
   mixChannels,
@@ -258,5 +260,24 @@ describe('packing audio files into a sound bank', () => {
     const view = new DataView(wav);
     expect([wav.byteLength, view.getUint32(4, true), view.getUint32(40, true)]).toEqual([44 + 16, 52, 16]);
     expect([...new Int16Array(wav, 44, 8)]).toEqual([0, 16384, 32767, -16384, -32768, 0, 32767, 0]);
+  });
+
+  test('the sounds of a recording found between its silences', () => {
+    const left = new Float32Array(100);
+    const right = new Float32Array(100);
+    // A sound on the left, one on the right with a short dip inside, and noise below the threshold
+    left.fill(0.5, 10, 20);
+    right.fill(0.25, 40, 50);
+    right.fill(0.8, 53, 60);
+    left.fill(0.005, 70, 90);
+    const sounds = findSounds([left, right], 0.01, 5);
+    expect(sounds).toEqual([
+      { startFrame: 10, endFrame: 20, peak: 0.5 },
+      { startFrame: 40, endFrame: 60, peak: Math.fround(0.8) }
+    ]);
+    // A dip as long as the gap splits the sound
+    expect(findSounds([right], 0.01, 3).map(({ startFrame }) => startFrame)).toEqual([40, 53]);
+    expect(findSounds([new Float32Array(10)], 0, 1)).toEqual([]);
+    expect(getPeak([left, right])).toBe(Math.fround(0.8));
   });
 });

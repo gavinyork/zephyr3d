@@ -85,6 +85,7 @@ import { getAssetInfo, searchAssets } from './mcpassetquery';
 import { callAssetReferenceTool } from './mcpassetreferences';
 import { AssetReferenceService } from '../core/services/assetreferences';
 import { generateTexture } from './mcptexture';
+import { callAudioTool } from './mcpaudio';
 import { callUITool } from './mcpui';
 import { saveAllSessions } from '../core/services/editedassets';
 import { LanguageSessions } from '../core/services/languagesessions';
@@ -3536,6 +3537,10 @@ ${err.stack}`
       return await getAssetInfo(params);
     case 'texture_generate':
       return await generateTexture(params);
+    case 'audio_get_info':
+    case 'audio_pack_bank':
+      // Cue fields are given as they are in the file
+      return new VerbatimJson((await callAudioTool(method, params)) as JsonValue);
     case 'ui_create':
     case 'ui_get_tree':
     case 'ui_edit':

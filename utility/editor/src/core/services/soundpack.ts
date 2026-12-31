@@ -45,14 +45,22 @@ export async function findSoundPackConflicts(bankPath: string): Promise<string[]
  * @param paths - The audio files, in the order they are put in
  * @param bankPath - Path of the sound bank; the WAV file is beside it, of the same name
  * @param onProgress - Told how many files were read
- * @returns The files made, and the names of the cues in the order of the files
+ * @returns The files made, the cues in the order of the files, and the length, channels and rate of the
+ *   audio file
  */
 export async function packSoundBank(
   paths: readonly string[],
   bankPath: string,
   settings: SoundPackSettings,
   onProgress?: (done: number, total: number) => void
-): Promise<{ bank: string; audio: string; cues: string[] }> {
+): Promise<{
+  bank: string;
+  audio: string;
+  cues: { name: string; start: number; end: number }[];
+  duration: number;
+  channels: number;
+  sampleRate: number;
+}> {
   const vfs = ProjectService.VFS;
   const sources = paths.map((path) => currentAssetPath(path));
   const notAudio = sources.find((path) => !isAudioPath(path));
@@ -87,5 +95,12 @@ export async function packSoundBank(
   const cues = pack.cues.map((cue) => ({ name: cue.name, ...getPackedCueTimes(cue, pack.sampleRate) }));
   await writeAsset(audio, encodeWav(pack.channels, pack.sampleRate), vfs);
   await writeAsset(bank, writeSoundBank({ source: audio, cues }), vfs);
-  return { bank, audio, cues: names };
+  return {
+    bank,
+    audio,
+    cues,
+    duration: (pack.channels[0]?.length ?? 0) / pack.sampleRate,
+    channels: pack.channels.length,
+    sampleRate: pack.sampleRate
+  };
 }
