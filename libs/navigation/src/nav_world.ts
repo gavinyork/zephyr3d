@@ -241,16 +241,21 @@ export class RecastNavigation implements NavigationWorld {
   findPath(start: Vector3, end: Vector3, options?: NavQueryOptions): NavPath | null {
     return this.route(start, end, options)?.path ?? null;
   }
-  findRoute(start: Vector3, end: Vector3, options: NavQueryOptions) {
-    return this.route(start, end, options);
+  findRoute(start: Vector3, end: Vector3, options: NavQueryOptions, avoided: ReadonlySet<NavLink>) {
+    return this.route(start, end, options, avoided);
   }
-  private route(start: Vector3, end: Vector3, options?: NavQueryOptions): NavRoute | null {
+  private route(
+    start: Vector3,
+    end: Vector3,
+    options?: NavQueryOptions,
+    avoided?: ReadonlySet<NavLink>
+  ): NavRoute | null {
     let best: NavRoute | null = null;
     let left = Infinity;
     for (const mesh of this.choose(start, options)) {
       const from = mesh.locate(start, options?.searchExtent, options?.areaCosts);
       const to = from && mesh.locate(end, options?.searchExtent, options?.areaCosts);
-      const route = to && mesh.route(from, to, options?.areaCosts);
+      const route = to && mesh.route(from, to, options?.areaCosts, avoided);
       if (route) {
         const { path } = route;
         if (path.complete) {

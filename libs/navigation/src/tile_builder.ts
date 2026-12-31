@@ -102,8 +102,8 @@ export interface TileOutput {
 
 /** Highest a span of voxels can start or end */
 const MAX_VOXEL_HEIGHT = 8191;
-/** Regions with less ground than a square of this many voxels are dropped */
-const MIN_REGION_SIZE = 8;
+/** Regions with less ground than this many voxels are dropped: none, as a character can stand on any */
+const MIN_REGION_VOXELS = 0;
 /** Regions with less ground than a square of this many voxels are joined with others if possible */
 const MERGE_REGION_SIZE = 20;
 /** How far the outline may be from the voxels it follows, in voxels */
@@ -293,7 +293,7 @@ export function buildTile(input: TileInput): TileOutput | null {
 
     if (
       !buildDistanceField(context, open) ||
-      !buildRegions(context, open, border, MIN_REGION_SIZE ** 2, MERGE_REGION_SIZE ** 2)
+      !buildRegions(context, open, border, MIN_REGION_VOXELS, MERGE_REGION_SIZE ** 2)
     ) {
       fail(input, 'out of memory');
     }

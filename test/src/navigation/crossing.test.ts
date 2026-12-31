@@ -421,3 +421,228 @@ describe('an agent on a link', () => {
     expect(Math.max(...steps)).toBeLessThan(3.7);
   });
 });
+
+describe('a link with room for a few', () => {
+  /** Some walkers on their way through a door from both sides, with who is on it at most and in what order */
+  async function crowd(capacity: number, places: number[][], seconds = 40) {
+    const { scene, door } = await wall();
+    door.capacity = capacity;
+    const walkers = places.map((at) => walker(scene, at));
+    const order: number[] = [];
+    door.on('linkstart', (crossing) => {
+      order.push(walkers.findIndex(({ agent }) => agent === crossing.agent));
+    });
+    const moves = walkers.map(({ agent, node }, i) =>
+      watch(agent.moveTo(v3(-Math.sign(node.position.x) * 6, 0, i * 1.3 - 3)))
+    );
+    let most = 0;
+    let nearest = Infinity;
+    await run(
+      scene,
+      seconds,
+      () => moves.every((move) => move.result),
+      () => {
+        const on = walkers.filter(({ agent }) => agent.crossing);
+        most = Math.max(most, on.length);
+        for (const { node } of on) {
+          for (const other of walkers) {
+            if (other.node !== node) {
+              nearest = Math.min(nearest, flat(other.node.position, node.position));
+            }
+          }
+        }
+      }
+    );
+    return { results: moves.map((move) => move.result), most, order, nearest };
+  }
+
+  test.each([1, 2])('takes %i at a time, in the order they came', async (capacity) => {
+    const places = [0, 1, 2, 3, 4].map((i) => [-3 - i, 0, (i % 2) - 0.5]);
+    const { results, most, order, nearest } = await crowd(capacity, places);
+    expect(results).toEqual(places.map(() => 'reached'));
+    expect([most, order]).toEqual([capacity, [0, 1, 2, 3, 4]]);
+    if (capacity === 1) {
+      // Nobody stands where someone gets on or off it
+      expect(nearest).toBeGreaterThan(0.55);
+    }
+  });
+
+  test('takes turns with those from the other side', async () => {
+    const places = [
+      [-3, 0, 0],
+      [3.4, 0, 0],
+      [-4, 0, 0.5],
+      [4.4, 0, 0.5]
+    ];
+    const { results, most, nearest } = await crowd(1, places);
+    expect([results, most]).toEqual([places.map(() => 'reached'), 1]);
+    expect(nearest).toBeGreaterThan(0.55);
+  });
+
+  test('has others wait for as long as it takes, unless they go elsewhere or it has more room', async () => {
+    const { scene, door } = await wall();
+    door.capacity = 1;
+    const [first, second, third] = [-3, -4, -5].map((x) => walker(scene, [x, 0, 0]));
+    let open!: () => void;
+    first.agent.on('linkstart', (crossing) =>
+      crossing.waitFor(new Promise<void>((resolve) => (open = resolve)))
+    );
+    const moves = [first, second, third].map(({ agent }, i) => watch(agent.moveTo(v3(5, 0, i * 1.5))));
+    await run(scene, 12);
+    expect([moves.map((move) => move.result), !!first.agent.crossing]).toEqual([['', '', ''], true]);
+    expect([second.agent.crossing, second.agent.velocity.magnitude < 0.01]).toEqual([null, true]);
+    const [near, far] = [second, third].map(({ node }) => flat(node.position, door.start));
+    expect([near > 0.6, near < 1.1, far > near, far < 2.5]).toEqual([true, true, true, true]);
+    // The next one in line has the place of the one that has gone
+    const away = watch(second.agent.moveTo(v3(-6, 0, 5)));
+    await run(scene, 6, () => !!away.result);
+    expect(away.result).toBe('reached');
+    expect(third.agent.crossing).toBeNull();
+    door.capacity = 2;
+    await run(scene, 6, () => !!moves[2].result);
+    expect([moves[0].result, moves[2].result]).toEqual(['', 'reached']);
+    open();
+    await run(scene, 6, () => !!moves[0].result);
+    expect(moves[0].result).toBe('reached');
+  });
+
+  test('has a place again when who is on it is gone', async () => {
+    const { scene, door } = await wall();
+    door.capacity = 1;
+    const [first, second] = [-3, -4].map((x) => walker(scene, [x, 0, 0]));
+    first.agent.on('linkstart', (crossing) => crossing.takeOver());
+    void first.agent.moveTo(v3(5, 0, 0));
+    const move = watch(second.agent.moveTo(v3(5, 0, 2)));
+    await run(scene, 4);
+    expect([!!first.agent.crossing, second.agent.crossing]).toEqual([true, null]);
+    first.node.remove();
+    await run(scene, 6, () => !!move.result);
+    expect(move.result).toBe('reached');
+  });
+
+  test('counts those that a script moves, who do not wait', async () => {
+    const { scene, door } = await wall();
+    door.capacity = 1;
+    const player = walker(scene, [-4, 0, 0], { movesNode: false });
+    const other = walker(scene, [-3, 0, 0]);
+    let open!: () => void;
+    other.agent.on('linkstart', (crossing) =>
+      crossing.waitFor(new Promise<void>((resolve) => (open = resolve)))
+    );
+    const move = watch(other.agent.moveTo(v3(5, 0, 2)));
+    await run(scene, 2);
+    void player.agent.moveTo(v3(5, 0, 0));
+    await run(
+      scene,
+      4,
+      () => !!player.agent.crossing,
+      () => (player.node.position.x += player.agent.velocity.x * DT)
+    );
+    expect([!!player.agent.crossing, !!other.agent.crossing]).toEqual([true, true]);
+    open();
+    await run(scene, 6, () => !!move.result);
+    expect(move.result).toBe('reached');
+  });
+});
+
+describe('an agent that does not get across', () => {
+  test('takes another way, and that one again later', async () => {
+    const { scene, door } = await wall();
+    const other = link(scene, [-0.7, 0, 6], [0.7, 0, 6]);
+    const { agent } = walker(scene, [-4, 0, 0]);
+    const heard = listen(scene, agent, door);
+    let locked = true;
+    door.on('linkstart', (crossing) => {
+      if (locked) {
+        crossing.fail(20);
+      }
+    });
+    const used: unknown[] = [];
+    agent.on('linkend', ({ link, completed }) => {
+      used.push([link === door ? 'door' : 'other', completed]);
+    });
+    const move = watch(agent.moveTo(v3(5, 0, 0)));
+    await run(scene, 12, () => !!move.result);
+    expect([move.result, used]).toEqual([
+      'reached',
+      [
+        ['door', false],
+        ['other', true]
+      ]
+    ]);
+    expect(heard.slice(0, 4)).toEqual(['agent starts', 'link starts', 'agent breaks off', 'link breaks off']);
+    // Others know nothing of it
+    const fresh = walker(scene, [-3, 0, 0]);
+    void fresh.agent.moveTo(v3(5, 0, 0));
+    await run(scene, 0.2);
+    expect(fresh.agent.path!.links[0].link).toBe(door);
+    // Unlocked, it is the shorter way back, but only after the time
+    locked = false;
+    void agent.moveTo(v3(-5, 0, 0));
+    await run(scene, 0.1);
+    expect(agent.path!.links[0].link).toBe(other);
+    agent.stop();
+    await run(scene, 20);
+    const back = watch(agent.moveTo(v3(-5, 0, 0)));
+    await run(scene, 8, () => !!back.result);
+    expect([back.result, used.at(-1)]).toEqual(['reached', ['door', true]]);
+  });
+
+  test('ends its move if there is no other', async () => {
+    const { scene, door } = await wall();
+    const { node, agent } = walker(scene, [-3, 0, 0]);
+    let tries = 0;
+    door.on('linkstart', (crossing) => {
+      tries++;
+      crossing.fail();
+    });
+    const move = watch(agent.moveTo(v3(5, 0, 0)));
+    await run(scene, 8, () => !!move.result);
+    expect([move.result, tries, node.position.x < -0.5]).toEqual(['unreachable', 1, true]);
+  });
+
+  test('tries again after a while if it goes after someone', async () => {
+    const { scene, door } = await wall();
+    const { agent, node } = walker(scene, [-3, 0, 0]);
+    const prey = walker(scene, [5, 0, 0]);
+    let tries = 0;
+    door.on('linkstart', (crossing) => {
+      if (++tries < 3) {
+        crossing.fail(1.5);
+      }
+    });
+    const move = watch(agent.moveTo(prey.node, { partial: false }));
+    await run(scene, 2);
+    expect([tries, move.result, agent.velocity.magnitude < 0.01]).toEqual([1, '', true]);
+    expect(flat(node.position, door.start)).toBeLessThan(0.3);
+    await run(scene, 12, () => !!move.result);
+    expect([tries, move.result]).toEqual([3, 'reached']);
+  });
+
+  test('goes on from where a script has left it', async () => {
+    const { scene, door } = await wall();
+    link(scene, [-0.7, 0, 6], [0.7, 0, 6]);
+    const { node, agent } = walker(scene, [-3, 0, 0]);
+    door.on('linkstart', (crossing) => {
+      crossing.takeOver();
+      node.position.setXYZ(-5, 0, 4);
+      crossing.fail();
+    });
+    const move = watch(agent.moveTo(v3(5, 0, 0)));
+    const track = follow(node);
+    await run(scene, 12, () => !!move.result, track.note);
+    expect(move.result).toBe('reached');
+    const steps = track.at.slice(1).map((p, i) => flat(p, track.at[i]) / DT);
+    expect(steps.filter((speed) => speed > 4).length).toBe(1);
+  });
+
+  test('gets to the end if it is on its way there by itself', async () => {
+    const { scene, door } = await wall();
+    const { node, agent } = walker(scene, [-3, 0, 0]);
+    const move = watch(agent.moveTo(v3(5, 0, 0)));
+    await run(scene, 3, () => !!agent.crossing && node.position.x > -0.3);
+    agent.crossing!.fail();
+    await run(scene, 5, () => !!move.result);
+    expect([move.result, door.enabled]).toEqual(['reached', true]);
+  });
+});

@@ -150,6 +150,20 @@ export function getNavLinkClass(): SerializableClass {
           set(this: NavLink, value) {
             this.area = value.str[0];
           }
+        },
+        {
+          name: 'Capacity',
+          description:
+            'How many characters may be on the link at once, whichever way they go. Others stand in line a little way off until it is their turn. 1 is right for a ladder; 0 lets any number on it',
+          type: 'int',
+          default: 0,
+          options: { minValue: 0, maxValue: 100 },
+          get(this: NavLink, value) {
+            value.num[0] = this.capacity;
+          },
+          set(this: NavLink, value) {
+            this.capacity = value.num[0];
+          }
         }
       ]);
     }

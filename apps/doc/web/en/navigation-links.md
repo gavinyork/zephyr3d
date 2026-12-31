@@ -64,6 +64,10 @@ Once it is across, `linkend` follows. The example counts with the two events how
 
 The doorway itself must be **closed for the nav mesh**: in the example, the door is shut while that is built. If the doorway is open, characters walk through it like anywhere else and take no notice of the door.
 
+### One at a Time
+
+For a narrow way such as a ladder or a log across a stream, set `capacity` to 1. Then only one character is on it at once, whichever way it goes. Those who come later stand in line a little way off its ends, out of the way of who gets on and off, and go in the order they came. They wait for as long as it takes and do not go another way. The default of 0 lets any number on it.
+
 ### Moves of Your Own
 
 To play an animation of climbing over, or to move the character yourself, take over in `linkstart`:
@@ -72,9 +76,11 @@ To play an animation of climbing over, or to move the character yourself, take o
 agent.on('linkstart', (crossing) => {
   crossing.takeOver();
   // Get the character from crossing.start to crossing.end, then send it on
-  playVault(agent.node, crossing).then(() => crossing.finish());
+  playVault(agent.node, crossing).then((done) => (done ? crossing.finish() : crossing.fail()));
 });
 ```
+
+When it does not get across, as it was knocked off or something is in the way, call `fail()`. The character looks for another way from where it is, and leaves this link aside for 5 seconds, or for as many as you pass to `fail`. Others are not affected. If there is no other way, the move ends as `'unreachable'`. You can also call it without taking over, such as for a character that has no key.
 
 Just to choose another animation there is no need for that. Look at `agent.crossing`, the link it is on, or `null`.
 
@@ -84,6 +90,6 @@ Just to choose another animation there is no need for that. Look at `agent.cross
 
 - On a link, characters collide with nothing. Leave no obstacles between its ends.
 - A character stopped or sent elsewhere halfway gets to the other end first.
-- Who is on a link when it is turned off still gets across. When the character itself is removed or turned off, `linkend` is sent as well, with `crossing.completed` set to `false`.
+- Who is on a link when it is turned off still gets across. When the character itself is removed or turned off, `linkend` is sent as well, with `crossing.completed` set to `false`, as it is after `fail()`.
 - There is room for 14 names of ground and links together.
 - A character after somebody who is jumping or climbing waits for them to land before it decides where to go.

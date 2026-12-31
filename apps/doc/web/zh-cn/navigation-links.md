@@ -64,6 +64,10 @@
 
 门洞本身要在导航网格里**保持关闭**：示例生成导航网格时门是关着的。如果门洞是通的，角色会当作普通的路直接走过去，不理会门。
 
+### 一次只过一个
+
+梯子、独木桥这样窄的通路，把 `capacity` 设为 1，同一时间就只有一个角色在上面，两个方向合起来算。后到的在两端稍远处按先后顺序排队，不挡上下的人；它们会一直等，不会改走别的路。默认 0 表示不限人数。
+
 ### 换成自己的动作
 
 要播放翻越动画，或者用自己的方式移动角色，就在 `linkstart` 里接管：
@@ -72,9 +76,11 @@
 agent.on('linkstart', (crossing) => {
   crossing.takeOver();
   // 自己把角色从 crossing.start 移到 crossing.end，然后让它继续走
-  playVault(agent.node, crossing).then(() => crossing.finish());
+  playVault(agent.node, crossing).then((done) => (done ? crossing.finish() : crossing.fail()));
 });
 ```
+
+没能过去就调用 `fail()`，例如半路被打了下来，或者前面有东西挡着。角色会从当前位置另找出路，5 秒内不再考虑这条连接，要改时间就传给 `fail`；别的角色不受影响。如果没有别的路，这次移动以 `'unreachable'` 结束。不接管也可以调用它，例如这个角色没有钥匙。
 
 只想切换动画时不必接管，看 `agent.crossing` 就行：它是正在过的连接，没有则为 `null`。
 
@@ -84,6 +90,6 @@ agent.on('linkstart', (crossing) => {
 
 - 角色过连接时不与任何东西碰撞，两端之间不要有障碍物。
 - 走到一半时调用 `stop()` 或派它去别处，它会先到达对面，再停下或转身。
-- 中途被关掉的连接，已经在上面的角色仍会走完。角色自己被移除或关闭时，`linkend` 照常发出，其中 `crossing.completed` 为 `false`。
+- 中途被关掉的连接，已经在上面的角色仍会走完。角色自己被移除或关闭时，`linkend` 照常发出，其中 `crossing.completed` 为 `false`；`fail()` 之后也是这样。
 - 地面和连接的名字加起来最多 14 个。
 - 追赶的目标正在跳跃或爬梯子时，追的角色会等它落地，再决定往哪走。

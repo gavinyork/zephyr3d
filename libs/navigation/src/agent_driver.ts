@@ -34,6 +34,8 @@ const LINK_RADII = 2.25;
 /** How much longer than it should take it may take to get there before it starts from where it is */
 const LINK_PATIENCE = 2;
 const LINK_GRACE = 0.5;
+/** How much farther from a link with no room the next one stops for each who stands in line already, in radii */
+const LINE_RADII = 2.25;
 
 /** How far what an agent goes after may move before the way is looked for again, in world units */
 const GOAL_TETHER = 1;
@@ -64,7 +66,13 @@ const GROUND_SPEED = 1;
 
 /** Where to look for ways, see `RecastNavigation`. */
 export interface RouteFinder {
-  findRoute(start: Vector3, end: Vector3, options: NavQueryOptions): NavRoute | null;
+  /** @param avoided - Links the way is not to lead over. */
+  findRoute(
+    start: Vector3,
+    end: Vector3,
+    options: NavQueryOptions,
+    avoided: ReadonlySet<NavLink>
+  ): NavRoute | null;
   /** The nav meshes of the scene as they are now. */
   readonly loadedMeshes: LoadedNavMesh[];
 }
@@ -84,8 +92,21 @@ interface AgentState {
   course: Course | null;
   /** The link it is on, or about to get on, by itself or carried by a script */
   crossing: Crossing | null;
+  /** Its turn on a link that has not room for everyone */
+  turn: Turn | null;
+  /** Until when it leaves links aside that it did not get across. They are only told apart, not used. */
+  avoided: WeakMap<NavLink, number>;
   /** When to look for the ground again on nav meshes it was not on */
   absent: Map<LoadedNavMesh, number>;
+}
+
+/** A place on a link, or in the line for one. */
+interface Turn {
+  link: NavLink;
+  /** Lower for those who came first */
+  number: number;
+  /** Whether it is its turn: it has a place on the link, and goes to its start */
+  hasCome: boolean;
 }
 
 /** A link being crossed. */
@@ -168,6 +189,15 @@ function isOutdated(course: Course) {
   return !path.complete || legsAhead(course).some((leg) => !leg.polygons.every((id) => mesh.isValid(id)));
 }
 
+/** The link an agent is on, or that its way leads over next. */
+function getNextLink({ agent, crossing, course }: AgentState): NavLink | null {
+  if (crossing) {
+    return crossing.shown.link;
+  }
+  const next = course && course.request === agent._request ? course.route.legs[course.leg].next : null;
+  return next?.connection.placement.link ?? null;
+}
+
 /** The character controller that carries the agent, or null while it is not simulated. */
 function getCharacter(node: SceneNode): CharacterController | null {
   const character = node.physics?.character;
@@ -199,6 +229,8 @@ export class AgentDriver {
   private _time: number;
   /** Who is the first to have its way looked for, so that all have their turn */
   private _turn: number;
+  /** How many have stood in line for links */
+  private _lineCount: number;
   /** Moves that are over, told once everyone has moved, as whoever hears of it may change anything */
   private _ended: { agent: NavAgent; request: NavMoveRequest; result: NavMoveResult }[];
   /** Links on which someone has started or ended, told likewise */
@@ -210,6 +242,7 @@ export class AgentDriver {
     this._physics = null;
     this._time = 0;
     this._turn = 0;
+    this._lineCount = 0;
     this._ended = [];
     this._crossed = [];
   }
@@ -243,6 +276,7 @@ export class AgentDriver {
     const waiting = crossing.filter((state) => state.crossing!.shown._order === 'wait');
     const states = everyone.filter((state) => !state.crossing);
     this.search(states, dt);
+    const halted = new Set(states.filter((state) => this.hasToWait(state)));
     for (const { agent, course } of states) {
       if (agent._request && course && !course.route.mesh.destroyed) {
         moving.add(course.route.mesh);
@@ -253,7 +287,12 @@ export class AgentDriver {
       for (const state of [...states, ...waiting]) {
         const member = this.join(state, mesh);
         if (member) {
-          if (state.course?.route.mesh !== mesh || !state.agent._request || state.crossing) {
+          if (
+            state.course?.route.mesh !== mesh ||
+            !state.agent._request ||
+            state.crossing ||
+            halted.has(state)
+          ) {
             crowd.clearTarget(member);
           }
           member.place(state.position, state.velocityX, state.velocityZ);
@@ -265,7 +304,7 @@ export class AgentDriver {
     for (const state of states) {
       this.leaveIfDisplaced(state, moving, dt);
       if (state.agent._request && state.course) {
-        this.follow(state, state.course, dt);
+        this.follow(state, state.course, dt, halted.has(state));
       }
     }
     for (const state of crossing) {
@@ -347,6 +386,8 @@ export class AgentDriver {
         stepped: null,
         course: null,
         crossing: null,
+        turn: null,
+        avoided: new WeakMap(),
         absent: new Map()
       };
       this._states.set(agent, state);
@@ -392,7 +433,7 @@ export class AgentDriver {
   ) {
     const { shown, mesh, connection, approach } = crossing;
     if (approach === null) {
-      return !agent.movesNode || !isDisplaced || shown._order === 'leave' || shown._order === 'finish';
+      return !agent.movesNode || !isDisplaced || ['leave', 'finish', 'fail'].includes(shown._order);
     }
     return (
       agent._request &&
@@ -455,7 +496,8 @@ export class AgentDriver {
       searches++;
       this._turn = index + 1;
       const { radius: agentRadius, areaCosts } = getNeeds(state.agent);
-      const route = this._finder.findRoute(state.position, goal, { agentRadius, areaCosts });
+      const avoided = new Set(this._scene.navLinks.filter((link) => this.avoids(state, link)));
+      const route = this._finder.findRoute(state.position, goal, { agentRadius, areaCosts }, avoided);
       if (route && (route.path.complete || request.partial)) {
         this.begin(state, request, route, goal);
       } else if (course && !(request.goal instanceof Vector3) && !course.route.mesh.destroyed) {
@@ -568,8 +610,12 @@ export class AgentDriver {
     }
   }
 
-  /** Moves an agent the way the crowd steers it, and ends the move where it is over. */
-  private follow(state: AgentState, course: Course, dt: number) {
+  /**
+   * Moves an agent the way the crowd steers it, and ends the move where it is over.
+   *
+   * @param isHalted - Whether it only stands on its way.
+   */
+  private follow(state: AgentState, course: Course, dt: number, isHalted: boolean) {
     const { agent, position } = state;
     const { route } = course;
     const node = agent.node!;
@@ -600,6 +646,12 @@ export class AgentDriver {
       }
       this.pose(state, dt);
     }
+    if (isHalted) {
+      // Which does not count for being blocked
+      course.samples = [];
+      course.nearest = null;
+      return;
+    }
     if (!isCurrent) {
       // Sent elsewhere, and the way there is still to be looked for
       return;
@@ -626,6 +678,63 @@ export class AgentDriver {
     } else if (route.path.complete && !(course.request.goal instanceof Vector3)) {
       this.track(state, course, member);
     }
+  }
+  /** Whether an agent leaves a link aside for now, as it did not get across. */
+  private avoids({ avoided }: AgentState, link: NavLink) {
+    return (avoided.get(link) ?? 0) > this._time;
+  }
+  /** Whether an agent has to stand where it is before the link its way leads over next. */
+  private hasToWait(state: AgentState) {
+    const { agent, position, course } = state;
+    const link = getNextLink(state);
+    if (state.turn?.link !== link) {
+      state.turn = null;
+    }
+    if (!link || !agent.movesNode) {
+      return false;
+    }
+    if (this.avoids(state, link)) {
+      // There is no way but this one, which it takes again later
+      return true;
+    }
+    if (link.capacity === 0) {
+      state.turn = null;
+      return false;
+    }
+    const others = [...this._states.values()].filter((other) => other !== state && other.turn?.link === link);
+    if (!state.turn) {
+      const { route, leg } = course!;
+      const { points } = route.legs[leg];
+      const { radius, height, acceleration } = getNeeds(agent);
+      const start = points[points.length - 1];
+      const inLine = others.filter(({ turn }) => !turn!.hasCome).length;
+      const braking = (state.velocityX ** 2 + state.velocityZ ** 2) / (2 * Math.max(acceleration, 1));
+      if (
+        flatDistance(position, start) >= radius * (LINK_RADII + LINE_RADII * inLine) + braking ||
+        Math.abs(position.y - start.y) >= height * HEIGHT_REACH
+      ) {
+        return false;
+      }
+      state.turn = { link, number: this._lineCount++, hasCome: false };
+    }
+    const { turn } = state;
+    if (!turn.hasCome) {
+      const users = [...this._states.values()].filter(
+        (other) => other.crossing?.shown.link === link || (other.turn?.link === link && other.turn.hasCome)
+      );
+      const isFirst = others.every((other) => other.turn!.hasCome || other.turn!.number > turn.number);
+      if (!isFirst || users.length >= link.capacity) {
+        return true;
+      }
+      turn.hasCome = true;
+      if (course!.route.mesh.crowd?.members.has(agent)) {
+        // The crowd had it stand
+        this.startPart(state, course!);
+      } else {
+        course!.searchIn = 0;
+      }
+    }
+    return false;
   }
   /** Has an agent walk up to a link and cross it. */
   private startCrossing(
@@ -687,7 +796,13 @@ export class AgentDriver {
       this._crossed.push({ type: 'linkstart', state, crossing });
       return;
     }
-    const order = shown._order;
+    // On its way by itself it gets to the end
+    const order = shown._order === 'fail' && crossing.motion ? 'go' : shown._order;
+    if (order === 'fail') {
+      position.set(node.getWorldPosition());
+      this.failCrossing(state, shown);
+      return;
+    }
     const heading = getHeading(shown.link, shown.start, shown.end);
     if (order === 'wait' || (order === 'go' && isHalted && !crossing.motion)) {
       crossing.time = 0;
@@ -791,6 +906,18 @@ export class AgentDriver {
       course.searchIn = 0;
     }
   }
+  /** Sends an agent on that did not get across a link. */
+  private failCrossing(state: AgentState, shown: NavLinkCrossing) {
+    const { agent, course } = state;
+    this.closeCrossing(state, false);
+    state.avoided.set(shown.link, this._time + shown._avoidTime);
+    state.fall = 0;
+    this.leaveCrowds(agent);
+    this.head(state, 0, 0);
+    if (course && course.request === agent._request) {
+      course.searchIn = 0;
+    }
+  }
   private breakOff(state: AgentState) {
     const { crossing } = state;
     if (crossing?.approach === null) {
@@ -803,6 +930,7 @@ export class AgentDriver {
   private closeCrossing(state: AgentState, completed: boolean) {
     const crossing = state.crossing!;
     state.crossing = null;
+    state.turn = null;
     crossing.shown._end(completed);
     state.agent._setCrossing(null);
     this._crossed.push({ type: 'linkend', state, crossing });

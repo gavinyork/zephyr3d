@@ -309,4 +309,63 @@ describe('a character on a link', () => {
     expect([back.result, controller.isGrounded]).toEqual(['reached', true]);
     expect(node.position.y).toBeCloseTo(0.04, 2);
   });
+
+  test('has the ladder for itself, while others stand clear of who gets on and off', async () => {
+    const { scene, volume } = gap(3);
+    await bake(volume);
+    const ladder = link(scene, [-1.4, 0, 0], [1.4, 3, 0], { motion: 'climb', speed: 2 });
+    ladder.capacity = 1;
+    const all = [
+      [-3, 0.1, 0.4],
+      [-3.7, 0.1, -0.4],
+      [-4.4, 0.1, 0],
+      [3, 3.1, 0]
+    ].map((at) => character(scene, at));
+    const moves = all.map(({ agent, node }, i) =>
+      watch(agent.moveTo(v3(node.position.x < 0 ? 5 : -6, node.position.x < 0 ? 3 : 0, i * 1.5 - 2)))
+    );
+    let most = 0;
+    let least = Infinity;
+    await run(
+      scene,
+      40,
+      () => moves.every(({ result }) => result),
+      () => {
+        const on = all.filter(({ agent }) => agent.crossing);
+        most = Math.max(most, on.length);
+        for (const one of on) {
+          for (const other of all) {
+            if (other !== one && Math.abs(other.node.position.y - one.node.position.y) < 1) {
+              least = Math.min(least, flat(other.node.position, one.node.position));
+            }
+          }
+        }
+      }
+    );
+    expect([moves.map(({ result }) => result), most]).toEqual([all.map(() => 'reached'), 1]);
+    expect(least).toBeGreaterThan(0.6);
+  });
+
+  test('that falls off it looks for its way from where it lands', async () => {
+    const { scene, volume } = gap(3);
+    await bake(volume);
+    link(scene, [-1.4, 0, 0], [1.4, 3, 0], { motion: 'climb' });
+    const { node, agent, controller } = character(scene, [-4, 0.1, 0]);
+    let tries = 0;
+    agent.on('linkstart', (crossing) => {
+      if (++tries === 1) {
+        crossing.takeOver();
+        node.position = v3(-1.6, 1.8, 0);
+        crossing.fail(1);
+      }
+    });
+    const lost = watch(agent.moveTo(v3(5, 3, 0), { partial: false }));
+    await run(scene, 3, () => !!lost.result);
+    expect(lost.result).toBe('unreachable');
+    await run(scene, 1.5);
+    expect([controller.isGrounded, node.position.y < 0.1]).toEqual([true, true]);
+    const move = watch(agent.moveTo(v3(5, 3, 0)));
+    await run(scene, 10, () => !!move.result);
+    expect([move.result, tries]).toEqual(['reached', 2]);
+  });
 });

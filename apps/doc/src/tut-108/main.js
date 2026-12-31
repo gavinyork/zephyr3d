@@ -118,6 +118,8 @@ myApp.ready().then(async function () {
   ladder.end = new Vector3(-2.4, 2, -9);
   ladder.motion = 'climb';
   ladder.speed = 1.2;
+  // One at a time
+  ladder.capacity = 1;
 
   // Off the terrace, which is too high to jump back up
   const drop = new NavLink(scene);

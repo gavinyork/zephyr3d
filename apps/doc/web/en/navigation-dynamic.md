@@ -18,7 +18,7 @@ The example builds no nav mesh beforehand. All of it is made from the scene once
 
 ### Waiting Until It Is Built
 
-Right after a new level was made, the nav mesh is still the old one. Wait for `whenBuilt()` before looking for places and sending characters. When several characters get random places, keep these apart, or the characters hold each other fast:
+Right after a new level was made, the nav mesh is still the old one. Wait for `whenBuilt()` before looking for places and sending characters. When several characters get random places, keep these apart, or the characters start inside each other and are pushed out:
 
 <<< @/../src/tut-109/main.js#level
 

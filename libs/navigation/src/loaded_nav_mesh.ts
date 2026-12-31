@@ -587,8 +587,42 @@ export class LoadedNavMesh {
     const closest = this.query.closestPointOnPoly(polygon, point);
     return closest.success ? toVector(closest.closestPoint) : point;
   }
-  /** The cheapest way between two locations, or one that ends as near as possible. */
-  route(from: NavLocation, to: NavLocation, costs?: AreaCosts): NavRoute | null {
+  /**
+   * The cheapest way between two locations, or one that ends as near as possible.
+   *
+   * @param avoided - Links it is not to lead over.
+   */
+  route(
+    from: NavLocation,
+    to: NavLocation,
+    costs?: AreaCosts,
+    avoided?: ReadonlySet<NavLink>
+  ): NavRoute | null {
+    const open = avoided?.size ? this.shut(avoided) : null;
+    try {
+      return this.findRoute(from, to, costs);
+    } finally {
+      open?.();
+    }
+  }
+  /** Closes some links to searches, which are the same for everyone, until the function returned is called. */
+  private shut(links: ReadonlySet<NavLink>) {
+    const closed: { polygon: number; flags: number }[] = [];
+    for (const connection of this._connections.values()) {
+      if (connection && links.has(connection.placement.link)) {
+        const { connections, tile, ref } = connection.from;
+        const index = connections.indexOf(connection);
+        if (index >= 0) {
+          // The number of its first polygon is that of the tile
+          const polygon = ref + tile.polygonCount + index;
+          closed.push({ polygon, flags: this._navMesh.getPolyFlags(polygon).flags });
+          this._navMesh.setPolyFlags(polygon, 0);
+        }
+      }
+    }
+    return () => closed.forEach(({ polygon, flags }) => this._navMesh.setPolyFlags(polygon, flags));
+  }
+  private findRoute(from: NavLocation, to: NavLocation, costs?: AreaCosts): NavRoute | null {
     const { query } = this;
     const filter = this.filters.get(costs).ways;
     let size = PATH_POINTS;

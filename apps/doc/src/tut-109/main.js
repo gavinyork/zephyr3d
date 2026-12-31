@@ -174,7 +174,7 @@ myApp.ready().then(async function () {
   function findSpot(node, home) {
     for (;;) {
       const spot = scene.navigation.findRandomPoint(home, 3);
-      // Inside each other, two characters could not get off the spot
+      // Not inside another character
       if (walkers.every((other) => other === node || Vector3.distance(other.position, spot) > 0.8)) {
         return spot;
       }

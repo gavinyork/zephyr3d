@@ -118,6 +118,23 @@ describe('the ground', () => {
     expect(nav.findPath(new Vector3(0, 0, 0), new Vector3(0, 3, 0))!.complete).toBe(false);
   });
 
+  test('lies on whatever is large enough to stand on, wherever it is', async () => {
+    const { scene, volume } = stage();
+    const places: Vector3[] = [];
+    // Steps on a wall, at all places between voxels and across the borders of tiles
+    for (let i = 0; i < 5; i++) {
+      for (let j = 0; j < 5; j++) {
+        const at = new Vector3(i * 3.63 - 7.3, 2, j * 3.57 - 7.1);
+        box(scene, [at.x, 1.9, at.z], i % 2 ? [1.3, 0.2, 1] : [0.9, 0.2, 0.9]);
+        places.push(at);
+      }
+    }
+    await bake(volume);
+    const searchExtent = new Vector3(0.1, 0.2, 0.1);
+    const missing = places.filter((at) => !scene.navigation!.findNearestPoint(at, { searchExtent }));
+    expect(missing.map((at) => `${at.x.toFixed(2)}, ${at.z.toFixed(2)}`)).toEqual([]);
+  });
+
   test('ends at the edge of the volume without keeping away from it', async () => {
     const { scene, volume } = stage();
     volume.size = new Vector3(8, 8, 6);

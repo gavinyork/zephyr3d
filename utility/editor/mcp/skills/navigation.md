@@ -92,7 +92,7 @@ export default class extends RuntimeScript<SceneNode> {
 - What moves does not count until it has stood still for half a second. Things with a dynamic or kinematic body (crates, boulders, vehicles) never count unless their `Walkability` is `obstacle`; characters never do, they avoid each other anyway.
 - With `Source` `meshes`, everything visible counts: set the model of a player who has neither a `CharacterController` nor a `NavAgent` to `ignored`, or the ground under it is closed wherever it stands.
 - Without a nav mesh, all of it is made when the game starts, such as for rooms put together at random. Otherwise run `nav_build` all the same: the game then starts with it and only builds what differs.
-- `scene.navigation.whenBuilt()` resolves once it is up to date. Await it after making a level, before asking for places in it: `await navigation.whenBuilt(); const spot = navigation.findRandomPoint(entrance, 20);`. Several characters must not be put on the same spot: with controllers that overlap, neither gets off it.
+- `scene.navigation.whenBuilt()` resolves once it is up to date. Await it after making a level, before asking for places in it: `await navigation.whenBuilt(); const spot = navigation.findRandomPoint(entrance, 20);`. Give several characters a spot each: those put inside each other are pushed apart at first.
 - A character on its way takes a shorter one that has opened only when it looks for a way again: call `agent.stop()` and `moveTo` once more where that matters.
 - For a door use a `NavLink` instead: it costs nothing to open and shut, and characters wait for it.
 
@@ -113,6 +113,8 @@ agent.on('linkstart', (crossing) => {
   void vault(agent.node, crossing).then(() => crossing.finish());
 });
 ```
+- `Capacity` 1 for a ladder or anything else as narrow: one at a time, whichever way; the others stand in line clear of its ends. 0, the default, lets any number on it.
+- When a character does not get across (knocked off, something in the way, no key), call `crossing.fail()` instead of `finish()`, also without `takeOver()`: it looks for another way from where it is and leaves this link aside for 5 seconds, or as many as passed. Never leave a crossing taken over without either: the character, and those in line, would wait forever.
 - Both the link and the agent tell of `linkstart` and `linkend`. `agent.crossing` is the link it is on, for animations: `agent.crossing?.link.motion === 'climb'`. A character stopped or sent elsewhere on a link gets to its end first.
 - On a link a character collides with nothing: put the ends where nothing is in between.
 

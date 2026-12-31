@@ -43,7 +43,8 @@ test('a link is saved', async () => {
     speed: 2,
     jumpHeight: 1.5,
     cost: 3,
-    area: 'ladder'
+    area: 'ladder',
+    capacity: 2
   } as const;
   const node = Object.assign(new NavLink(new Scene()), settings);
   node.start = new Vector3(1, 2, 3);

@@ -2,7 +2,7 @@
   "changes": [
     {
       "packageName": "@zephyr3d/scene",
-      "comment": "Add NavAreaVolume, which marks ground that costs characters more, such as water, or that they never walk on, and NavLink, which leads them where they can not walk: over a gap, down a ledge, up a ladder or through a door, one way or both. Scripts can have a character wait until a door is open, or move it across themselves. NavAgent.areaCosts and the options of a path say what each kind of ground costs one character.",
+      "comment": "Add NavAreaVolume, which marks ground that costs characters more, such as water, or that they never walk on, and NavLink, which leads them where they can not walk: over a gap, down a ledge, up a ladder or through a door, one way or both. Scripts can have a character wait until a door is open, or move it across themselves, and tell when it did not get there. NavLink.capacity has them go one at a time, as on a ladder. NavAgent.areaCosts and the options of a path say what each kind of ground costs one character.",
       "type": "minor"
     }
   ],

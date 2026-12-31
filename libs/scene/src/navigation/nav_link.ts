@@ -6,6 +6,8 @@ import type { NavAgent } from './nav_agent';
 
 /** Least cost of a link */
 const MIN_COST = 0.01;
+/** Seconds an agent leaves a link aside that it did not get across */
+const AVOID_TIME = 5;
 
 /**
  * How a {@link NavAgent} gets from one end of a {@link NavLink} to the other by itself:
@@ -80,6 +82,8 @@ export class NavLink extends NavLinkBase {
   private _cost: number;
   /** @internal */
   private _area: string;
+  /** @internal */
+  private _capacity: number;
   /**
    * Creates a link
    * @param scene - The scene to which the link belongs
@@ -95,6 +99,7 @@ export class NavLink extends NavLinkBase {
     this._jumpHeight = 0.5;
     this._cost = 1;
     this._area = '';
+    this._capacity = 0;
     this.invalidateBoundingVolume();
   }
   /** One end, on the ground, in local units. Default (0, 0, 0). */
@@ -175,6 +180,18 @@ export class NavLink extends NavLinkBase {
     this._area = val?.trim() ?? '';
   }
   /**
+   * How many agents may be on it at once, whichever way they go: 1 for a ladder. More stand in line a
+   * little way off its ends, and go on in the order they came. 0 lets any number on it. Default 0.
+   *
+   * Those that a script moves, see {@link NavAgent.movesNode}, are counted but do not wait.
+   */
+  get capacity() {
+    return this._capacity;
+  }
+  set capacity(val: number) {
+    this._capacity = Math.max(0, Math.floor(val));
+  }
+  /**
    * {@inheritDoc SceneNode.isNavLink}
    * @override
    */
@@ -221,6 +238,8 @@ export class NavLinkCrossing {
   private _waits: number;
   private _takenOver: boolean;
   private _finished: boolean;
+  private _failed: boolean;
+  private _avoidFor: number;
   private _state: 'open' | 'completed' | 'brokenOff';
   constructor(agent: NavAgent, link: NavLink, start: Vector3, end: Vector3) {
     this.agent = agent;
@@ -230,13 +249,18 @@ export class NavLinkCrossing {
     this._waits = 0;
     this._takenOver = false;
     this._finished = false;
+    this._failed = false;
+    this._avoidFor = 0;
     this._state = 'open';
   }
   /** Whether it is over, one way or the other. */
   get ended() {
     return this._state !== 'open';
   }
-  /** Whether the agent has got across. False while it is on its way, and if it was turned off or removed. */
+  /**
+   * Whether the agent has got across. False while it is on its way, if it failed, and if it was turned
+   * off or removed.
+   */
   get completed() {
     return this._state === 'completed';
   }
@@ -253,7 +277,8 @@ export class NavLinkCrossing {
   }
   /**
    * Leaves it to a script to get the character across, which moves its node, or its character
-   * controller, and then calls {@link NavLinkCrossing.finish}.
+   * controller, and then calls {@link NavLinkCrossing.finish}, or {@link NavLinkCrossing.fail} when it
+   * did not get there.
    */
   takeOver() {
     this._takenOver = true;
@@ -262,9 +287,32 @@ export class NavLinkCrossing {
   finish() {
     this._finished = true;
   }
+  /**
+   * Tells that the agent does not get across, as the door is locked or something is in the way of the
+   * climb. It looks for another way from where its node is now; without one, its move ends as it does
+   * when there is none. An agent that is on its way across by itself gets to the end.
+   *
+   * @param avoidFor - For how many seconds the agent, and no other, leaves the link aside. Default 5.
+   */
+  fail(avoidFor = AVOID_TIME) {
+    this._failed = true;
+    this._avoidFor = Math.max(0, avoidFor);
+  }
   /** What the agent is to do, for implementations of navigation. */
-  get _order(): 'go' | 'wait' | 'leave' | 'finish' {
-    return this._finished ? 'finish' : this._takenOver ? 'leave' : this._waits > 0 ? 'wait' : 'go';
+  get _order(): 'go' | 'wait' | 'leave' | 'finish' | 'fail' {
+    return this._failed
+      ? 'fail'
+      : this._finished
+        ? 'finish'
+        : this._takenOver
+          ? 'leave'
+          : this._waits > 0
+            ? 'wait'
+            : 'go';
+  }
+  /** Seconds for which the agent is to leave the link aside, for implementations of navigation. */
+  get _avoidTime() {
+    return this._avoidFor;
   }
   /** Tells that it is over, for implementations of navigation. */
   _end(completed: boolean) {
