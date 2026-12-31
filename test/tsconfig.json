@@ -23,6 +23,7 @@
       // have no node_modules to resolve through).
       "@zephyr3d/backend-null": ["../libs/backend-null/src"],
       "@zephyr3d/base": ["../libs/base/src"],
+      "@zephyr3d/character": ["../libs/character/src"],
       "@zephyr3d/modelgen": ["../libs/modelgen/src"],
       "@zephyr3d/navigation": ["../libs/navigation/src"],
       "@zephyr3d/physics": ["../libs/physics/src"],

@@ -38,6 +38,7 @@ module.exports = {
     '^@zephyr3d/modelgen$': '<rootDir>/../libs/modelgen/src',
     '^@zephyr3d/procgen$': '<rootDir>/../libs/procgen/src',
     '^@zephyr3d/navigation$': '<rootDir>/../libs/navigation/src',
+    '^@zephyr3d/character$': '<rootDir>/../libs/character/src',
     '^@zephyr3d/physics$': '<rootDir>/../libs/physics/src',
     '^@zephyr3d/physics-rapier$': '<rootDir>/../libs/physics-rapier/src',
     // The bundler build imports its .wasm as a module; tests use the build with

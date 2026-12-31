@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/character",
+      "comment": "New package: climbing, vaulting and other moves of characters. Finds what can be climbed in front of a character, without anything being marked in the level, gets characters onto and over obstacles, along ledges by the hands and up and down ladders, also when those move, and runs your own moves next to these.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@zephyr3d/character"
+}

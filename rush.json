@@ -464,6 +464,11 @@
       "shouldPublish": true
     },
     {
+      "packageName": "@zephyr3d/character",
+      "projectFolder": "libs/character",
+      "shouldPublish": true
+    },
+    {
       "packageName": "@zephyr3d/modelgen",
       "projectFolder": "libs/modelgen",
       "shouldPublish": true
