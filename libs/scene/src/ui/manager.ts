@@ -597,7 +597,7 @@ export class UIManager {
     return used;
   }
   /** Gives a pointer to the topmost document that uses it, and takes it from the others */
-  private routePointer(input: UIPointerInput) {
+  private routePointer(input: UIPointerInput, isRefresh = false) {
     const pointerId = input.pointerId ?? 0;
     if (this._drag?.pointerId === pointerId && input.type !== 'wheel') {
       if (input.type !== 'pointerdown') {
@@ -610,13 +610,13 @@ export class UIManager {
     let used = false;
     const owner = documents.find((document) => document.isPointerCaptured(pointerId));
     if (owner) {
-      used = owner.dispatchPointer(input);
+      used = owner._handlePointer(input, isRefresh);
     } else {
       for (const document of [...this._documents].reverse()) {
         if (used || !documents.includes(document)) {
           document.leavePointer(pointerId);
         } else {
-          used = document.dispatchPointer(input);
+          used = document._handlePointer(input, isRefresh);
         }
       }
     }
@@ -643,7 +643,7 @@ export class UIManager {
       // Not while keys or a gamepad are used, or the mouse lying around would take over
       !this._documents.some((document) => document.focusVisible)
     ) {
-      this.routePointer(mouse);
+      this.routePointer(mouse, true);
       this.updateCursor(mouse.pointerId);
     }
     this._hoverDirty = false;

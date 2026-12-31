@@ -19,6 +19,8 @@ const BUTTON_RADIUS: Immutable<Vector4> = new Vector4(8, 8, 8, 8);
 const CHECKBOX_SIZE: Immutable<Vector2> = new Vector2(32, 32);
 const SWITCH_SIZE: Immutable<Vector2> = new Vector2(60, 32);
 const THUMB_SIZE: Immutable<Vector2> = new Vector2(28, 28);
+const TOGGLE_SOUNDS = ['hoverSound', 'pressedSound', 'onSound', 'offSound'];
+const SLIDER_SOUNDS = ['hoverSound', 'changeSound'];
 /**
  * How far a finger has to go before it drags something, in CSS pixels
  * @internal
@@ -160,12 +162,43 @@ export class UIToggle extends UIControl {
   set markSpacing(value: number) {
     this.setStyle('markSpacing', value, 'layout');
   }
+  /** Sound to play when the user switches the toggle on */
+  get onSound() {
+    return this.getStyle('onSound', '');
+  }
+  set onSound(value: string) {
+    this.setStyle('onSound', value ?? '');
+  }
+  get onSoundCue() {
+    return this.getPartStyle('onSoundCue', ['onSound'], '');
+  }
+  set onSoundCue(value: string) {
+    this.setStyle('onSoundCue', value ?? '');
+  }
+  /** Sound to play when the user switches the toggle off, not when another one of its group is chosen */
+  get offSound() {
+    return this.getStyle('offSound', '');
+  }
+  set offSound(value: string) {
+    this.setStyle('offSound', value ?? '');
+  }
+  get offSoundCue() {
+    return this.getPartStyle('offSoundCue', ['offSound'], '');
+  }
+  set offSoundCue(value: string) {
+    this.setStyle('offSoundCue', value ?? '');
+  }
+  /** @internal */
+  get _soundNames(): readonly string[] {
+    return TOGGLE_SOUNDS;
+  }
   /** Switches the toggle as a click does */
   toggle() {
     if (this._value && this._group) {
       return;
     }
     this.value = !this._value;
+    this._makeSound(this._value ? 'onSound' : 'offSound');
     this.dispatchEvent('change');
     this.dispatchEvent('commit');
   }
@@ -434,6 +467,39 @@ export class UISlider extends UIProgressBar {
   set focusedBorderWidth(value: number) {
     this.setStyle('focusedBorderWidth', value);
   }
+  /** Sound to play when the mouse is moved over the slider, and when it is chosen with keys or a gamepad */
+  get hoverSound() {
+    return this.getStyle('hoverSound', '');
+  }
+  set hoverSound(value: string) {
+    this.setStyle('hoverSound', value ?? '');
+  }
+  get hoverSoundCue() {
+    return this.getPartStyle('hoverSoundCue', ['hoverSound'], '');
+  }
+  set hoverSoundCue(value: string) {
+    this.setStyle('hoverSoundCue', value ?? '');
+  }
+  /**
+   * Sound to play when the user has chosen another value: once when the thumb is let go of, and with each
+   * press of a key. On a slider for the volume it tells how loud that is.
+   */
+  get changeSound() {
+    return this.getStyle('changeSound', '');
+  }
+  set changeSound(value: string) {
+    this.setStyle('changeSound', value ?? '');
+  }
+  get changeSoundCue() {
+    return this.getPartStyle('changeSoundCue', ['changeSound'], '');
+  }
+  set changeSoundCue(value: string) {
+    this.setStyle('changeSoundCue', value ?? '');
+  }
+  /** @internal */
+  get _soundNames(): readonly string[] {
+    return SLIDER_SOUNDS;
+  }
   /** Opacity of the slider while it is not enabled */
   get disabledOpacity() {
     return this.getStyle('disabledOpacity', 0.45);
@@ -455,6 +521,7 @@ export class UISlider extends UIProgressBar {
   }
   paint(painter: UIPainter): void {
     super.paint(painter);
+    this.loadSounds();
     const { x: width, y: height } = this.thumbSize;
     const bar = this.getBarRect();
     const forward = this.direction === 'right' || this.direction === 'down';
@@ -511,7 +578,7 @@ export class UISlider extends UIProgressBar {
           this._drag = 'none';
           this.invalidatePaint();
           if (this.value !== this._valueBefore) {
-            this.dispatchEvent('commit');
+            this.commit();
           }
         }
         break;
@@ -563,8 +630,14 @@ export class UISlider extends UIProgressBar {
   }
   private chooseByKey(value: number) {
     if (this.choose(value)) {
-      this.dispatchEvent('commit');
+      this.commit();
     }
+  }
+  /** The user is done with a change */
+  private commit() {
+    this.dispatchEvent('commit');
+    // After the event, for a new volume to be heard
+    this._makeSound('changeSound');
   }
   /** Sets the nearest value the user can choose */
   private choose(value: number) {

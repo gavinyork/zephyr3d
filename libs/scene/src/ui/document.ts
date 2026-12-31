@@ -24,6 +24,7 @@ import { UIPainter } from './painter';
 import { UICanvas } from './panels';
 import { QuadBatch } from './quad_batch';
 import { UISafeArea } from './safe_area';
+import { playUISound } from './sound';
 import type { UITheme, UIThemeStyles } from './theme';
 import { UITouchControls } from './touch_controls';
 import { UITransitions } from './transitions';
@@ -55,6 +56,9 @@ type PointerState = {
   captured: Nullable<UIElement>;
   /** Whether releasing it on that element is a click */
   clicks: boolean;
+  /** Where the pointer was last, in pixels */
+  x: number;
+  y: number;
   /** The element that is dragged once the pointer moves far enough, null when there is none */
   drag: Nullable<{
     source: UIElement;
@@ -131,6 +135,8 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
   private readonly _missingRegions: Set<string> = new Set();
   private readonly _fonts: Map<string, Resource<FontAsset>> = new Map();
   private readonly _themes: Map<string, Resource<UITheme>> = new Map();
+  /** The sounds that were loaded or are on their way, and whether they can be played */
+  private readonly _sounds: Map<string, boolean> = new Map();
   private readonly _loading: Set<Promise<void>> = new Set();
   /** @internal */
   readonly _transitions = new UITransitions();
@@ -421,11 +427,12 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
       this._atlases.clear();
       this._fonts.clear();
       this._themes.clear();
+      this._sounds.clear();
     }
   }
   /**
-   * Loads images, image atlases, fonts, themes and interfaces shown by a {@link UIInstance} again. To call
-   * after their files were changed, and after {@link AssetManager.invalidateAsset}.
+   * Loads images, image atlases, fonts, themes, sounds and interfaces shown by a {@link UIInstance} again. To
+   * call after their files were changed, and after {@link AssetManager.invalidateAsset}.
    *
    * @param path - Path of the file
    * @returns Whether the document uses it
@@ -450,6 +457,13 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
           forEach(this._root, (element) => resource.waiting!.add(element));
           this.startLoading(resources, key, resource);
         }
+      }
+    }
+    for (const key of [...this._sounds.keys()]) {
+      if (VFS.resolvePath(key) === wanted) {
+        used = true;
+        this._sounds.delete(key);
+        this.preloadSound(key);
       }
     }
     return used;
@@ -773,6 +787,15 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
    * @returns Whether the document used it. If not, it can go to what is behind the document.
    */
   dispatchPointer(input: UIPointerInput): boolean {
+    return this._handlePointer(input);
+  }
+  /**
+   * The same as {@link UIDocument.dispatchPointer}
+   *
+   * @param isRefresh - Whether the pointer did nothing, but there may be something else under it now
+   * @internal
+   */
+  _handlePointer(input: UIPointerInput, isRefresh = false): boolean {
     const pointerId = input.pointerId ?? 0;
     if (input.type !== 'wheel' && this._drag?.pointerId === pointerId) {
       if (input.type !== 'pointerdown') {
@@ -799,15 +822,31 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
     }
     let state = this._pointers.get(pointerId);
     if (!state) {
-      state = { isTouch: pointerType !== 'mouse', hovered: [], captured: null, clicks: false, drag: null };
+      state = {
+        isTouch: pointerType !== 'mouse',
+        hovered: [],
+        captured: null,
+        clicks: false,
+        x: NaN,
+        y: NaN,
+        drag: null
+      };
       this._pointers.set(pointerId, state);
     }
     const captured = state.captured;
+    // What comes to a mouse that lies still, as an entry of a list that is scrolled, makes no sound
+    const isMoved = !isRefresh && (input.x !== state.x || input.y !== state.y);
+    state.x = input.x;
+    state.y = input.y;
     // A pressed pointer is only over the element it was pressed on, or over nothing
     const over = captured ? (hit && contains(captured, hit) ? captured : null) : hit;
     switch (input.type) {
       case 'pointermove': {
+        const { hovered } = state;
         this.setHovered(state, over, init);
+        if (isMoved && !state.isTouch && !captured) {
+          this.makeSound(over, 'hoverSound', false, hovered);
+        }
         if (pointerType === 'mouse') {
           this.setFocusVisible(false);
         }
@@ -831,6 +870,7 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
         if (this._modal) {
           this.focusedElement = findInPath(hit, isFocusable);
         }
+        this.makeSound(hit, 'pressedSound');
         const event = new UIPointerEvent('pointerdown', hit, init);
         this.dispatch(event);
         const source = event.button === 0 && state.captured === hit ? findDragSource(event) : null;
@@ -959,8 +999,11 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
   /** @param end - Does not get the event, nor do its parents */
   private dispatch(event: UIPointerEvent, end: Nullable<UIElement> = null) {
     const isClick = event.type === ('click' satisfies UIPointerEventType);
-    if (isClick && !event.target.enabledInTree) {
-      return;
+    if (isClick) {
+      if (!event.target.enabledInTree) {
+        return;
+      }
+      this.makeSound(event.target, 'clickSound');
     }
     for (
       let element: Nullable<UIElement> = event.target;
@@ -976,6 +1019,26 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
       element.dispatchEvent(event.type, event);
       if (event.propagationStopped || element.disposed) {
         return;
+      }
+    }
+  }
+  /**
+   * Makes a sound of the control the user does something with: the innermost one, so that a button in another
+   * one is heard alone.
+   *
+   * @param target - The control or something in it
+   * @param except - Controls that are not to be heard
+   */
+  private makeSound(
+    target: Nullable<UIElement>,
+    name: string,
+    isPress = true,
+    except: readonly UIElement[] = []
+  ) {
+    if (target?.enabledInTree) {
+      const control = findInPath(target, (element) => element._soundNames.length > 0);
+      if (control && !except.includes(control)) {
+        control._makeSound(name, isPress);
       }
     }
   }
@@ -1069,6 +1132,12 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
     if (x === 0 && y === 0) {
       return false;
     }
+    const old = this._focused;
+    const used = this.moveFocus(x, y, step);
+    this.makeFocusSound(old);
+    return used;
+  }
+  private moveFocus(x: number, y: number, step: boolean): boolean {
     this.updateLayout();
     const direction: UINavigationDirection =
       Math.abs(x) > Math.abs(y) ? (x > 0 ? 'right' : 'left') : y > 0 ? 'down' : 'up';
@@ -1110,11 +1179,19 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
     const next = this._focused
       ? candidates[(index + (backwards ? count - 1 : 1)) % count]
       : this.findDefaultFocus();
+    const old = this._focused;
     this.setFocusVisible(true);
     this.focusedElement = next ?? null;
     this.revealFocus();
+    this.makeFocusSound(old);
     next?.onTabFocus();
     return !!next;
+  }
+  /** What the user chooses with keys or a gamepad is heard as if the mouse came to it */
+  private makeFocusSound(old: Nullable<UIElement>) {
+    if (this._focused !== old) {
+      this.makeSound(this._focused, 'hoverSound');
+    }
   }
   /** Gives the focus to the element that gets it first, and shows it */
   focusDefault() {
@@ -1166,6 +1243,7 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
       if (this._focused && this._activated !== this._focused) {
         this._activated = this._focused;
         this.updatePressed(this._activated);
+        this.makeSound(this._activated, 'pressedSound');
       }
       return !!this._focused;
     }
@@ -1527,6 +1605,39 @@ export class UIDocument extends Observable<UIDocumentEventMap> implements IDispo
         return new DRef<Texture2D>(texture);
       })?.get() ?? null
     );
+  }
+  /**
+   * Loads a sound an element is going to make
+   * @internal
+   */
+  _loadSound(path: string) {
+    path = this.currentLocale.asset(path);
+    if (path && !this.designMode && !this._sounds.has(path)) {
+      this.preloadSound(path);
+    }
+  }
+  private preloadSound(path: string) {
+    const audio = getApp()?.engine?.audio;
+    if (audio) {
+      this._sounds.set(path, true);
+      void audio.preload([path]).then(([clip]) => {
+        if (!clip && this._sounds.has(path)) {
+          // The reason was told, and would be again each time it is played
+          this._sounds.set(path, false);
+        }
+      });
+    }
+  }
+  /**
+   * Plays a sound of an element
+   * @internal
+   */
+  _playSound(path: string, cue: string, isPress: boolean) {
+    path = this.currentLocale.asset(path);
+    const audio = getApp()?.engine?.audio;
+    if (audio && !this.designMode && this._sounds.get(path) !== false) {
+      playUISound(audio, path, cue, isPress);
+    }
   }
   /** @internal */
   _getFonts(font: string, family: string, weight: number, italic: boolean, element: UIElement): GlyphFont[] {
