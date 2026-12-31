@@ -130,6 +130,7 @@ async function build(
   }
   const grid = gridOf(bounds, settings);
   const sourceHash = fromScene ? geometry.hash(grid) : '';
+  const areas = geometry.areas;
   const divider = geometry.divide(grid);
   const count = grid.columns * grid.rows;
   const workers =
@@ -167,6 +168,7 @@ async function build(
     boundsMin: grid.boundsMin,
     boundsMax: grid.boundsMax,
     tiles: built,
+    areas,
     sourceHash
   });
 }

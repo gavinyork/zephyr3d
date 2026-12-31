@@ -21,6 +21,18 @@ export interface NavMeshSettings {
 }
 
 /**
+ * A kind of ground of a {@link NavMeshData} other than the ordinary, see {@link NavAreaVolume}.
+ *
+ * @public
+ */
+export interface NavMeshArea {
+  /** Its name, empty for one without. */
+  name: string;
+  /** How many times its length a way through it counts. */
+  cost: number;
+}
+
+/**
  * One tile of a {@link NavMeshData}.
  *
  * @public
@@ -46,6 +58,7 @@ export interface NavMeshDataInit {
   boundsMin: [number, number, number];
   boundsMax: [number, number, number];
   tiles: NavMeshTile[];
+  areas?: NavMeshArea[];
   sourceHash?: string;
 }
 
@@ -69,6 +82,8 @@ export class NavMeshData {
   readonly boundsMax: readonly [number, number, number];
   /** The tiles that have any ground to walk on. */
   readonly tiles: readonly NavMeshTile[];
+  /** The kinds of ground in it, besides the ordinary. */
+  readonly areas: readonly Readonly<NavMeshArea>[];
   /**
    * What tells apart the scenes and settings nav meshes are made from, which is how
    * `isNavMeshUpToDate` of `@zephyr3d/navigation` knows about changes. Empty for one that was not
@@ -80,6 +95,7 @@ export class NavMeshData {
     this.boundsMin = [...init.boundsMin];
     this.boundsMax = [...init.boundsMax];
     this.tiles = [...init.tiles];
+    this.areas = (init.areas ?? []).map((area) => ({ ...area }));
     this.sourceHash = init.sourceHash ?? '';
   }
   /** Corner the tiles are counted from, in world space. */

@@ -1,7 +1,11 @@
 import type { Vector3 } from '@zephyr3d/base';
 import type { NavAgent, NavAvoidance } from '@zephyr3d/scene';
+import type { AreaCosts, NavFilters } from './nav_filters';
 import type { NavMesh } from './recast_bundle';
 import { Crowd, Raw } from './recast_bundle';
+
+/** Filters a crowd has, DT_CROWD_MAX_QUERY_FILTER_TYPE */
+const FILTER_COUNT = 16;
 
 /** Agents there is room for at first; twice as many whenever there are more */
 const FIRST_CAPACITY = 32;
@@ -33,6 +37,24 @@ const TARGET_VALID = 2;
 /** `dtStraightPathFlags` of the last corner of a way */
 const PATH_END = 2;
 
+// dtLocalBoundary, the edges around an agent, which it has no functions to get at:
+// struct { float center[3]; struct { float ends[6], score; } segments[8]; int count; ... }
+const FIRST_SEGMENT = 3;
+const SEGMENT_SIZE = 7;
+const SEGMENT_COUNT = FIRST_SEGMENT + 8 * SEGMENT_SIZE;
+/** Edges this many radii around its target do not count for an agent */
+const OPEN_RADII = 3;
+
+/** The square of how far it is from a point to a line between two others, seen from above. */
+function squaredDistance(x: number, z: number, line: Float32Array) {
+  const [startX, , startZ, endX, , endZ] = line;
+  const [alongX, alongZ] = [endX - startX, endZ - startZ];
+  const length = alongX ** 2 + alongZ ** 2;
+  const t = length > 0 ? ((x - startX) * alongX + (z - startZ) * alongZ) / length : 0;
+  const at = Math.max(0, Math.min(1, t));
+  return (startX + at * alongX - x) ** 2 + (startZ + at * alongZ - z) ** 2;
+}
+
 /** What an agent wants of a crowd. */
 export interface CrowdNeeds {
   radius: number;
@@ -40,6 +62,7 @@ export interface CrowdNeeds {
   speed: number;
   acceleration: number;
   avoidance: NavAvoidance;
+  areaCosts: AreaCosts;
 }
 
 /** An agent in a crowd. */
@@ -84,9 +107,10 @@ export class CrowdMember {
     raw.set_vel(1, 0);
     raw.set_vel(2, velocityZ);
   }
-  /** Takes over what the agent needs, for the next update after some seconds. */
-  configure(needs: CrowdNeeds, dt: number) {
+  /** Takes over what the agent needs, and its filter, for the next update after some seconds. */
+  configure(needs: CrowdNeeds, filter: number, straighten: boolean, dt: number) {
     const params = this.raw.params;
+    params.queryFilterType = filter;
     params.radius = needs.radius;
     params.height = needs.height;
     params.maxSpeed = needs.speed;
@@ -98,7 +122,7 @@ export class CrowdMember {
     if (this.target) {
       flags = OPTIMIZE_TOPOLOGY;
       this._optimizeIn -= dt;
-      if (this._optimizeIn <= 0) {
+      if (straighten && this._optimizeIn <= 0) {
         this._optimizeIn = OPTIMIZATION_INTERVAL;
         flags |= OPTIMIZE_VISIBILITY;
       }
@@ -108,6 +132,27 @@ export class CrowdMember {
       }
     }
     params.updateFlags = flags;
+  }
+  /**
+   * Has it forget the edges close to its target. On the way to a door or the edge of a cliff it would
+   * slow down as before a wall, long before it is there.
+   */
+  openTarget() {
+    if (this.target) {
+      const { point } = this.target;
+      const { HEAPF32, HEAP32, getPointer } = Raw.Module;
+      const boundary = getPointer(this.raw.boundary) >> 2;
+      const reach = (this.raw.params.radius * OPEN_RADII) ** 2;
+      const first = boundary + FIRST_SEGMENT;
+      let kept = 0;
+      for (let i = 0; i < HEAP32[boundary + SEGMENT_COUNT]; i++) {
+        const segment = first + i * SEGMENT_SIZE;
+        if (squaredDistance(point.x, point.z, HEAPF32.subarray(segment, segment + SEGMENT_SIZE)) >= reach) {
+          HEAPF32.copyWithin(first + kept++ * SEGMENT_SIZE, segment, segment + SEGMENT_SIZE);
+        }
+      }
+      HEAP32[boundary + SEGMENT_COUNT] = kept;
+    }
   }
   /** How far it is to its target along the way from a position, or infinite if that is not known yet. */
   distanceLeft(position: Vector3) {
@@ -136,14 +181,25 @@ export class NavCrowd {
   /** Everyone in it: those that walk on the nav mesh, and others they have to walk around */
   readonly members: Map<NavAgent, CrowdMember>;
   private readonly _navMesh: NavMesh;
+  private readonly _filters: NavFilters;
+  /**
+   * Whether agents may head straight for where they get to later on their way: that they can see the
+   * place does not tell whether the ground up to there costs more
+   */
+  private readonly _straighten: boolean;
+  /** The numbers of the filters in use by what the ground costs, the one used longest ago first */
+  private readonly _filterNumbers: Map<string, { number: number; costs: AreaCosts }>;
   private _crowd: Crowd | null;
   private _capacity: number;
   /** Largest radius the crowd was made for */
   private _radius: number;
   private _destroyed: boolean;
-  constructor(navMesh: NavMesh) {
+  constructor(navMesh: NavMesh, filters: NavFilters, straighten: boolean) {
     this.members = new Map();
     this._navMesh = navMesh;
+    this._filters = filters;
+    this._straighten = straighten;
+    this._filterNumbers = new Map();
     this._crowd = null;
     this._capacity = 0;
     this._radius = 0;
@@ -164,7 +220,7 @@ export class NavCrowd {
     if (!this._crowd || this.members.size >= this._capacity || needs.radius > this._radius) {
       this.remake(needs.radius);
     }
-    const member = this.insert(this._crowd!, point, needs);
+    const member = this.insert(this._crowd!, point, needs, this.filterNumber(needs.areaCosts));
     this.members.set(agent, member);
     return member;
   }
@@ -186,10 +242,37 @@ export class NavCrowd {
       this._crowd!.raw.resetMoveTarget(member.index);
     }
   }
+  /** Takes over what a member needs, for the next update after some seconds. */
+  configure(member: CrowdMember, needs: CrowdNeeds, dt: number) {
+    member.configure(needs, this.filterNumber(needs.areaCosts), this._straighten, dt);
+  }
   update(dt: number) {
+    this.members.forEach((member) => member.openTarget());
     this._crowd?.update(dt);
   }
-  private insert(crowd: Crowd, point: Vector3, needs: CrowdNeeds) {
+  /**
+   * The filter for someone the ground costs that much. With more of them than there are filters, some
+   * share one; that changes little, as the way as a whole is looked for elsewhere.
+   */
+  private filterNumber(costs: AreaCosts) {
+    const key = this._filters.get(costs).groundKey;
+    let entry = this._filterNumbers.get(key);
+    if (entry) {
+      this._filterNumbers.delete(key);
+    } else {
+      let number = this._filterNumbers.size;
+      if (number === FILTER_COUNT) {
+        const [oldest, last] = this._filterNumbers.entries().next().value!;
+        this._filterNumbers.delete(oldest);
+        number = last.number;
+      }
+      entry = { number, costs };
+      this._filters.applyGround(this._crowd!.getFilter(number), costs);
+    }
+    this._filterNumbers.set(key, entry);
+    return entry.number;
+  }
+  private insert(crowd: Crowd, point: Vector3, needs: CrowdNeeds, filter: number) {
     const params = new Raw.Module.dtCrowdAgentParams();
     params.radius = needs.radius;
     params.height = needs.height;
@@ -200,7 +283,7 @@ export class NavCrowd {
     params.separationWeight = 0;
     params.updateFlags = 0;
     params.obstacleAvoidanceType = 0;
-    params.queryFilterType = 0;
+    params.queryFilterType = filter;
     params.userData = 0;
     const index = crowd.raw.addAgent([point.x, point.y, point.z], params);
     Raw.destroy(params);
@@ -224,17 +307,22 @@ export class NavCrowd {
       crowd.raw.setObstacleAvoidanceParams(index, params);
     }
     this._crowd = crowd;
+    for (const { number, costs } of this._filterNumbers.values()) {
+      this._filters.applyGround(crowd.getFilter(number), costs);
+    }
     for (const member of this.members.values()) {
       const { raw } = member;
       const position = { x: member.x, y: member.y, z: member.z } as Vector3;
       const velocity = [member.velocityX, member.velocityZ];
-      const moved = this.insert(crowd, position, {
+      const needs: CrowdNeeds = {
         radius: raw.params.radius,
         height: raw.params.height,
         speed: raw.params.maxSpeed,
         acceleration: raw.params.maxAcceleration,
-        avoidance: 'none'
-      });
+        avoidance: 'none',
+        areaCosts: {}
+      };
+      const moved = this.insert(crowd, position, needs, raw.params.queryFilterType);
       member.index = moved.index;
       member.raw = moved.raw;
       member.place(position, velocity[0], velocity[1]);

@@ -1,4 +1,22 @@
 import type { NavMeshData } from '@zephyr3d/scene';
+import {
+  AREA_MASK,
+  DETAIL_MESH_COUNT,
+  DETAIL_MESH_SIZE,
+  DETAIL_TRI_COUNT,
+  DETAIL_VERT_COUNT,
+  HEADER_SIZE,
+  LINK_SIZE,
+  MAX_LINK_COUNT,
+  POLY_AREA_AND_TYPE,
+  POLY_COUNT,
+  POLY_NEIGHBORS,
+  POLY_SIZE,
+  POLY_VERTS,
+  POLY_VERT_COUNT,
+  VERT_COUNT,
+  VERT_SIZE
+} from './tile_format';
 
 /**
  * What a nav mesh looks like, see {@link getNavMeshShape}.
@@ -10,31 +28,16 @@ export interface NavMeshShape {
   positions: Float32Array<ArrayBuffer>;
   /** Three per triangle, counterclockwise seen from above. */
   indices: Uint32Array<ArrayBuffer>;
+  /**
+   * The kind of ground of each triangle: 0 for the ordinary, otherwise one more than its place in {@link
+   * @zephyr3d/scene#NavMeshData.areas}.
+   */
+  areas: Uint8Array<ArrayBuffer>;
   /** The edges at which one can not walk on, two points of xyz each. */
   borders: Float32Array<ArrayBuffer>;
   /** The edges between two polygons, two points of xyz each. */
   seams: Float32Array<ArrayBuffer>;
 }
-
-// Layout of the tiles, that of dtCreateNavMeshData in DetourNavMeshBuilder.cpp
-
-/** Bytes of a dtMeshHeader, and where in it the counts are, in units of four bytes */
-const HEADER_SIZE = 100;
-const POLY_COUNT = 6;
-const VERT_COUNT = 7;
-const MAX_LINK_COUNT = 8;
-const DETAIL_MESH_COUNT = 9;
-const DETAIL_VERT_COUNT = 10;
-const DETAIL_TRI_COUNT = 11;
-/** struct dtPoly { u32 firstLink; u16 verts[6]; u16 neis[6]; u16 flags; u8 vertCount; u8 areaAndtype; } */
-const POLY_SIZE = 32;
-const POLY_VERTS = 4;
-const POLY_NEIGHBORS = 16;
-const POLY_VERT_COUNT = 30;
-/** struct dtLink with polygon references of 32 bits */
-const LINK_SIZE = 12;
-/** struct dtPolyDetail { u32 vertBase; u32 triBase; u8 vertCount; u8 triCount; } */
-const DETAIL_MESH_SIZE = 12;
 
 /** Set in a neighbor that is in another tile, whose side is in the lower bits: 0 for +X, 2 for +Z, 4 and 6 opposite */
 const EXTERNAL_LINK = 0x8000;
@@ -66,6 +69,7 @@ function distanceToLine2D(p: ArrayLike<number>, a: ArrayLike<number>, b: ArrayLi
 export function getNavMeshShape(navMesh: NavMeshData): NavMeshShape {
   const positions: number[] = [];
   const indices: number[] = [];
+  const areas: number[] = [];
   const borders: number[] = [];
   const seams: number[] = [];
   const present = new Set(navMesh.tiles.map((tile) => `${tile.x},${tile.z}`));
@@ -74,10 +78,10 @@ export function getNavMeshShape(navMesh: NavMeshData): NavMeshShape {
     const bytes = tile.data.slice();
     const words = new Uint32Array(bytes.buffer, 0, HEADER_SIZE / 4);
     const vertsAt = HEADER_SIZE;
-    const polysAt = vertsAt + words[VERT_COUNT] * 12;
+    const polysAt = vertsAt + words[VERT_COUNT] * VERT_SIZE;
     const detailMeshesAt = polysAt + words[POLY_COUNT] * POLY_SIZE + words[MAX_LINK_COUNT] * LINK_SIZE;
     const detailVertsAt = detailMeshesAt + words[DETAIL_MESH_COUNT] * DETAIL_MESH_SIZE;
-    const detailTrisAt = detailVertsAt + words[DETAIL_VERT_COUNT] * 12;
+    const detailTrisAt = detailVertsAt + words[DETAIL_VERT_COUNT] * VERT_SIZE;
     const verts = new Float32Array(bytes.buffer, vertsAt, words[VERT_COUNT] * 3);
     const detailVerts = new Float32Array(bytes.buffer, detailVertsAt, words[DETAIL_VERT_COUNT] * 3);
     const detailTris = new Uint8Array(bytes.buffer, detailTrisAt, words[DETAIL_TRI_COUNT] * 4);
@@ -102,6 +106,7 @@ export function getNavMeshShape(navMesh: NavMeshData): NavMeshShape {
       const point = (v: number) => positions.slice((base + v) * 3, (base + v) * 3 + 3);
       for (let t = triBase; t < triBase + triCount; t++) {
         indices.push(base + corner(t, 0), base + corner(t, 1), base + corner(t, 2));
+        areas.push(bytes[poly + POLY_AREA_AND_TYPE] & AREA_MASK);
       }
       for (let j = 0; j < vertCount; j++) {
         const neighbor = shorts[(POLY_NEIGHBORS - POLY_VERTS) / 2 + j];
@@ -143,6 +148,7 @@ export function getNavMeshShape(navMesh: NavMeshData): NavMeshShape {
   return {
     positions: new Float32Array(positions),
     indices: new Uint32Array(indices),
+    areas: new Uint8Array(areas),
     borders: new Float32Array(borders),
     seams: new Float32Array(seams)
   };

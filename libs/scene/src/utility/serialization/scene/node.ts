@@ -463,6 +463,8 @@ export function getSceneNodeClass(manager: ResourceManager): SerializableClass {
               this.isLight() ||
               this.isLocalFogVolume() ||
               this.isNavMeshVolume() ||
+              this.isNavAreaVolume() ||
+              this.isNavLink() ||
               this === this.scene?.rootNode
             );
           }

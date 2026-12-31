@@ -4,7 +4,7 @@ import type { Scene } from '@zephyr3d/scene';
 import { CharacterController, NavAgent, NodePhysics, RigidBody, SceneNode } from '@zephyr3d/scene';
 import { initPhysics } from '@zephyr3d/physics';
 import { rapierPhysics } from '@zephyr3d/physics-rapier';
-import { bake, box, loadNavigation, stage, turn } from './helpers';
+import { bake, box, flat, gap, link, loadNavigation, stage, turn, v3, watch } from './helpers';
 
 beforeAll(async () => {
   await loadNavigation();
@@ -35,47 +35,40 @@ async function run(scene: Scene, seconds: number, until?: () => boolean, each?: 
   return seconds;
 }
 
-function watch(move: Promise<string>) {
-  const seen = { result: '' };
-  void move.then((result) => (seen.result = result));
-  return seen;
-}
-
-function flat(a: { x: number; z: number }, b: { x: number; z: number }) {
-  return Math.hypot(a.x - b.x, a.z - b.z);
-}
-
-test.each([30, 60, 144])('a character falls to the ground and walks at its speed, at %i frames', async (fps) => {
-  const { scene, volume } = stage();
-  await bake(volume);
-  const { node, agent, controller } = character(scene, [-6, 1.2, 0]);
-  await run(scene, 1, undefined, undefined, fps);
-  expect(node.position.y).toBeCloseTo(0.04, 2);
-  expect(controller.isGrounded).toBe(true);
-  expect(flat(node.position, { x: -6, z: 0 })).toBeLessThan(1e-4);
-  const move = watch(agent.moveTo(new Vector3(6, 0, 0)));
-  let last = -6;
-  let slowest = Infinity;
-  const time = await run(
-    scene,
-    8,
-    () => !!move.result,
-    () => {
-      const x = node.position.x;
-      if (x > -4 && x < 4) {
-        slowest = Math.min(slowest, (x - last) * fps);
-      }
-      last = x;
-    },
-    fps
-  );
-  expect(move.result).toBe('reached');
-  expect(time).toBeGreaterThan(12 / 3.5);
-  expect(time).toBeLessThan(12 / 3.5 + 0.9);
-  // The node moves evenly, also where frames and steps of the physics do not match
-  expect(slowest).toBeGreaterThan(3.3);
-  expect(flat(node.position, { x: 6, z: 0 })).toBeLessThan(0.15);
-});
+test.each([30, 60, 144])(
+  'a character falls to the ground and walks at its speed, at %i frames',
+  async (fps) => {
+    const { scene, volume } = stage();
+    await bake(volume);
+    const { node, agent, controller } = character(scene, [-6, 1.2, 0]);
+    await run(scene, 1, undefined, undefined, fps);
+    expect(node.position.y).toBeCloseTo(0.04, 2);
+    expect(controller.isGrounded).toBe(true);
+    expect(flat(node.position, { x: -6, z: 0 })).toBeLessThan(1e-4);
+    const move = watch(agent.moveTo(new Vector3(6, 0, 0)));
+    let last = -6;
+    let slowest = Infinity;
+    const time = await run(
+      scene,
+      8,
+      () => !!move.result,
+      () => {
+        const x = node.position.x;
+        if (x > -4 && x < 4) {
+          slowest = Math.min(slowest, (x - last) * fps);
+        }
+        last = x;
+      },
+      fps
+    );
+    expect(move.result).toBe('reached');
+    expect(time).toBeGreaterThan(12 / 3.5);
+    expect(time).toBeLessThan(12 / 3.5 + 0.9);
+    // The node moves evenly, also where frames and steps of the physics do not match
+    expect(slowest).toBeGreaterThan(3.3);
+    expect(flat(node.position, { x: 6, z: 0 })).toBeLessThan(0.15);
+  }
+);
 
 test('it climbs ramps and stairs without slowing down', async () => {
   const { scene, volume } = stage();
@@ -238,4 +231,82 @@ test('it goes after a character that jumps, and steers a script that moves it', 
     }
   );
   expect(steered.result).toBe('reached');
+});
+
+describe('a character on a link', () => {
+  const cases = [
+    ['walk', 0, 60],
+    ['jump', -2, 60],
+    ['jump', 1.5, 30],
+    ['climb', 3, 144]
+  ] as const;
+  test.each(cases)('gets over to where it is on the ground again: %s to %d', async (motion, to, fps) => {
+    const { scene, volume } = gap(to);
+    await bake(volume);
+    link(scene, [-1.4, 0, 0], [1.4, to, 0], { motion, speed: motion === 'climb' ? 2 : 0 });
+    const { node, agent, controller } = character(scene, [-6, 0.1, 0]);
+    await run(scene, 0.3, undefined, undefined, fps);
+    for (const goal of [v3(6, to, 0), v3(-6, 0, 0)]) {
+      const move = watch(agent.moveTo(goal));
+      let last = node.getWorldPosition();
+      let fastest = 0;
+      let landed = -1;
+      let lowest = Infinity;
+      await run(
+        scene,
+        12,
+        () => !!move.result,
+        () => {
+          const at = node.getWorldPosition();
+          fastest = Math.max(fastest, flat(at, last) * fps);
+          last = at;
+          lowest = Math.min(lowest, at.y);
+          if (agent.crossing) {
+            landed = 0;
+          } else if (landed >= 0 && landed++ < 5) {
+            // Neither falls nor hangs in the air after it
+            const floor = goal.y;
+            expect(Math.abs(at.y - floor)).toBeLessThan(0.08);
+          }
+        },
+        fps
+      );
+      expect([move.result, landed > 5, controller.isGrounded]).toEqual(['reached', true, true]);
+      expect(flat(node.position, goal)).toBeLessThan(0.15);
+      expect(lowest).toBeGreaterThan(Math.min(0, to) - 0.05);
+      if (motion !== 'jump') {
+        expect(fastest).toBeLessThan(4);
+      }
+    }
+  });
+
+  test('stays on the ground while it waits, and falls when it is let go in the air', async () => {
+    const { scene, volume } = gap();
+    await bake(volume);
+    link(scene, [-1.4, 0, 0], [1.4, 0, 0]);
+    const { node, agent, controller } = character(scene, [-4, 0.1, 0]);
+    let open!: () => void;
+    agent.on('linkstart', (crossing) => {
+      crossing.waitFor(new Promise<void>((resolve) => (open = resolve)));
+    });
+    const move = watch(agent.moveTo(v3(4, 0, 0)));
+    await run(scene, 2);
+    expect([!!agent.crossing, controller.isGrounded, move.result]).toEqual([true, true, '']);
+    expect(node.position.y).toBeCloseTo(0.04, 2);
+    expect(flat(node.position, { x: -1.4, z: 0 })).toBeLessThan(0.08);
+    open();
+    await run(scene, 5, () => !!move.result);
+    expect(move.result).toBe('reached');
+    // Carried off by a script and let go above the ground
+    agent.on('linkstart', (crossing) => {
+      crossing.takeOver();
+      open();
+      node.position = v3(-4, 1.5, 0);
+      crossing.finish();
+    });
+    const back = watch(agent.moveTo(v3(-6, 0, 0)));
+    await run(scene, 5, () => !!back.result);
+    expect([back.result, controller.isGrounded]).toEqual(['reached', true]);
+    expect(node.position.y).toBeCloseTo(0.04, 2);
+  });
 });

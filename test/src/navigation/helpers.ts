@@ -2,7 +2,16 @@ import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { AABB, Quaternion, Vector3 } from '@zephyr3d/base';
 import type { ColliderShape, NavMeshSettings } from '@zephyr3d/scene';
-import { Collider, NavMeshVolume, NodePhysics, Scene, SceneNode } from '@zephyr3d/scene';
+import {
+  Collider,
+  NavAgent,
+  NavAreaVolume,
+  NavLink,
+  NavMeshVolume,
+  NodePhysics,
+  Scene,
+  SceneNode
+} from '@zephyr3d/scene';
 import { buildNavMesh, buildNavMeshFromTriangles, initNavigation } from '@zephyr3d/navigation';
 
 /** Loads the navigation library from the package it comes in */
@@ -112,4 +121,72 @@ export function standing(
 export function expectRuns(actual: number[][], expected: number[][], tolerance = 0.15) {
   expect(actual.map((run) => run.length)).toEqual(expected.map(() => 2));
   actual.flat().forEach((value, i) => expect(Math.abs(value - expected.flat()[i])).toBeLessThan(tolerance));
+}
+
+export const DT = 1 / 60;
+
+export function walker(scene: Scene, at: number[], init: Partial<NavAgent> = {}) {
+  const node = new SceneNode(scene);
+  node.position.setXYZ(at[0], at[1], at[2]);
+  node.navAgent = Object.assign(new NavAgent(), init);
+  return { node, agent: node.navAgent! };
+}
+
+/** Lets time pass until a condition holds; returns how long that took */
+export async function run(scene: Scene, seconds: number, until?: () => boolean, each?: () => void) {
+  for (let t = 0; t < seconds; t += DT) {
+    scene.navigation!.update(DT);
+    await Promise.resolve();
+    each?.();
+    if (until?.()) {
+      return t;
+    }
+  }
+  return seconds;
+}
+
+/** Follows how a move ends */
+export function watch(move: Promise<string>) {
+  const seen = { result: '' };
+  void move.then((result) => (seen.result = result));
+  return seen;
+}
+
+export function flat(a: { x: number; z: number }, b: { x: number; z: number }) {
+  return Math.hypot(a.x - b.x, a.z - b.z);
+}
+
+export function heading(node: SceneNode) {
+  const front = node.worldMatrix.transformVectorAffine(new Vector3(0, 0, 1), new Vector3());
+  return (Math.atan2(front.x, front.z) * 180) / Math.PI;
+}
+
+/** A box of other ground, by its centre and size */
+export function ground(scene: Scene, center: number[], size: number[], init: Partial<NavAreaVolume> = {}) {
+  const area = Object.assign(new NavAreaVolume(scene), init);
+  area.position.setXYZ(center[0], center[1], center[2]);
+  area.size = new Vector3(size[0], size[1], size[2]);
+  return area;
+}
+
+/** A link between two places in the world */
+export function link(scene: Scene, start: number[], end: number[], init: Partial<NavLink> = {}) {
+  const node = Object.assign(new NavLink(scene), init);
+  node.start = new Vector3(start[0], start[1], start[2]);
+  node.end = new Vector3(end[0], end[1], end[2]);
+  return node;
+}
+
+/** Two floors 9 wide with a gap of 2 between them around x = 0, the right one at some height */
+export function gap(height = 0) {
+  const scene = new Scene();
+  box(scene, [-5.5, -0.5, 0], [9, 1, 20]);
+  box(scene, [5.5, height - 0.5, 0], [9, 1, 20]);
+  const volume = new NavMeshVolume(scene);
+  volume.size = new Vector3(24, 12, 24);
+  return { scene, volume };
+}
+
+export function v3(x: number, y: number, z: number) {
+  return new Vector3(x, y, z);
 }

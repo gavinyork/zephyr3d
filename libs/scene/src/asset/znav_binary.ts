@@ -1,5 +1,5 @@
 import { NavMeshData } from '../navigation/navmesh_data';
-import type { NavMeshSettings } from '../navigation/navmesh_data';
+import type { NavMeshArea, NavMeshSettings } from '../navigation/navmesh_data';
 
 /**
  * Binary `.znav` container: a nav mesh.
@@ -20,6 +20,8 @@ export interface ZnavHeader {
   boundsMax: [number, number, number];
   /** Column, row, number of polygons and byte length of each tile, in the order they are stored. */
   tiles: [x: number, z: number, polygonCount: number, byteLength: number][];
+  /** See {@link NavMeshData.areas}; left out if there are none. */
+  areas?: NavMeshArea[];
   /** See {@link NavMeshData.sourceHash}. */
   sourceHash: string;
 }
@@ -53,6 +55,7 @@ export function writeZnav(navMesh: NavMeshData): ArrayBuffer {
     boundsMin: [...navMesh.boundsMin],
     boundsMax: [...navMesh.boundsMax],
     tiles: navMesh.tiles.map((tile) => [tile.x, tile.z, tile.polygonCount, tile.data.byteLength]),
+    ...(navMesh.areas.length > 0 ? { areas: [...navMesh.areas] } : {}),
     sourceHash: navMesh.sourceHash
   };
   const json = new TextEncoder().encode(JSON.stringify(header));
@@ -109,6 +112,7 @@ export function readZnav(data: ArrayBuffer): NavMeshData {
     boundsMin: header.boundsMin,
     boundsMax: header.boundsMax,
     tiles,
+    areas: header.areas,
     sourceHash: header.sourceHash
   });
 }

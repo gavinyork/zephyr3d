@@ -27,6 +27,8 @@ import type { SharedModel } from '../asset';
 import type { Water } from './water';
 import type { LocalFogVolume } from './local_fog_volume';
 import type { NavMeshVolume } from '../navigation/navmesh_volume';
+import type { NavAreaVolume } from '../navigation/nav_area_volume';
+import type { NavLink } from '../navigation/nav_link';
 import type { HairNode } from './hair';
 import type { ClipmapTerrain } from './terrain-cm/terrain-cm';
 import type { Metadata } from 'draco3d';
@@ -800,6 +802,14 @@ export class SceneNode
   }
   /** Type guard: true if this node is a nav mesh volume. */
   isNavMeshVolume(): this is NavMeshVolume {
+    return false;
+  }
+  /** Type guard: true if this node is a nav area volume. */
+  isNavAreaVolume(): this is NavAreaVolume {
+    return false;
+  }
+  /** Type guard: true if this node is a nav link. */
+  isNavLink(): this is NavLink {
     return false;
   }
   /** Type guard: true if this node is a mesh. */

@@ -1,5 +1,8 @@
 import { Vector3 } from '@zephyr3d/base';
-import type { NavMeshData, NavPath } from '@zephyr3d/scene';
+import type { NavLink, NavMeshArea, NavMeshData, NavMeshTile, NavPath, NavPathLink } from '@zephyr3d/scene';
+import { getAreaNames, getNameFlag, LINK_FLAG, MAX_AREA_ID, MAX_AREA_NAMES } from './areas';
+import type { AreaCosts } from './nav_filters';
+import { NavFilters } from './nav_filters';
 import { NavCrowd } from './nav_crowd';
 import { splitIdBits } from './tile_ids';
 import {
@@ -15,11 +18,14 @@ import {
   UnsignedIntArray
 } from './recast_bundle';
 import type { Outline } from './random_point';
+import { addConnections } from './tile_links';
 
 /** Points asked for at first; more if a path has more */
 const PATH_POINTS = 256;
 /** Fewest polygons looked at before a search gives up, and the most Detour can keep apart */
 const MIN_SEARCH_NODES = 2048;
+/** Links a search has room for besides the polygons */
+const LINK_NODES = 1024;
 const MAX_SEARCH_NODES = 65535;
 /** Polygons around a point asked for at first; more if there are more */
 const AROUND_POLYGONS = 128;
@@ -34,15 +40,57 @@ export interface NavLocation {
   point: Vector3;
 }
 
+/** A link of the scene as it is now, in world space. Another object once anything of it has changed. */
+export interface LinkPlacement {
+  readonly link: NavLink;
+  readonly start: Vector3;
+  readonly end: Vector3;
+  readonly twoWay: boolean;
+  readonly cost: number;
+  readonly area: string;
+}
+
+/** A link that both ends of are on a nav mesh. */
+export interface NavConnection {
+  readonly placement: LinkPlacement;
+  /** Its ends on the nav mesh, and the tiles they are in */
+  readonly start: Vector3;
+  readonly end: Vector3;
+  readonly from: TileSlot;
+  readonly to: TileSlot;
+}
+
+/** A tile in the memory of Detour. */
+interface TileSlot {
+  readonly tile: NavMeshTile;
+  /** What Detour calls it, also after it was taken out and put back */
+  readonly ref: number;
+  /** Its data, which Detour reads in place */
+  bytes: UnsignedCharArray;
+  /** The connections that start in it, in the order of their polygons */
+  connections: NavConnection[];
+}
+
+/** A part of a way that stays on the ground, up to a link or the end. */
+export interface NavLeg {
+  /** The polygons it leads through */
+  polygons: number[];
+  /** Its corners, start and end included */
+  points: Vector3[];
+  /** The link it leads to, and where that comes down; null for the last leg */
+  next: { connection: NavConnection; landing: Vector3 } | null;
+  /** From its end to the end of the whole way */
+  left: number;
+}
+
 /** A way through a nav mesh. */
 export interface NavRoute {
   mesh: LoadedNavMesh;
-  /** The polygons it leads through */
-  polygons: number[];
+  legs: NavLeg[];
   path: NavPath;
 }
 
-/** Where a way enters a polygon, and how far it is from there to its end. */
+/** Where a leg enters a polygon, and how far it is from there to the end of the leg. */
 export interface NavCrossing {
   point: Vector3;
   left: number;
@@ -65,21 +113,35 @@ export class LoadedNavMesh {
   readonly query: NavMeshQuery;
   /** Half the box a point is looked for in by default */
   readonly searchExtent: Vector3;
+  readonly filters: NavFilters;
   private readonly _navMesh: NavMesh;
-  /** The tiles, which Detour reads in place */
-  private readonly _tiles: UnsignedCharArray[];
+  /** The tiles by their number, which is part of the ids of their polygons */
+  private readonly _tiles: Map<number, TileSlot>;
+  /** Bits of an id that tell the polygon in its tile, above which are those of the tile */
+  private readonly _polygonBits: number;
+  private readonly _tileMask: number;
+  /** What the links came to that it was last given, null for those that do not reach it */
+  private _connections: Map<LinkPlacement, NavConnection | null>;
+  private _placements: readonly LinkPlacement[];
+  private _linkKinds: NavMeshArea[];
   private _crowd: NavCrowd | null;
   private _destroyed: boolean;
   constructor(data: NavMeshData) {
     this.data = data;
     this._crowd = null;
     this._destroyed = false;
-    this._tiles = [];
+    this._tiles = new Map();
+    this._connections = new Map();
+    this._placements = [];
+    this._linkKinds = [];
+    this.filters = new NavFilters(data.areas);
     const { agentRadius, agentHeight, voxelSize } = data.settings;
     const side = Math.max(agentRadius * 2, voxelSize * 2);
     this.searchExtent = new Vector3(side, Math.max(agentHeight * 1.5, voxelSize * 2), side);
     this._navMesh = new NavMesh();
     const { tileBits, polygonBits } = splitIdBits(data.tiles.length);
+    this._polygonBits = polygonBits;
+    this._tileMask = (1 << tileBits) - 1;
     const [x, y, z] = data.origin;
     const params = NavMeshParams.create({
       orig: { x, y, z },
@@ -94,23 +156,25 @@ export class LoadedNavMesh {
     }
     for (const tile of data.tiles) {
       const bytes = new UnsignedCharArray();
-      this._tiles.push(bytes);
       bytes.copy(tile.data);
-      const { status } = this._navMesh.addTile(bytes, 0, 0);
+      const { status, tileRef } = this._navMesh.addTile(bytes, 0, 0);
       if (!statusSucceed(status)) {
         const reason = statusToReadableString(status);
         this.free();
+        bytes.destroy();
         throw new Error(`Its tile ${tile.x}, ${tile.z} can not be used (${reason}); build it again`);
       }
+      this._tiles.set(this.tileNumber(tileRef), { tile, ref: tileRef, bytes, connections: [] });
     }
     // A search keeps a polygon twice at most, once for each side of the edge of its tile
-    const nodes = Math.min(MAX_SEARCH_NODES, Math.max(MIN_SEARCH_NODES, data.polygonCount * 2));
+    const nodes = Math.min(MAX_SEARCH_NODES, Math.max(MIN_SEARCH_NODES, data.polygonCount * 2 + LINK_NODES));
     this.query = new NavMeshQuery(this._navMesh, { maxNodes: nodes });
   }
   private free() {
     this._navMesh.destroy();
-    this._tiles.forEach((tile) => tile.destroy());
-    this._tiles.length = 0;
+    this._tiles.forEach(({ bytes }) => bytes.destroy());
+    this._tiles.clear();
+    this.filters.destroy();
   }
   get destroyed() {
     return this._destroyed;
@@ -128,11 +192,154 @@ export class LoadedNavMesh {
   }
   /** Who walks on it, ready to be joined. */
   getCrowd() {
-    return (this._crowd ??= new NavCrowd(this._navMesh));
+    return (this._crowd ??= new NavCrowd(this._navMesh, this.filters, this.data.areas.length === 0));
   }
+  private tileNumber(ref: number) {
+    return (ref >>> this._polygonBits) & this._tileMask;
+  }
+
+  /**
+   * Takes over the links of the scene. Only the tiles are touched in which something has changed, and
+   * the polygons of the ground keep their ids, so that who is on a way can go on.
+   */
+  setLinks(placements: readonly LinkPlacement[]) {
+    if (placements === this._placements) {
+      return;
+    }
+    this._placements = placements;
+    const last = this._connections;
+    const next = new Map(
+      placements.map((placement) => [
+        placement,
+        last.has(placement) ? last.get(placement)! : this.connect(placement)
+      ])
+    );
+    const changed = new Set<TileSlot>();
+    for (const [a, b] of [
+      [last, next],
+      [next, last]
+    ]) {
+      for (const [placement, connection] of a) {
+        if (connection && !b.has(placement)) {
+          changed.add(connection.from).add(connection.to);
+        }
+      }
+    }
+    this._connections = next;
+    if (changed.size === 0) {
+      return;
+    }
+    const connections = [...next.values()].filter((connection) => !!connection);
+    if (this.updateLinkKinds(connections)) {
+      connections.forEach(({ from }) => changed.add(from));
+    }
+    for (const slot of this._tiles.values()) {
+      if (changed.has(slot)) {
+        slot.connections = connections.filter(({ from }) => from === slot);
+        const landings = connections.filter(({ from, to }) => to === slot && from !== slot).length;
+        this.reload(slot, landings);
+      }
+    }
+  }
+  /** Whether a link can be used between places of this nav mesh. */
+  isConnected(placement: LinkPlacement) {
+    const known = this._connections.get(placement);
+    return !!(known === undefined ? this.connect(placement) : known);
+  }
+  /** Whether a connection is there still, as it was. */
+  hasConnection(connection: NavConnection) {
+    return this._connections.get(connection.placement) === connection;
+  }
+  /** Looks up the ends of a link, null if there is no ground around one or they are too far apart. */
+  private connect(placement: LinkPlacement): NavConnection | null {
+    const { agentHeight, stepHeight, voxelSize } = this.data.settings;
+    const { x: side } = this.searchExtent;
+    // Not on another floor than it was put on
+    const extent = new Vector3(side, Math.max(agentHeight / 2, stepHeight, voxelSize * 2), side);
+    const start = this.locate(placement.start, extent);
+    const end = this.locate(placement.end, extent);
+    if (!start || !end || Vector3.distance(start.point, end.point) < voxelSize) {
+      return null;
+    }
+    const from = this._tiles.get(this.tileNumber(start.polygon))!;
+    const to = this._tiles.get(this.tileNumber(end.polygon))!;
+    // Detour looks for the other end in the tiles around only
+    return Math.max(Math.abs(to.tile.x - from.tile.x), Math.abs(to.tile.z - from.tile.z)) <= 1
+      ? { placement, start: start.point, end: end.point, from, to }
+      : null;
+  }
+  /** Numbers the kinds of links, and tells whether that has changed */
+  private updateLinkKinds(connections: readonly NavConnection[]) {
+    const kinds = new Map(
+      connections.map(({ placement: { cost, area } }) => [`${cost} ${area}`, { name: area, cost }])
+    );
+    const last = this._linkKinds;
+    this._linkKinds = [...kinds].sort(([a], [b]) => (a < b ? -1 : 1)).map(([, kind]) => kind);
+    const isSame =
+      last.length === this._linkKinds.length &&
+      last.every(({ name, cost }, i) => name === this._linkKinds[i].name && cost === this._linkKinds[i].cost);
+    if (isSame) {
+      return false;
+    }
+    const all = [...this.data.areas, ...this._linkKinds];
+    if (all.length > MAX_AREA_ID || getAreaNames(all).length > MAX_AREA_NAMES) {
+      console.error(
+        `Navigation: too many kinds of links; there is room for ${MAX_AREA_NAMES} names and ${MAX_AREA_ID} different costs with those of the ground. Give some links the same`
+      );
+    }
+    this.filters.setLinkKinds(this._linkKinds);
+    return true;
+  }
+  /** Has Detour read a tile again with the connections it has now */
+  private reload(slot: TileSlot, landings: number) {
+    const { tile, connections } = slot;
+    const { areas, settings } = this.data;
+    const names = getAreaNames([...areas, ...this._linkKinds]);
+    this._navMesh.removeTile(slot.ref);
+    slot.bytes.destroy();
+    slot.bytes = new UnsignedCharArray();
+    slot.bytes.copy(
+      connections.length === 0 && landings === 0
+        ? tile.data
+        : addConnections(
+            tile.data,
+            connections.map(({ placement: { cost, area, twoWay }, start, end, to }) => {
+              const kind = this._linkKinds.findIndex((kind) => kind.cost === cost && kind.name === area);
+              const number = areas.length + kind + 1;
+              return {
+                start,
+                end,
+                offset: [to.tile.x - tile.x, to.tile.z - tile.z] as const,
+                twoWay,
+                area: number > MAX_AREA_ID ? 0 : number,
+                flags: LINK_FLAG | getNameFlag(names, area)
+              };
+            }),
+            landings,
+            settings.voxelSize
+          )
+    );
+    const { status } = this._navMesh.addTile(slot.bytes, 0, slot.ref);
+    if (!statusSucceed(status) && connections.length > 0) {
+      console.error(
+        `Navigation: ${connections.length} links are too many for one tile (${statusToReadableString(status)})`
+      );
+      slot.connections = [];
+      slot.bytes.copy(tile.data);
+      this._navMesh.addTile(slot.bytes, 0, slot.ref);
+    }
+  }
+  /** The connection a polygon stands for, or null for ground. */
+  private connectionOf(polygon: number) {
+    const slot = this._tiles.get(this.tileNumber(polygon))!;
+    const index = polygon & ((1 << this._polygonBits) - 1);
+    return slot.connections[index - slot.tile.polygonCount] ?? null;
+  }
+
   /** Where a point is on the nav mesh, or null if there is none around it. */
-  locate(point: Vector3, extent = this.searchExtent): NavLocation | null {
-    const found = this.query.findNearestPoly(point, { halfExtents: extent });
+  locate(point: Vector3, extent = this.searchExtent, costs?: AreaCosts): NavLocation | null {
+    const filter = this.filters.get(costs).ground;
+    const found = this.query.findNearestPoly(point, { filter, halfExtents: extent });
     if (!found.success || !found.nearestRef) {
       return null;
     }
@@ -144,7 +351,7 @@ export class LoadedNavMesh {
     // asked for while another is not
     let best: NavLocation | null = null;
     let left = Infinity;
-    for (const polygon of this.query.queryPolygons(point, extent).polyRefs) {
+    for (const polygon of this.query.queryPolygons(point, extent, { filter }).polyRefs) {
       const closest = this.query.closestPointOnPoly(polygon, point);
       const candidate = toVector(closest.closestPoint);
       const distance = Vector3.distance(candidate, point);
@@ -160,8 +367,9 @@ export class LoadedNavMesh {
    *
    * @returns How far it gets, 1 or less for an edge in the way, and the polygon it ends on.
    */
-  cast(from: NavLocation, end: Vector3) {
+  cast(from: NavLocation, end: Vector3, costs?: AreaCosts) {
     const start = from.point;
+    const filter = this.filters.get(costs).ground;
     for (let size = PATH_POINTS; ; size *= 4) {
       const passed = new UnsignedIntArray();
       const ray = new Raw.Module.dtRaycastHit();
@@ -175,7 +383,7 @@ export class LoadedNavMesh {
           from.polygon,
           [start.x, start.y, start.z],
           [end.x, end.y, end.z],
-          this.query.defaultFilter.raw,
+          filter.raw,
           0,
           ray,
           0
@@ -197,10 +405,12 @@ export class LoadedNavMesh {
       }
     }
   }
-  /** The polygons that can be reached from a location through a circle around it. */
-  around(from: NavLocation, radius: number): number[] {
+  /** The polygons that can be reached on foot from a location through a circle around it. */
+  around(from: NavLocation, radius: number, costs?: AreaCosts): number[] {
+    const filter = this.filters.get(costs).ground;
     for (let size = AROUND_POLYGONS; ; size *= 4) {
-      const found = this.query.findPolysAroundCircle(from.polygon, from.point, radius, { maxPolys: size });
+      const options = { filter, maxPolys: size };
+      const found = this.query.findPolysAroundCircle(from.polygon, from.point, radius, options);
       if (!found.success) {
         return [];
       }
@@ -227,19 +437,26 @@ export class LoadedNavMesh {
     const closest = this.query.closestPointOnPoly(polygon, point);
     return closest.success ? toVector(closest.closestPoint) : point;
   }
-  /** The shortest way between two locations, or one that ends as near as possible. */
-  route(from: NavLocation, to: NavLocation): NavRoute | null {
+  /** The cheapest way between two locations, or one that ends as near as possible. */
+  route(from: NavLocation, to: NavLocation, costs?: AreaCosts): NavRoute | null {
     const { query } = this;
+    const filter = this.filters.get(costs).ways;
     let size = PATH_POINTS;
-    let corridor = query.findPath(from.polygon, to.polygon, from.point, to.point, { maxPathPolys: size });
+    const search = () =>
+      query.findPath(from.polygon, to.polygon, from.point, to.point, { filter, maxPathPolys: size });
+    let corridor = search();
     // Cut short when there is no room for all of it
     while (corridor.success && statusDetail(corridor.status, Detour.DT_BUFFER_TOO_SMALL)) {
       corridor.polys.destroy();
       size *= 4;
-      corridor = query.findPath(from.polygon, to.polygon, from.point, to.point, { maxPathPolys: size });
+      corridor = search();
     }
     const polygons = Array.from(corridor.polys.toTypedArray());
     corridor.polys.destroy();
+    // One that gets nowhere may end on a link
+    while (polygons.length > 0 && this.connectionOf(polygons[polygons.length - 1])) {
+      polygons.pop();
+    }
     if (!corridor.success || polygons.length === 0) {
       return null;
     }
@@ -247,15 +464,52 @@ export class LoadedNavMesh {
     const last = polygons[polygons.length - 1];
     const complete = last === to.polygon;
     const end = complete ? to.point : toVector(query.closestPointOnPoly(last, to.point).closestPoint);
-    const points = this.corners(from.point, end, polygons);
-    if (!points) {
-      return null;
+    const legs: NavLeg[] = [];
+    const points: Vector3[] = [];
+    const links: NavPathLink[] = [];
+    let start = from.point;
+    let first = 0;
+    for (let i = 1; i <= polygons.length; i++) {
+      const connection = i < polygons.length ? this.connectionOf(polygons[i]) : null;
+      if (!connection && i < polygons.length) {
+        continue;
+      }
+      let next: NavLeg['next'] = null;
+      let goal = end;
+      if (connection) {
+        // Entered from the polygon its start is on, unless it is taken the other way around
+        const ends = this._navMesh.getOffMeshConnectionPolyEndPoints(polygons[i - 1], polygons[i]);
+        const back =
+          Vector3.distance(toVector(ends.start), connection.start) >
+          Vector3.distance(toVector(ends.start), connection.end);
+        goal = back ? connection.end : connection.start;
+        next = { connection, landing: back ? connection.start : connection.end };
+      }
+      const run = polygons.slice(first, i);
+      const corners = this.corners(start, goal, run);
+      if (!corners) {
+        return null;
+      }
+      points.push(...corners);
+      legs.push({ polygons: run, points: corners, next, left: 0 });
+      if (next) {
+        links.push({ link: next.connection.placement.link, index: points.length - 1 });
+        start = next.landing;
+        first = i + 1;
+      }
     }
     let length = 0;
-    for (let i = 1; i < points.length; i++) {
-      length += Vector3.distance(points[i - 1], points[i]);
+    for (let i = legs.length - 1; i >= 0; i--) {
+      const { points: corners, next } = legs[i];
+      if (next) {
+        length += Vector3.distance(corners[corners.length - 1], next.landing);
+      }
+      legs[i].left = length;
+      for (let j = 1; j < corners.length; j++) {
+        length += Vector3.distance(corners[j - 1], corners[j]);
+      }
     }
-    return { mesh: this, polygons, path: { points, complete, length } };
+    return { mesh: this, legs, path: { points, links, complete, length } };
   }
   /** Where the shortest way through polygons turns, start and end included. */
   private corners(start: Vector3, end: Vector3, polygons: number[]) {
@@ -291,10 +545,10 @@ export class LoadedNavMesh {
       }
     }
   }
-  /** Where a way enters each of its polygons but the first. */
-  crossings({ polygons, path }: NavRoute): NavCrossing[] {
-    const start = path.points[0];
-    const end = path.points[path.points.length - 1];
+  /** Where a leg of a way enters each of its polygons but the first. */
+  crossings({ polygons, points }: NavLeg): NavCrossing[] {
+    const start = points[0];
+    const end = points[points.length - 1];
     for (let size = PATH_POINTS; ; size *= 4) {
       const found = this.query.findStraightPath(start, end, polygons, {
         maxStraightPathPoints: size,

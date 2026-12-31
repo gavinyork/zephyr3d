@@ -1,5 +1,6 @@
 import type { Nullable, Vector3 } from '@zephyr3d/base';
 import type { Scene } from '../scene/scene';
+import type { NavLink } from './nav_link';
 import type { NavMeshVolume } from './navmesh_volume';
 
 /**
@@ -22,6 +23,23 @@ export interface NavQueryOptions {
    * times the height up and down.
    */
   searchExtent?: Vector3;
+  /**
+   * What kinds of ground and links cost who asks, by their name, instead of what they are set to:
+   * `{ water: 1, lava: Infinity }` for someone who swims as well as walks and never enters lava. See
+   * {@link NavAreaVolume.cost} and {@link NavLink.cost}.
+   */
+  areaCosts?: Readonly<Record<string, number>>;
+}
+
+/**
+ * Where a {@link NavPath} leads over a link.
+ *
+ * @public
+ */
+export interface NavPathLink {
+  link: NavLink;
+  /** Which point of the path is on this side of the link; the next one is on the other side. */
+  index: number;
 }
 
 /**
@@ -35,6 +53,8 @@ export interface NavPath {
    * them seen from above; the ground may rise and fall on the way.
    */
   points: Vector3[];
+  /** The links it leads over, in order. */
+  links: NavPathLink[];
   /** Whether it leads to the end asked for. Otherwise it leads as near to it as one can walk. */
   complete: boolean;
   /** How long it is from corner to corner, in world units. */
@@ -85,7 +105,7 @@ export interface NavigationWorld {
    */
   update(dt: number): void;
   /**
-   * Finds the shortest way from one point to another.
+   * Finds the shortest way from one point to another, counting ground and links by their cost.
    *
    * @returns The way, one that ends as near as possible if the end can not be reached (see {@link
    *   NavPath.complete}), or null if there is no nav mesh at the start or at the end.
@@ -94,8 +114,8 @@ export interface NavigationWorld {
   /** The point of the nav mesh nearest to a point, or null if there is none around it. */
   findNearestPoint(point: Vector3, options?: NavQueryOptions): Nullable<Vector3>;
   /**
-   * How far one can walk straight from one point towards another. It tells whether a character can
-   * take the direct way, not whether it can see the other point.
+   * How far one can walk straight from one point towards another, whatever the ground costs. It tells
+   * whether a character can take the direct way, not whether it can see the other point.
    *
    * @returns Where it ends, or null if there is no nav mesh at the start.
    */
@@ -107,6 +127,11 @@ export interface NavigationWorld {
    * @returns The point, or null if there is no nav mesh at the centre.
    */
   findRandomPoint(center: Vector3, radius: number, options?: NavQueryOptions): Nullable<Vector3>;
+  /**
+   * Whether both ends of a link are on a nav mesh, so that ways can lead over it. Otherwise one of them
+   * is too far from ground characters can walk on, or the two are too far apart.
+   */
+  isLinkConnected(link: NavLink): boolean;
   /** Releases it. */
   dispose(): void;
 }

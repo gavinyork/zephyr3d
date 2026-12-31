@@ -9,5 +9,6 @@ export { initNavigation } from './init';
 export type { NavigationOptions } from './init';
 export { buildNavMesh, buildNavMeshFromTriangles, isNavMeshUpToDate } from './build';
 export type { NavMeshBuildOptions } from './build';
+export { getNavLinkLine } from './link_motion';
 export { getNavMeshShape } from './nav_shape';
 export type { NavMeshShape } from './nav_shape';

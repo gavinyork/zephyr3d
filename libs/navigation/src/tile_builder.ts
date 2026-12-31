@@ -34,6 +34,7 @@ import {
   TrianglesArray,
   VerticesArray
 } from './recast_bundle';
+import { GROUND_FLAG } from './areas';
 
 /**
  * A convex shape that is solid: its triangles only give its surface, and there may be room for a
@@ -47,6 +48,20 @@ export interface NavSolid {
   /** The box around it */
   min: readonly [number, number, number];
   max: readonly [number, number, number];
+}
+
+/**
+ * Where the ground is of another kind than the ordinary.
+ *
+ * @internal
+ */
+export interface TileArea {
+  /** What characters stand in the area whose feet are in it */
+  solid: NavSolid;
+  /** The kind of ground, or 0 where one can not walk */
+  number: number;
+  /** Flag of its name */
+  flags: number;
 }
 
 /**
@@ -71,6 +86,8 @@ export interface TileInput {
   unwalkableCount: number;
   /** What of them is solid and touches the tile, as far as a character fits into it */
   solids: readonly NavSolid[];
+  /** The areas that touch the tile; where several overlap, the last one counts */
+  areas: readonly TileArea[];
 }
 
 /**
@@ -253,7 +270,9 @@ export function buildTile(input: TileInput): TileOutput | null {
       excludeSurface(open, unwalkable, size);
     }
     for (const solid of input.solids) {
-      excludeInside(open, solid, size, min, voxelSize, voxelHeight, voxels.height);
+      // There is nothing in the way of a character standing in one, no surface either: it is inside as
+      // a whole or not at all
+      markInside(open, solid, size, min, voxelSize, voxelHeight, voxels.height / 2, Recast.RC_NULL_AREA);
     }
     if (!erodeWalkableArea(context, voxels.radius, open)) {
       fail(input, 'out of memory');
@@ -268,6 +287,9 @@ export function buildTile(input: TileInput): TileOutput | null {
       voxelSize,
       voxelHeight
     });
+    for (const { solid, number } of input.areas) {
+      markInside(open, solid, size, min, voxelSize, voxelHeight, 0, number || Recast.RC_NULL_AREA);
+    }
 
     if (
       !buildDistanceField(context, open) ||
@@ -315,9 +337,12 @@ export function buildTile(input: TileInput): TileOutput | null {
     for (let i = 0; i < detail.nverts(); i++) {
       detail.raw.set_verts(i * 3 + 1, detail.verts(i * 3 + 1) - voxelHeight);
     }
+    const flags = new Map(input.areas.map((area) => [area.number, area.flags]));
     for (let i = 0; i < polygonCount; i++) {
-      polygons.setAreas(i, 0);
-      polygons.setFlags(i, 1);
+      const area = polygons.areas(i);
+      const number = area === Recast.RC_WALKABLE_AREA ? 0 : area;
+      polygons.setAreas(i, number);
+      polygons.setFlags(i, GROUND_FLAG | (number ? flags.get(number)! : 0));
     }
 
     const params = own(new NavMeshCreateParams(), (p) => p.destroy());
@@ -383,15 +408,20 @@ function excludeSurface(open: RecastCompactHeightfield, unwalkable: RecastCompac
   }
 }
 
-/** Takes the ground away that is inside a solid, where only its surface was voxelized. */
-function excludeInside(
+/**
+ * Makes the ground that is inside a solid ground of another kind, or none.
+ *
+ * @param lift - How far above the ground it has to be inside, in voxels.
+ */
+function markInside(
   open: RecastCompactHeightfield,
   solid: NavSolid,
   size: number,
   min: readonly [number, number, number],
   voxelSize: number,
   voxelHeight: number,
-  characterHeight: number
+  lift: number,
+  area: number
 ) {
   const ground = readGround(open);
   const { planes } = solid;
@@ -404,15 +434,13 @@ function excludeInside(
       const cell = row * size + column;
       const start = ground.first(cell);
       for (let i = start; i < start + ground.count(cell); i++) {
-        // There is nothing in the way of a character standing here, no surface either: it is inside
-        // as a whole or not at all
-        const y = min[1] + (ground.height(i) + characterHeight / 2) * voxelHeight;
-        let inside = true;
+        const y = min[1] + (ground.height(i) + lift) * voxelHeight;
+        let inside = y > solid.min[1] && y < solid.max[1];
         for (let p = 0; inside && p < planes.length; p += 4) {
           inside = planes[p] * x + planes[p + 1] * y + planes[p + 2] * z < planes[p + 3];
         }
-        if (inside) {
-          open.raw.set_areas(i, Recast.RC_NULL_AREA);
+        if (inside && open.raw.get_areas(i) !== Recast.RC_NULL_AREA) {
+          open.raw.set_areas(i, area);
         }
       }
     }

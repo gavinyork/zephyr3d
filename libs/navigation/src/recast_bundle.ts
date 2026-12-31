@@ -32,6 +32,7 @@ export {
   NavMeshCreateParams,
   NavMeshParams,
   NavMeshQuery,
+  QueryFilter,
   rasterizeTriangles,
   Raw,
   Recast,

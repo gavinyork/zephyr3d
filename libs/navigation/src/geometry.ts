@@ -7,6 +7,7 @@ import type {
   ColliderShapeBuild,
   ColliderShapeDesc,
   Mesh,
+  NavMeshArea,
   NavMeshSettings,
   NavMeshVolume,
   NodeWalkability,
@@ -21,9 +22,10 @@ import {
   getColliderGeometrySource,
   readSharedPrimitiveTriangles
 } from '@zephyr3d/scene';
+import { getAreaNames, getNameFlag, MAX_AREA_NAMES, MAX_GROUND_AREAS } from './areas';
 import { convexHull } from './convex_hull';
 import { murmur3 } from './murmur3';
-import type { NavSolid, TileInput } from './tile_builder';
+import type { NavSolid, TileArea, TileInput } from './tile_builder';
 import { getTileMargin } from './tile_builder';
 
 /** Changes with the way nav meshes are built, which makes those built before out of date */
@@ -52,6 +54,14 @@ interface HeightSource {
   walkable: boolean;
 }
 
+/** A convex part of the world in which the ground is of a kind of its own. */
+interface AreaSource {
+  solid: NavSolid;
+  /** Infinite where one can not walk */
+  cost: number;
+  name: string;
+}
+
 /** The tiles of a nav mesh, by the box it is for. @internal */
 export interface TileGrid {
   boundsMin: [number, number, number];
@@ -74,7 +84,7 @@ export function makeTileGrid(
 }
 
 /** What there is in one tile. @internal */
-export type TileContent = Pick<TileInput, 'triangles' | 'unwalkableCount' | 'solids'>;
+export type TileContent = Pick<TileInput, 'triangles' | 'unwalkableCount' | 'solids' | 'areas'>;
 
 /**
  * What a nav mesh is built from: triangles and height fields in world space.
@@ -85,6 +95,7 @@ export class NavGeometry {
   private readonly _triangles: TriangleSource[] = [];
   private readonly _heights: HeightSource[] = [];
   private readonly _solids: NavSolid[] = [];
+  private readonly _areas: AreaSource[] = [];
 
   /** Adds triangles in world space, counterclockwise seen from outside. They are not copied. */
   addTriangles(positions: Float32Array, indices: Uint32Array, walkable: boolean) {
@@ -131,6 +142,49 @@ export class NavGeometry {
     }
   }
   /**
+   * Adds a box around the origin of a matrix, given by its full size, in which the ground costs more or
+   * less than elsewhere, or can not be walked on if the cost is infinite.
+   */
+  addArea(size: Vector3, matrix: Matrix4x4, cost: number, name: string) {
+    const corners = new Float32Array(24);
+    for (let i = 0; i < 8; i++) {
+      const corner = new Vector3(
+        i & 1 ? size.x / 2 : -size.x / 2,
+        i & 2 ? size.y / 2 : -size.y / 2,
+        i & 4 ? size.z / 2 : -size.z / 2
+      );
+      const { x, y, z } = matrix.transformPointAffine(corner, corner);
+      corners.set([x, y, z], i * 3);
+    }
+    const surface = convexHull(corners);
+    if (surface) {
+      this._areas.push({ solid: makeSolid(surface), cost, name: cost === Infinity ? '' : name });
+      // Where several overlap, the last one counts: the highest cost, whatever order they came in
+      this._areas.sort((a, b) =>
+        a.cost !== b.cost ? (a.cost < b.cost ? -1 : 1) : a.name < b.name ? -1 : a.name > b.name ? 1 : 0
+      );
+    }
+  }
+  /**
+   * The kinds of ground besides the ordinary.
+   * @throws If there are more than a nav mesh can tell apart.
+   */
+  get areas(): NavMeshArea[] {
+    const kinds = new Map<string, NavMeshArea>();
+    for (const { cost, name } of this._areas) {
+      if (cost !== Infinity) {
+        kinds.set(`${cost} ${name}`, { name, cost });
+      }
+    }
+    const areas = [...kinds.values()];
+    if (areas.length > MAX_GROUND_AREAS || getAreaNames(areas).length > MAX_AREA_NAMES) {
+      throw new Error(
+        `Too many kinds of ground: a nav mesh has room for ${MAX_AREA_NAMES} names and ${MAX_GROUND_AREAS} different costs. Give some area volumes the same`
+      );
+    }
+    return areas;
+  }
+  /**
    * What tells this geometry for these settings from any other, whatever order the geometry was
    * added in.
    */
@@ -161,6 +215,10 @@ export class NavGeometry {
     for (const { planes } of this._solids) {
       h += murmur3(words(planes), 3);
     }
+    for (const { solid, cost, name } of this._areas) {
+      const kind = murmur3(numbers([cost, ...[...name].map((c) => c.codePointAt(0)!)]), 6);
+      h += murmur3(words(solid.planes), kind);
+    }
     for (const { heights, columns, rows, x, z, stepX, stepZ, walkable } of this._heights) {
       const placed = murmur3(numbers([columns, rows, x, z, stepX, stepZ]), walkable ? 4 : 5);
       h += murmur3(words(heights), placed);
@@ -169,7 +227,13 @@ export class NavGeometry {
   }
   /** Sorts what there is into the tiles of a grid. */
   divide(grid: TileGrid) {
-    return new TileDivider(grid, this._triangles, this._heights, this._solids);
+    const kinds = this.areas;
+    const names = getAreaNames(kinds);
+    const areas = this._areas.map(({ solid, cost, name }): TileArea => {
+      const number = kinds.findIndex((kind) => kind.cost === cost && kind.name === name) + 1;
+      return { solid: grow(solid, grid.settings, cost < Infinity), number, flags: getNameFlag(names, name) };
+    });
+    return new TileDivider(grid, this._triangles, this._heights, this._solids, areas);
   }
 }
 
@@ -179,18 +243,21 @@ export class TileDivider {
   private readonly _heights: readonly HeightSource[];
   /** Those with room for a character inside */
   private readonly _solids: readonly NavSolid[];
+  private readonly _areas: readonly TileArea[];
   /** Per tile, the triangles touching it: a source and which of its triangles */
   private readonly _tiles: Map<number, { source: TriangleSource; triangles: number[] }[]>;
   constructor(
     grid: TileGrid,
     sources: readonly TriangleSource[],
     heights: readonly HeightSource[],
-    solids: readonly NavSolid[]
+    solids: readonly NavSolid[],
+    areas: readonly TileArea[]
   ) {
     const { agentHeight, voxelHeight } = grid.settings;
     this._grid = grid;
     this._heights = heights;
     this._solids = solids.filter(({ min, max }) => max[1] - min[1] > agentHeight - 2 * voxelHeight);
+    this._areas = areas;
     this._tiles = new Map();
     for (const source of sources) {
       this.sort(source);
@@ -289,11 +356,35 @@ export class TileDivider {
       }
     }
     const size = width + margin * 2;
-    const solids = this._solids.filter(
-      ({ min, max }) => min[0] < x0 + size && max[0] > x0 && min[2] < z0 + size && max[2] > z0
-    );
-    return { triangles: out, unwalkableCount, solids };
+    const touches = ({ min, max }: NavSolid) =>
+      min[0] < x0 + size && max[0] > x0 && min[2] < z0 + size && max[2] > z0;
+    return {
+      triangles: out,
+      unwalkableCount,
+      solids: this._solids.filter(touches),
+      areas: this._areas.filter(({ solid }) => touches(solid))
+    };
   }
+}
+
+/**
+ * A solid grown to where characters stand that are in it with a part of them: by their radius to the
+ * sides, and by their height below what they can not walk through. Below others, only their feet count.
+ */
+function grow(solid: NavSolid, settings: NavMeshSettings, walkable: boolean): NavSolid {
+  const { agentRadius: radius, agentHeight, voxelHeight: margin } = settings;
+  const below = margin + (walkable ? 0 : agentHeight);
+  const planes = solid.planes.slice();
+  for (let i = 0; i < planes.length; i += 4) {
+    const [x, y, z] = planes.subarray(i, i + 3);
+    planes[i + 3] += radius * Math.hypot(x, z) + (y > 0 ? y * margin : -y * below);
+  }
+  const { min, max } = solid;
+  return {
+    planes,
+    min: [min[0] - radius, min[1] - below, min[2] - radius],
+    max: [max[0] + radius, max[1] + margin, max[2] + radius]
+  };
 }
 
 /** A solid by its triangles in world space, counterclockwise seen from outside. */
@@ -426,12 +517,17 @@ export async function collectGeometry(volume: NavMeshVolume, warn: (message: str
     }
   };
   visit(volume.scene!.rootNode, 'walkable', false);
+  for (const area of volume.scene!.navAreaVolumes) {
+    if (!area.hidden && canReach(area, bounds, settings)) {
+      geometry.addArea(area.size, area.worldMatrix, area.walkable ? area.cost : Infinity, area.area);
+    }
+  }
   await Promise.all(loads);
   return geometry;
 }
 
 /** Whether a node is near enough to the box of a nav mesh to matter for it. */
-function canReach(node: Mesh, bounds: AABB, settings: NavMeshSettings) {
+function canReach(node: SceneNode, bounds: AABB, settings: NavMeshSettings) {
   const box = node.getWorldBoundingVolume()?.toAABB();
   if (!box) {
     return true;

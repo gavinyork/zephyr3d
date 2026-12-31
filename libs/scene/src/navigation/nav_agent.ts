@@ -2,6 +2,7 @@ import type { Nullable } from '@zephyr3d/base';
 import { Disposable, DWeakRef, makeObservable, Vector3 } from '@zephyr3d/base';
 import type { SceneNode } from '../scene/scene_node';
 import type { Scene } from '../scene/scene';
+import type { NavLinkCrossing } from './nav_link';
 import type { NavPath } from './world';
 import { postTask } from '../utility/post_task';
 
@@ -53,6 +54,13 @@ export interface NavMoveOptions {
 export type NavAgentEventMap = {
   /** A move has ended, and how. After `interrupted` the agent may be on its next move already. */
   moveend: [result: NavMoveResult];
+  /**
+   * It is at one end of a link and about to cross. Now is the time to have it wait, or to take over,
+   * see {@link NavLinkCrossing}.
+   */
+  linkstart: [crossing: NavLinkCrossing];
+  /** It has crossed a link, or broken off, see {@link NavLinkCrossing.completed}. */
+  linkend: [crossing: NavLinkCrossing];
 };
 
 /** Where an agent is sent, as an implementation of navigation takes it. @public */
@@ -94,6 +102,9 @@ interface NavMove extends NavMoveRequest {
  * Agents that stand still are walked around, not pushed. For others to keep clear of a character that
  * a script moves, such as the player, give it an agent whose {@link NavAgent.movesNode} is false.
  *
+ * Where its way leads over a {@link NavLink}, it crosses as that says, see {@link NavAgent.crossing}.
+ * Stopped or sent elsewhere on the way across, it gets to the other end first.
+ *
  * @public
  */
 export class NavAgent extends makeObservable(Disposable)<NavAgentEventMap>() {
@@ -109,6 +120,8 @@ export class NavAgent extends makeObservable(Disposable)<NavAgentEventMap>() {
   private _forward: NavAgentForward;
   private _stopDistance: number;
   private _avoidance: NavAvoidance;
+  private _areaCosts: Readonly<Record<string, number>>;
+  private _crossing: Nullable<NavLinkCrossing>;
   private _move: Nullable<NavMove>;
   private _path: Nullable<NavPath>;
   private readonly _velocity: Vector3;
@@ -126,6 +139,8 @@ export class NavAgent extends makeObservable(Disposable)<NavAgentEventMap>() {
     this._forward = '+z';
     this._stopDistance = 0.1;
     this._avoidance = 'good';
+    this._areaCosts = {};
+    this._crossing = null;
     this._move = null;
     this._path = null;
     this._velocity = new Vector3(0, 0, 0);
@@ -219,6 +234,18 @@ export class NavAgent extends makeObservable(Disposable)<NavAgentEventMap>() {
   set avoidance(value: NavAvoidance) {
     this._avoidance = value;
   }
+  /**
+   * What kinds of ground and links cost it, by their name, instead of what they are set to:
+   * `{ water: 1, lava: Infinity }` for one that swims as well as it walks and never enters lava. See
+   * {@link NavAreaVolume.area} and {@link NavLink.area}. To change it, set another object. Default
+   * none.
+   */
+  get areaCosts(): Readonly<Record<string, number>> {
+    return this._areaCosts;
+  }
+  set areaCosts(value: Readonly<Record<string, number>>) {
+    this._areaCosts = Object.freeze({ ...value });
+  }
   /** Whether it is on its way. */
   get isMoving() {
     return !!this._move;
@@ -233,6 +260,10 @@ export class NavAgent extends makeObservable(Disposable)<NavAgentEventMap>() {
    */
   get path(): Nullable<NavPath> {
     return this._path;
+  }
+  /** The link it is crossing, or null; for animations of jumps and climbs. */
+  get crossing(): Nullable<NavLinkCrossing> {
+    return this._crossing;
   }
   /**
    * Sends it to a place, or after a node for as long as that takes, instead of where it goes now.
@@ -289,6 +320,10 @@ export class NavAgent extends makeObservable(Disposable)<NavAgentEventMap>() {
   /** Where it is to go, for implementations of navigation. Another object for each move. */
   get _request(): Nullable<NavMoveRequest> {
     return this._move;
+  }
+  /** Tells what link it is crossing, for implementations of navigation. */
+  _setCrossing(crossing: Nullable<NavLinkCrossing>) {
+    this._crossing = crossing;
   }
   /** Tells how it goes, for implementations of navigation. */
   _setMotion(velocityX: number, velocityZ: number, path: Nullable<NavPath>) {

@@ -1,6 +1,7 @@
 import { Vector3 } from '@zephyr3d/base';
 import type {
   NavigationWorld,
+  NavLink,
   NavMeshData,
   NavMeshVolume,
   NavPath,
@@ -10,9 +11,36 @@ import type {
 } from '@zephyr3d/scene';
 import { getDevice } from '@zephyr3d/scene';
 import { AgentDriver } from './agent_driver';
-import type { NavLocation, NavRoute } from './loaded_nav_mesh';
+import type { LinkPlacement, NavLocation, NavRoute } from './loaded_nav_mesh';
 import { LoadedNavMesh } from './loaded_nav_mesh';
 import { clipToCircle, pickPoint } from './random_point';
+
+const tmpEnd = new Vector3();
+
+/** What a link is now. */
+function place(link: NavLink): LinkPlacement {
+  const { worldMatrix, twoWay, cost, area } = link;
+  return {
+    link,
+    start: worldMatrix.transformPointAffine(link.start, new Vector3()),
+    end: worldMatrix.transformPointAffine(link.end, new Vector3()),
+    twoWay,
+    cost,
+    area
+  };
+}
+
+/** Whether a link still is what it was. */
+function isPlaced(link: NavLink, { start, end, twoWay, cost, area }: LinkPlacement) {
+  const { worldMatrix } = link;
+  return (
+    link.twoWay === twoWay &&
+    link.cost === cost &&
+    link.area === area &&
+    worldMatrix.transformPointAffine(link.start, tmpEnd).equalsTo(start) &&
+    worldMatrix.transformPointAffine(link.end, tmpEnd).equalsTo(end)
+  );
+}
 
 /**
  * Paths of a scene, found by Detour on the nav meshes its volumes have, and the agents that walk there.
@@ -26,12 +54,15 @@ export class RecastNavigation implements NavigationWorld {
   private readonly _meshes: Map<NavMeshVolume, { data: NavMeshData; loaded: LoadedNavMesh | null }>;
   private readonly _driver: AgentDriver;
   private _enabled: boolean;
+  /** The links that can be used, as they were when last looked at; another list once one has changed */
+  private _links: LinkPlacement[];
   constructor(scene: Scene) {
     this.scene = scene;
     this._disposed = false;
     this._meshes = new Map();
     this._driver = new AgentDriver(scene, this);
     this._enabled = true;
+    this._links = [];
     scene.on('update', this.onUpdate, this);
   }
   get enabled() {
@@ -66,16 +97,16 @@ export class RecastNavigation implements NavigationWorld {
   findPath(start: Vector3, end: Vector3, options?: NavQueryOptions): NavPath | null {
     return this.route(start, end, options)?.path ?? null;
   }
-  findRoute(start: Vector3, end: Vector3, agentRadius: number) {
-    return this.route(start, end, { agentRadius });
+  findRoute(start: Vector3, end: Vector3, options: NavQueryOptions) {
+    return this.route(start, end, options);
   }
   private route(start: Vector3, end: Vector3, options?: NavQueryOptions): NavRoute | null {
     let best: NavRoute | null = null;
     let left = Infinity;
     for (const mesh of this.choose(start, options)) {
-      const from = mesh.locate(start, options?.searchExtent);
-      const to = from && mesh.locate(end, options?.searchExtent);
-      const route = to && mesh.route(from, to);
+      const from = mesh.locate(start, options?.searchExtent, options?.areaCosts);
+      const to = from && mesh.locate(end, options?.searchExtent, options?.areaCosts);
+      const route = to && mesh.route(from, to, options?.areaCosts);
       if (route) {
         const { path } = route;
         if (path.complete) {
@@ -99,7 +130,7 @@ export class RecastNavigation implements NavigationWorld {
     if (!from) {
       return null;
     }
-    const ray = from.mesh.cast(from, end);
+    const ray = from.mesh.cast(from, end, options?.areaCosts);
     if (!ray) {
       return null;
     }
@@ -119,17 +150,26 @@ export class RecastNavigation implements NavigationWorld {
       return null;
     }
     const { mesh, point } = from;
-    const polygons = mesh.around(from, radius);
+    const polygons = mesh.around(from, radius, options?.areaCosts);
     const picked = pickPoint(
       polygons.map((polygon) => clipToCircle(mesh.outline(polygon), point.x, point.z, radius))
     );
     return picked ? mesh.settle(polygons[picked.index], new Vector3(picked.x, point.y, picked.z)) : point;
   }
 
+  isLinkConnected(link: NavLink) {
+    if (this._disposed || link.scene !== this.scene || !link.attached) {
+      return false;
+    }
+    this.refresh();
+    const placement = this._links.find((placement) => placement.link === link) ?? place(link);
+    return this.scene.navMeshVolumes.some((volume) => this.load(volume)?.isConnected(placement));
+  }
+
   get loadedMeshes(): LoadedNavMesh[] {
     return [...this._meshes.values()].flatMap(({ loaded }) => loaded ?? []);
   }
-  /** Lets go of nav meshes that the volumes of the scene no longer have. */
+  /** Lets go of nav meshes that the volumes of the scene no longer have, and takes over its links. */
   private refresh() {
     const volumes = this.scene.navMeshVolumes;
     if (this._meshes.size > 0) {
@@ -140,6 +180,39 @@ export class RecastNavigation implements NavigationWorld {
         }
       }
     }
+    const links = this.scene.navLinks.filter((link) => link.enabled && !link.hidden);
+    const last = this._links;
+    if (
+      links.length !== last.length ||
+      links.some((link, i) => link !== last[i].link || !isPlaced(link, last[i]))
+    ) {
+      const known = new Map(last.map((placement) => [placement.link, placement]));
+      this._links = links.map((link) => {
+        const placement = known.get(link);
+        return placement && isPlaced(link, placement) ? placement : place(link);
+      });
+    }
+    this._meshes.forEach(({ loaded }) => loaded?.setLinks(this._links));
+  }
+  /** The nav mesh of a volume, null if it has none that can be used. */
+  private load(volume: NavMeshVolume): LoadedNavMesh | null {
+    const data = volume.navMesh;
+    if (!data) {
+      return null;
+    }
+    let mesh = this._meshes.get(volume);
+    if (!mesh) {
+      mesh = { data, loaded: null };
+      this._meshes.set(volume, mesh);
+      try {
+        mesh.loaded = new LoadedNavMesh(data);
+        mesh.loaded.setLinks(this._links);
+      } catch (err) {
+        // Once, not with every query
+        console.error(`The nav mesh of ${volume.name || 'a volume'} can not be used: ${err}`);
+      }
+    }
+    return mesh.loaded;
   }
   /** The nav meshes of the scene as they are now, those to try first at the front. */
   private choose(point: Vector3, options?: NavQueryOptions): LoadedNavMesh[] {
@@ -149,23 +222,9 @@ export class RecastNavigation implements NavigationWorld {
     this.refresh();
     let meshes: LoadedNavMesh[] = [];
     for (const volume of this.scene.navMeshVolumes) {
-      const data = volume.navMesh;
-      if (!data || (options?.volume && options.volume !== volume)) {
-        continue;
-      }
-      let mesh = this._meshes.get(volume);
-      if (!mesh) {
-        mesh = { data, loaded: null };
-        this._meshes.set(volume, mesh);
-        try {
-          mesh.loaded = new LoadedNavMesh(data);
-        } catch (err) {
-          // Once, not with every query
-          console.error(`The nav mesh of ${volume.name || 'a volume'} can not be used: ${err}`);
-        }
-      }
-      if (mesh.loaded) {
-        meshes.push(mesh.loaded);
+      const mesh = options?.volume && options.volume !== volume ? null : this.load(volume);
+      if (mesh) {
+        meshes.push(mesh);
       }
     }
     const radius = options?.agentRadius;
@@ -186,7 +245,7 @@ export class RecastNavigation implements NavigationWorld {
   /** Where a point is on the first nav mesh that has something around it. */
   private locate(point: Vector3, options?: NavQueryOptions): NavLocation | null {
     for (const mesh of this.choose(point, options)) {
-      const found = mesh.locate(point, options?.searchExtent);
+      const found = mesh.locate(point, options?.searchExtent, options?.areaCosts);
       if (found) {
         return found;
       }

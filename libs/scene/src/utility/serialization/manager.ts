@@ -93,7 +93,9 @@ import {
 } from './scene/water';
 import { getHairNodeClass } from './scene/hair';
 import { getLocalFogVolumeClass } from './scene/local_fog_volume';
-import { getNavAgentClass } from './scene/nav_agent';
+import { getNavAgentClass, getNavAreaCostClass } from './scene/nav_agent';
+import { getNavAreaVolumeClass } from './scene/nav_area_volume';
+import { getNavLinkClass } from './scene/nav_link';
 import { getNavMeshVolumeClass } from './scene/navmesh_volume';
 import { getMSDFTextClass, getMSDFTextSpriteClass, getTextSpriteClass } from './scene/text';
 import {
@@ -358,6 +360,7 @@ export class ResourceManager {
         getScenePhysicsSettingsClass(),
         getNodePhysicsClass(),
         getNavAgentClass(),
+        getNavAreaCostClass(),
         getRigidBodyClass(),
         getColliderClass(),
         getJointClass(),
@@ -417,6 +420,8 @@ export class ResourceManager {
         getRectLightClass(),
         getLocalFogVolumeClass(),
         getNavMeshVolumeClass(),
+        getNavAreaVolumeClass(),
+        getNavLinkClass(),
         getCameraClass(),
         getPerspectiveCameraClass(),
         getOrthoCameraClass(),

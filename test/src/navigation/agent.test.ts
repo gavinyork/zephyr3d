@@ -1,51 +1,13 @@
 import { Vector3 } from '@zephyr3d/base';
 import type { Scene } from '@zephyr3d/scene';
 import { NavAgent, NavMeshVolume, SceneNode } from '@zephyr3d/scene';
-import { bake, box, loadNavigation, stage, xyz } from './helpers';
+import { bake, box, DT, flat, heading, loadNavigation, run, stage, walker, watch, xyz } from './helpers';
 
 beforeAll(loadNavigation);
-
-const DT = 1 / 60;
-
-function walker(scene: Scene, at: number[], init: Partial<NavAgent> = {}) {
-  const node = new SceneNode(scene);
-  node.position.setXYZ(at[0], at[1], at[2]);
-  node.navAgent = Object.assign(new NavAgent(), init);
-  return { node, agent: node.navAgent! };
-}
-
-/** Lets time pass until a condition holds; returns how long that took */
-async function run(scene: Scene, seconds: number, until?: () => boolean, each?: () => void) {
-  for (let t = 0; t < seconds; t += DT) {
-    scene.navigation!.update(DT);
-    await Promise.resolve();
-    each?.();
-    if (until?.()) {
-      return t;
-    }
-  }
-  return seconds;
-}
-
-/** Follows how a move ends */
-function watch(move: Promise<string>) {
-  const seen = { result: '' };
-  void move.then((result) => (seen.result = result));
-  return seen;
-}
 
 /** Lets those be told whose move was broken off, which is a task of its own */
 function told() {
   return new Promise((resolve) => setTimeout(resolve, 10));
-}
-
-function flat(a: { x: number; z: number }, b: { x: number; z: number }) {
-  return Math.hypot(a.x - b.x, a.z - b.z);
-}
-
-function heading(node: SceneNode) {
-  const front = node.worldMatrix.transformVectorAffine(new Vector3(0, 0, 1), new Vector3());
-  return (Math.atan2(front.x, front.z) * 180) / Math.PI;
 }
 
 describe('an agent', () => {
@@ -391,7 +353,9 @@ describe('agents among others', () => {
   test('give up around a goal that is taken', async () => {
     const { scene, volume } = stage();
     await bake(volume);
-    const all = Array.from({ length: 12 }, (_, i) => walker(scene, [-8 + (i % 4), 0, -2 + Math.floor(i / 4)]));
+    const all = Array.from({ length: 12 }, (_, i) =>
+      walker(scene, [-8 + (i % 4), 0, -2 + Math.floor(i / 4)])
+    );
     const moves = all.map(({ agent }) => watch(agent.moveTo(new Vector3(5, 0, 0))));
     await run(scene, 30, () => moves.every(({ result }) => result));
     const results = moves.map(({ result }) => result);

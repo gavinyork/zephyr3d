@@ -30,6 +30,8 @@ import type { PunctualLight } from './light';
 import type { LocalFogVolume } from './local_fog_volume';
 import type { NavAgent } from '../navigation/nav_agent';
 import type { NavMeshVolume } from '../navigation/navmesh_volume';
+import type { NavAreaVolume } from '../navigation/nav_area_volume';
+import type { NavLink } from '../navigation/nav_link';
 import type { NavigationWorld } from '../navigation/world';
 import { getNavigationWorldFactory } from '../navigation/world';
 import { SceneSDF } from '../render/sdf/scene_sdf';
@@ -142,6 +144,10 @@ export class Scene
   private _localFogVolumes: LocalFogVolume[];
   /** @internal Nav mesh volumes attached under the root, in the order they were attached. */
   private _navMeshVolumes: NavMeshVolume[];
+  /** @internal Nav area volumes attached under the root, in the order they were attached. */
+  private _navAreaVolumes: NavAreaVolume[];
+  /** @internal Nav links attached under the root, in the order they were attached. */
+  private _navLinks: NavLink[];
   /** @internal Nav agents of nodes attached under the root, in the order they were attached. */
   private _navAgents: NavAgent[];
   /** @internal */
@@ -197,6 +203,8 @@ export class Scene
     this._lights = [];
     this._localFogVolumes = [];
     this._navMeshVolumes = [];
+    this._navAreaVolumes = [];
+    this._navLinks = [];
     this._navAgents = [];
     this._navigation = null;
     this._assetLoads = new Set();
@@ -365,6 +373,40 @@ export class Scene
     const index = this._navMeshVolumes.indexOf(volume);
     if (index >= 0) {
       this._navMeshVolumes.splice(index, 1);
+    }
+  }
+  /** Nav area volumes attached under the root, in the order they were attached. */
+  get navAreaVolumes(): readonly NavAreaVolume[] {
+    return this._navAreaVolumes;
+  }
+  /** @internal Called by a nav area volume as it is attached under the root. */
+  _addNavAreaVolume(volume: NavAreaVolume) {
+    if (!this._navAreaVolumes.includes(volume)) {
+      this._navAreaVolumes.push(volume);
+    }
+  }
+  /** @internal Called by a nav area volume as it is detached. */
+  _removeNavAreaVolume(volume: NavAreaVolume) {
+    const index = this._navAreaVolumes.indexOf(volume);
+    if (index >= 0) {
+      this._navAreaVolumes.splice(index, 1);
+    }
+  }
+  /** Nav links attached under the root, in the order they were attached. */
+  get navLinks(): readonly NavLink[] {
+    return this._navLinks;
+  }
+  /** @internal Called by a nav link as it is attached under the root. */
+  _addNavLink(link: NavLink) {
+    if (!this._navLinks.includes(link)) {
+      this._navLinks.push(link);
+    }
+  }
+  /** @internal Called by a nav link as it is detached. */
+  _removeNavLink(link: NavLink) {
+    const index = this._navLinks.indexOf(link);
+    if (index >= 0) {
+      this._navLinks.splice(index, 1);
     }
   }
   /** Nav agents of the nodes attached under the root, in the order they were attached. */
