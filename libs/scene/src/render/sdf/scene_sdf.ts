@@ -10,6 +10,7 @@ import { MeshSDFAtlas, SDF_ATLAS_BLOCK } from './sdf_atlas';
 import { GlobalSDF } from './global_sdf';
 import type { ClipmapTerrain } from '../../scene/terrain-cm/terrain-cm';
 import type { Primitive } from '../primitive';
+import { getLightPassageTag } from '../../material/light_passage';
 import { readPrimitiveTriangles } from '../primitive_readback';
 import type { MeshSDFBakeOptions, MeshSDFData } from '../../utility/sdf/bake';
 import { bakeMeshSDF } from '../../utility/sdf/bake';
@@ -152,6 +153,8 @@ export class SceneSDF extends makeObservable(Disposable)<SceneSDFEvents>() {
   private readonly _instances: Map<Mesh, SDFInstance>;
   /** Tracked meshes whose world bounds changed since the last update. */
   private readonly _boundsChanged: Set<Mesh>;
+  /** What getLightPassageTag returned when the modes of the meshes were read */
+  private _lightPassageTag: number;
   private readonly _assets: Map<string, MeshSDFAsset>;
   private _loading: number;
   private _time: number;
@@ -172,6 +175,7 @@ export class SceneSDF extends makeObservable(Disposable)<SceneSDFEvents>() {
     this._tracked = new Set();
     this._instances = new Map();
     this._boundsChanged = new Set();
+    this._lightPassageTag = getLightPassageTag();
     this._assets = new Map();
     this._loading = 0;
     this._time = 0;
@@ -389,6 +393,13 @@ export class SceneSDF extends makeObservable(Disposable)<SceneSDFEvents>() {
       }
     }
     this._pendingAttach.clear();
+    if (this._lightPassageTag !== getLightPassageTag()) {
+      // Meshes whose material lets the light through by now, or no longer does
+      this._lightPassageTag = getLightPassageTag();
+      for (const mesh of this._tracked) {
+        this.retrack(mesh);
+      }
+    }
     this._updates++;
     this._camera.set(cameraPos);
     // Only meshes that reported a bounds change: polling the bounds of every instance each

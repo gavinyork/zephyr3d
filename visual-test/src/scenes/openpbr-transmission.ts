@@ -1,6 +1,16 @@
 import { Vector3, Vector4 } from '@zephyr3d/base';
-import type { PerspectiveCamera, Scene } from '@zephyr3d/scene';
-import { BoxShape, Mesh, PlaneShape, SphereShape, UnlitMaterial } from '@zephyr3d/scene';
+import type { PerspectiveCamera, PunctualLight, Scene } from '@zephyr3d/scene';
+import {
+  BoxShape,
+  DirectionalLight,
+  Mesh,
+  PlaneShape,
+  PointLight,
+  RectLight,
+  SphereShape,
+  SpotLight,
+  UnlitMaterial
+} from '@zephyr3d/scene';
 import type { VisualScene } from '../types';
 import { bareScene, placeCamera, proceduralTexture, rippleNormalTexture, texture2D } from './common';
 import { openPBR, uniformEnvironment } from './openpbr';
@@ -283,5 +293,177 @@ export const openPBRBubble: VisualScene = {
         }))
       )
     );
+  }
+};
+
+/** A sheet of glass or a block of it, upright and facing the camera or lying */
+function glassPane(scene: Scene, size: number, position: Vector3, lying: boolean, params: OpenPBRParams) {
+  const thin = params.geometryThinWalled;
+  const pane = new Mesh(
+    scene,
+    thin ? new PlaneShape({ size }) : new BoxShape({ sizeX: size, sizeY: 0.1, sizeZ: size }),
+    openPBR({
+      albedoColor: BLACK,
+      specularRoughness: 0,
+      transmissionWeight: 1,
+      geometryThickness: 0.1,
+      ...params
+    })
+  );
+  if (!lying) {
+    pane.rotation.fromEulerAngle(Math.PI / 2, 0, 0);
+  }
+  pane.position.set(position);
+}
+
+function matteFloor(scene: Scene, y: number, size = 16) {
+  const floor = new Mesh(
+    scene,
+    new PlaneShape({ size }),
+    openPBR({ albedoColor: new Vector4(0.7, 0.7, 0.7, 1), specularWeight: 0 })
+  );
+  floor.position.setXYZ(0, y, 0);
+}
+
+/** Lights seen through the glass they are behind or inside of */
+export const openPBRTransmissionLights: VisualScene = {
+  name: 'openpbr-transmission-lights',
+  description:
+    'Lampshades of glass by the roughness, with a light that casts shadows inside each, below blocks and sheets with a rect light behind them, and with the sun behind them in the top row. Pins the glow of a light through rough glass, that the glass does not keep its own light in, and that a light gives as much through a block as through a sheet.',
+  setup({ scene, camera }) {
+    bareScene(scene);
+    matteFloor(scene, -1.6);
+    const roughness = [0.2, 0.35, 0.6, 1];
+    roughness.forEach((specularRoughness, i) => {
+      const x = (i - 1.5) * 1.05;
+      const tint = new Vector3(1, 0.8, 0.55);
+      const shade = new Mesh(
+        scene,
+        new SphereShape({ radius: 0.42 }),
+        openPBR({
+          albedoColor: BLACK,
+          geometryThinWalled: true,
+          transmissionWeight: 1,
+          transmissionColor: tint,
+          specularRoughness
+        })
+      );
+      shade.position.setXYZ(x, -1.1, 0);
+      const lamp = new PointLight(scene);
+      lamp.position.setXYZ(x, -1.1, 0);
+      lamp.range = 3;
+      lamp.intensity = 0.3;
+      lamp.castShadow = true;
+      [0, 1].forEach((row) =>
+        glassPane(scene, 0.95, new Vector3(x, row ? 1.05 : 0, 0), false, {
+          geometryThinWalled: i % 2 === row,
+          transmissionColor: row ? new Vector3(0.75, 0.9, 1) : new Vector3(1, 1, 1),
+          specularRoughness
+        })
+      );
+    });
+    const panel = new RectLight(scene);
+    panel.lookAt(new Vector3(0, 0, -1.5), Vector3.zero(), Vector3.axisPY());
+    panel.width = 2.6;
+    panel.height = 0.4;
+    panel.range = 3;
+    panel.intensity = 0.8;
+    panel.castShadow = true;
+    const sun = new DirectionalLight(scene);
+    sun.lookAt(new Vector3(0, 2.4, -6), Vector3.zero(), Vector3.axisPY());
+    sun.intensity = 0.25;
+    sun.castShadow = true;
+    sun.shadow.applyQualityPreset('character-small');
+    placeCamera(camera, new Vector3(0, 0, 4.5), new Vector3(0, -0.1, 0));
+  }
+};
+
+/** Shadows of glass, which are shades of grey */
+export const openPBRTransmissionShadow: VisualScene = {
+  name: 'openpbr-transmission-shadow',
+  description:
+    'Sheets, blocks and balls of glass above a floor in the sun: clear, tinted, dense, coated, half opaque, half metal and opaque. Pins how much light each lets through, and that two sides of a block darken it like the one of a sheet does in two steps.',
+  setup({ scene, camera }) {
+    bareScene(scene);
+    scene.env.light.type = 'constant';
+    scene.env.light.ambientColor = new Vector4(0.1, 0.1, 0.1, 1);
+    matteFloor(scene, 0);
+    const grey = new Vector3(0.5, 0.5, 0.5);
+    const kinds: OpenPBRParams[] = [
+      {},
+      { transmissionColor: grey },
+      { specularIor: 2.5 },
+      { coatWeight: 1, coatColor: grey },
+      { transmissionWeight: 0.5 },
+      { baseMetalness: 0.5 },
+      { transmissionWeight: 0 }
+    ];
+    kinds.forEach((params, i) => {
+      const x = (i - (kinds.length - 1) / 2) * 0.95;
+      glassPane(scene, 0.64, new Vector3(x, 0.8, -2.6), true, { ...params, geometryThinWalled: true });
+      glassPane(scene, 0.64, new Vector3(x, 0.8, -0.9), true, params);
+      const ball = new Mesh(
+        scene,
+        new SphereShape({ radius: 0.32 }),
+        openPBR({
+          albedoColor: BLACK,
+          specularRoughness: 0,
+          transmissionWeight: 1,
+          geometryThickness: 0.64,
+          ...params
+        })
+      );
+      ball.position.setXYZ(x, 0.8, 0.8);
+    });
+    const sun = new DirectionalLight(scene);
+    sun.lookAt(new Vector3(0, 6, -6), Vector3.zero(), Vector3.axisPY());
+    sun.castShadow = true;
+    sun.shadow.applyQualityPreset('character-small');
+    sun.intensity = Math.PI;
+    placeCamera(camera, new Vector3(0, 7, -0.49), new Vector3(0, 0, -0.5));
+  }
+};
+
+/** Shadows of glass through the filters of the shadow map */
+export const openPBRTransmissionShadowModes: VisualScene = {
+  name: 'openpbr-transmission-shadow-modes',
+  description:
+    'A clear, a tinted and an opaque sheet above a floor, in the light of a point light in the top row and of a spot light in the bottom one, by the kind of shadow map: hard, pcf, pcss, vsm. Pins that no filter shows the pattern the shadow of glass is drawn in.',
+  setup({ scene, camera }) {
+    bareScene(scene);
+    scene.env.light.type = 'constant';
+    scene.env.light.ambientColor = new Vector4(0.1, 0.1, 0.1, 1);
+    matteFloor(scene, 0);
+    (['hard', 'pcf', 'pcss', 'vsm'] as const).forEach((mode, i) =>
+      [0, 1].forEach((row) => {
+        const x = (i - 1.5) * 2;
+        const z = row ? 1.2 : -1.6;
+        [
+          { transmissionColor: new Vector3(0.85, 0.85, 0.85) },
+          { transmissionColor: new Vector3(0.45, 0.45, 0.45) },
+          { transmissionWeight: 0 }
+        ].forEach((params, k) =>
+          glassPane(scene, 0.36, new Vector3(x + (k - 1) * 0.45, 0.4, z - 0.4), true, {
+            ...params,
+            geometryThinWalled: true
+          })
+        );
+        const light: PunctualLight = row ? new SpotLight(scene) : new PointLight(scene);
+        if (light instanceof SpotLight) {
+          light.lookAt(new Vector3(x, 2, z - 2), new Vector3(x, 0, z), Vector3.axisPY());
+          light.cutoff = Math.cos(Math.PI / 7);
+          light.range = 6;
+        } else {
+          light.position.setXYZ(x, 1.4, z - 1.2);
+          (light as PointLight).range = 2.4;
+        }
+        light.intensity = row ? 14 : 5;
+        light.castShadow = true;
+        light.shadow.mode = mode;
+        // The default leaves stripes of its own shadow on a floor at this angle to a spot light
+        light.shadow.normalBias = 3;
+      })
+    );
+    placeCamera(camera, new Vector3(0, 7.4, 0.01), Vector3.zero());
   }
 };

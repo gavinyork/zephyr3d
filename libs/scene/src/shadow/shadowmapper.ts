@@ -2062,6 +2062,7 @@ export class ShadowMapper extends Disposable {
     tracker?.update();
     this.updateResources(shadowMapParams, cache?.frameFramebuffer);
     shadowMapParams.shaderHash = this.getShaderHash(shadowMapParams);
+    renderPass.partialCasters = false;
     const device = getDevice();
     const fb = shadowMapParams.shadowMapFramebuffer!;
     shadowMapParams.depthClampEnabled = false;
@@ -2413,6 +2414,15 @@ export class ShadowMapper extends Disposable {
         shadowMapParams.shadowMatrices.set(Matrix4x4.transpose(shadowMapRenderCamera.viewProjectionMatrix));
         ShadowMapper.releaseCamera(shadowMapRenderCamera);
       }
+    }
+    if (cache) {
+      // Those in the cached maps are not drawn every frame
+      cache.partialCasters ||= renderPass.partialCasters;
+    }
+    this._impl!.partialCasters = cache ? cache.partialCasters : renderPass.partialCasters;
+    if (this._impl!.partialCasters && this._config.normalBias > 0) {
+      const scale = 1 + this._impl!.getPartialCasterReach() / this._config.normalBias;
+      shadowMapParams.depthBiasValues.forEach((values) => (values.y *= scale));
     }
     this.postRenderShadowMap(shadowMapParams);
   }

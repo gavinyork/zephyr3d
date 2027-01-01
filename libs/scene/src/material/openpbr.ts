@@ -28,7 +28,9 @@ import type { Clonable } from '@zephyr3d/base';
  * more the further away it is, and coloured by the way through the body. This takes no blending:
  * {@link MeshMaterial.blendMode} stays at 'none'. Other such surfaces behind it do not show. With
  * {@link OpenPBRMaterial.geometryThinWalled} it is a sheet instead, such as a window pane or a soap
- * bubble, which is seen from both sides and displaces nothing.
+ * bubble, which is seen from both sides and displaces nothing. Lights shine through such surfaces,
+ * and the shadow they cast is a shade of grey that is as light as the glass. Where most of the light
+ * passes, a mesh is not in the way of the global illumination either, see {@link Mesh.sdfMode}.
  *
  * @public
  */

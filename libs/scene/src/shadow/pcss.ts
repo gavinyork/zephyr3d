@@ -16,6 +16,7 @@ import { LIGHT_TYPE_POINT, LIGHT_TYPE_SPOT } from '../values';
 import { ShaderHelper } from '../material/shader/helper';
 import { computeShadowBias, computeShadowBiasCSM } from './shader';
 import { getDevice } from '../app/api';
+import { fetchSampler } from '../utility/misc';
 
 /** @internal */
 export class PCSS extends ShadowImpl {
@@ -115,7 +116,13 @@ export class PCSS extends ShadowImpl {
     shadowMapParams.shadowMap = this.getShadowMap(shadowMapParams);
     shadowMapParams.shadowMapSampler = shadowMapParams.shadowMap?.getDefaultSampler(false) ?? null;
   }
-  postRenderShadowMap() {}
+  postRenderShadowMap(shadowMapParams: ShadowMapParams) {
+    // Between a texel of a caster and a missing one there is no depth to interpolate: it would be one
+    // in front of the receiver, and the whole of the caster as good as opaque
+    if (this.partialCasters) {
+      shadowMapParams.shadowMapSampler = fetchSampler('clamp_nearest_nomip');
+    }
+  }
   getDepthScale() {
     return 1;
   }
@@ -141,7 +148,8 @@ export class PCSS extends ShadowImpl {
       this._physicalLightRadius > 0 ? -this._physicalLightRadius : this._lightRadius,
       this._blockerSampleCount,
       this._filterSampleCount,
-      this._maxFilterRadius
+      // Negative for casters that let a part of the light pass
+      this.partialCasters ? -this._maxFilterRadius : this._maxFilterRadius
     );
     return out;
   }

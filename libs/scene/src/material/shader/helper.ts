@@ -2891,6 +2891,15 @@ export class ShaderHelper {
   static getLightPositionAndRangeForShadow(scope: PBInsideFunctionScope): PBShaderExp {
     return scope.light.positionAndRange;
   }
+  /** Direction to the light the shadow map is drawn for. @internal */
+  static getLightDirectionForShadow(scope: PBInsideFunctionScope, worldPos: PBShaderExp): PBShaderExp {
+    const pb = scope.$builder;
+    return scope.$choice(
+      pb.equal(this.getLightTypeForShadow(scope), LIGHT_TYPE_DIRECTIONAL),
+      pb.neg(scope.light.directionCutoff.xyz),
+      pb.normalize(pb.sub(this.getLightPositionAndRangeForShadow(scope).xyz, worldPos))
+    ) as PBShaderExp;
+  }
   /** @internal */
   static getLightViewMatrixForShadow(scope: PBInsideFunctionScope): PBShaderExp {
     return scope.light.viewMatrix;

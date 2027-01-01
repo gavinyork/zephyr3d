@@ -344,10 +344,11 @@ export class VSM extends ShadowImpl {
   postRenderShadowMap(shadowMapParams: ShadowMapParams) {
     if (this._blur) {
       const implData = shadowMapParams.implData as VSMImplData;
-      this._blitterH.blurSize = this._blurSize / shadowMapParams.shadowMap!.width;
+      const blurSize = this.getBlurSize(this._blurSize, this._kernelSize);
+      this._blitterH.blurSize = blurSize / shadowMapParams.shadowMap!.width;
       this._blitterH.kernelSize = this._kernelSize;
       this._blitterH.packFloat = shadowMapParams.shadowMap!.format === 'rgba8unorm';
-      this._blitterV.blurSize = this._blurSize / shadowMapParams.shadowMap!.height;
+      this._blitterV.blurSize = blurSize / shadowMapParams.shadowMap!.height;
       this._blitterV.kernelSize = this._kernelSize;
       this._blitterV.packFloat = shadowMapParams.shadowMap!.format === 'rgba8unorm';
       this._blitterH.blit(
@@ -364,7 +365,7 @@ export class VSM extends ShadowImpl {
     return '';
   }
   getParams(out?: Vector4) {
-    return out ?? Vector4.zero();
+    return (out ?? new Vector4()).setXYZW(this.partialCasters ? 1 : 0, 0, 0, 0);
   }
   getShadowMapColorFormat(_shadowMapParams: ShadowMapParams) {
     const device = getDevice();

@@ -51,6 +51,9 @@ import {
 } from './scenes/openpbr';
 import {
   openPBRBubble,
+  openPBRTransmissionLights,
+  openPBRTransmissionShadow,
+  openPBRTransmissionShadowModes,
   openPBRThinWalled,
   openPBRTransmission,
   openPBRTransmissionColor,
@@ -230,6 +233,9 @@ export const SCENES: VisualScene[] = [
   openPBRTransmissionFurnace,
   openPBRThinWalled,
   openPBRBubble,
+  openPBRTransmissionLights,
+  openPBRTransmissionShadow,
+  openPBRTransmissionShadowModes,
   pbrClearcoat,
   pbrAnisotropy,
   pbrBlueprintNormal,

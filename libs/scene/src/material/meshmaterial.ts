@@ -936,7 +936,37 @@ export class MeshMaterial extends Material implements Clonable<MeshMaterial> {
    */
   needFragmentColorInput(ctx?: DrawContext) {
     const drawContext = ctx ?? this.drawContext;
-    return this.needFragmentColor(drawContext) || this.useTransparentShadowCaster(drawContext, this.pass);
+    return (
+      this.needFragmentColor(drawContext) ||
+      this.useTransparentShadowCaster(drawContext, this.pass) ||
+      this.castsPartialShadow(drawContext)
+    );
+  }
+  /**
+   * Whether the current pass draws a shadow map this surface is to leave a partial shadow in, see
+   * {@link MeshMaterial.getShadowOpacity}. False by default.
+   */
+  castsPartialShadow(_ctx?: DrawContext): boolean {
+    return false;
+  }
+  /**
+   * Share of the light that one face of the surface keeps from passing in a shadow map. Shadows have
+   * no colour. Only asked for where {@link MeshMaterial.castsPartialShadow} is true.
+   *
+   * @param scope - Inside-function shader scope.
+   * @param worldPos - Fragment world-space position expression.
+   * @returns Value from 0 to 1, or `null` if all of it is.
+   */
+  getShadowOpacity(_scope: PBInsideFunctionScope, _worldPos: PBShaderExp): Nullable<PBShaderExp> {
+    return null;
+  }
+  /**
+   * Whether most of the light passes the surface instead of ending there, so that a mesh made of it
+   * is not in the way of the light in the distance field of the scene unless it is told to be, see
+   * {@link Mesh.sdfMode}. False by default.
+   */
+  letsLightThrough(): boolean {
+    return false;
   }
   /**
    * Update render states per pass and draw context.
@@ -1517,32 +1547,50 @@ export class MeshMaterial extends Material implements Clonable<MeshMaterial> {
     const that = this;
     const funcName = 'Z_outputFragmentColor';
     const alphaClipFuncName = 'Z_shouldDiscardAlpha';
+    // Threshold from 0 to 15/16 that stands for a partial shadow: what is drawn is that share of the
+    // texels, which the filter of the shadow makes a shade of
+    const shadowDither = function (this: PBInsideFunctionScope, layered: boolean) {
+      if (!pb.getGlobalScope().Z_shadowDither4x4) {
+        pb.getGlobalScope().Z_shadowDither4x4 = [
+          pb.float(0 / 16),
+          pb.float(8 / 16),
+          pb.float(2 / 16),
+          pb.float(10 / 16),
+          pb.float(12 / 16),
+          pb.float(4 / 16),
+          pb.float(14 / 16),
+          pb.float(6 / 16),
+          pb.float(3 / 16),
+          pb.float(11 / 16),
+          pb.float(1 / 16),
+          pb.float(9 / 16),
+          pb.float(15 / 16),
+          pb.float(7 / 16),
+          pb.float(13 / 16),
+          pb.float(5 / 16)
+        ];
+      }
+      this.$l.pixel = pb.mod(pb.floor(this.$builtins.fragCoord.xy), pb.vec2(4));
+      if (!layered) {
+        return this.Z_shadowDither4x4.at(
+          pb.uint(pb.add(pb.mul(this.pixel.y, 4), this.pixel.x))
+        ) as PBShaderExp;
+      }
+      // Scramble the ordered dither with shadow depth so overlapping masked layers
+      // at the same texel do not all discard the exact same coverage bits.
+      this.$l.layerJitter = pb.floor(pb.mul(pb.fract(pb.mul(this.$builtins.fragCoord.z, 131.37)), 16));
+      this.$l.ditherIndex = pb.mod(
+        pb.add(pb.add(pb.mul(this.pixel.y, 4), this.pixel.x), this.layerJitter),
+        16
+      );
+      return this.Z_shadowDither4x4.at(pb.uint(this.ditherIndex)) as PBShaderExp;
+    };
     pb.func(alphaClipFuncName, [pb.float('alpha'), pb.float('cutoff')], function () {
       const shadowMaskedCaster = that.useTransparentShadowCaster(that.drawContext, that.pass);
       const shadowAlphaClip =
         that.drawContext.renderPass!.type === RENDER_PASS_TYPE_SHADOWMAP &&
         (shadowMaskedCaster || !that.isTransparentPass(that.pass, that.drawContext));
       if (shadowAlphaClip) {
-        if (!pb.getGlobalScope().Z_shadowDither4x4) {
-          pb.getGlobalScope().Z_shadowDither4x4 = [
-            pb.float(0 / 16),
-            pb.float(8 / 16),
-            pb.float(2 / 16),
-            pb.float(10 / 16),
-            pb.float(12 / 16),
-            pb.float(4 / 16),
-            pb.float(14 / 16),
-            pb.float(6 / 16),
-            pb.float(3 / 16),
-            pb.float(11 / 16),
-            pb.float(1 / 16),
-            pb.float(9 / 16),
-            pb.float(15 / 16),
-            pb.float(7 / 16),
-            pb.float(13 / 16),
-            pb.float(5 / 16)
-          ];
-        }
         this.$l.alphaWidth = pb.max(pb.fwidth(this.alpha), 1e-4);
         this.$l.shadowCutoff = pb.max(pb.sub(this.cutoff, pb.min(0.18, pb.mul(this.alphaWidth, 2))), 0);
         this.$l.coverage = pb.clamp(
@@ -1550,15 +1598,7 @@ export class MeshMaterial extends Material implements Clonable<MeshMaterial> {
           0,
           1
         );
-        this.$l.pixel = pb.mod(pb.floor(this.$builtins.fragCoord.xy), pb.vec2(4));
-        // Scramble the ordered dither with shadow depth so overlapping masked layers
-        // at the same texel do not all discard the exact same coverage bits.
-        this.$l.layerJitter = pb.floor(pb.mul(pb.fract(pb.mul(this.$builtins.fragCoord.z, 131.37)), 16));
-        this.$l.ditherIndex = pb.mod(
-          pb.add(pb.add(pb.mul(this.pixel.y, 4), this.pixel.x), this.layerJitter),
-          16
-        );
-        this.$l.noise = this.Z_shadowDither4x4.at(pb.uint(this.ditherIndex));
+        this.$l.noise = shadowDither.call(this, true);
         this.$return(pb.lessThan(this.coverage, this.noise));
       } else if (
         that.featureUsed<boolean>(FEATURE_ALPHADITHER) &&
@@ -1786,12 +1826,37 @@ export class MeshMaterial extends Material implements Clonable<MeshMaterial> {
         const shadowMapParams = that.drawContext.shadowMapInfo!.get(
           (that.drawContext.renderPass as ShadowMapPass).light!
         )!;
+        const shadowOpacity =
+          color && that.castsPartialShadow(that.drawContext)
+            ? that.getShadowOpacity(this, this.worldPos)
+            : null;
+        if (shadowOpacity) {
+          this.$l.shadowOpacity = shadowOpacity;
+        }
         // Coverage-accumulating implementations read the alpha rather than test
         // it, and clipping first would consume the very quantity they integrate.
         if (color && shadowMapParams.impl!.clipsCasterAlpha(shadowMapParams)) {
-          this.$if(pb.getGlobalScope()[alphaClipFuncName](this.outColor.a, this.zAlphaCutoff), function () {
-            pb.discard();
-          });
+          if (this.zAlphaCutoff) {
+            this.$if(pb.getGlobalScope()[alphaClipFuncName](this.outColor.a, this.zAlphaCutoff), function () {
+              pb.discard();
+            });
+          }
+          if (shadowOpacity) {
+            this.$l.dither = shadowDither.call(this, false);
+            // Light passes the two faces of a body one after the other: with the base 4 digits of the
+            // threshold swapped for one of them, the texels left open by both are the product of their
+            // shares
+            this.$if(pb.not(this.$builtins.frontFacing), function () {
+              this.$l.digit = pb.floor(pb.mul(this.dither, 4));
+              this.dither = pb.add(pb.sub(pb.mul(this.dither, 4), this.digit), pb.div(this.digit, 16));
+            });
+            // Rounded to the nearest of the 16 levels there are
+            this.$if(pb.lessThan(this.shadowOpacity, pb.add(this.dither, 1 / 32)), function () {
+              pb.discard();
+            });
+          }
+        } else if (shadowOpacity) {
+          this.outColor.a = pb.mul(this.outColor.a, this.shadowOpacity);
         }
         this.$outputs.zFragmentOutput = shadowMapParams.impl!.computeShadowMapDepth(
           shadowMapParams,

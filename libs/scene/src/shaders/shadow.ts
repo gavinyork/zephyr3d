@@ -950,6 +950,203 @@ function findPointBlockerPCSS(
     ](dir, compareDepth, searchRadius, tapCount, transitionWidth, matrix, tangent, bitangent, plane, depthParams) as PBShaderExp;
 }
 
+/**
+ * Mean of a shadow over a window the size of the pattern that casters which let a part of the light
+ * pass are drawn with, 4x4 texels, see `ShadowImpl.partialCasters`. It is interpolated between the
+ * texels: a 5x5 kernel, out of 3x3 bilinear lookups.
+ *
+ * @param texel - Where to look up, in texels, with the center of the first one at 0
+ * @param lookup - Looks up at a position given the same way
+ */
+function averageShadowWindow(
+  scope: PBInsideFunctionScope,
+  texel: PBShaderExp,
+  lookup: (pos: PBShaderExp) => PBShaderExp
+) {
+  const pb = scope.$builder;
+  scope.$l.windowFract = pb.fract(pb.sub(texel, pb.vec2(0.5)));
+  scope.$l.windowTexel = pb.floor(pb.sub(texel, pb.vec2(0.5)));
+  // Of the five texels along an axis, weighted 1 - f, 1, 1, 1 and f
+  scope.$l.windowWeight0 = pb.sub(pb.vec2(2), scope.windowFract);
+  scope.$l.windowWeight2 = pb.add(pb.vec2(1), scope.windowFract);
+  scope.$l.windowPos0 = pb.add(
+    scope.windowTexel,
+    pb.sub(pb.div(pb.vec2(1), scope.windowWeight0), pb.vec2(1))
+  );
+  scope.$l.windowPos1 = pb.add(scope.windowTexel, pb.vec2(1));
+  scope.$l.windowPos2 = pb.add(
+    scope.windowTexel,
+    pb.add(pb.div(scope.windowFract, scope.windowWeight2), pb.vec2(2))
+  );
+  const weights = [scope.windowWeight0, pb.vec2(1), scope.windowWeight2] as PBShaderExp[];
+  const positions = [scope.windowPos0, scope.windowPos1, scope.windowPos2] as PBShaderExp[];
+  scope.$l.windowSum = pb.float(0);
+  for (let v = 0; v < 3; v++) {
+    for (let u = 0; u < 3; u++) {
+      scope.windowSum = pb.add(
+        scope.windowSum,
+        pb.mul(
+          lookup(pb.vec2(positions[u].x, positions[v].y) as PBShaderExp),
+          pb.mul(weights[u].x, weights[v].y)
+        )
+      );
+    }
+  }
+  return pb.div(scope.windowSum, 16) as PBShaderExp;
+}
+
+/**
+ * {@link averageShadowWindow} around a direction of a cube shadow map.
+ *
+ * @param lookup - Looks up in a direction, whose largest component is that of `dir` within its face
+ */
+function averageCubeShadowWindow(
+  scope: PBInsideFunctionScope,
+  dir: PBShaderExp,
+  lookup: (dir: PBShaderExp) => PBShaderExp
+) {
+  const pb = scope.$builder;
+  scope.$l.faceSize = getShadowMapSize(scope);
+  scope.$l.faceAxis = largestComponent(scope, dir);
+  // The axes along the face the direction is on
+  scope.$l.axisU = pb.vec3(1, 0, 0);
+  scope.$l.axisV = pb.vec3(0, 1, 0);
+  scope
+    .$if(pb.equal(pb.abs(dir.x), scope.faceAxis), function () {
+      this.axisU = pb.vec3(0, 1, 0);
+      this.axisV = pb.vec3(0, 0, 1);
+    })
+    .$elseif(pb.equal(pb.abs(dir.y), scope.faceAxis), function () {
+      this.axisV = pb.vec3(0, 0, 1);
+    });
+  scope.$l.facePos = pb.vec2(pb.dot(dir, scope.axisU), pb.dot(dir, scope.axisV));
+  scope.$l.faceDir = pb.sub(
+    dir,
+    pb.add(pb.mul(scope.axisU, scope.facePos.x), pb.mul(scope.axisV, scope.facePos.y))
+  );
+  scope.$l.tapPos = pb.vec2();
+  return averageShadowWindow(
+    scope,
+    pb.sub(
+      pb.mul(pb.add(pb.div(scope.facePos, scope.faceAxis), pb.vec2(1)), pb.mul(scope.faceSize, 0.5)),
+      pb.vec2(0.5)
+    ) as PBShaderExp,
+    (pos) => {
+      scope.tapPos = pb.mul(
+        pb.sub(pb.div(pb.add(pb.mul(pos, 2), pb.vec2(1)), scope.faceSize), pb.vec2(1)),
+        scope.faceAxis
+      );
+      return lookup(
+        pb.add(
+          scope.faceDir,
+          pb.add(pb.mul(scope.axisU, scope.tapPos.x), pb.mul(scope.axisV, scope.tapPos.y))
+        ) as PBShaderExp
+      );
+    }
+  );
+}
+
+function largestComponent(scope: PBInsideFunctionScope, v: PBShaderExp) {
+  const pb = scope.$builder;
+  return pb.max(pb.max(pb.abs(v.x), pb.abs(v.y)), pb.abs(v.z)) as PBShaderExp;
+}
+
+/**
+ * Shadow of a light out of a depth shadow map with casters that let a part of the light pass, for the
+ * modes that look it up once, see {@link averageShadowWindow}.
+ *
+ * @param texCoord - Position in the map and depth to compare with
+ * @internal
+ */
+export function filterPartialShadow(
+  scope: PBInsideFunctionScope,
+  texCoord: PBShaderExp,
+  cascade?: PBShaderExp
+) {
+  const pb = scope.$builder;
+  const funcName = cascade ? 'lib_filterPartialShadow_C' : 'lib_filterPartialShadow';
+  pb.func(funcName, [pb.vec3('texCoord'), ...(cascade ? [pb.int('cascade')] : [])], function () {
+    this.$l.mapSize = getShadowMapSize(this);
+    this.$return(
+      averageShadowWindow(
+        this,
+        pb.sub(pb.mul(this.texCoord.xy, this.mapSize), pb.vec2(0.5)) as PBShaderExp,
+        (pos) => {
+          const uv = pb.div(pb.add(pos, pb.vec2(0.5)), this.mapSize);
+          return (
+            cascade
+              ? pb.textureArraySampleCompareLevel(
+                  ShaderHelper.getShadowMap(this),
+                  uv,
+                  this.cascade,
+                  this.texCoord.z
+                )
+              : pb.textureSampleCompareLevel(ShaderHelper.getShadowMap(this), uv, this.texCoord.z)
+          ) as PBShaderExp;
+        }
+      )
+    );
+  });
+  return pb.getGlobalScope()[funcName](texCoord, ...(cascade ? [cascade] : [])) as PBShaderExp;
+}
+
+/**
+ * {@link filterPartialShadow} out of a cube shadow map. Each lookup is compared with the depth the
+ * plane of the receiver has there.
+ *
+ * @param dir - From the light to the receiver
+ * @param bias - Depth bias
+ * @param worldNormal - Normal of the receiver. Without it all lookups take its own depth.
+ * @internal
+ */
+export function filterPartialCubeShadow(
+  scope: PBInsideFunctionScope,
+  dir: PBShaderExp,
+  bias: PBShaderExp,
+  worldNormal?: PBShaderExp
+) {
+  const pb = scope.$builder;
+  const funcName = worldNormal ? 'lib_filterPartialCubeShadow_N' : 'lib_filterPartialCubeShadow';
+  const params = [pb.vec3('dir'), pb.float('bias'), ...(worldNormal ? [pb.vec3('normal')] : [])];
+  pb.func(funcName, params, function () {
+    this.$l.nearFar = ShaderHelper.getShadowCameraParams(this).xy;
+    this.$l.centerZ = largestComponent(this, this.dir);
+    this.$l.tapDir = pb.vec3();
+    this.$l.tapZ = pb.float();
+    if (worldNormal) {
+      this.$l.planeDist = pb.dot(this.normal, this.dir);
+      this.$l.tapDist = pb.float();
+    }
+    this.$return(
+      averageCubeShadowWindow(this, this.dir, (tapDir) => {
+        this.tapDir = tapDir;
+        this.tapZ = largestComponent(this, this.tapDir);
+        if (worldNormal) {
+          this.tapDist = pb.dot(this.normal, this.tapDir);
+          // Where the plane is not in front of the light there, its own depth
+          this.$if(pb.greaterThan(pb.mul(this.planeDist, this.tapDist), 0), function () {
+            this.tapZ = pb.min(
+              pb.mul(this.tapZ, pb.div(this.planeDist, this.tapDist)),
+              pb.max(this.centerZ, this.nearFar.y)
+            );
+          });
+        }
+        return pb.textureSampleCompareLevel(
+          ShaderHelper.getShadowMap(this),
+          this.tapDir,
+          applyShadowDepthBias(
+            this,
+            ShaderHelper.linearDepthToNonLinear(this, this.tapZ, this.nearFar),
+            this.bias,
+            true
+          )
+        ) as PBShaderExp;
+      })
+    );
+  });
+  return pb.getGlobalScope()[funcName](dir, bias, ...(worldNormal ? [worldNormal] : [])) as PBShaderExp;
+}
+
 function chebyshevUpperBound(
   scope: PBInsideFunctionScope,
   distance: PBShaderExp,
@@ -1032,6 +1229,17 @@ export function filterShadowVSM(
       }
     }
   );
+  if (lightType === LIGHT_TYPE_POINT) {
+    pb.func('lib_filterPointShadowVSM', [pb.vec4('texCoord')], function () {
+      const lookup = (dir: PBShaderExp) =>
+        pb.getGlobalScope()[funcNameFilterShadowVSM](pb.vec4(dir, this.texCoord.w)) as PBShaderExp;
+      this.$if(pb.greaterThan(ShaderHelper.getShadowImplParams(this).x, 0), function () {
+        this.$return(averageCubeShadowWindow(this, this.texCoord.xyz, lookup));
+      });
+      this.$return(lookup(this.texCoord.xyz));
+    });
+    return pb.getGlobalScope().lib_filterPointShadowVSM(texCoord) as PBShaderExp;
+  }
   return pb.getGlobalScope()[funcNameFilterShadowVSM](texCoord, ...(cascade ? [cascade] : [])) as PBShaderExp;
 }
 
@@ -1114,6 +1322,28 @@ export function filterShadowESM(
       this.$return(this.shadow);
     }
   );
+  if (lightType === LIGHT_TYPE_POINT) {
+    const params = [pb.vec3('shadowVertex'), ...(depthBias ? [pb.float('depthBias')] : [])];
+    pb.func('lib_filterPointShadowESM', params, function () {
+      const lookup = (dir: PBShaderExp) =>
+        pb
+          .getGlobalScope()
+          [funcNameFilterShadowESM](dir, ...(depthBias ? [this.depthBias] : [])) as PBShaderExp;
+      this.$if(pb.greaterThan(ShaderHelper.getShadowImplParams(this).x, 0), function () {
+        // Its length is the depth to compare with
+        this.$l.distance = pb.length(this.shadowVertex);
+        this.$return(
+          averageCubeShadowWindow(this, this.shadowVertex, (dir) =>
+            lookup(pb.mul(pb.normalize(dir), this.distance) as PBShaderExp)
+          )
+        );
+      });
+      this.$return(lookup(this.shadowVertex));
+    });
+    return pb
+      .getGlobalScope()
+      .lib_filterPointShadowESM(shadowVertex, ...(depthBias ? [depthBias] : [])) as PBShaderExp;
+  }
   return pb
     .getGlobalScope()
     [
@@ -1677,7 +1907,14 @@ export function filterShadowPCSS(
       this.$l.PCSSblockerSampleCount = ShaderHelper.getShadowImplParams(this).y;
       this.$l.PCSSfilterSampleCount = ShaderHelper.getShadowImplParams(this).z;
       this.$l.PCSSlightRadius = ShaderHelper.getShadowImplParams(this).x;
-      this.$l.PCSSmaxFilterRadius = ShaderHelper.getShadowImplParams(this).w;
+      this.$l.PCSSmaxFilterRadius = pb.abs(ShaderHelper.getShadowImplParams(this).w);
+      // Negative where casters are drawn with a part of their texels missing, which takes a filter of
+      // at least the size of their pattern of 4x4 texels: see ShadowImpl.partialCasters
+      this.$l.PCSSminFilterRadius = this.$choice(
+        pb.lessThan(ShaderHelper.getShadowImplParams(this).w, 0),
+        pb.float(2),
+        pb.float(0)
+      );
       // A negative light radius is a physical source radius in world units rather
       // than a size in texels - see PCSS.physicalLightRadius. Only the cube
       // branch below reads it that way; the search itself spans the whole filter
@@ -1698,7 +1935,11 @@ export function filterShadowPCSS(
           temporalJitter
         );
         this.$l.searchRadius = pb.mul(
-          pb.clamp(this.PCSSsearchRadius, 0, pb.max(0, this.PCSSmaxFilterRadius)),
+          pb.clamp(
+            this.PCSSsearchRadius,
+            this.PCSSminFilterRadius,
+            pb.max(this.PCSSminFilterRadius, this.PCSSmaxFilterRadius)
+          ),
           this.shadowMapTexelSize
         );
         this.$l.blockerTransitionWidth = pb.float(1 / 65535);
@@ -1751,7 +1992,11 @@ export function filterShadowPCSS(
           this.depthParams
         );
         this.$if(pb.lessThanEqual(this.blocker.y, 0), function () {
-          this.$return(pb.float(1));
+          this.$if(pb.equal(this.PCSSminFilterRadius, 0), function () {
+            this.$return(pb.float(1));
+          });
+          // The search may have hit missing texels only
+          this.blocker.x = this.lightDepth;
         });
         this.$l.penumbra = pb.div(
           pb.max(pb.sub(this.lightDepth, this.blocker.x), 0),
@@ -1773,7 +2018,11 @@ export function filterShadowPCSS(
           this.PCSSlightRadius
         );
         this.$l.filterRadius = pb.mul(
-          pb.clamp(pb.mul(this.penumbra, this.lightRadiusTexels), 0, pb.max(0, this.PCSSmaxFilterRadius)),
+          pb.clamp(
+            pb.mul(this.penumbra, this.lightRadiusTexels),
+            this.PCSSminFilterRadius,
+            pb.max(this.PCSSminFilterRadius, this.PCSSmaxFilterRadius)
+          ),
           this.shadowMapTexelSize
         );
         this.$l.shadow = pb.float(0);
@@ -1827,7 +2076,11 @@ export function filterShadowPCSS(
         temporalJitter
       );
       this.$l.searchRadius = pb.mul(
-        pb.clamp(this.PCSSsearchRadius, 0, pb.max(0, this.PCSSmaxFilterRadius)),
+        pb.clamp(
+          this.PCSSsearchRadius,
+          this.PCSSminFilterRadius,
+          pb.max(this.PCSSminFilterRadius, this.PCSSmaxFilterRadius)
+        ),
         this.shadowMapTexelSize
       );
       this.$l.blockerTransitionWidth = receiverPlaneDepthBias
@@ -1847,7 +2100,11 @@ export function filterShadowPCSS(
         this.cascade
       );
       this.$if(pb.lessThanEqual(this.blocker.y, 0), function () {
-        this.$return(pb.float(1));
+        this.$if(pb.equal(this.PCSSminFilterRadius, 0), function () {
+          this.$return(pb.float(1));
+        });
+        // The search may have hit missing texels only
+        this.blocker.x = this.lightDepth;
       });
       // Penumbra estimation (receiver - blocker) / blocker; for device
       // depth under reverse-Z apply the d -> 1-d mirror of the expression.
@@ -1859,7 +2116,11 @@ export function filterShadowPCSS(
             )
           : pb.div(pb.max(pb.sub(this.lightDepth, this.blocker.x), 0), pb.max(this.blocker.x, 0.0001));
       this.$l.filterRadius = pb.mul(
-        pb.clamp(pb.mul(this.penumbra, this.PCSSlightRadius), 0, pb.max(0, this.PCSSmaxFilterRadius)),
+        pb.clamp(
+          pb.mul(this.penumbra, this.PCSSlightRadius),
+          this.PCSSminFilterRadius,
+          pb.max(this.PCSSminFilterRadius, this.PCSSmaxFilterRadius)
+        ),
         this.shadowMapTexelSize
       );
       this.$l.shadow = pb.float(0);

@@ -394,12 +394,13 @@ export class ESM extends ShadowImpl {
       const colorAttachment = shadowMapParams.shadowMapFramebuffer!.getColorAttachments()[0];
       const packFloat = colorAttachment.format === 'rgba8unorm';
       const logSpace = this._logSpace && !packFloat;
-      this._blitterH.blurSize = this._blurSize / colorAttachment.width;
+      const blurSize = this.getBlurSize(this._blurSize, this._kernelSize);
+      this._blitterH.blurSize = blurSize / colorAttachment.width;
       this._blitterH.kernelSize = this._kernelSize;
       this._blitterH.logSpace = logSpace;
       this._blitterH.logSpaceMultiplier = this._depthScale;
       this._blitterH.packFloat = packFloat;
-      this._blitterV.blurSize = this._blurSize / colorAttachment.height;
+      this._blitterV.blurSize = blurSize / colorAttachment.height;
       this._blitterV.kernelSize = this._kernelSize;
       this._blitterV.logSpace = logSpace;
       this._blitterV.logSpaceMultiplier = this._depthScale;
@@ -421,7 +422,7 @@ export class ESM extends ShadowImpl {
     return `${this._blur ? 1 : 0}${this._logSpace ? 1 : 0}`;
   }
   getParams(out?: Vector4) {
-    return out ?? Vector4.zero();
+    return (out ?? new Vector4()).setXYZW(this.partialCasters ? 1 : 0, 0, 0, 0);
   }
   getShadowMapColorFormat(_shadowMapParams: ShadowMapParams) {
     const device = getDevice();

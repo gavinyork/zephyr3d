@@ -626,6 +626,30 @@
       },
       "size": 512
     },
+    "openpbr-transmission-lights": {
+      "accepted": {
+        "win32-x64": [
+          "c2cdea997717e89d5e48b2359d450744"
+        ]
+      },
+      "size": 512
+    },
+    "openpbr-transmission-shadow": {
+      "accepted": {
+        "win32-x64": [
+          "fa2570bd4e38de04cdea196dbdf7c76f"
+        ]
+      },
+      "size": 512
+    },
+    "openpbr-transmission-shadow-modes": {
+      "accepted": {
+        "win32-x64": [
+          "2fd409e9724e74fcec773d95dd729a91"
+        ]
+      },
+      "size": 512
+    },
     "pbr-anisotropy": {
       "accepted": {
         "linux-x64": [
