@@ -503,7 +503,7 @@ export function mixinLight<T extends typeof MeshMaterial>(BaseCls: T) {
           this.$l.t = pb.normalize(this.tRaw);
           this.$l.b = pb.cross(this.ng, this.t);
         }
-        if (that.doubleSidedLighting && that.cullMode !== 'back') {
+        if (that.doubleSidedLighting && that.getDrawnCullMode() !== 'back') {
           this.$if(pb.not(this.$builtins.frontFacing), function () {
             this.t = pb.mul(this.t, -1);
             this.b = pb.mul(this.b, -1);

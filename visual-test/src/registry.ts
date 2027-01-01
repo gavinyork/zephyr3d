@@ -50,6 +50,8 @@ import {
   openPBRThinFilmLight
 } from './scenes/openpbr';
 import {
+  openPBRBubble,
+  openPBRThinWalled,
   openPBRTransmission,
   openPBRTransmissionColor,
   openPBRTransmissionDistance,
@@ -226,6 +228,8 @@ export const SCENES: VisualScene[] = [
   openPBRTransmissionLayers,
   openPBRTransmissionFog,
   openPBRTransmissionFurnace,
+  openPBRThinWalled,
+  openPBRBubble,
   pbrClearcoat,
   pbrAnisotropy,
   pbrBlueprintNormal,

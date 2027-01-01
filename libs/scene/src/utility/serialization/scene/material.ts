@@ -4041,6 +4041,24 @@ export function getOpenPBRMaterialClass(manager: ResourceManager): SerializableC
             }
           },
           {
+            name: 'GeometryThinWalled',
+            description:
+              'Turn on for thin sheets and hollow things, such as window panes, light bulbs and soap bubbles: they are seen from both sides and shift nothing behind them. Leave off for solid things, such as a crystal ball or a drink',
+            type: 'bool',
+            phase: 0,
+            default: false,
+            options: { group: 'Transmission' },
+            get(this: OpenPBRMaterial, value) {
+              value.bool[0] = this.geometryThinWalled;
+            },
+            set(this: OpenPBRMaterial, value) {
+              this.geometryThinWalled = value.bool[0];
+            },
+            isValid(this: OpenPBRMaterial) {
+              return !this.$isInstance;
+            }
+          },
+          {
             name: 'TransmissionDepth',
             description:
               'How thick the glass or liquid has to be, in world units, to show TransmissionColor: smaller values look darker and denser, like syrup rather than tea. 0 gives the same color at any thickness. Needs a GeometryThickness',
@@ -4055,7 +4073,7 @@ export function getOpenPBRMaterialClass(manager: ResourceManager): SerializableC
               this.transmissionDepth = value.num[0];
             },
             isValid(this: OpenPBRMaterial) {
-              return !this.$isInstance && this.transmissionWeight > 0;
+              return !this.$isInstance && this.transmissionWeight > 0 && !this.geometryThinWalled;
             }
           },
           {
@@ -4073,7 +4091,7 @@ export function getOpenPBRMaterialClass(manager: ResourceManager): SerializableC
               this.geometryThickness = value.num[0];
             },
             isValid(this: OpenPBRMaterial) {
-              return !this.$isInstance && this.transmissionWeight > 0;
+              return !this.$isInstance && this.transmissionWeight > 0 && !this.geometryThinWalled;
             }
           },
           ...getTextureProps<OpenPBRMaterial>(manager, 'transmissionTexture', '2D', false, 1, function () {

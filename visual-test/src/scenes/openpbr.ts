@@ -38,6 +38,7 @@ export type OpenPBRParams = Partial<
     | 'transmissionTexture'
     | 'transmissionColorTexture'
     | 'geometryThickness'
+    | 'geometryThinWalled'
   >
 >;
 

@@ -167,6 +167,8 @@ const REGRESSION_SCENE_NAMES = [
   'openpbr-transmission-layers',
   'openpbr-transmission-fog',
   'openpbr-transmission-furnace',
+  'openpbr-thin-walled',
+  'openpbr-bubble',
   'pbr-clearcoat',
   'pbr-anisotropy',
   'pbr-blueprint-normal',

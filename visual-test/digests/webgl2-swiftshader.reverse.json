@@ -309,6 +309,14 @@
       },
       "size": 512
     },
+    "openpbr-bubble": {
+      "accepted": {
+        "win32-x64": [
+          "170605b7219c886ac7be8d59809ddd28"
+        ]
+      },
+      "size": 512
+    },
     "openpbr-coat": {
       "accepted": {
         "linux-x64": [
@@ -558,6 +566,14 @@
         ],
         "win32-x64": [
           "e198483d3ae3b3bbc4e0a8262892b398"
+        ]
+      },
+      "size": 512
+    },
+    "openpbr-thin-walled": {
+      "accepted": {
+        "win32-x64": [
+          "aa548531472d45d0d5dd6e0b4c38b63f"
         ]
       },
       "size": 512

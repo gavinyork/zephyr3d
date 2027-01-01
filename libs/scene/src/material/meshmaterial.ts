@@ -730,6 +730,15 @@ export class MeshMaterial extends Material implements Clonable<MeshMaterial> {
     }
   }
   /**
+   * The faces that are culled when the surface is drawn: those of {@link MeshMaterial.cullMode},
+   * unless the surface is of a kind that has to be seen from both sides.
+   *
+   * @internal
+   */
+  getDrawnCullMode(): FaceMode {
+    return this._cullMode;
+  }
+  /**
    * Whether screen-space reflections resolve this surface's reflection of its
    * surroundings, when the camera has SSR on. Default `true`.
    *
@@ -985,8 +994,8 @@ export class MeshMaterial extends Material implements Clonable<MeshMaterial> {
         stateSet.useColorState().setColorMask(false, false, false, true);
       }
       stateSet.useDepthState().enableTest(true).enableWrite(false);
-      if (ctx.forceCullMode || this._cullMode !== 'back') {
-        stateSet.useRasterizerState().cullMode = ctx.forceCullMode || this._cullMode;
+      if (ctx.forceCullMode || this.getDrawnCullMode() !== 'back') {
+        stateSet.useRasterizerState().cullMode = ctx.forceCullMode || this.getDrawnCullMode();
       } else {
         stateSet.defaultRasterizerState();
       }
@@ -1023,8 +1032,8 @@ export class MeshMaterial extends Material implements Clonable<MeshMaterial> {
         stateSet.defaultDepthState();
       }
     }
-    if (ctx.forceCullMode || this._cullMode !== 'back') {
-      stateSet.useRasterizerState().cullMode = ctx.forceCullMode || this._cullMode;
+    if (ctx.forceCullMode || this.getDrawnCullMode() !== 'back') {
+      stateSet.useRasterizerState().cullMode = ctx.forceCullMode || this.getDrawnCullMode();
     } else if (ctx.renderPass!.type === RENDER_PASS_TYPE_SHADOWMAP) {
       stateSet.useRasterizerState().cullMode = 'none';
     } else {

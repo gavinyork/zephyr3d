@@ -26,7 +26,9 @@ import type { Clonable } from '@zephyr3d/base';
  * With a {@link OpenPBRMaterial.transmissionWeight} the surface is that of glass or a liquid: the
  * opaque scene behind it shows through, displaced by the refraction, blurred by the roughness the
  * more the further away it is, and coloured by the way through the body. This takes no blending:
- * {@link MeshMaterial.blendMode} stays at 'none'. Other such surfaces behind it do not show.
+ * {@link MeshMaterial.blendMode} stays at 'none'. Other such surfaces behind it do not show. With
+ * {@link OpenPBRMaterial.geometryThinWalled} it is a sheet instead, such as a window pane or a soap
+ * bubble, which is seen from both sides and displaces nothing.
  *
  * @public
  */

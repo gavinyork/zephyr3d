@@ -201,7 +201,7 @@ export const openPBRTransmissionFog: VisualScene = {
 export const openPBRTransmissionFurnace: VisualScene = {
   name: 'openpbr-transmission-furnace',
   description:
-    'White furnace test of glass by the roughness: plain, with a high index of refraction, coated, and with a thin film, before a wall as bright as the environment. Nothing at all may be seen.',
+    'White furnace test of glass by the roughness: plain, with a high index of refraction, with a thin film, half opaque, and with a thin wall, before a wall as bright as the environment. Nothing at all may be seen.',
   tolerance: { threshold: 0.004 },
   setup({ scene, camera }) {
     bareScene(scene);
@@ -219,8 +219,69 @@ export const openPBRTransmissionFurnace: VisualScene = {
         {},
         { specularIor: 2.2 },
         { thinFilmWeight: 1, thinFilmIor: 2.4, thinFilmThickness: 0.15 },
-        { transmissionWeight: 0.5, albedoColor: new Vector4(1, 1, 1, 1) }
+        { transmissionWeight: 0.5, albedoColor: new Vector4(1, 1, 1, 1) },
+        { geometryThinWalled: true, specularIor: 2.2 }
       ].map((params) => [0, 0.3, 0.6, 1].map((specularRoughness) => ({ specularRoughness, ...params })))
+    );
+  }
+};
+
+/** Window panes and hollow balls */
+export const openPBRThinWalled: VisualScene = {
+  name: 'openpbr-thin-walled',
+  description:
+    'Hollow balls of clear, frosted, dense, coloured, painted and coated glass in a uniform environment, and two rows of panes, which face the camera in the first and turn their back to it in the second. Pins that a thin wall displaces nothing, and that both sides of it look the same.',
+  setup({ scene, camera }) {
+    bareScene(scene);
+    uniformEnvironment(scene, 0.5);
+    checkeredWall(scene);
+    const transmissionColor = new Vector3(0.9, 0.5, 0.2);
+    const walls: OpenPBRParams[] = [
+      {},
+      { specularRoughness: 0.4 },
+      { specularIor: 2.5 },
+      { transmissionColor },
+      { transmissionWeight: 0.5, albedoColor: new Vector4(0.2, 0.6, 1, 1) },
+      { coatWeight: 1, coatColor: new Vector3(0.5, 0.9, 0.5) }
+    ].map((params) => ({ geometryThinWalled: true, ...params }));
+    glassGrid(scene, camera, [walls, [], []]);
+    walls.forEach((params, x) =>
+      [0, 1].forEach((side) => {
+        const pane = new Mesh(
+          scene,
+          new PlaneShape({ size: 0.8 }),
+          openPBR({ albedoColor: BLACK, specularRoughness: 0, transmissionWeight: 1, ...params })
+        );
+        pane.rotation.fromEulerAngle(side ? -Math.PI / 2 : Math.PI / 2, 0, 0);
+        pane.position.setXYZ(x - 2.5, -0.1 - side, 0);
+      })
+    );
+  }
+};
+
+/** Soap bubbles: nothing but a film */
+export const openPBRBubble: VisualScene = {
+  name: 'openpbr-bubble',
+  description:
+    'Balls with a thin wall that is only a film of soapy water, by the thickness of the film, before a dark wall in a uniform environment. Pins the colours of the film and that the middle is seen through.',
+  setup({ scene, camera }) {
+    bareScene(scene);
+    uniformEnvironment(scene, 0.9);
+    const wall = unlit(scene, new Vector4(0.02, 0.02, 0.03, 1), new PlaneShape({ size: 20 }));
+    wall.rotation.fromEulerAngle(Math.PI / 2, 0, 0);
+    wall.position.setXYZ(0, 0, -2);
+    glassGrid(
+      scene,
+      camera,
+      [0.15, 0.45].map((start) =>
+        [0, 0.1, 0.2].map((more) => ({
+          geometryThinWalled: true,
+          specularIor: 1,
+          thinFilmWeight: 1,
+          thinFilmIor: 1.33,
+          thinFilmThickness: start + more
+        }))
+      )
     );
   }
 };

@@ -1,3 +1,4 @@
+import type { Nullable } from '@zephyr3d/base';
 import type { PBInsideFunctionScope, PBShaderExp } from '@zephyr3d/device';
 import { ShaderHelper } from '../material/shader/helper';
 import { SSR_interleavedGradientNoise } from './ssr';
@@ -75,13 +76,74 @@ export function openPBRRefractedPath(
 }
 
 /**
+ * What a sheet reflects that lets light through, with everything that bounces between its two sides:
+ * the sum of the series in the specification of OpenPBR Surface, "Thin-walled mode".
+ *
+ * @param reflectance - vec3: what one side reflects
+ * @param passedTwice - vec3: what the inside leaves of the light on the way through it and back
+ * @returns vec3
+ *
+ * @internal
+ */
+export function openPBRSheetReflection(
+  scope: PBInsideFunctionScope,
+  reflectance: PBShaderExp,
+  passedTwice: PBShaderExp
+) {
+  const pb = scope.$builder;
+  const funcName = 'Z_openPBRSheetReflection';
+  pb.func(funcName, [pb.vec3('R'), pb.vec3('passedTwice')], function () {
+    this.$l.entered = pb.sub(pb.vec3(1), this.R);
+    this.$l.bounces = pb.sub(pb.vec3(1), pb.mul(this.R, this.R, this.passedTwice));
+    this.$return(
+      pb.mul(
+        this.R,
+        pb.add(
+          pb.vec3(1),
+          pb.div(pb.mul(this.entered, this.entered, this.passedTwice), pb.max(this.bounces, pb.vec3(1e-5)))
+        )
+      )
+    );
+  });
+  return scope.$g[funcName](reflectance, passedTwice) as PBShaderExp;
+}
+
+/**
+ * What a sheet lets through, see openPBRSheetReflection
+ *
+ * @param reflectance - vec3: what one side reflects
+ * @param passed - vec3: what the inside leaves of the light on the way through it
+ * @returns vec3
+ *
+ * @internal
+ */
+export function openPBRSheetTransmission(
+  scope: PBInsideFunctionScope,
+  reflectance: PBShaderExp,
+  passed: PBShaderExp
+) {
+  const pb = scope.$builder;
+  const funcName = 'Z_openPBRSheetTransmission';
+  pb.func(funcName, [pb.vec3('R'), pb.vec3('passed')], function () {
+    this.$l.entered = pb.sub(pb.vec3(1), this.R);
+    this.$l.back = pb.mul(this.R, this.passed);
+    this.$l.bounces = pb.sub(pb.vec3(1), pb.mul(this.back, this.back));
+    this.$return(
+      pb.div(pb.mul(this.entered, this.entered, this.passed), pb.max(this.bounces, pb.vec3(1e-5)))
+    );
+  });
+  return scope.$g[funcName](reflectance, passed) as PBShaderExp;
+}
+
+/**
  * The scene behind a surface as it is seen through it, out of the copy of the scene drawn so far.
  *
  * The blur is that of a cone which opens at the surface: what touches the surface stays sharp, and the
  * further away something is the more it is blurred.
  *
  * @param worldPos - Point on the surface
- * @param exit - Point where the ray from the camera leaves the body, in world space
+ * @param exit - Point where the ray from the camera leaves the body, in world space, or null for a
+ * sheet, which displaces nothing
  * @param alpha - See openPBRTransmissionAlpha
  * @returns vec3
  *
@@ -90,11 +152,11 @@ export function openPBRRefractedPath(
 export function openPBRSceneBehind(
   scope: PBInsideFunctionScope,
   worldPos: PBShaderExp,
-  exit: PBShaderExp,
+  exit: Nullable<PBShaderExp>,
   alpha: PBShaderExp
 ) {
   const pb = scope.$builder;
-  const funcName = 'Z_openPBRSceneBehind';
+  const funcName = exit ? 'Z_openPBRSceneBehind' : 'Z_openPBRSceneBehindSheet';
   pb.func('Z_openPBRScreenPos', [pb.vec3('pos')], function () {
     this.$l.clip = pb.mul(ShaderHelper.getViewProjectionMatrix(this), pb.vec4(this.pos, 1));
     this.$return(pb.add(pb.mul(pb.div(this.clip.xy, pb.max(this.clip.w, 1e-4)), 0.5), pb.vec2(0.5)));
@@ -123,7 +185,8 @@ export function openPBRSceneBehind(
       )
     );
   });
-  pb.func(funcName, [pb.vec3('worldPos'), pb.vec3('exit'), pb.float('alpha')], function () {
+  const params = [pb.vec3('worldPos'), pb.float('alpha'), ...(exit ? [pb.vec3('exit')] : [])];
+  pb.func(funcName, params, function () {
     const sceneColor = (uv: PBShaderExp, lod: PBShaderExp | number) =>
       pb.textureSampleLevel(ShaderHelper.getSceneColorTexture(this), uv, lod).rgb as PBShaderExp;
     const depthBehind = (uv: PBShaderExp) => this.Z_openPBRDepthBehind(uv, this.perspective) as PBShaderExp;
@@ -131,22 +194,24 @@ export function openPBRSceneBehind(
     this.$l.projection = ShaderHelper.getProjectionMatrix(this);
     this.$l.perspective = pb.sub(1, this.projection[3].w);
     this.$l.straight = this.Z_openPBRScreenPos(this.worldPos);
-    this.$l.uv = this.Z_openPBRScreenPos(this.exit);
+    this.$l.uv = exit ? this.Z_openPBRScreenPos(this.exit) : this.straight;
     this.$l.depth = pb.neg(pb.mul(ShaderHelper.getViewMatrix(this), pb.vec4(this.worldPos, 1)).z);
 
-    // There is nothing to see beyond the border of the screen
-    this.$l.border = pb.vec2(pb.mul(pb.div(this.size.y, this.size.x), SCREEN_BORDER), SCREEN_BORDER);
-    this.$l.inside = pb.mul(
-      pb.smoothStep(pb.vec2(0), this.border, this.uv),
-      pb.smoothStep(pb.vec2(0), this.border, pb.sub(pb.vec2(1), this.uv))
-    );
-    this.uv = pb.mix(this.straight, this.uv, pb.mul(this.inside.x, this.inside.y));
-    // What is in front of the surface is not to be seen in it
-    this.uv = pb.mix(
-      this.straight,
-      this.uv,
-      pb.clamp(pb.div(pb.sub(depthBehind(this.uv), this.depth), pb.mul(this.depth, FOREGROUND_RANGE)), 0, 1)
-    );
+    if (exit) {
+      // There is nothing to see beyond the border of the screen
+      this.$l.border = pb.vec2(pb.mul(pb.div(this.size.y, this.size.x), SCREEN_BORDER), SCREEN_BORDER);
+      this.$l.inside = pb.mul(
+        pb.smoothStep(pb.vec2(0), this.border, this.uv),
+        pb.smoothStep(pb.vec2(0), this.border, pb.sub(pb.vec2(1), this.uv))
+      );
+      this.uv = pb.mix(this.straight, this.uv, pb.mul(this.inside.x, this.inside.y));
+      // What is in front of the surface is not to be seen in it
+      this.uv = pb.mix(
+        this.straight,
+        this.uv,
+        pb.clamp(pb.div(pb.sub(depthBehind(this.uv), this.depth), pb.mul(this.depth, FOREGROUND_RANGE)), 0, 1)
+      );
+    }
 
     // A GGX lobe has no variance: the Gaussian is the one that half of the light is as close to the
     // centre in, whose deviation is the median over 1.177
@@ -217,5 +282,5 @@ export function openPBRSceneBehind(
       )
     );
   });
-  return scope.$g[funcName](worldPos, exit, alpha) as PBShaderExp;
+  return scope.$g[funcName](worldPos, alpha, ...(exit ? [exit] : [])) as PBShaderExp;
 }
