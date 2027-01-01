@@ -7,6 +7,7 @@ import type { DrawContext } from '../../../render';
 import type { EnvProbeSample } from '../../../render/envlight';
 import { getGGXLUT } from '../../../utility/textures/ggxlut';
 import { getLTCLUT } from '../../../utility/textures/ltclut';
+import { getSamplerOptions } from '../../../utility/misc';
 import type { TextureMixinInstanceTypes } from '../texture';
 import { mixinTextureProps } from '../texture';
 import type { IMixinLight } from '../lit';
@@ -310,9 +311,11 @@ export function mixinPBRSurface<T extends typeof MeshMaterial>(BaseCls: T) {
           scope.zOcclusionStrength = pb.float().uniform(2);
         }
         if (this.usesGGXLUT(this.drawContext)) {
-          scope.zGGXLut = pb.tex2D().uniform(2);
+          scope.zGGXLut = pb.tex2D().uniform(2).withSampler(getSamplerOptions('clamp_linear_nomip'));
         }
-        scope.zLTCLut = pb.tex2DArray().uniform(2);
+        // One sampler for both tables: a shader stage has 16, and the textures of a material
+        // take one each
+        scope.zLTCLut = pb.tex2DArray().uniform(2).withSampler(getSamplerOptions('clamp_linear_nomip'));
       }
     }
     applyUniformValues(bindGroup: BindGroup, ctx: DrawContext, pass: number) {
