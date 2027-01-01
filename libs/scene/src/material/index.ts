@@ -25,6 +25,7 @@ export * from './pbrblueprint_instance';
 export * from './sprite';
 export * from './sprite_std';
 export * from './spriteblueprint';
+export * from './mixins/pbr/surface';
 export * from './mixins/pbr/common';
 export * from './mixins/lightmodel/pbrmetallicroughness';
 export * from './mixins/lightmodel/pbrspecularglossness';

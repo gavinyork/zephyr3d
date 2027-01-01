@@ -10,7 +10,6 @@ import type { Immutable } from '@zephyr3d/base';
 import { Vector3 } from '@zephyr3d/base';
 import type { IMixinLight } from '../lit';
 import { mixinLight } from '../lit';
-import { ShaderHelper } from '../../shader/helper';
 import { LIGHT_TYPE_POINT, MaterialVaryingFlags } from '../../../values';
 
 /**
@@ -152,26 +151,15 @@ export function mixinPBRSpecularGlossness<T extends typeof MeshMaterial>(BaseCls
           }
           that.forEachLight(this, function (type, posRange, dirCutoff, colorIntensity, extra, shadow) {
             const rectLight = function (this: PBInsideFunctionScope) {
-              this.$l.rectColorIntensity = colorIntensity;
-              if (shadow) {
-                this.$l.rectL = pb.normalize(pb.sub(posRange.xyz, this.worldPos));
-                this.$l.rectNoL = pb.clamp(pb.dot(this.normal, this.rectL), 0, 1);
-                this.$l.rectShadow = that.calculateShadow(
-                  this,
-                  this.worldPos,
-                  this.TBN[2],
-                  pb.max(this.rectNoL, 1e-5)
-                );
-                this.rectShadow = pb.mix(
-                  1,
-                  this.rectShadow,
-                  ShaderHelper.getRectLightShadowWeight(this, this.worldPos, this.TBN[2], posRange)
-                );
-                this.rectColorIntensity = pb.vec4(
-                  colorIntensity.rgb,
-                  pb.mul(colorIntensity.a, this.rectShadow)
-                );
-              }
+              const rectColorIntensity = that.calculateShadowedRectLight(
+                this,
+                this.worldPos,
+                this.normal,
+                this.TBN[2],
+                posRange,
+                colorIntensity,
+                !!shadow
+              );
               that.directRectLight(
                 this,
                 this.worldPos,
@@ -181,7 +169,7 @@ export function mixinPBRSpecularGlossness<T extends typeof MeshMaterial>(BaseCls
                 posRange,
                 dirCutoff,
                 extra,
-                this.rectColorIntensity,
+                rectColorIntensity,
                 this.lightingColor
               );
             };
