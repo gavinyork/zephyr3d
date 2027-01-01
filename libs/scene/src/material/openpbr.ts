@@ -17,9 +17,11 @@ import type { Clonable } from '@zephyr3d/base';
  *
  * Compared to {@link PBRMetallicRoughnessMaterial}, rough metals keep their brightness and get a
  * richer colour under lights, metals can have a coloured edge, and the diffuse reflection can be
- * as flat as that of clay or plaster. The coat deepens the colour of what it covers like varnish
- * does, can be coloured itself, and reflects the objects around it in screen space reflections. The
- * fuzz on top is that of velvet and other cloth, or a layer of dust.
+ * as flat as that of clay or plaster. Highlights can be drawn out as on brushed metal, and a thin
+ * film can give the surface the colours of soap bubbles, oil or tempered steel. The coat deepens the
+ * colour of what it covers like varnish does, can be coloured itself, and reflects the objects around
+ * it in screen space reflections. The fuzz on top is that of velvet and other cloth, or a layer of
+ * dust.
  *
  * @public
  */

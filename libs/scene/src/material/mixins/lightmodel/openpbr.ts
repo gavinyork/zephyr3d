@@ -25,10 +25,13 @@ import {
   openPBRFuzzMatrix,
   openPBRFuzzMeanAlbedo,
   openPBRFuzzShape,
+  openPBRMeanVoH,
   openPBRMetalEdge,
+  openPBRMetalIor,
   openPBRModulateIor,
   openPBRRoughDiffuse,
-  openPBRRoughDiffuseSetup
+  openPBRRoughDiffuseSetup,
+  openPBRThinFilm
 } from '../../../shaders/openpbr_bsdf';
 
 /** Smallest roughness the highlight of a light is drawn with: a sharper one would not be seen */
@@ -70,6 +73,16 @@ export type IMixinOpenPBR = {
   coatDarkening: number;
   /** Strength of the normal map of the coat */
   coatNormalScale: number;
+  /** How far highlights are drawn out along one direction, as on brushed metal, 0 for not at all */
+  specularRoughnessAnisotropy: number;
+  /** Direction highlights are drawn out along, in degrees from the tangent of the surface */
+  anisotropyDirection: number;
+  /** How much of the surface has a film so thin that it shines in the colours of a soap bubble */
+  thinFilmWeight: number;
+  /** Thickness of the film in micrometers, which its colours depend on */
+  thinFilmThickness: number;
+  /** Index of refraction of the film, from 1 to 3. The further from that below it the stronger the colours. */
+  thinFilmIor: number;
   /** How much of the surface is covered with fuzz, such as velvet or dust, 0 for none */
   fuzzWeight: number;
   /** Colour of the fuzz. What lies below it keeps its own. */
@@ -94,14 +107,16 @@ export type IMixinOpenPBR = {
     albedo: PBShaderExp,
     TBN: PBShaderExp
   ): void;
-} & TextureMixinInstanceTypes<['metalnessRoughness', 'specularColor', 'coat', 'coatNormal', 'fuzz']> &
+} & TextureMixinInstanceTypes<
+  ['metalnessRoughness', 'specularColor', 'anisotropy', 'thinFilm', 'coat', 'coatNormal', 'fuzz']
+> &
   IMixinPBRSurface &
   IMixinLight;
 
 /**
  * Lighting model of the OpenPBR Surface specification: a metal and a dielectric base mixed by the
- * metalness, the dielectric one a glossy coating over a diffuse body, a clear or coloured coat over
- * both, and fuzz on top of everything.
+ * metalness, the dielectric one a glossy coating over a diffuse body, an iridescent film on both, a
+ * clear or coloured coat over them, and fuzz on top of everything.
  *
  * Whatever part of the light a lobe reflects is taken from the one below it. Both come from the
  * same albedo, calculated once for each pixel, so a white surface in a white environment can not
@@ -122,11 +137,15 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
     mixinLight,
     mixinTextureProps('metalnessRoughness'),
     mixinTextureProps('specularColor'),
+    mixinTextureProps('anisotropy'),
+    mixinTextureProps('thinFilm'),
     mixinTextureProps('coat'),
     mixinTextureProps('coatNormal'),
     mixinTextureProps('fuzz')
   );
   let FEATURE_DIFFUSE_ROUGHNESS = 0;
+  let FEATURE_ANISOTROPY = 0;
+  let FEATURE_THIN_FILM = 0;
   let FEATURE_COAT = 0;
   let FEATURE_COAT_COLOR = 0;
   let FEATURE_FUZZ = 0;
@@ -157,6 +176,12 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
     private readonly _coatConstants: Vector4;
     /** Binary logarithm of the transmittance of the coat at normal incidence */
     private readonly _coatLogTransmittance: Vector3;
+    private _specularRoughnessAnisotropy: number;
+    private _anisotropyDirection: number;
+    /** Strength of the anisotropy, cosine and sine of its direction */
+    private readonly _anisotropyParams: Vector3;
+    /** Weight, thickness and index of refraction of the film */
+    private readonly _thinFilmParams: Vector3;
     private _fuzzWeight: number;
     private readonly _fuzzColor: Vector3;
     private _fuzzRoughness: number;
@@ -178,11 +203,17 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
       this._coatParams = new Vector4();
       this._coatConstants = new Vector4();
       this._coatLogTransmittance = new Vector3();
+      this._specularRoughnessAnisotropy = 0;
+      this._anisotropyDirection = 0;
+      this._anisotropyParams = new Vector3();
+      this._thinFilmParams = new Vector3(0, 0.5, 1.4);
       this._fuzzWeight = 0;
       this._fuzzColor = new Vector3(1, 1, 1);
       this._fuzzRoughness = 0.5;
       this._fuzzParams = new Vector4();
       this.useFeature(FEATURE_DIFFUSE_ROUGHNESS, false);
+      this.useFeature(FEATURE_ANISOTROPY, false);
+      this.useFeature(FEATURE_THIN_FILM, false);
       this.useFeature(FEATURE_COAT, false);
       this.useFeature(FEATURE_COAT_COLOR, false);
       this.useFeature(FEATURE_FUZZ, false);
@@ -202,6 +233,11 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
       this.coatIor = other.coatIor;
       this.coatDarkening = other.coatDarkening;
       this.coatNormalScale = other.coatNormalScale;
+      this.specularRoughnessAnisotropy = other.specularRoughnessAnisotropy;
+      this.anisotropyDirection = other.anisotropyDirection;
+      this.thinFilmWeight = other.thinFilmWeight;
+      this.thinFilmThickness = other.thinFilmThickness;
+      this.thinFilmIor = other.thinFilmIor;
       this.fuzzWeight = other.fuzzWeight;
       this.fuzzColor = other.fuzzColor;
       this.fuzzRoughness = other.fuzzRoughness;
@@ -326,6 +362,53 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
         this.uniformChanged();
       }
     }
+    get specularRoughnessAnisotropy() {
+      return this._specularRoughnessAnisotropy;
+    }
+    set specularRoughnessAnisotropy(val: number) {
+      if (val !== this._specularRoughnessAnisotropy) {
+        this._specularRoughnessAnisotropy = val;
+        this.useFeature(FEATURE_ANISOTROPY, val > 0);
+        this.uniformChanged();
+      }
+    }
+    get anisotropyDirection() {
+      return this._anisotropyDirection;
+    }
+    set anisotropyDirection(val: number) {
+      if (val !== this._anisotropyDirection) {
+        this._anisotropyDirection = val;
+        this.uniformChanged();
+      }
+    }
+    get thinFilmWeight() {
+      return this._thinFilmParams.x;
+    }
+    set thinFilmWeight(val: number) {
+      if (val !== this._thinFilmParams.x) {
+        this._thinFilmParams.x = val;
+        this.useFeature(FEATURE_THIN_FILM, val > 0);
+        this.uniformChanged();
+      }
+    }
+    get thinFilmThickness() {
+      return this._thinFilmParams.y;
+    }
+    set thinFilmThickness(val: number) {
+      if (val !== this._thinFilmParams.y) {
+        this._thinFilmParams.y = val;
+        this.uniformChanged();
+      }
+    }
+    get thinFilmIor() {
+      return this._thinFilmParams.z;
+    }
+    set thinFilmIor(val: number) {
+      if (val !== this._thinFilmParams.z) {
+        this._thinFilmParams.z = val;
+        this.uniformChanged();
+      }
+    }
     get fuzzWeight() {
       return this._fuzzWeight;
     }
@@ -356,13 +439,16 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
     }
     getTangentTexCoord(scope: PBInsideFunctionScope) {
       return (super.getTangentTexCoord(scope) ??
-        (this.hasCoatNormalTexture() ? this.getCoatNormalTexCoord(scope) : null)) as Nullable<PBShaderExp>;
+        (this.hasCoatNormalTexture() ? this.getCoatNormalTexCoord(scope) : null) ??
+        (this.hasAnisotropyTexture() ? this.getAnisotropyTexCoord(scope) : null)) as Nullable<PBShaderExp>;
     }
-    /** The textures of a layer that is not there take no texture unit */
+    /** The textures of what is not there take no texture unit */
     isMaterialTextureEnabled(name: string) {
       return (
         ((name !== 'coat' && name !== 'coatNormal') || this.featureUsed<boolean>(FEATURE_COAT)) &&
         (name !== 'fuzz' || this.featureUsed<boolean>(FEATURE_FUZZ)) &&
+        (name !== 'anisotropy' || this.featureUsed<boolean>(FEATURE_ANISOTROPY)) &&
+        (name !== 'thinFilm' || this.featureUsed<boolean>(FEATURE_THIN_FILM)) &&
         super.isMaterialTextureEnabled(name)
       );
     }
@@ -387,6 +473,12 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
         }
         scope.zBaseParams = pb.vec4().uniform(2);
         scope.zSpecularColor = pb.vec3().uniform(2);
+        if (this.featureUsed<boolean>(FEATURE_ANISOTROPY)) {
+          scope.zAnisotropy = pb.vec3().uniform(2);
+        }
+        if (this.featureUsed<boolean>(FEATURE_THIN_FILM)) {
+          scope.zThinFilm = pb.vec3().uniform(2);
+        }
         if (this.featureUsed<boolean>(FEATURE_COAT)) {
           scope.zCoatParams = pb.vec4().uniform(2);
           scope.zCoatConstants = pb.vec4().uniform(2);
@@ -412,6 +504,18 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
         }
         bindGroup.setValue('zBaseParams', this._baseParams);
         bindGroup.setValue('zSpecularColor', this._specularColor);
+        if (this.featureUsed<boolean>(FEATURE_ANISOTROPY)) {
+          const angle = (this._anisotropyDirection * Math.PI) / 180;
+          this._anisotropyParams.setXYZ(
+            Math.min(this._specularRoughnessAnisotropy, 1),
+            Math.cos(angle),
+            Math.sin(angle)
+          );
+          bindGroup.setValue('zAnisotropy', this._anisotropyParams);
+        }
+        if (this.featureUsed<boolean>(FEATURE_THIN_FILM)) {
+          bindGroup.setValue('zThinFilm', this._thinFilmParams);
+        }
         if (this.featureUsed<boolean>(FEATURE_COAT)) {
           const ior = Math.min(Math.max(this._coatIor, 1), 3);
           this._coatParams.setXYZW(this._coatWeight, this._coatRoughness, ior, this._coatDarkening);
@@ -585,6 +689,25 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
         pb.vec3('metalScale'),
         pb.vec3('metalF0'),
         pb.vec3('metalEdge'),
+        ...(this.featureUsed<boolean>(FEATURE_ANISOTROPY)
+          ? [
+              // The direction highlights are drawn out along, and alpha along and across it
+              pb.vec3('tangent'),
+              pb.vec2('alphas'),
+              // Stands for the normal in reflections of the environment
+              pb.vec3('reflectionNormal')
+            ]
+          : []),
+        ...(this.featureUsed<boolean>(FEATURE_THIN_FILM)
+          ? [
+              // What openPBRThinFilm takes, and the share of the surface that has the film
+              pb.vec4('film'),
+              pb.float('filmIor'),
+              pb.vec3('filmMetalIor'),
+              pb.vec3('filmMetalExtinction'),
+              pb.float('filmWeight')
+            ]
+          : []),
         // Share of the light that the highlight and the body send to the viewer from all around
         pb.vec3('specularAlbedo'),
         pb.vec3('diffuseAlbedo'),
@@ -654,6 +777,9 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
             }
           }
           this.data.NoV = pb.clamp(pb.dot(this.normal, this.viewVec), 0.0001, 1);
+          if (that.featureUsed<boolean>(FEATURE_ANISOTROPY)) {
+            that.applyAnisotropy(this);
+          }
           this.$l.specularColor = this.zSpecularColor;
           this.$l.specularWeight = this.zBaseParams.z;
           if (that.hasSpecularColorTexture()) {
@@ -669,10 +795,20 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
           this.$l.metalWeight = pb.min(this.specularWeight, 1);
           this.data.metalF0 = pb.mul(this.baseColor, this.zBaseParams.x);
           this.data.metalEdge = openPBRMetalEdge(this, this.data.metalF0, this.specularColor);
+          const filmed = that.featureUsed<boolean>(FEATURE_THIN_FILM);
+          if (filmed) {
+            that.applyThinFilm(this, coat);
+          }
+          // Where the surface has the film its terms take the place of those without it
+          const withFilm = (term: PBShaderExp, film: () => PBShaderExp) =>
+            (filmed ? pb.mix(pb.vec3(term), film(), this.data.filmWeight) : term) as PBShaderExp;
           this.$l.metalCompensation = openPBREnergyCompensation(
             this,
             this.lobeAlbedo,
-            openPBRFresnelMetal(this, this.data.NoV, this.data.metalF0, this.data.metalEdge)
+            withFilm(
+              openPBRFresnelMetal(this, this.data.NoV, this.data.metalF0, this.data.metalEdge),
+              () => this.filmMetal
+            )
           );
           this.data.metalScale = pb.mul(this.metalCompensation, this.metalness, this.metalWeight);
           this.$l.metalAlbedo = pb.max(
@@ -682,6 +818,9 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
             ),
             pb.vec3(0)
           );
+          if (filmed) {
+            this.metalAlbedo = withFilm(this.metalAlbedo, () => that.filmAlbedo(this, this.filmMetal));
+          }
 
           // Dielectric
           this.$l.ior = this.zBaseParams.w;
@@ -696,18 +835,24 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
           this.$l.dielectricCompensation = openPBREnergyCompensation(
             this,
             this.lobeAlbedo,
-            openPBRFresnelDielectric(this, this.data.NoV, this.dielectric.y)
+            withFilm(
+              openPBRFresnelDielectric(this, this.data.NoV, this.dielectric.y),
+              () => this.filmDielectric
+            )
           );
           this.$l.dielectricAlbedo = pb.clamp(
             pb.mul(
-              pb.add(
-                pb.mul(this.dielectric.x, this.lobe.x),
-                pb.mul(openPBRDielectricF90(this, this.dielectric.x), this.lobe.y)
+              withFilm(
+                pb.add(
+                  pb.mul(this.dielectric.x, this.lobe.x),
+                  pb.mul(openPBRDielectricF90(this, this.dielectric.x), this.lobe.y)
+                ),
+                () => that.filmAlbedo(this, this.filmDielectric)
               ),
               this.dielectricCompensation
             ),
-            0,
-            1
+            filmed ? pb.vec3(0) : 0,
+            filmed ? pb.vec3(1) : 1
           );
           this.$l.dielectricWeight = pb.sub(1, this.metalness);
           // The tint colours the reflection only, not what the body is left with
@@ -718,7 +863,7 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
             pb.mul(this.dielectricTint, this.dielectricAlbedo)
           );
 
-          // Body of the dielectric
+          // Body of the dielectric. Below a film it gets the colours that the film does not reflect.
           this.$l.bodyWeight = pb.mul(
             this.zBaseParams.x,
             this.dielectricWeight,
@@ -756,6 +901,129 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
       return scope.$g[funcName](albedo.rgb, normal, viewVec, TBN) as PBShaderExp;
     }
     /**
+     * Draws the highlight of the base out along one direction: part of getSurface, whose variables it
+     * takes
+     */
+    applyAnisotropy(scope: PBInsideFunctionScope) {
+      const pb = scope.$builder;
+      const data = scope.data;
+      scope.$l.anisotropy = scope.zAnisotropy.x;
+      scope.$l.along = scope.zAnisotropy.yz;
+      if (this.hasAnisotropyTexture()) {
+        scope.$l.anisotropySample = this.sampleAnisotropyTexture(scope).rgb;
+        scope.$l.sampledAlong = pb.sub(pb.mul(scope.anisotropySample.xy, 2), pb.vec2(1));
+        scope.$if(pb.lessThan(pb.dot(scope.sampledAlong, scope.sampledAlong), 1e-4), function () {
+          this.sampledAlong = pb.vec2(1, 0);
+        });
+        scope.anisotropy = pb.mul(scope.anisotropy, scope.anisotropySample.z);
+        scope.along = pb.add(
+          pb.mul(scope.along, scope.sampledAlong.x),
+          pb.mul(pb.vec2(pb.neg(scope.along.y), scope.along.x), scope.sampledAlong.y)
+        );
+      }
+      data.tangent = this.getTangentTowards(scope, scope.normal, scope.TBN, scope.along);
+      scope.$l.across = pb.cross(scope.normal, data.tangent);
+      // The image of the environment is drawn out by turning the normal towards the view around that
+      // direction
+      scope.$l.stretched = pb.cross(pb.cross(scope.across, scope.viewVec), scope.across);
+      data.reflectionNormal = pb.normalize(
+        pb.mix(
+          scope.normal,
+          scope.stretched,
+          pb.mul(scope.anisotropy, pb.clamp(pb.mul(data.roughness, 5), 0, 1))
+        )
+      );
+      // From the specification of OpenPBR Surface, "Microfacet model". The mean of the squares stays
+      // that of the roughness, which then stands for both wherever a lobe has to be round.
+      scope.$l.narrow = pb.sub(1, scope.anisotropy);
+      scope.$l.wide = pb.mul(
+        data.roughness,
+        data.roughness,
+        pb.sqrt(pb.div(2, pb.add(1, pb.mul(scope.narrow, scope.narrow))))
+      );
+      data.alphas = pb.min(pb.mul(pb.vec2(1, scope.narrow), scope.wide), pb.vec2(1));
+      data.roughness = pb.sqrt(pb.sqrt(pb.mul(pb.dot(data.alphas, data.alphas), 0.5)));
+      scope.$l.smallestAlpha = pb.float(MIN_LIGHT_ROUGHNESS * MIN_LIGHT_ROUGHNESS);
+      if (this.specularAntiAliasing) {
+        scope.smallestAlpha = pb.max(
+          scope.smallestAlpha,
+          pb.mul(scope.geometricRoughness, scope.geometricRoughness)
+        );
+      }
+      data.alphas = pb.max(data.alphas, pb.vec2(scope.smallestAlpha));
+    }
+    /**
+     * How much of the surface the thin film covers and its thickness, each times its channel of the
+     * texture. Leaves them in scope.filmParams.
+     *
+     * @returns vec2, or null without a film
+     */
+    calculateThinFilm(scope: PBInsideFunctionScope): Nullable<PBShaderExp> {
+      if (!this.featureUsed<boolean>(FEATURE_THIN_FILM)) {
+        return null;
+      }
+      const pb = scope.$builder;
+      scope.$l.filmParams = scope.zThinFilm.xy;
+      if (this.hasThinFilmTexture()) {
+        scope.filmParams = pb.mul(scope.filmParams, this.sampleThinFilmTexture(scope).xy);
+      }
+      scope.filmParams = pb.clamp(scope.filmParams, pb.vec2(0), pb.vec2(1, 100));
+      return scope.filmParams as PBShaderExp;
+    }
+    /**
+     * Puts the thin film on the base: part of getSurface, whose variables it takes. Leaves the Fresnel
+     * terms of the base below the film that stand for its whole lobe in scope.filmDielectric and
+     * scope.filmMetal.
+     *
+     * @param coat - What calculateCoat returned
+     */
+    applyThinFilm(scope: PBInsideFunctionScope, coat: Nullable<PBShaderExp>) {
+      const pb = scope.$builder;
+      const data = scope.data;
+      const film = this.calculateThinFilm(scope)!;
+      // What is on top of the film. The colours of the base are those it has below the same medium.
+      scope.$l.filmTop = coat ? pb.mix(1, scope.zCoatParams.z, coat.x) : pb.float(1);
+      data.film = pb.vec4(scope.filmTop, pb.clamp(scope.zThinFilm.z, 1, 3), film.y, scope.metalness);
+      data.filmWeight = film.x;
+      data.filmIor = pb.mul(
+        openPBRModulateIor(scope, pb.div(scope.zBaseParams.w, scope.filmTop), scope.specularWeight).y,
+        scope.filmTop
+      );
+      scope.$l.metalIor = pb.vec3();
+      scope.$l.metalExtinction = pb.vec3();
+      openPBRMetalIor(scope, data.metalF0, data.metalEdge, scope.metalIor, scope.metalExtinction);
+      data.filmMetalIor = pb.mul(scope.metalIor, scope.filmTop);
+      data.filmMetalExtinction = pb.mul(scope.metalExtinction, scope.filmTop);
+      scope.$l.filmVoH = openPBRMeanVoH(scope, data.NoV, data.roughness);
+      scope.$l.filmMetal = pb.vec3();
+      scope.$l.filmDielectric = openPBRThinFilm(
+        scope,
+        scope.filmVoH,
+        data.film,
+        data.filmIor,
+        data.filmMetalIor,
+        data.filmMetalExtinction,
+        scope.filmMetal
+      );
+    }
+    /**
+     * Albedo of the highlight below the thin film: part of getSurface, whose variables it takes. Of
+     * all Fresnel terms in the form of Schlick it takes the one that is right at the mean angle.
+     *
+     * @param fresnel - vec3: one of the terms applyThinFilm left
+     * @returns vec3
+     */
+    filmAlbedo(scope: PBInsideFunctionScope, fresnel: PBShaderExp) {
+      const pb = scope.$builder;
+      const grazing = pb.min(pb.pow(pb.sub(1, scope.filmVoH), 5), 0.9999);
+      const f0 = pb.div(pb.sub(fresnel, pb.vec3(grazing)), pb.sub(1, grazing));
+      return pb.clamp(
+        pb.add(pb.mul(f0, scope.lobe.x), pb.vec3(scope.lobe.y)),
+        pb.vec3(0),
+        pb.vec3(1)
+      ) as PBShaderExp;
+    }
+    /**
      * Adds the coat to the surface: part of getSurface, whose variables it takes
      *
      * @param coat - What calculateCoat returned
@@ -763,6 +1031,7 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
     applyCoat(scope: PBInsideFunctionScope, coat: PBShaderExp) {
       const pb = scope.$builder;
       const data = scope.data;
+      const filmed = this.featureUsed<boolean>(FEATURE_THIN_FILM);
       if (this.hasCoatNormalTexture()) {
         scope.$l.coatNormalSample = pb.mul(
           pb.sub(pb.mul(this.sampleCoatNormalTexture(scope).rgb, 2), pb.vec3(1)),
@@ -803,8 +1072,17 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
         coat,
         scope.metalness,
         scope.roughnessBelow,
-        pb.mul(scope.bodyColor, scope.metalWeight),
-        pb.mix(scope.bodyColor, pb.vec3(1), scope.dielectric.x),
+        pb.mul(
+          filmed ? pb.mix(scope.bodyColor, scope.filmMetal, data.filmWeight) : scope.bodyColor,
+          scope.metalWeight
+        ),
+        pb.mix(
+          scope.bodyColor,
+          pb.vec3(1),
+          filmed
+            ? pb.mix(pb.vec3(scope.dielectric.x), scope.filmDielectric, data.filmWeight)
+            : scope.dielectric.x
+        ),
         scope.dielectric.x,
         scope.coatFresnel
       );
@@ -890,8 +1168,35 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
       pb.func(funcName, [pb.vec3('baseColor')], function () {
         this.$l.color = pb.mul(this.baseColor, this.zBaseParams.x);
         const coat = that.calculateCoat(this);
-        if (coat) {
+        const film = that.calculateThinFilm(this);
+        if (coat || film) {
           this.$l.mr = that.calculateMetalnessRoughness(this, null);
+        }
+        if (film) {
+          // Metals take the colour of the film seen straight on
+          this.$l.filmTop = coat ? pb.mix(1, this.zCoatParams.z, coat.x) : pb.float(1);
+          this.$l.metalIor = pb.vec3();
+          this.$l.metalExtinction = pb.vec3();
+          openPBRMetalIor(
+            this,
+            this.color,
+            openPBRMetalEdge(this, this.color, this.zSpecularColor),
+            this.metalIor,
+            this.metalExtinction
+          );
+          this.$l.filmMetal = pb.vec3();
+          this.$l.filmDielectric = openPBRThinFilm(
+            this,
+            pb.float(1),
+            pb.vec4(this.filmTop, pb.clamp(this.zThinFilm.z, 1, 3), film.y, 1),
+            pb.float(1),
+            pb.mul(this.metalIor, this.filmTop),
+            pb.mul(this.metalExtinction, this.filmTop),
+            this.filmMetal
+          );
+          this.color = pb.mix(this.color, this.filmMetal, pb.mul(film.x, this.mr.x));
+        }
+        if (coat) {
           this.$l.coatDarkening = that.calculateCoatDarkening(
             this,
             coat,
@@ -955,6 +1260,8 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
      * The GGX lobe of one light without its Fresnel term, times the cosine to the light
      *
      * @param outVoH - Receives the cosine the Fresnel term goes by
+     * @param tangent - Direction the lobe is drawn out along, if it is not round
+     * @param alphas - vec2: alpha along and across that direction, which then replaces the roughness
      */
     highlight(
       scope: PBInsideFunctionScope,
@@ -964,11 +1271,13 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
       NoV: PBShaderExp,
       roughness: PBShaderExp,
       sourceRadiusFactor: PBShaderExp,
-      outVoH: PBShaderExp
+      outVoH: PBShaderExp,
+      tangent?: PBShaderExp,
+      alphas?: PBShaderExp
     ) {
       const pb = scope.$builder;
       const that = this;
-      const funcName = 'Z_openPBRHighlight';
+      const funcName = tangent ? 'Z_openPBRHighlight_A' : 'Z_openPBRHighlight';
       pb.func(
         funcName,
         [
@@ -978,7 +1287,8 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
           pb.float('NoV'),
           pb.float('roughness'),
           pb.float('sourceRadiusFactor'),
-          pb.float('VoH').out()
+          pb.float('VoH').out(),
+          ...(tangent ? [pb.vec3('T'), pb.vec2('alphas')] : [])
         ],
         function () {
           // A sphere light shines from its point closest to the reflected view
@@ -997,6 +1307,34 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
           this.$l.NoH = pb.clamp(pb.dot(this.normal, this.H), 0, 1);
           this.VoH = pb.clamp(pb.dot(this.viewVec, this.H), 0, 1);
           this.$l.specularNoL = pb.clamp(pb.dot(this.normal, this.specularL), 0, 1);
+          if (tangent) {
+            this.$l.B = pb.cross(this.normal, this.T);
+            this.$return(
+              pb.mul(
+                that.distributionGGXAnisotropic(
+                  this,
+                  this.NoH,
+                  pb.dot(this.T, this.H),
+                  pb.dot(this.B, this.H),
+                  this.alphas.x,
+                  this.alphas.y
+                ),
+                that.visGGXAnisotropic(
+                  this,
+                  this.NoV,
+                  this.specularNoL,
+                  pb.dot(this.T, this.viewVec),
+                  pb.dot(this.B, this.viewVec),
+                  pb.dot(this.T, this.specularL),
+                  pb.dot(this.B, this.specularL),
+                  this.alphas.x,
+                  this.alphas.y
+                ),
+                this.specularNoL
+              )
+            );
+            return;
+          }
           this.$l.lightRoughness = pb.max(this.roughness, MIN_LIGHT_ROUGHNESS);
           this.$l.alpha = pb.mul(this.lightRoughness, this.lightRoughness);
           this.$return(
@@ -1015,7 +1353,8 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
         NoV,
         roughness,
         sourceRadiusFactor,
-        outVoH
+        outVoH,
+        ...(tangent ? [tangent, alphas!] : [])
       ) as PBShaderExp;
     }
     /** Adds the light of a directional, point or spot light */
@@ -1069,17 +1408,32 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
               this.data.NoV,
               this.data.roughness,
               this.sourceRadiusFactor,
-              this.VoH
+              this.VoH,
+              ...(that.featureUsed<boolean>(FEATURE_ANISOTROPY) ? [this.data.tangent, this.data.alphas] : [])
             );
+            let dielectricFresnel = openPBRFresnelDielectric(this, this.VoH, this.data.dielectricIor);
+            let metalFresnel = openPBRFresnelMetal(this, this.VoH, this.data.metalF0, this.data.metalEdge);
+            if (that.featureUsed<boolean>(FEATURE_THIN_FILM)) {
+              this.$l.filmMetal = pb.vec3();
+              this.$l.filmDielectric = openPBRThinFilm(
+                this,
+                this.VoH,
+                this.data.film,
+                this.data.filmIor,
+                this.data.filmMetalIor,
+                this.data.filmMetalExtinction,
+                this.filmMetal
+              );
+              dielectricFresnel = pb.mix(
+                pb.vec3(dielectricFresnel),
+                this.filmDielectric,
+                this.data.filmWeight
+              ) as PBShaderExp;
+              metalFresnel = pb.mix(metalFresnel, this.filmMetal, this.data.filmWeight) as PBShaderExp;
+            }
             this.$l.fresnel = pb.add(
-              pb.mul(
-                this.data.dielectricScale,
-                openPBRFresnelDielectric(this, this.VoH, this.data.dielectricIor)
-              ),
-              pb.mul(
-                this.data.metalScale,
-                openPBRFresnelMetal(this, this.VoH, this.data.metalF0, this.data.metalEdge)
-              )
+              pb.mul(this.data.dielectricScale, dielectricFresnel),
+              pb.mul(this.data.metalScale, metalFresnel)
             );
             this.$l.specular = pb.mul(this.fresnel, pb.mul(this.lobe, this.specularScale));
             if (that.featureUsed<boolean>(FEATURE_DIFFUSE_ROUGHNESS)) {
@@ -1284,6 +1638,12 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
         outColor
       );
     }
+    /** The normal the base reflects its surroundings by */
+    getReflectionNormal(normal: PBShaderExp, surface: PBShaderExp) {
+      return (
+        this.featureUsed<boolean>(FEATURE_ANISOTROPY) ? surface.reflectionNormal : normal
+      ) as PBShaderExp;
+    }
     /** Adds the light of the environment, the probes and the screen space effects */
     indirectLighting(
       scope: PBInsideFunctionScope,
@@ -1398,7 +1758,7 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
             };
             addReflection.call(
               this,
-              this.normal,
+              that.getReflectionNormal(this.normal, this.data),
               this.data.roughness,
               ssrResolvesSpecular ? pb.mul(this.specularWeight, this.data.coatWeight) : this.specularWeight,
               skySpecularOcclusion
@@ -1468,9 +1828,10 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
           const coated = that.featureUsed<boolean>(FEATURE_COAT);
           this.$l.surface = that.getSurface(this, this.albedo, this.normal, this.viewVec, this.TBN);
           if (outNormal) {
+            const baseNormal = that.getReflectionNormal(this.normal, this.surface);
             this.outNormal = coated
-              ? pb.normalize(pb.mix(this.normal, this.surface.coatNormal, this.surface.coatWeight))
-              : this.normal;
+              ? pb.normalize(pb.mix(baseNormal, this.surface.coatNormal, this.surface.coatWeight))
+              : baseNormal;
           }
           this.$l.lightingColor = pb.vec3(0);
           if (baseLightPass) {
@@ -1581,6 +1942,8 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
     }
   } as unknown as T & { new (...args: any[]): IMixinOpenPBR };
   FEATURE_DIFFUSE_ROUGHNESS = cls.defineFeature();
+  FEATURE_ANISOTROPY = cls.defineFeature();
+  FEATURE_THIN_FILM = cls.defineFeature();
   FEATURE_COAT = cls.defineFeature();
   FEATURE_COAT_COLOR = cls.defineFeature();
   FEATURE_FUZZ = cls.defineFeature();

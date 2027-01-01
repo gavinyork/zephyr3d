@@ -2,7 +2,7 @@ import { Vector3, Vector4 } from '@zephyr3d/base';
 import type { PerspectiveCamera, Scene } from '@zephyr3d/scene';
 import { Mesh, OpenPBRMaterial, PlaneShape, RectLight, SphereShape } from '@zephyr3d/scene';
 import type { VisualScene } from '../types';
-import { bareScene, keyLight, placeCamera, rippleNormalTexture } from './common';
+import { bareScene, keyLight, placeCamera, rippleNormalTexture, texture2D } from './common';
 
 type OpenPBRParams = Partial<
   Pick<
@@ -26,6 +26,12 @@ type OpenPBRParams = Partial<
     | 'fuzzWeight'
     | 'fuzzColor'
     | 'fuzzRoughness'
+    | 'specularRoughnessAnisotropy'
+    | 'anisotropyDirection'
+    | 'anisotropyTexture'
+    | 'thinFilmWeight'
+    | 'thinFilmThickness'
+    | 'thinFilmIor'
   >
 >;
 
@@ -33,6 +39,13 @@ type OpenPBRParams = Partial<
 const GOLD = new Vector4(1, 0.71, 0.29, 1);
 const WHITE = new Vector4(1, 1, 1, 1);
 const WOOD = new Vector4(0.6, 0.35, 0.18, 1);
+const BLACK = new Vector4(0, 0, 0, 1);
+/** Steel, which reflects less towards its edges than most metals */
+const STEEL: OpenPBRParams = {
+  albedoColor: new Vector4(0.53, 0.51, 0.47, 1),
+  specularColor: new Vector3(0.8, 0.8, 0.82),
+  baseMetalness: 1
+};
 
 function openPBR(params: OpenPBRParams) {
   return Object.assign(new OpenPBRMaterial(), params);
@@ -556,6 +569,214 @@ export const openPBRFuzzFurnace: VisualScene = {
             fuzzRoughness,
             ...params
           }))
+      )
+    );
+  }
+};
+
+/** Brushed surfaces under one light: the highlight is drawn out across the strokes */
+export const openPBRAnisotropy: VisualScene = {
+  name: 'openpbr-anisotropy',
+  description:
+    'Brushed metal with more and more anisotropy, in three directions, and brushed plastic, under one directional light. Pins the shape, the direction and the strength of the highlight.',
+  setup({ scene, camera }) {
+    bareScene(scene);
+    keyLight(scene, false, 0.22);
+    const strengths = [0.4, 0.7, 0.9];
+    const metal = { albedoColor: GOLD, baseMetalness: 1, specularRoughness: 0.6 };
+    sphereGrid(scene, camera, [
+      strengths.map((specularRoughnessAnisotropy) => ({ ...metal, specularRoughnessAnisotropy })),
+      [0, 45, 90].map((anisotropyDirection) => ({
+        ...metal,
+        specularRoughnessAnisotropy: 0.9,
+        anisotropyDirection
+      })),
+      strengths.map((specularRoughnessAnisotropy) => ({
+        albedoColor: new Vector4(0.3, 0.03, 0.03, 1),
+        specularRoughness: 0.45,
+        specularIor: 2.5,
+        specularRoughnessAnisotropy
+      }))
+    ]);
+  }
+};
+
+/** The reflection of the surroundings of brushed metal, which is drawn out the same way */
+export const openPBRAnisotropyEnv: VisualScene = {
+  name: 'openpbr-anisotropy-env',
+  description:
+    'Gold by its anisotropy, along and across, at two roughnesses, lit by the procedural sky. Pins the reflection of the environment on brushed metal.',
+  setup({ scene, camera }) {
+    bareScene(scene);
+    scene.env.sky.skyType = 'scatter';
+    scene.env.light.type = 'ibl';
+    scene.env.light.strength = 1.6;
+    sphereGrid(
+      scene,
+      camera,
+      [
+        [0.15, 0],
+        [0.15, 90],
+        [0.4, 90]
+      ].map(([specularRoughness, anisotropyDirection]) =>
+        [0, 0.6, 1].map((specularRoughnessAnisotropy) => ({
+          albedoColor: GOLD,
+          baseMetalness: 1,
+          specularRoughness,
+          specularRoughnessAnisotropy,
+          anisotropyDirection
+        }))
+      )
+    );
+    placeCamera(camera, new Vector3(0, 0, -3.65));
+  }
+};
+
+/** Turned metal plates, brushed in circles, which a texture tells */
+export const openPBRAnisotropyTexture: VisualScene = {
+  name: 'openpbr-anisotropy-texture',
+  description:
+    'Plates with the direction of their anisotropy in a texture, brushed in circles, along the radius, and in circles over ripples, under one directional light. The middle ring is not brushed. Pins both channels of the direction and the one of the strength.',
+  setup({ scene, camera }) {
+    bareScene(scene);
+    keyLight(scene, false, 0.22);
+    const size = 128;
+    const radial = texture2D(size, (x, y) => {
+      const u = (x + 0.5) / size - 0.5;
+      const v = (y + 0.5) / size - 0.5;
+      const radius = Math.hypot(u, v);
+      const plain = radius > 0.2 && radius < 0.3;
+      return [(u / radius) * 0.5 + 0.5, (v / radius) * 0.5 + 0.5, plain ? 0 : 1, 1];
+    });
+    const plates: OpenPBRParams[] = [
+      {},
+      { anisotropyDirection: 90 },
+      { normalTexture: rippleNormalTexture(128, 4, 0.15) }
+    ];
+    plates.forEach((params, i) => {
+      const plate = new Mesh(
+        scene,
+        new PlaneShape({ size: 1.25 }),
+        openPBR({
+          albedoColor: new Vector4(0.9, 0.88, 0.85, 1),
+          baseMetalness: 1,
+          specularRoughness: 0.6,
+          specularRoughnessAnisotropy: 0.9,
+          anisotropyTexture: radial,
+          ...params
+        })
+      );
+      plate.position.setXYZ((i - 1) * 1.35, 0, 0);
+    });
+    placeCamera(camera, new Vector3(0, 4, 1.5));
+  }
+};
+
+/** Films from a few nanometres to half a wavelength and more, each with its own sequence of colours */
+export const openPBRThinFilm: VisualScene = {
+  name: 'openpbr-thin-film',
+  description:
+    'Oxide on steel, a film on black plastic and a soap bubble by the thickness of the film, in a uniform environment. Pins the colours of interference and how they shift towards the outline.',
+  tolerance: { threshold: 0.006 },
+  setup({ scene, camera }) {
+    bareScene(scene);
+    uniformEnvironment(scene, 0.9);
+    const films: OpenPBRParams[] = [
+      { ...STEEL, thinFilmIor: 2.4 },
+      { albedoColor: BLACK, thinFilmIor: 2 },
+      { albedoColor: BLACK, specularIor: 1, thinFilmIor: 1.33 }
+    ];
+    sphereGrid(
+      scene,
+      camera,
+      films.map((film) =>
+        [0.045, 0.15, 0.3, 0.6].map((thinFilmThickness) => ({
+          ...film,
+          specularRoughness: 0.1,
+          thinFilmWeight: 1,
+          thinFilmThickness
+        }))
+      )
+    );
+  }
+};
+
+/** The film under a light, whose colour depends on the angle of each microfacet to it */
+export const openPBRThinFilmLight: VisualScene = {
+  name: 'openpbr-thin-film-light',
+  description:
+    'Oxide on steel and a film on black plastic by the roughness, under one directional light. Pins the colours across the highlight of a light.',
+  setup({ scene, camera }) {
+    bareScene(scene);
+    keyLight(scene, false, 1.1);
+    const films: OpenPBRParams[] = [
+      { ...STEEL, thinFilmIor: 2.4, thinFilmThickness: 0.3 },
+      { ...STEEL, thinFilmIor: 2.4, thinFilmThickness: 0.14, specularRoughnessAnisotropy: 0.6 },
+      { albedoColor: BLACK, thinFilmIor: 2.2, thinFilmThickness: 0.3 }
+    ];
+    sphereGrid(
+      scene,
+      camera,
+      films.map((film) =>
+        [0.6, 0.7, 0.8].map((specularRoughness) => ({ ...film, thinFilmWeight: 1, specularRoughness }))
+      )
+    );
+  }
+};
+
+/** Films with something above or below them */
+export const openPBRThinFilmLayers: VisualScene = {
+  name: 'openpbr-thin-film-layers',
+  description:
+    'A film on grey plastic and on steel: at full and at half weight, and below clear and coloured varnish, in a uniform environment. Pins that plastic is left with the colours the film does not reflect, and the weaker colours of a film in varnish.',
+  tolerance: { threshold: 0.006 },
+  setup({ scene, camera }) {
+    bareScene(scene);
+    uniformEnvironment(scene, 0.8);
+    const bases: OpenPBRParams[] = [
+      { albedoColor: new Vector4(0.25, 0.25, 0.25, 1), thinFilmThickness: 0.3 },
+      { ...STEEL, thinFilmThickness: 0.15 }
+    ];
+    const layers: OpenPBRParams[] = [
+      { thinFilmWeight: 1 },
+      { thinFilmWeight: 0.5 },
+      { thinFilmWeight: 1, coatWeight: 1 },
+      { thinFilmWeight: 1, coatWeight: 1, coatColor: new Vector3(0.9, 0.6, 0.3) }
+    ];
+    sphereGrid(
+      scene,
+      camera,
+      bases.map((base) =>
+        layers.map((layer) => ({ ...base, ...layer, thinFilmIor: 2.4, specularRoughness: 0.2 }))
+      )
+    );
+  }
+};
+
+/** A film absorbs nothing: over white surfaces it has to disappear, and so does anisotropy */
+export const openPBRThinFilmFurnace: VisualScene = {
+  name: 'openpbr-thin-film-furnace',
+  description:
+    'White furnace test of films over metal, plastic and clay and of brushed metal by the roughness. Every sphere has to be a flat disc of the same brightness.',
+  tolerance: { threshold: 0.004 },
+  setup({ scene, camera }) {
+    bareScene(scene);
+    uniformEnvironment(scene, 0.8);
+    const film = { thinFilmWeight: 1, thinFilmIor: 2.4, thinFilmThickness: 0.15 };
+    sphereGrid(
+      scene,
+      camera,
+      [
+        { ...film, baseMetalness: 1 },
+        film,
+        { ...film, baseDiffuseRoughness: 1 },
+        { baseMetalness: 1, specularRoughnessAnisotropy: 0.9 }
+      ].map((params) =>
+        [0, 0.3, 0.6, 1].map((specularRoughness) => ({
+          albedoColor: WHITE,
+          specularRoughness,
+          ...params
+        }))
       )
     );
   }

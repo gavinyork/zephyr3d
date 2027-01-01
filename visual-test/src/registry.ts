@@ -22,6 +22,9 @@ import {
 } from './scenes/materials';
 import { pbrEnvRoughMetal, pbrIbl, skyAtmosphere } from './scenes/env';
 import {
+  openPBRAnisotropy,
+  openPBRAnisotropyEnv,
+  openPBRAnisotropyTexture,
   openPBRCoat,
   openPBRCoatColor,
   openPBRCoatFurnace,
@@ -40,7 +43,11 @@ import {
   openPBRFuzzRectLight,
   openPBRMetal,
   openPBRMetalEdge,
-  openPBRRectLight
+  openPBRRectLight,
+  openPBRThinFilm,
+  openPBRThinFilmFurnace,
+  openPBRThinFilmLayers,
+  openPBRThinFilmLight
 } from './scenes/openpbr';
 import {
   shadowCsm,
@@ -198,6 +205,13 @@ export const SCENES: VisualScene[] = [
   openPBRFuzzNormal,
   openPBRFuzzRectLight,
   openPBRFuzzFurnace,
+  openPBRAnisotropy,
+  openPBRAnisotropyEnv,
+  openPBRAnisotropyTexture,
+  openPBRThinFilm,
+  openPBRThinFilmLight,
+  openPBRThinFilmLayers,
+  openPBRThinFilmFurnace,
   pbrClearcoat,
   pbrAnisotropy,
   pbrBlueprintNormal,

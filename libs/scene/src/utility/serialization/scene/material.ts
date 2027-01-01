@@ -3730,6 +3730,102 @@ export function getOpenPBRMaterialClass(manager: ResourceManager): SerializableC
             }
           },
           {
+            name: 'SpecularRoughnessAnisotropy',
+            description:
+              'Draws the highlights and reflections out along one direction, as on brushed steel, records, hair or satin: 0 leaves them round, 0.9 gives a long narrow streak',
+            type: 'float',
+            phase: 0,
+            default: 0,
+            options: { animatable: true, minValue: 0, maxValue: 1, group: 'Specular' },
+            get(this: OpenPBRMaterial, value) {
+              value.num[0] = this.specularRoughnessAnisotropy;
+            },
+            set(this: OpenPBRMaterial, value) {
+              this.specularRoughnessAnisotropy = value.num[0];
+            },
+            isValid(this: OpenPBRMaterial) {
+              return !this.$isInstance;
+            }
+          },
+          {
+            name: 'AnisotropyDirection',
+            description:
+              'Direction the highlights are drawn out along, in degrees from the U direction of the texture. It lies across the scratches or the brush strokes: 90 if these run along U',
+            type: 'float',
+            phase: 1,
+            default: 0,
+            options: { animatable: true, minValue: 0, maxValue: 180, group: 'Specular' },
+            get(this: OpenPBRMaterial, value) {
+              value.num[0] = this.anisotropyDirection;
+            },
+            set(this: OpenPBRMaterial, value) {
+              this.anisotropyDirection = value.num[0];
+            },
+            isValid(this: OpenPBRMaterial) {
+              return !this.$isInstance && this.specularRoughnessAnisotropy > 0;
+            }
+          },
+          ...getTextureProps<OpenPBRMaterial>(manager, 'anisotropyTexture', '2D', false, 1, function () {
+            return this.specularRoughnessAnisotropy > 0;
+          }),
+          {
+            name: 'ThinFilmWeight',
+            description:
+              'Gives the reflections the shifting rainbow colors of a soap bubble, of oil on water or of tempered steel: 0 for none, 1 in full',
+            type: 'float',
+            phase: 0,
+            default: 0,
+            options: { animatable: true, minValue: 0, maxValue: 1, group: 'Thin Film' },
+            get(this: OpenPBRMaterial, value) {
+              value.num[0] = this.thinFilmWeight;
+            },
+            set(this: OpenPBRMaterial, value) {
+              this.thinFilmWeight = value.num[0];
+            },
+            isValid(this: OpenPBRMaterial) {
+              return !this.$isInstance;
+            }
+          },
+          {
+            name: 'ThinFilmThickness',
+            description:
+              'Picks the colors, in micrometers. On metal with an index of 2.4, 0.02 is straw, 0.03 bronze, 0.04 purple, 0.05 blue and 0.1 pale again; from there to 0.5 come the vivid colors of soap bubbles and oil, and above 0.7 they fade into pale pink and green',
+            type: 'float',
+            phase: 1,
+            default: 0.5,
+            options: { animatable: true, minValue: 0, maxValue: 1, group: 'Thin Film' },
+            get(this: OpenPBRMaterial, value) {
+              value.num[0] = this.thinFilmThickness;
+            },
+            set(this: OpenPBRMaterial, value) {
+              this.thinFilmThickness = value.num[0];
+            },
+            isValid(this: OpenPBRMaterial) {
+              return !this.$isInstance && this.thinFilmWeight > 0;
+            }
+          },
+          {
+            name: 'ThinFilmIor',
+            description:
+              'How strong the colors are: the further from what lies below the film, the stronger. 1.33 is soap, 1.4 to 1.5 oil, 2.4 the oxide that colors tempered steel and anodized titanium; on metal low values only give a faint tint',
+            type: 'float',
+            phase: 1,
+            default: 1.4,
+            options: { animatable: true, minValue: 1, maxValue: 3, group: 'Thin Film' },
+            get(this: OpenPBRMaterial, value) {
+              value.num[0] = this.thinFilmIor;
+            },
+            set(this: OpenPBRMaterial, value) {
+              this.thinFilmIor = value.num[0];
+            },
+            isValid(this: OpenPBRMaterial) {
+              return !this.$isInstance && this.thinFilmWeight > 0;
+            }
+          },
+          ...getTextureProps<OpenPBRMaterial>(manager, 'thinFilmTexture', '2D', false, 1, function () {
+            return this.thinFilmWeight > 0;
+          }),
+          {
             name: 'CoatWeight',
             description:
               'Lays clear varnish over the surface, such as the lacquer of a car or a polished floor: 0 for none, in between for varnish that is worn off in parts',
