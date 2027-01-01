@@ -1,0 +1,15 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Add OpenPBRMaterial, a physically based material after the OpenPBR Surface specification: metals that stay bright when rough and can have a coloured edge, flat looking clay and plaster, brushed metal, the colours of soap bubbles, oil and tempered steel, clear or coloured varnish that deepens what lies below it, and velvet or dust on top. All of these can be combined in one material, with any light, environment light and screen space reflections, on WebGL2 and WebGPU.",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Fixed black dots in the highlights of lights with a size on PBR materials with a roughness of 0.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}
