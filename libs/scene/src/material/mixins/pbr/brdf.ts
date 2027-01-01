@@ -184,7 +184,9 @@ export function mixinPBRBRDF<T extends typeof MeshMaterial>(BaseCls: T) {
         this.$l.a2 = pb.mul(this.roughness, this.roughness);
         this.$l.NdotH2 = pb.mul(this.NdotH, this.NdotH);
         this.$l.num = this.a2;
-        this.$l.denom = pb.add(pb.mul(this.NdotH2, pb.sub(this.a2, 1)), 1);
+        // At the peak of a perfectly smooth surface this is 0 over 0. The floor is below the smallest
+        // step of f32 next to 1, so that it changes nothing else.
+        this.$l.denom = pb.max(pb.add(pb.mul(this.NdotH2, pb.sub(this.a2, 1)), 1), 5e-8);
         this.denom = pb.mul(pb.mul(3.14159265, this.denom), this.denom);
         this.$return(pb.div(this.num, this.denom));
       });
