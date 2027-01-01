@@ -1,0 +1,30 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Fixed the clearcoat highlight of PBRMetallicRoughnessMaterial and PBRBluePrintMaterial ignoring the colour, intensity and shadow of direct lights, so it was always white and equally bright, and the coat not dimming the direct light on the layers below it.",
+      "type": "patch"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Fixed materials with transmission turning black in scenes without environment light: what is behind them now shows through under any lighting. A clearcoat or sheen on such a material now also dims what is seen through it.",
+      "type": "patch"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Fixed the masking-shadowing term of specular highlights of direct lights on PBR and eye materials, which darkened them too much; highlights get slightly brighter, mostly at grazing angles and on rougher surfaces.",
+      "type": "patch"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Fixed anisotropic highlights: they now follow the tangents of the mesh or the texture coordinates and turn with the object, where they used to keep a fixed direction in the world, level surfaces without tangents no longer turn black, and an anisotropy direction texture no longer breaks the material on WebGPU. Their shadowing term now takes the anisotropy into account.",
+      "type": "patch"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Fixed normals from blueprints on meshes without vertex tangents, which were bent in the wrong direction, and the highlights of hair without tangents and textures, which were broken into patches and moved with the view.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}

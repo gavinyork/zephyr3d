@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/loaders",
+      "comment": "Fixed the glossiness factor of glTF materials using KHR_materials_pbrSpecularGlossiness being ignored, which imported them fully glossy.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/loaders"
+}
