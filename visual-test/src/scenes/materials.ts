@@ -1,22 +1,30 @@
-import { Vector3, Vector4 } from '@zephyr3d/base';
+import { Vector2, Vector3, Vector4 } from '@zephyr3d/base';
 import {
+  ConstantVec3Node,
   DirectionalLight,
   HairMaterial,
+  MaterialBlueprintIR,
   Mesh,
+  PBRBlockNode,
+  PBRBluePrintMaterial,
   PlaneShape,
   SSSMaterial,
   SphereShape,
   UnlitMaterial
 } from '@zephyr3d/scene';
-import type { VisualScene } from '../types';
+import type { PBRMetallicRoughnessMaterial } from '@zephyr3d/scene';
+import type { SceneContext, VisualScene } from '../types';
 import {
   bareScene,
+  constantTexture,
+  directionBandsTexture,
   HAIR_KEY_LIGHT_INTENSITY,
   KEY_LIGHT_INTENSITY,
   keyLight,
   pbr,
   placeCamera,
-  proceduralTexture
+  proceduralTexture,
+  rippleNormalTexture
 } from './common';
 
 /**
@@ -62,6 +70,286 @@ export const pbrMetalRoughGrid: VisualScene = {
       }
     }
     placeCamera(camera, new Vector3(0, 0, 8.4));
+  }
+};
+
+/**
+ * The clearcoat highlight of direct lights.
+ *
+ * The two lights differ in colour and by a factor of six in strength, so a coat that ignores
+ * the light arriving on it shows two equal white highlights instead of a warm one and a dim blue
+ * one. The bottom row has a bumpy base under a smooth coat: the highlight of the base breaks up
+ * while the one of the coat stays round.
+ */
+export const pbrClearcoat: VisualScene = {
+  name: 'pbr-clearcoat',
+  description:
+    'Coat strength by coat roughness under a warm and a dim blue light, and a bumpy base under a smooth coat. Pins the direct highlight of the clearcoat and how much light it leaves to the base.',
+  setup({ scene, camera }) {
+    bareScene(scene);
+    const warm = keyLight(scene, false, KEY_LIGHT_INTENSITY * 0.75);
+    warm.color = new Vector4(1, 0.6, 0.25, 1);
+    const blue = keyLight(scene, false, KEY_LIGHT_INTENSITY * 0.125);
+    blue.lookAt(new Vector3(-5, 2, 5), Vector3.zero(), Vector3.axisPY());
+    blue.color = new Vector4(0.2, 0.45, 1, 1);
+    const normalMap = rippleNormalTexture();
+    const strengths = [0, 0.5, 1];
+    const rows = [
+      { roughness: 0.2, bumpy: false },
+      { roughness: 0.45, bumpy: false },
+      { roughness: 0.2, bumpy: true }
+    ];
+    rows.forEach((row, y) => {
+      strengths.forEach((strength, x) => {
+        const material = pbr(new Vector4(0.35, 0.08, 0.1, 1), 0, 0.6);
+        material.clearcoat = true;
+        material.clearcoatIntensity = strength;
+        material.clearcoatRoughnessFactor = row.roughness;
+        if (row.bumpy) {
+          material.normalTexture = normalMap;
+        }
+        const sphere = new Mesh(scene, new SphereShape({ radius: 0.72 }), material);
+        sphere.position.setXYZ((x - 1) * 1.7, (1 - y) * 1.7, 0);
+      });
+    });
+    placeCamera(camera, new Vector3(0, 0, 5.6));
+  }
+};
+
+/**
+ * Brushed metal: highlights stretched along a direction on the surface.
+ *
+ * The rows differ in where that direction comes from, which is what has to hold: a fixed
+ * direction in the world for a mesh that gives none, the tangents of a mesh turned with it, and
+ * texture coordinates with a direction map. The level tile is the one place the fixed direction
+ * can not be taken from the world up axis.
+ */
+export const pbrAnisotropy: VisualScene = {
+  name: 'pbr-anisotropy',
+  description:
+    'Anisotropic highlights turned by 0, 45 and 90 degrees on spheres without tangents and on rolled spheres with tangents, then a direction map, a negative anisotropy and a level tile. Pins the shape of the highlight and the frame it follows.',
+  setup({ scene, camera }) {
+    bareScene(scene);
+    // Dim enough that the highlights keep their shape rather than clipping
+    const key = keyLight(scene, false, KEY_LIGHT_INTENSITY * 0.06);
+    key.lookAt(new Vector3(1.5, 5, -2), Vector3.zero(), Vector3.axisPY());
+    const brushed = (direction: number, anisotropy = 0.8) => {
+      const material = pbr(new Vector4(0.95, 0.8, 0.6, 1), 1, 0.5);
+      material.reflectionMode = 'anisotropic';
+      material.anisotropy = anisotropy;
+      material.anisotropyDirection = direction;
+      return material;
+    };
+    // The camera looks down at 45 degrees, the grid faces it
+    const place = (mesh: Mesh, x: number, y: number) => {
+      const up = (1 - y) * 1.7 * Math.SQRT1_2;
+      mesh.position.setXYZ((x - 1) * 1.7, up, -up);
+    };
+    const sphere = (material: PBRMetallicRoughnessMaterial) =>
+      new Mesh(scene, new SphereShape({ radius: 0.72 }), material);
+    [0, 45, 90].forEach((direction, x) => {
+      place(sphere(brushed(direction)), x, 0);
+      const material = brushed(direction);
+      material.vertexTangent = true;
+      const rolled = sphere(material);
+      rolled.rotation.fromEulerAngle(0, 0, Math.PI / 4);
+      place(rolled, x, 1);
+    });
+    const mapped = brushed(0);
+    mapped.anisotropyDirectionTexture = directionBandsTexture();
+    mapped.anisotropyDirectionScaleBias = new Vector2(180, 0);
+    place(sphere(mapped), 0, 2);
+    place(sphere(brushed(0, -0.8)), 1, 2);
+    place(new Mesh(scene, new PlaneShape({ size: 1.3 }), brushed(0)), 2, 2);
+    placeCamera(camera, new Vector3(0, 5.6 * Math.SQRT1_2, 5.6 * Math.SQRT1_2));
+  }
+};
+
+/** A blueprint whose only connected output is a constant tangent space normal. */
+function constantNormalBlueprint(normal: Vector3) {
+  const value = new ConstantVec3Node();
+  value.isUniform = false;
+  value.x = normal.x;
+  value.y = normal.y;
+  value.z = normal.z;
+  const block = new PBRBlockNode();
+  const slot = block.inputs.find((input) => input.name === 'Normal')!.id;
+  block.setInput(slot, value, 1);
+  const link = { startSlotId: 1, endSlotId: slot };
+  return new MaterialBlueprintIR(
+    {
+      nodeMap: { 1: block, 2: value },
+      roots: [1],
+      order: [2, 1],
+      graph: {
+        incoming: { 1: [{ targetNodeId: 2, ...link }] },
+        outgoing: { 2: [{ targetNodeId: 1, ...link }] }
+      }
+    },
+    'constant-normal',
+    { nodes: [], links: [] }
+  );
+}
+
+/**
+ * Tangent space normals of a blueprint on meshes with and without tangents.
+ *
+ * The columns bend the normal by the same amount, so they must look alike: what differs is only
+ * where the tangent frame comes from.
+ */
+export const pbrBlueprintNormal: VisualScene = {
+  name: 'pbr-blueprint-normal',
+  description:
+    'The same bent normal on a sphere and a level tile from a blueprint without tangents, a blueprint with tangents and a normal map. All three columns must match. Pins the tangent frame of blueprint normals.',
+  setup({ scene, camera }) {
+    bareScene(scene);
+    const warm = keyLight(scene, false, KEY_LIGHT_INTENSITY * 0.75);
+    warm.lookAt(new Vector3(4, 4, 1), Vector3.zero(), Vector3.axisPY());
+    warm.color = new Vector4(1, 0.6, 0.25, 1);
+    const blue = keyLight(scene, false, KEY_LIGHT_INTENSITY * 0.75);
+    blue.lookAt(new Vector3(-4, 2, 3), Vector3.zero(), Vector3.axisPY());
+    blue.color = new Vector4(0.2, 0.45, 1, 1);
+    const normal = new Vector3(0.6, 0.3, 0.74).inplaceNormalize();
+    const ir = constantNormalBlueprint(normal);
+    const withTangents = new PBRBluePrintMaterial(ir);
+    withTangents.vertexTangent = true;
+    const normalMapped = pbr(new Vector4(1, 1, 1, 1), 1, 1);
+    normalMapped.normalTexture = constantTexture(
+      normal.x * 0.5 + 0.5,
+      normal.y * 0.5 + 0.5,
+      normal.z * 0.5 + 0.5
+    );
+    [new PBRBluePrintMaterial(ir), withTangents, normalMapped].forEach((material, x) => {
+      const sphere = new Mesh(scene, new SphereShape({ radius: 0.72 }), material);
+      sphere.position.setXYZ((x - 1) * 1.7, 0.7, -0.7);
+      const tile = new Mesh(scene, new PlaneShape({ size: 1.3 }), material);
+      tile.position.setXYZ((x - 1) * 1.7, -0.7, 0.7);
+    });
+    placeCamera(camera, new Vector3(0, 5.6 * Math.SQRT1_2, 5.6 * Math.SQRT1_2));
+  }
+};
+
+/** Cloth sheen: its own lobe at grazing angles, and the light it takes from the base below it. */
+export const pbrSheen: VisualScene = {
+  name: 'pbr-sheen',
+  description:
+    'Sheen roughness by sheen colour on a dark cloth under one directional light. Pins the sheen lobe and the energy it takes from the base.',
+  setup({ scene, camera }) {
+    bareScene(scene);
+    const key = keyLight(scene);
+    // From the side, where the sheen of a cloth shows
+    key.lookAt(new Vector3(-5, 2, 1.5), Vector3.zero(), Vector3.axisPY());
+    const colors = [new Vector3(0, 0, 0), new Vector3(1, 1, 1), new Vector3(0.9, 0.25, 0.1)];
+    const roughnesses = [0.25, 0.5, 0.9];
+    colors.forEach((color, y) => {
+      roughnesses.forEach((roughness, x) => {
+        const material = pbr(new Vector4(0.12, 0.16, 0.35, 1), 0, 0.9);
+        material.sheen = true;
+        material.sheenColorFactor = color;
+        material.sheenRoughnessFactor = roughness;
+        const sphere = new Mesh(scene, new SphereShape({ radius: 0.72 }), material);
+        sphere.position.setXYZ((x - 1) * 1.7, (1 - y) * 1.7, 0);
+      });
+    });
+    placeCamera(camera, new Vector3(0, 0, 5.6));
+  }
+};
+
+/**
+ * Thin-film interference, which colours the reflection by the thickness of the film and the angle
+ * it is seen at. Lit by the environment: a directional light would show it in the highlight only.
+ */
+export const pbrIridescence: VisualScene = {
+  name: 'pbr-iridescence',
+  description:
+    'Film thickness sweep on a dielectric and on a metal, lit by the sky. Pins the interference colours.',
+  setup({ scene, camera }) {
+    bareScene(scene);
+    scene.env.sky.skyType = 'scatter';
+    scene.env.light.type = 'ibl';
+    const thicknesses = [150, 300, 450, 600];
+    [0, 1].forEach((metallic, y) => {
+      thicknesses.forEach((thickness, x) => {
+        const material = pbr(
+          metallic ? new Vector4(0.6, 0.6, 0.62, 1) : new Vector4(0.03, 0.03, 0.03, 1),
+          metallic,
+          0.15
+        );
+        material.iridescence = true;
+        material.iridescenceFactor = 1;
+        material.iridescenceIor = 1.8;
+        material.iridescenceThicknessMin = thickness;
+        material.iridescenceThicknessMax = thickness;
+        const sphere = new Mesh(scene, new SphereShape({ radius: 0.66 }), material);
+        sphere.position.setXYZ((x - 1.5) * 1.45, (0.5 - y) * 1.6, 0);
+      });
+    });
+    placeCamera(camera, new Vector3(0, 0, 5.6));
+  }
+};
+
+/** Transmissive spheres before a textured wall: the roughness on top, the body below. */
+function transmissionStage({ scene, camera }: SceneContext) {
+  bareScene(scene);
+  const wallMaterial = new UnlitMaterial();
+  wallMaterial.albedoTexture = proceduralTexture();
+  const wall = new Mesh(scene, new PlaneShape({ size: 9 }), wallMaterial);
+  wall.rotation.fromEulerAngle(Math.PI / 2, 0, 0);
+  wall.position.setXYZ(0, 0, -2);
+
+  const glass = (roughness: number, thickness: number, color = new Vector4(1, 1, 1, 1)) => {
+    const material = pbr(color, 0, roughness);
+    material.transmission = true;
+    material.transmissionFactor = 1;
+    material.thicknessFactor = thickness;
+    material.attenuationColor = Vector3.one();
+    material.attenuationDistance = 1000;
+    return material;
+  };
+  const absorbing = glass(0, 1.2);
+  absorbing.attenuationColor = new Vector3(0.9, 0.35, 0.15);
+  absorbing.attenuationDistance = 1;
+  const half = glass(0, 1.2, new Vector4(0.3, 0.8, 0.4, 1));
+  half.transmissionFactor = 0.5;
+  // Clear, frosted, more frosted; a tinted sheet, an absorbing body, one half opaque
+  const materials = [
+    glass(0, 1.2),
+    glass(0.3, 1.2),
+    glass(0.6, 1.2),
+    glass(0, 0, new Vector4(0.35, 0.6, 1, 1)),
+    absorbing,
+    half
+  ];
+  materials.forEach((material, i) => {
+    const sphere = new Mesh(scene, new SphereShape({ radius: 0.8 }), material);
+    sphere.position.setXYZ(((i % 3) - 1) * 1.8, i < 3 ? 0.95 : -0.95, 0);
+  });
+  placeCamera(camera, new Vector3(0, 0, 5.2));
+}
+
+/**
+ * Refraction of the scene behind, with no light of any kind: nothing but what is behind the
+ * spheres can show in them. They used to be black here, as the refraction was part of the
+ * environment diffuse and went away with it.
+ */
+export const pbrTransmission: VisualScene = {
+  name: 'pbr-transmission',
+  description:
+    'Transmissive spheres before a textured wall without any light. Pins the refraction, its roughness blur, tint and absorption, and that they need no environment light.',
+  setup(ctx) {
+    transmissionStage(ctx);
+  }
+};
+
+/** The same with constant ambient light, which only the half opaque sphere scatters back. */
+export const pbrTransmissionAmbient: VisualScene = {
+  name: 'pbr-transmission-ambient',
+  description:
+    'pbr-transmission under constant ambient light. Pins that the refraction takes the place of the diffuse by the transmission factor.',
+  setup(ctx) {
+    transmissionStage(ctx);
+    ctx.scene.env.light.type = 'constant';
+    ctx.scene.env.light.ambientColor = new Vector4(0.6, 0.6, 0.6, 1);
   }
 };
 

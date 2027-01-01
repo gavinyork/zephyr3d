@@ -499,6 +499,7 @@ export function mixinPBRBluePrint<T extends typeof MeshMaterial>(BaseCls: T) {
             this.$l.specularRoughness = pb.clamp(pb.add(this.data.roughness, this.sourceRadiusFactor), 0, 1);
             this.$l.alphaRoughness = pb.mul(this.specularRoughness, this.specularRoughness);
             this.$l.D = that.distributionGGX(this, this.NoH, this.alphaRoughness);
+            this.$l.V = that.visGGX(this, this.NoV, this.NoL, this.alphaRoughness);
             this.$if(pb.equal(this.reflectionMode, PBR_REFLECTION_MODE.anisotropic), function () {
               this.$l.dirAngle = pb.mul(
                 pb.add(
@@ -507,30 +508,34 @@ export function mixinPBRBluePrint<T extends typeof MeshMaterial>(BaseCls: T) {
                 ),
                 Math.PI / 180
               );
-              this.$l.t0 = pb.normalize(this.data.TBN[0]);
-              this.$l.b0 = pb.normalize(this.data.TBN[1]);
-              this.$l.tangent = pb.normalize(
-                pb.add(pb.mul(this.t0, pb.cos(this.dirAngle)), pb.mul(this.b0, pb.sin(this.dirAngle)))
+              this.$l.tangent = that.getAnisotropyTangent(
+                this,
+                this.data.normal,
+                this.data.TBN,
+                this.dirAngle
               );
-              this.$l.bitangent = pb.normalize(pb.cross(this.data.normal, this.tangent));
-              this.$l.ToH = pb.dot(this.tangent, this.H);
-              this.$l.BoH = pb.dot(this.bitangent, this.H);
+              this.$l.bitangent = pb.cross(this.data.normal, this.tangent);
               this.$l.at = pb.max(pb.mul(this.alphaRoughness, pb.add(1, this.zAnisotropy)), 0.0001);
               this.$l.ab = pb.max(pb.mul(this.alphaRoughness, pb.sub(1, this.zAnisotropy)), 0.0001);
-              this.$l.anisoDenom = pb.mul(
-                Math.PI,
+              this.D = that.distributionGGXAnisotropic(
+                this,
+                this.NoH,
+                pb.dot(this.tangent, this.H),
+                pb.dot(this.bitangent, this.H),
                 this.at,
-                this.ab,
-                pb.pow(
-                  pb.add(
-                    pb.div(pb.mul(this.ToH, this.ToH), pb.mul(this.at, this.at)),
-                    pb.div(pb.mul(this.BoH, this.BoH), pb.mul(this.ab, this.ab)),
-                    pb.mul(this.NoH, this.NoH)
-                  ),
-                  2
-                )
+                this.ab
               );
-              this.D = pb.div(1, pb.max(this.anisoDenom, 0.0001));
+              this.V = that.visGGXAnisotropic(
+                this,
+                this.NoV,
+                this.NoL,
+                pb.dot(this.tangent, this.viewVec),
+                pb.dot(this.bitangent, this.viewVec),
+                pb.dot(this.tangent, this.L),
+                pb.dot(this.bitangent, this.L),
+                this.at,
+                this.ab
+              );
             });
             this.$if(pb.equal(this.reflectionMode, PBR_REFLECTION_MODE.glint), function () {
               this.$l.glintNoise = pb.fract(
@@ -542,7 +547,6 @@ export function mixinPBRBluePrint<T extends typeof MeshMaterial>(BaseCls: T) {
               this.$l.glintMask = pb.smoothStep(0.97, 1, this.glintNoise);
               this.D = pb.mul(this.D, pb.add(1, pb.mul(this.glintMask, 8)));
             });
-            this.$l.V = that.visGGX(this, this.NoV, this.NoL, this.alphaRoughness);
             this.$l.specular = pb.mul(this.lightColor, this.D, this.V, this.F, this.specularScale);
             this.$if(pb.equal(this.reflectionMode, PBR_REFLECTION_MODE.none), function () {
               this.specular = pb.vec3(0);

@@ -544,23 +544,23 @@ export class PBRBluePrintMaterial
     const NormalStruct = pb.defineStruct([pb.mat3('TBN'), pb.vec3('normal')]);
     const funcName = 'Z_calculateBlueprintNormalAndTBN';
     const that = this;
+    const hasTangent = !!worldNormal && !!worldTangent && !!worldBinormal;
     pb.func(
       funcName,
       [
         pb.vec3('worldPos'),
-        pb.vec3('worldNormal'),
-        pb.vec3('worldTangent'),
-        pb.vec3('worldBinormal'),
         pb.vec3('surfaceNormal'),
-        pb.vec3('surfaceTangent')
+        pb.vec3('surfaceTangent'),
+        ...(worldNormal ? [pb.vec3('worldNormal')] : []),
+        ...(hasTangent ? [pb.vec3('worldTangent'), pb.vec3('worldBinormal')] : [])
       ],
       function () {
         this.$l.TBN = that.calculateTBN(
           this,
           this.worldPos,
-          this.worldNormal,
-          this.worldTangent,
-          this.worldBinormal
+          worldNormal ? this.worldNormal : undefined,
+          hasTangent ? this.worldTangent : undefined,
+          hasTangent ? this.worldBinormal : undefined
         );
         this.$l.ng = this.TBN[2];
         this.$l.t = this.TBN[0];
@@ -579,11 +579,18 @@ export class PBRBluePrintMaterial
         this.$return(NormalStruct(this.TBN, this.surfaceNormalWS));
       }
     );
-    return pb
-      .getGlobalScope()
-      [
-        funcName
-      ](worldPos, (worldNormal ?? scope.zVertexNormal) as PBShaderExp, (worldTangent ?? scope.zVertexTangent) as PBShaderExp, (worldBinormal ?? scope.zVertexBinormal) as PBShaderExp, outputNormal !== undefined ? this.toVec3(scope, outputNormal) : pb.vec3(0, 0, 1), outputTangent !== undefined ? this.toVec3(scope, outputTangent) : pb.vec3(0)) as PBShaderExp;
+    const args = [
+      worldPos,
+      outputNormal !== undefined ? this.toVec3(scope, outputNormal) : pb.vec3(0, 0, 1),
+      outputTangent !== undefined ? this.toVec3(scope, outputTangent) : pb.vec3(0),
+      ...(worldNormal ? [worldNormal] : []),
+      ...(hasTangent ? [worldTangent, worldBinormal] : [])
+    ];
+    return pb.getGlobalScope()[funcName](...args) as PBShaderExp;
+  }
+
+  getTangentTexCoord(scope: PBInsideFunctionScope) {
+    return super.getTangentTexCoord(scope) ?? (scope.$inputs.zVertexUV as PBShaderExp) ?? null;
   }
 
   indirectLighting(

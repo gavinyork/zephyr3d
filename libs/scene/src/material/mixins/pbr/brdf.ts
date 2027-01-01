@@ -24,6 +24,31 @@ export type IMixinPBRBRDF = {
     NdotL: PBShaderExp,
     alphaRoughness: PBShaderExp
   ): PBShaderExp;
+  distributionGGXAnisotropic(
+    scope: PBInsideFunctionScope,
+    NdotH: PBShaderExp,
+    TdotH: PBShaderExp,
+    BdotH: PBShaderExp,
+    alphaT: PBShaderExp,
+    alphaB: PBShaderExp
+  ): PBShaderExp;
+  visGGXAnisotropic(
+    scope: PBInsideFunctionScope,
+    NdotV: PBShaderExp,
+    NdotL: PBShaderExp,
+    TdotV: PBShaderExp,
+    BdotV: PBShaderExp,
+    TdotL: PBShaderExp,
+    BdotL: PBShaderExp,
+    alphaT: PBShaderExp,
+    alphaB: PBShaderExp
+  ): PBShaderExp;
+  getAnisotropyTangent(
+    scope: PBInsideFunctionScope,
+    normal: PBShaderExp,
+    TBN: PBShaderExp,
+    angle: PBShaderExp
+  ): PBShaderExp;
 };
 
 /**
@@ -165,6 +190,11 @@ export function mixinPBRBRDF<T extends typeof MeshMaterial>(BaseCls: T) {
       });
       return scope.$g[funcName](NdotH, alphaRoughness) as PBShaderExp;
     }
+    /**
+     * Height-correlated Smith masking-shadowing of GGX over 4 NdotV NdotL, from Heitz,
+     * "Understanding the Masking-Shadowing Function in Microfacet-Based BRDFs" (JCGT 2014).
+     * Takes alpha, the squared perceptual roughness, as distributionGGX does.
+     */
     visGGX(
       scope: PBInsideFunctionScope,
       NdotV: PBShaderExp,
@@ -177,15 +207,16 @@ export function mixinPBRBRDF<T extends typeof MeshMaterial>(BaseCls: T) {
       pb.func(funcName, [pb.float('NdotV'), pb.float('NdotL'), pb.float('roughness')], function () {
         if (f16) {
           this.$l.a = pb.half(this.roughness);
+          this.$l.a2 = pb.mul(this.a, this.a);
           this.$l.NoV = pb.half(this.NdotV);
           this.$l.NoL = pb.half(this.NdotL);
           this.$l.ggxV = pb.mul(
             this.NoL,
-            pb.sqrt(pb.add(pb.mul(this.NoV, this.NoV, pb.sub(1, this.a)), this.a))
+            pb.sqrt(pb.add(pb.mul(this.NoV, this.NoV, pb.sub(1, this.a2)), this.a2))
           );
           this.$l.ggxL = pb.mul(
             this.NoV,
-            pb.sqrt(pb.add(pb.mul(this.NoL, this.NoL, pb.sub(1, this.a)), this.a))
+            pb.sqrt(pb.add(pb.mul(this.NoL, this.NoL, pb.sub(1, this.a2)), this.a2))
           );
           // 1e-5 is below the smallest normal f16 (~6.1e-5) and would flush to
           // zero; 1e-4 keeps 0.5/ggx within the f16 range (<= 5000)
@@ -196,14 +227,14 @@ export function mixinPBRBRDF<T extends typeof MeshMaterial>(BaseCls: T) {
             this.$return(pb.float(0));
           });
         } else {
-          this.$l.a = this.roughness;
+          this.$l.a2 = pb.mul(this.roughness, this.roughness);
           this.$l.ggxV = pb.mul(
             this.NdotL,
-            pb.sqrt(pb.add(pb.mul(this.NdotV, this.NdotV, pb.sub(1, this.a)), this.a))
+            pb.sqrt(pb.add(pb.mul(this.NdotV, this.NdotV, pb.sub(1, this.a2)), this.a2))
           );
           this.$l.ggxL = pb.mul(
             this.NdotV,
-            pb.sqrt(pb.add(pb.mul(this.NdotL, this.NdotL, pb.sub(1, this.a)), this.a))
+            pb.sqrt(pb.add(pb.mul(this.NdotL, this.NdotL, pb.sub(1, this.a2)), this.a2))
           );
           this.$l.ggx = pb.add(this.ggxV, this.ggxL, 1e-5);
           this.$if(pb.greaterThan(this.ggx, 0), function () {
@@ -214,6 +245,111 @@ export function mixinPBRBRDF<T extends typeof MeshMaterial>(BaseCls: T) {
         }
       });
       return scope.$g[funcName](NdotV, NdotL, alphaRoughness) as PBShaderExp;
+    }
+    /**
+     * GGX stretched along the tangent, from Burley, "Physically Based Shading at Disney"
+     * (SIGGRAPH 2012 course). Equals distributionGGX where both alphas are the same.
+     */
+    distributionGGXAnisotropic(
+      scope: PBInsideFunctionScope,
+      NdotH: PBShaderExp,
+      TdotH: PBShaderExp,
+      BdotH: PBShaderExp,
+      alphaT: PBShaderExp,
+      alphaB: PBShaderExp
+    ) {
+      const pb = scope.$builder;
+      const funcName = 'Z_distributionGGXAnisotropic';
+      pb.func(
+        funcName,
+        [pb.float('NdotH'), pb.float('TdotH'), pb.float('BdotH'), pb.float('alphaT'), pb.float('alphaB')],
+        function () {
+          // Both sides of the usual fraction times alphaT * alphaB: no division by a small alpha
+          this.$l.a2 = pb.mul(this.alphaT, this.alphaB);
+          this.$l.h = pb.vec3(
+            pb.mul(this.alphaB, this.TdotH),
+            pb.mul(this.alphaT, this.BdotH),
+            pb.mul(this.a2, this.NdotH)
+          );
+          this.$l.w = pb.div(this.a2, pb.dot(this.h, this.h));
+          this.$return(pb.div(pb.mul(this.a2, this.w, this.w), Math.PI));
+        }
+      );
+      return scope.$g[funcName](NdotH, TdotH, BdotH, alphaT, alphaB) as PBShaderExp;
+    }
+    /**
+     * visGGX for distributionGGXAnisotropic, from the same paper. Equals visGGX where both
+     * alphas are the same.
+     */
+    visGGXAnisotropic(
+      scope: PBInsideFunctionScope,
+      NdotV: PBShaderExp,
+      NdotL: PBShaderExp,
+      TdotV: PBShaderExp,
+      BdotV: PBShaderExp,
+      TdotL: PBShaderExp,
+      BdotL: PBShaderExp,
+      alphaT: PBShaderExp,
+      alphaB: PBShaderExp
+    ) {
+      const pb = scope.$builder;
+      const funcName = 'Z_visGGXAnisotropic';
+      pb.func(
+        funcName,
+        [
+          pb.float('NdotV'),
+          pb.float('NdotL'),
+          pb.float('TdotV'),
+          pb.float('BdotV'),
+          pb.float('TdotL'),
+          pb.float('BdotL'),
+          pb.float('alphaT'),
+          pb.float('alphaB')
+        ],
+        function () {
+          this.$l.ggxV = pb.mul(
+            this.NdotL,
+            pb.length(pb.vec3(pb.mul(this.alphaT, this.TdotV), pb.mul(this.alphaB, this.BdotV), this.NdotV))
+          );
+          this.$l.ggxL = pb.mul(
+            this.NdotV,
+            pb.length(pb.vec3(pb.mul(this.alphaT, this.TdotL), pb.mul(this.alphaB, this.BdotL), this.NdotL))
+          );
+          this.$return(pb.div(0.5, pb.add(this.ggxV, this.ggxL, 1e-5)));
+        }
+      );
+      return scope.$g[funcName](NdotV, NdotL, TdotV, BdotV, TdotL, BdotL, alphaT, alphaB) as PBShaderExp;
+    }
+    /**
+     * The direction anisotropic highlights stretch along: the tangent of the surface turned by
+     * an angle towards its bitangent, perpendicular to the normal the surface is shaded with.
+     *
+     * @param scope - Current shader scope
+     * @param normal - Normal the surface is shaded with
+     * @param TBN - Tangent frame of the surface
+     * @param angle - The angle, in radians
+     */
+    getAnisotropyTangent(
+      scope: PBInsideFunctionScope,
+      normal: PBShaderExp,
+      TBN: PBShaderExp,
+      angle: PBShaderExp
+    ) {
+      const pb = scope.$builder;
+      const funcName = 'Z_anisotropyTangent';
+      pb.func(funcName, [pb.vec3('normal'), pb.mat3('TBN'), pb.float('angle')], function () {
+        this.$l.c = pb.cos(this.angle);
+        this.$l.s = pb.sin(this.angle);
+        this.$l.t = pb.add(pb.mul(this.TBN[0], this.c), pb.mul(this.TBN[1], this.s));
+        this.t = pb.sub(this.t, pb.mul(this.normal, pb.dot(this.normal, this.t)));
+        this.$if(pb.lessThan(pb.dot(this.t, this.t), 1e-6), function () {
+          // A normal map turned the normal onto the direction, which the other axis still gives
+          this.$l.b = pb.sub(pb.mul(this.TBN[1], this.c), pb.mul(this.TBN[0], this.s));
+          this.t = pb.cross(this.b, this.normal);
+        });
+        this.$return(pb.normalize(this.t));
+      });
+      return scope.$g[funcName](normal, TBN, angle) as PBShaderExp;
     }
   } as unknown as T & { new (...args: any[]): IMixinPBRBRDF };
   return cls;

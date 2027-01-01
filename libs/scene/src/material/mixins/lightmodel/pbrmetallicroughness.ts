@@ -6,7 +6,7 @@ import { mixinTextureProps } from '../texture';
 import type { IMixinPBRCommon } from '../pbr/common';
 import { mixinPBRCommon } from '../pbr/common';
 import type { DrawContext } from '../../../render';
-import type { Immutable } from '@zephyr3d/base';
+import type { Immutable, Nullable } from '@zephyr3d/base';
 import { Vector2, Vector4 } from '@zephyr3d/base';
 import type { IMixinLight } from '../lit';
 import { mixinLight } from '../lit';
@@ -183,9 +183,6 @@ export function mixinPBRMetallicRoughness<T extends typeof MeshMaterial>(BaseCls
         ],
         function () {
           this.$l.reflectionMode = this.zReflectionMode;
-          this.$l.anisotropy = this.zAnisotropy;
-          this.$l.anisotropyDirection = this.zAnisotropyDirection;
-          this.$l.anisotropyDirectionScaleBias = this.zAnisotropyDirectionScaleBias;
           this.$l.NoL = pb.clamp(pb.dot(this.normal, this.L), 0, 1);
           this.$l.NoV = pb.clamp(pb.dot(this.normal, this.viewVec), 0, 1);
           this.$if(pb.greaterThan(this.NoL, 0), function () {
@@ -229,51 +226,39 @@ export function mixinPBRMetallicRoughness<T extends typeof MeshMaterial>(BaseCls
                 this.data.sheenRoughness
               );
             }
+            if (that.clearcoat) {
+              this.$l.baseLayerAttenuation = that.getClearcoatBaseAttenuation(this, this.VoH, this.data);
+            }
             this.$l.alphaRoughness = pb.mul(this.data.roughness, this.data.roughness);
             this.$l.specularRoughness = pb.sqrt(this.alphaRoughness);
             this.$l.Dggx = that.distributionGGX(this, this.NoH, this.alphaRoughness);
             this.$l.D = this.Dggx;
+            this.$l.V = that.visGGX(this, this.NoV, this.specularNoL, this.alphaRoughness);
             this.$if(pb.equal(this.reflectionMode, PBR_REFLECTION_MODE.anisotropic), function () {
-              this.$l.dirAngle = pb.mul(this.anisotropyDirection, Math.PI / 180);
-              if (that.anisotropyDirectionTexture) {
-                this.$l.dirSample = that.sampleAnisotropyDirectionTexture(this);
-                this.$l.dirAngle = pb.mul(
-                  pb.add(
-                    pb.mul(this.dirSample.r, this.anisotropyDirectionScaleBias.x),
-                    this.anisotropyDirectionScaleBias.y
-                  ),
-                  Math.PI / 180
-                );
-              }
-              this.$l.anisoAngle = this.dirAngle;
-              this.$l.up = pb.vec3(0, 1, 0);
-              this.$l.t0 = pb.normalize(pb.cross(this.up, this.normal));
-              this.$if(pb.lessThan(pb.length(this.t0), 0.001), function () {
-                this.t0 = pb.normalize(pb.cross(pb.vec3(1, 0, 0), this.normal));
-              });
-              this.$l.b0 = pb.normalize(pb.cross(this.normal, this.t0));
-              this.$l.tangent = pb.normalize(
-                pb.add(pb.mul(this.t0, pb.cos(this.anisoAngle)), pb.mul(this.b0, pb.sin(this.anisoAngle)))
-              );
-              this.$l.bitangent = pb.normalize(pb.cross(this.normal, this.tangent));
-              this.$l.ToH = pb.dot(this.tangent, this.H);
-              this.$l.BoH = pb.dot(this.bitangent, this.H);
+              this.$l.tangent = this.data.anisotropyTangent;
+              this.$l.bitangent = pb.cross(this.normal, this.tangent);
+              this.$l.anisotropy = that.calculateAnisotropy(this);
               this.$l.at = pb.max(pb.mul(this.alphaRoughness, pb.add(1, this.anisotropy)), 0.0001);
               this.$l.ab = pb.max(pb.mul(this.alphaRoughness, pb.sub(1, this.anisotropy)), 0.0001);
-              this.$l.anisoDenom = pb.mul(
-                Math.PI,
+              this.D = that.distributionGGXAnisotropic(
+                this,
+                this.NoH,
+                pb.dot(this.tangent, this.H),
+                pb.dot(this.bitangent, this.H),
                 this.at,
-                this.ab,
-                pb.pow(
-                  pb.add(
-                    pb.div(pb.mul(this.ToH, this.ToH), pb.mul(this.at, this.at)),
-                    pb.div(pb.mul(this.BoH, this.BoH), pb.mul(this.ab, this.ab)),
-                    pb.mul(this.NoH, this.NoH)
-                  ),
-                  2
-                )
+                this.ab
               );
-              this.D = pb.div(1, pb.max(this.anisoDenom, 0.0001));
+              this.V = that.visGGXAnisotropic(
+                this,
+                this.NoV,
+                this.specularNoL,
+                pb.dot(this.tangent, this.viewVec),
+                pb.dot(this.bitangent, this.viewVec),
+                pb.dot(this.tangent, this.specularLightDir),
+                pb.dot(this.bitangent, this.specularLightDir),
+                this.at,
+                this.ab
+              );
             }).$elseif(pb.equal(this.reflectionMode, PBR_REFLECTION_MODE.glint), function () {
               this.$l.glintNoise = pb.fract(
                 pb.mul(
@@ -284,7 +269,6 @@ export function mixinPBRMetallicRoughness<T extends typeof MeshMaterial>(BaseCls
               this.$l.glintMask = pb.smoothStep(0.97, 1, this.glintNoise);
               this.D = pb.mul(this.Dggx, pb.add(1, pb.mul(this.glintMask, 8)));
             });
-            this.$l.V = that.visGGX(this, this.NoV, this.specularNoL, this.alphaRoughness);
             this.$l.specular = pb.mul(
               this.lightColor,
               this.D,
@@ -293,6 +277,9 @@ export function mixinPBRMetallicRoughness<T extends typeof MeshMaterial>(BaseCls
               this.data.specularWeight,
               this.specularScale
             );
+            if (that.clearcoat) {
+              this.specular = pb.mul(this.specular, this.baseLayerAttenuation);
+            }
             if (that.sheen) {
               this.specular = pb.mul(this.specular, this.sheenAlbedoScaling);
             }
@@ -359,6 +346,9 @@ export function mixinPBRMetallicRoughness<T extends typeof MeshMaterial>(BaseCls
                 this.diffuse = pb.mix(this.diffuse, this.transmittedLight, this.data.transmissionFactor);
               }
             }
+            if (that.clearcoat) {
+              this.diffuse = pb.mul(this.diffuse, this.baseLayerAttenuation);
+            }
             if (that.sheen) {
               this.diffuse = pb.mul(this.diffuse, this.sheenAlbedoScaling);
             }
@@ -375,15 +365,17 @@ export function mixinPBRMetallicRoughness<T extends typeof MeshMaterial>(BaseCls
               );
             }
             if (that.clearcoat) {
-              this.$l.clearcoatAlphaRoughness = pb.mul(this.data.ccFactor.y, this.data.ccFactor.y);
-              this.alphaRoughness = this.clearcoatAlphaRoughness;
-              this.NoH = pb.clamp(pb.dot(this.data.ccNormal, this.H), 0, 1);
-              this.NoL = pb.clamp(pb.dot(this.data.ccNormal, this.specularLightDir), 0, 1);
-              this.ccF0 = pb.vec3(pb.pow(pb.div(pb.sub(this.data.f0.a, 1), pb.add(this.data.f0.a, 1)), 2));
-              this.F = that.fresnelSchlick(this, this.VoH, this.ccF0, pb.vec3(1));
-              this.D = that.distributionGGX(this, this.NoH, this.alphaRoughness);
-              this.V = that.visGGX(this, this.data.ccNoV, this.NoL, this.alphaRoughness);
-              this.outColor = pb.add(this.outColor, pb.mul(this.D, this.V, this.F, this.data.ccFactor.x));
+              this.$l.clearcoatColor = that.getClearcoatDirectLighting(
+                this,
+                this.L,
+                this.specularLightDir,
+                this.lightColor,
+                this.NoL,
+                this.H,
+                this.VoH,
+                this.data
+              );
+              this.outColor = pb.add(this.outColor, pb.mul(this.clearcoatColor, this.specularScale));
             }
           });
         }
@@ -859,7 +851,37 @@ export function mixinPBRMetallicRoughness<T extends typeof MeshMaterial>(BaseCls
       );
       data.f90 = pb.vec3(1);
       data.diffuse = pb.vec4(pb.mix(albedo.rgb, pb.vec3(0), data.metallic), albedo.a);
+      // Here rather than for each light: textures can not be sampled in a branch on the light
+      scope.$l.anisotropyAngle = this.calculateAnisotropyDirection(scope);
+      if (this.hasAnisotropyDirectionTexture()) {
+        scope.$l.anisotropyScaleBias = this.calculateAnisotropyDirectionScaleBias(scope);
+        scope.anisotropyAngle = pb.add(
+          pb.mul(this.sampleAnisotropyDirectionTexture(scope).r, scope.anisotropyScaleBias.x),
+          scope.anisotropyScaleBias.y
+        );
+      }
+      data.anisotropyTangent = TBN[0];
+      const that = this;
+      scope.$if(pb.equal(reflectionMode, PBR_REFLECTION_MODE.anisotropic), function () {
+        data.anisotropyTangent = that.getAnisotropyTangent(
+          this,
+          normal,
+          TBN,
+          pb.mul(this.anisotropyAngle, Math.PI / 180)
+        );
+      });
       super.calculateCommonData(scope, albedo, normal, viewVec, TBN, data);
+    }
+    getLightModelDatas(scope: PBInsideFunctionScope): PBShaderExp[] {
+      return [...super.getLightModelDatas(scope), scope.$builder.vec3('anisotropyTangent')];
+    }
+    /** Anisotropic highlights follow the texture axes even if only these textures have them */
+    getTangentTexCoord(scope: PBInsideFunctionScope) {
+      return (super.getTangentTexCoord(scope) ??
+        (this.hasAnisotropyDirectionTexture() ? this.getAnisotropyDirectionTexCoord(scope) : null) ??
+        (this.hasMetallicRoughnessTexture()
+          ? this.getMetallicRoughnessTexCoord(scope)
+          : null)) as Nullable<PBShaderExp>;
     }
     calculateReflectionMode(scope: PBInsideFunctionScope) {
       return scope.zReflectionMode as PBShaderExp;

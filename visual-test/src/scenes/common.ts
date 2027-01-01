@@ -150,6 +150,59 @@ export function pbr(albedo: Vector4, metallic: number, roughness: number) {
   return m;
 }
 
+/** Tangent space normal map of crossed ripples, from a fixed formula like proceduralTexture(). */
+export function rippleNormalTexture(size = 64, waves = 8, slope = 0.6): Texture2D {
+  const data = new Uint8Array(size * size * 4);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      // Cosines at texel centers, so that opposite edges match even when the texture is clamped
+      const sx = slope * Math.cos(((x + 0.5) / size) * waves * 2 * Math.PI);
+      const sy = slope * Math.cos(((y + 0.5) / size) * waves * 2 * Math.PI);
+      const scale = 1 / Math.sqrt(sx * sx + sy * sy + 1);
+      const i = (y * size + x) * 4;
+      data[i] = Math.round((sx * scale * 0.5 + 0.5) * 255);
+      data[i + 1] = Math.round((sy * scale * 0.5 + 0.5) * 255);
+      data[i + 2] = Math.round((scale * 0.5 + 0.5) * 255);
+      data[i + 3] = 255;
+    }
+  }
+  const tex = getDevice().createTexture2D('rgba8unorm', size, size);
+  if (!tex) {
+    throw new Error('rippleNormalTexture: texture creation failed');
+  }
+  tex.update(data, 0, 0, size, size);
+  return tex;
+}
+
+/** A texture of one colour, in linear values. */
+export function constantTexture(r: number, g: number, b: number): Texture2D {
+  const tex = getDevice().createTexture2D('rgba8unorm', 4, 4);
+  if (!tex) {
+    throw new Error('constantTexture: texture creation failed');
+  }
+  const texel = [r, g, b, 1].map((v) => Math.round(v * 255));
+  tex.update(new Uint8Array(Array.from({ length: 16 }, () => texel).flat()), 0, 0, 4, 4);
+  return tex;
+}
+
+/** Bands along U holding 0, 1/4, 1/2 and 3/4, for an angle map that goes around in quarters. */
+export function directionBandsTexture(size = 64, bands = 16): Texture2D {
+  const data = new Uint8Array(size * size * 4);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const band = Math.floor((x / size) * bands) % 4;
+      data.fill(Math.round((band / 4) * 255), (y * size + x) * 4, (y * size + x) * 4 + 3);
+      data[(y * size + x) * 4 + 3] = 255;
+    }
+  }
+  const tex = getDevice().createTexture2D('rgba8unorm', size, size);
+  if (!tex) {
+    throw new Error('directionBandsTexture: texture creation failed');
+  }
+  tex.update(data, 0, 0, size, size);
+  return tex;
+}
+
 export function lambert(albedo: Vector4) {
   const m = new LambertMaterial();
   m.albedoColor = albedo;

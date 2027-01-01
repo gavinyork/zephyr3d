@@ -3684,7 +3684,8 @@ export function getPBRMetallicRoughnessMaterialClass(manager: ResourceManager): 
           },
           {
             name: 'Anisotropy',
-            description: 'Strength of anisotropic reflections; values near 0 behave isotropically',
+            description:
+              'How far highlights stretch along the anisotropy direction; negative values stretch them across it, values near 0 leave them round',
             type: 'float',
             default: 0.75,
             options: {
@@ -3707,7 +3708,8 @@ export function getPBRMetallicRoughnessMaterialClass(manager: ResourceManager): 
           },
           {
             name: 'AnisotropyDirection',
-            description: 'Rotation angle in degrees for the anisotropic highlight direction',
+            description:
+              'Direction anisotropic highlights stretch along, in degrees from the U direction of the texture',
             type: 'float',
             default: 0,
             options: {

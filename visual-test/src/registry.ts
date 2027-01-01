@@ -11,7 +11,14 @@ import {
   pbrMetalRoughGrid,
   skinShadow,
   sss,
-  unlitTextured
+  unlitTextured,
+  pbrClearcoat,
+  pbrAnisotropy,
+  pbrBlueprintNormal,
+  pbrSheen,
+  pbrIridescence,
+  pbrTransmission,
+  pbrTransmissionAmbient
 } from './scenes/materials';
 import { pbrIbl, skyAtmosphere } from './scenes/env';
 import {
@@ -150,6 +157,13 @@ export const SCENES: VisualScene[] = [
   zmshBinary,
   pbrMetalRoughGrid,
   pbrIbl,
+  pbrClearcoat,
+  pbrAnisotropy,
+  pbrBlueprintNormal,
+  pbrSheen,
+  pbrIridescence,
+  pbrTransmission,
+  pbrTransmissionAmbient,
   skyAtmosphere,
   // Shadows: one scene per filter.
   shadowHard,

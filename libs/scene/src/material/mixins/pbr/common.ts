@@ -70,6 +70,7 @@ export type IMixinPBRCommon = {
     data: PBShaderExp
   ): void;
   getCommonDatasStruct(scope: PBInsideFunctionScope): ShaderTypeFunc;
+  getLightModelDatas(scope: PBInsideFunctionScope): PBShaderExp[];
   captureSurface(
     scope: PBInsideFunctionScope,
     worldPos: PBShaderExp,
@@ -625,7 +626,7 @@ export function mixinPBRCommon<T extends typeof MeshMaterial>(BaseCls: T) {
         if (this.foliageTransmission) {
           scope.zFoliageTransmissionColor = pb.vec3().uniform(2);
         }
-        if (this.drawContext.drawEnvLight) {
+        if (this.drawContext.drawEnvLight || this.showsSceneBehind(this.drawContext)) {
           scope.zGGXLut = pb.tex2D().uniform(2);
         }
         scope.zLTCLut = pb.tex2DArray().uniform(2);
@@ -667,7 +668,7 @@ export function mixinPBRCommon<T extends typeof MeshMaterial>(BaseCls: T) {
         if (this.foliageTransmission) {
           bindGroup.setValue('zFoliageTransmissionColor', this._foliageTransmissionColor);
         }
-        if (ctx.drawEnvLight) {
+        if (ctx.drawEnvLight || this.showsSceneBehind(ctx)) {
           bindGroup.setTexture('zGGXLut', getGGXLUT(1024));
         }
         bindGroup.setTexture('zLTCLut', getLTCLUT());
@@ -699,8 +700,16 @@ export function mixinPBRCommon<T extends typeof MeshMaterial>(BaseCls: T) {
           : []),
         ...(this.iridescence
           ? [pb.vec4('iridescenceFactor'), pb.vec3('iridescenceFresnel'), pb.vec3('iridescenceF0')]
-          : [])
+          : []),
+        ...this.getLightModelDatas(scope)
       ]);
+    }
+    /**
+     * What the light model keeps of the surface besides the common data, which its
+     * calculateCommonData() has to fill in
+     */
+    getLightModelDatas(_scope: PBInsideFunctionScope): PBShaderExp[] {
+      return [];
     }
     /**
      * Writes the surface attributes the lighting would use, in the surface capture pass, see
@@ -899,6 +908,18 @@ export function mixinPBRCommon<T extends typeof MeshMaterial>(BaseCls: T) {
         this.drawContext.renderPass?.type === RENDER_PASS_TYPE_LIGHT
       );
     }
+    /**
+     * Whether the pass draws the scene behind the surface through it. Only the first light pass
+     * does, the others add their light to it.
+     */
+    private showsSceneBehind(ctx: DrawContext) {
+      return (
+        this.transmission &&
+        !ctx.lightBlending &&
+        ctx.renderPass?.type === RENDER_PASS_TYPE_LIGHT &&
+        !!ctx.sceneColorTexture
+      );
+    }
     private needsTransmissionData() {
       return this.transmission || this.needsSSSTransmissionData();
     }
@@ -1033,6 +1054,75 @@ export function mixinPBRCommon<T extends typeof MeshMaterial>(BaseCls: T) {
         }
       );
       return scope.$g[funcNameVSheen](NdotL, NdotV, sheenRoughness) as PBShaderExp;
+    }
+    /**
+     * The share of a direct light the clearcoat lets through to the layers below it
+     *
+     * @param scope - Current shader scope
+     * @param VoH - Cosine between the view and the half vector
+     * @param data - Common data of the surface
+     */
+    getClearcoatBaseAttenuation(scope: PBInsideFunctionScope, VoH: PBShaderExp, data: PBShaderExp) {
+      const pb = scope.$builder;
+      const F0 = this.iorToFresnel0(scope, data.f0.a, pb.float(1));
+      const F = this.fresnelSchlick(scope, VoH, pb.vec3(F0), pb.vec3(1)).r;
+      return pb.clamp(pb.sub(1, pb.mul(F, data.ccFactor.x)), 0, 1) as PBShaderExp;
+    }
+    /**
+     * The highlight of a direct light on the clearcoat
+     *
+     * @param scope - Current shader scope
+     * @param lightDir - Direction to the light
+     * @param specularLightDir - Direction to the point of the light the highlight is taken from
+     * @param lightColor - Light arriving, times its cosine with the normal of the base layer
+     * @param NoL - The cosine in lightColor, above zero
+     * @param H - Half vector of the view and specularLightDir
+     * @param VoH - Cosine between the view and the half vector
+     * @param data - Common data of the surface
+     */
+    getClearcoatDirectLighting(
+      scope: PBInsideFunctionScope,
+      lightDir: PBShaderExp,
+      specularLightDir: PBShaderExp,
+      lightColor: PBShaderExp,
+      NoL: PBShaderExp,
+      H: PBShaderExp,
+      VoH: PBShaderExp,
+      data: PBShaderExp
+    ) {
+      const pb = scope.$builder;
+      const that = this;
+      const funcName = 'Z_clearcoatDirectLighting';
+      pb.func(
+        funcName,
+        [
+          pb.vec3('L'),
+          pb.vec3('specularL'),
+          pb.vec3('lightColor'),
+          pb.float('NoL'),
+          pb.vec3('H'),
+          pb.float('VoH'),
+          that.getCommonDatasStruct(scope)('data')
+        ],
+        function () {
+          this.$l.alphaRoughness = pb.mul(this.data.ccFactor.y, this.data.ccFactor.y);
+          this.$l.ccNoH = pb.clamp(pb.dot(this.data.ccNormal, this.H), 0, 1);
+          this.$l.ccSpecularNoL = pb.clamp(pb.dot(this.data.ccNormal, this.specularL), 0, 1);
+          this.$l.ccF0 = that.iorToFresnel0(this, this.data.f0.a, pb.float(1));
+          this.$l.F = that.fresnelSchlick(this, this.VoH, pb.vec3(this.ccF0), pb.vec3(1));
+          this.$l.D = that.distributionGGX(this, this.ccNoH, this.alphaRoughness);
+          this.$l.V = that.visGGX(this, this.data.ccNoV, this.ccSpecularNoL, this.alphaRoughness);
+          // The light falls on the coat by the cosine with the normal of the coat
+          this.$l.cosine = pb.div(
+            pb.clamp(pb.dot(this.data.ccNormal, this.L), 0, 1),
+            pb.max(this.NoL, 0.0001)
+          );
+          this.$return(
+            pb.mul(this.lightColor, this.F, pb.mul(this.cosine, this.D, this.V, this.data.ccFactor.x))
+          );
+        }
+      );
+      return scope.$g[funcName](lightDir, specularLightDir, lightColor, NoL, H, VoH, data) as PBShaderExp;
     }
     V_Ashikhmin(scope: PBInsideFunctionScope, NdotL: PBShaderExp, NdotV: PBShaderExp) {
       const funcNameVAshikhmin = 'Z_VAshikhmin';
@@ -1332,17 +1422,7 @@ export function mixinPBRCommon<T extends typeof MeshMaterial>(BaseCls: T) {
             }
             this.$l.baseLayerAttenuation = pb.float(1);
             if (that.clearcoat) {
-              this.$if(pb.greaterThan(this.data.ccFactor.x, 0), function () {
-                this.$l.ccF0 = pb.vec3(
-                  pb.pow(pb.div(pb.sub(this.data.f0.a, 1), pb.add(this.data.f0.a, 1)), 2)
-                );
-                this.$l.clearcoatF = that.fresnelSchlick(this, this.VoH, this.ccF0, pb.vec3(1));
-                this.baseLayerAttenuation = pb.clamp(
-                  pb.sub(1, pb.mul(this.clearcoatF.r, this.data.ccFactor.x)),
-                  0,
-                  1
-                );
-              });
+              this.baseLayerAttenuation = that.getClearcoatBaseAttenuation(this, this.VoH, this.data);
             }
             this.$l.alphaRoughness = pb.mul(this.data.roughness, this.data.roughness);
             this.$l.specularRoughness = pb.sqrt(this.alphaRoughness);
@@ -1425,18 +1505,17 @@ export function mixinPBRCommon<T extends typeof MeshMaterial>(BaseCls: T) {
               );
             }
             if (that.clearcoat) {
-              this.$l.clearcoatAlphaRoughness = pb.mul(this.data.ccFactor.y, this.data.ccFactor.y);
-              this.alphaRoughness = this.clearcoatAlphaRoughness;
-              this.NoH = pb.clamp(pb.dot(this.data.ccNormal, this.H), 0, 1);
-              this.NoL = pb.clamp(pb.dot(this.data.ccNormal, this.specularLightDir), 0, 1);
-              this.ccF0 = pb.vec3(pb.pow(pb.div(pb.sub(this.data.f0.a, 1), pb.add(this.data.f0.a, 1)), 2));
-              this.F = that.fresnelSchlick(this, this.VoH, this.ccF0, pb.vec3(1));
-              this.D = that.distributionGGX(this, this.NoH, this.alphaRoughness);
-              this.V = that.visGGX(this, this.data.ccNoV, this.NoL, this.alphaRoughness);
-              this.outColor = pb.add(
-                this.outColor,
-                pb.mul(this.lightColor, this.D, this.V, this.F, this.data.ccFactor.x)
+              this.$l.clearcoatColor = that.getClearcoatDirectLighting(
+                this,
+                this.L,
+                this.specularLightDir,
+                this.lightColor,
+                this.NoL,
+                this.H,
+                this.VoH,
+                this.data
               );
+              this.outColor = pb.add(this.outColor, pb.mul(this.clearcoatColor, this.specularScale));
             }
           });
         }
@@ -1721,10 +1800,72 @@ export function mixinPBRCommon<T extends typeof MeshMaterial>(BaseCls: T) {
           ...(outDiffuseColor ? [pb.vec3('outDiffuseColor').inout()] : [])
         ],
         function () {
+          // What is behind the surface shows through it in place of the light it scatters back
+          const mixSceneBehind = function (this: PBInsideFunctionScope) {
+            this.$l.iblTransmission = that.getIBLVolumnRefraction(
+              this,
+              this.ggxLutSample.rg,
+              this.normal,
+              this.viewVec,
+              this.data.roughness,
+              this.data.diffuse.rgb,
+              this.data.f0.rgb,
+              this.data.f90,
+              this.$inputs.worldPos,
+              this.data.f0.a,
+              this.data.thicknessFactor,
+              this.data.attenuationColor,
+              this.data.attenuationDistance
+            );
+            this.iblDiffuse = pb.mix(this.iblDiffuse, this.iblTransmission, this.data.transmissionFactor);
+          };
+          // The layers on top dim what comes out of the surface, needs sheenAlbedoScaling
+          const dimByTopLayers = function (this: PBInsideFunctionScope) {
+            if (that.clearcoat) {
+              this.$if(pb.greaterThan(this.data.ccFactor.x, 0), function () {
+                this.iblDiffuse = pb.mul(
+                  this.iblDiffuse,
+                  pb.clamp(pb.sub(1, pb.mul(this.data.ccFresnel, this.data.ccFactor.x)), 0, 1)
+                );
+              });
+            }
+            if (that.sheen) {
+              this.iblDiffuse = pb.mul(this.iblDiffuse, this.sheenAlbedoScaling);
+            }
+          };
+          const showsSceneBehind = that.showsSceneBehind(ctx);
           if (
             !ctx.drawEnvLight ||
             (!ctx.env!.light.envLight.hasRadiance() && !ctx.env!.light.envLight.hasIrradiance())
           ) {
+            if (showsSceneBehind) {
+              // No environment light, but the scene behind the surface is still seen through it
+              this.$l.NoV = pb.clamp(pb.dot(this.normal, this.viewVec), 0.0001, 1);
+              this.$l.ggxLutSample = pb.clamp(
+                pb.textureSampleLevel(
+                  this.zGGXLut,
+                  pb.clamp(pb.vec2(this.NoV, this.data.roughness), pb.vec2(0), pb.vec2(1)),
+                  0
+                ),
+                pb.vec4(0),
+                pb.vec4(1)
+              );
+              if (that.sheen) {
+                this.$l.sheenAlbedoScaling = that.getSheenAlbedoScaling(
+                  this,
+                  this.NoV,
+                  this.data.sheenColor,
+                  this.data.sheenRoughness
+                );
+              }
+              this.$l.iblDiffuse = pb.vec3(0);
+              mixSceneBehind.call(this);
+              dimByTopLayers.call(this);
+              this.outColor = pb.add(this.outColor, this.iblDiffuse);
+              if (outDiffuseColor) {
+                this.outDiffuseColor = pb.add(this.outDiffuseColor, this.iblDiffuse);
+              }
+            }
             return;
           }
           const envLightStrength = ShaderHelper.getEnvLightStrength(this);
@@ -1936,35 +2077,14 @@ export function mixinPBRCommon<T extends typeof MeshMaterial>(BaseCls: T) {
                 pb.mul(subsurfaceColor, this.backIrradiance, this.diffuseOcclusion, 1 / Math.PI)
               );
             }
-            if (that.clearcoat) {
-              this.$if(pb.greaterThan(this.data.ccFactor.x, 0), function () {
-                this.iblDiffuse = pb.mul(
-                  this.iblDiffuse,
-                  pb.clamp(pb.sub(1, pb.mul(this.data.ccFresnel, this.data.ccFactor.x)), 0, 1)
-                );
-              });
+          } else if (showsSceneBehind) {
+            this.$l.iblDiffuse = pb.vec3(0);
+          }
+          if (ctx.env!.light.envLight.hasIrradiance() || showsSceneBehind) {
+            if (showsSceneBehind) {
+              mixSceneBehind.call(this);
             }
-            if (that.sheen) {
-              this.iblDiffuse = pb.mul(this.iblDiffuse, this.sheenAlbedoScaling);
-            }
-            if (that.transmission && that.drawContext.renderPass!.type === RENDER_PASS_TYPE_LIGHT) {
-              this.$l.iblTransmission = that.getIBLVolumnRefraction(
-                this,
-                this.ggxLutSample.rg,
-                this.normal,
-                this.viewVec,
-                this.data.roughness,
-                this.data.diffuse.rgb,
-                this.data.f0.rgb,
-                this.data.f90,
-                this.$inputs.worldPos,
-                this.data.f0.a,
-                this.data.thicknessFactor,
-                this.data.attenuationColor,
-                this.data.attenuationDistance
-              );
-              this.iblDiffuse = pb.mix(this.iblDiffuse, this.iblTransmission, this.data.transmissionFactor);
-            }
+            dimByTopLayers.call(this);
             this.outColor = pb.add(this.outColor, this.iblDiffuse);
             if (outDiffuseColor) {
               this.outDiffuseColor = pb.add(this.outDiffuseColor, this.iblDiffuse);

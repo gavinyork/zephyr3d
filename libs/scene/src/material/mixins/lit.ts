@@ -54,6 +54,7 @@ export type IMixinLight = {
     normal: PBShaderExp,
     viewVec: PBShaderExp
   ): PBShaderExp;
+  getTangentTexCoord(scope: PBInsideFunctionScope): Nullable<PBShaderExp>;
   calculateTBN(
     scope: PBInsideFunctionScope,
     worldPos: PBShaderExp,
@@ -404,6 +405,21 @@ export function mixinLight<T extends typeof MeshMaterial>(BaseCls: T) {
       return pb.getGlobalScope()[funcName](...args) as PBShaderExp;
     }
     /**
+     * Texture coordinates calculateTBN() takes the tangent from where the mesh gives none, or
+     * null if the material has none
+     *
+     * @param scope - The shader scope
+     */
+    getTangentTexCoord(scope: PBInsideFunctionScope): Nullable<PBShaderExp> {
+      return (
+        this.hasNormalTexture()
+          ? this.getNormalTexCoord(scope)
+          : this.hasAlbedoTexture()
+            ? this.getAlbedoTexCoord(scope)
+            : null
+      ) as Nullable<PBShaderExp>;
+    }
+    /**
      * Calculate the TBN matrix
      *
      * @param scope - The shader scope
@@ -433,111 +449,68 @@ export function mixinLight<T extends typeof MeshMaterial>(BaseCls: T) {
       }
       pb.func(funcName, params, function () {
         const posW = this.worldPos;
-        this.$l.uv = that.hasNormalTexture()
-          ? (that.getNormalTexCoord(this) ?? pb.vec2(0))
-          : that.hasAlbedoTexture()
-            ? (that.getAlbedoTexCoord(this) ?? pb.vec2(0))
-            : pb.vec2(0);
-        this.$l.TBN = pb.mat3();
-        if (!worldNormal) {
-          this.$l.uv_dx = pb.dpdx(pb.vec3(this.uv, 0));
-          this.$l.uv_dy = pb.dpdy(pb.vec3(this.uv, 0));
-          this.$if(
-            pb.lessThanEqual(pb.add(pb.length(this.uv_dx), pb.length(this.uv_dy)), 0.000001),
-            function () {
-              this.uv_dx = pb.vec3(1, 0, 0);
-              this.uv_dy = pb.vec3(0, 1, 0);
-            }
-          );
-          // t is normalized below, so any positive scale on t_ is irrelevant.
-          // Multiplying by sign(det) instead of dividing by det yields the same
-          // direction while staying finite when the screen space UV jacobian
-          // degenerates (silhouettes, folds, collapsed UV shells), where the
-          // division used to produce Inf and then NaN through the subtraction.
-          this.$l.det = pb.sub(pb.mul(this.uv_dx.x, this.uv_dy.y), pb.mul(this.uv_dx.y, this.uv_dy.x));
-          this.$l.t_ = pb.mul(
-            pb.sub(pb.mul(pb.dpdx(posW), this.uv_dy.y), pb.mul(pb.dpdy(posW), this.uv_dx.y)),
-            pb.sign(this.det)
-          );
-          this.$l.ng = pb.normalize(pb.cross(pb.dpdx(posW), pb.dpdy(posW)));
-          // Normalize before the gram-schmidt step so the degeneracy test below
-          // is scale independent: the rejection length is then sin(angle) of t_
-          // against the normal.
-          this.$l.tn = pb.div(this.t_, pb.max(pb.length(this.t_), 1e-20));
-          this.$l.tRaw = pb.sub(this.tn, pb.mul(this.ng, pb.dot(this.ng, this.tn)));
-          this.$l.tAxis = pb.vec3(1, 0, 0);
-          this.$if(pb.greaterThan(pb.abs(this.ng.x), 0.9), function () {
-            this.tAxis = pb.vec3(0, 1, 0);
-          });
-          this.$if(pb.lessThan(pb.dot(this.tRaw, this.tRaw), 1e-8), function () {
-            // t_ vanished or is parallel to the normal: no tangent can be
-            // recovered from the derivatives, so pick an arbitrary orthogonal
-            // one. The normal map detail is misoriented on those few pixels,
-            // but the frame stays finite instead of turning the fragment black.
-            this.tRaw = pb.sub(this.tAxis, pb.mul(this.ng, pb.dot(this.ng, this.tAxis)));
-          });
-          this.$l.t = pb.normalize(this.tRaw);
-          this.$l.b = pb.cross(this.ng, this.t);
-          if (that.doubleSidedLighting && that.cullMode !== 'back') {
-            this.$if(pb.not(this.$builtins.frontFacing), function () {
-              this.t = pb.mul(this.t, -1);
-              this.b = pb.mul(this.b, -1);
-              this.ng = pb.mul(this.ng, -1);
-            });
-          }
-          this.TBN = pb.mat3(this.t, this.b, this.ng);
-        } else if (!worldTangent) {
-          this.$l.uv_dx = pb.dpdx(pb.vec3(this.uv, 0));
-          this.$l.uv_dy = pb.dpdy(pb.vec3(this.uv, 0));
-          this.$if(
-            pb.lessThanEqual(pb.add(pb.length(this.uv_dx), pb.length(this.uv_dy)), 0.000001),
-            function () {
-              this.uv_dx = pb.vec3(1, 0, 0);
-              this.uv_dy = pb.vec3(0, 1, 0);
-            }
-          );
-          // See the comment in the branch above: sign(det) replaces the
-          // unguarded division that produced NaN tangents on degenerate screen
-          // space UV jacobians.
-          this.$l.det = pb.sub(pb.mul(this.uv_dx.x, this.uv_dy.y), pb.mul(this.uv_dx.y, this.uv_dy.x));
-          this.$l.t_ = pb.mul(
-            pb.sub(pb.mul(pb.dpdx(posW), this.uv_dy.y), pb.mul(pb.dpdy(posW), this.uv_dx.y)),
-            pb.sign(this.det)
-          );
-          this.$l.ng = pb.normalize(this.worldNormal);
-          this.$l.tn = pb.div(this.t_, pb.max(pb.length(this.t_), 1e-20));
-          this.$l.tRaw = pb.sub(this.tn, pb.mul(this.ng, pb.dot(this.ng, this.tn)));
-          this.$l.tAxis = pb.vec3(1, 0, 0);
-          this.$if(pb.greaterThan(pb.abs(this.ng.x), 0.9), function () {
-            this.tAxis = pb.vec3(0, 1, 0);
-          });
-          this.$if(pb.lessThan(pb.dot(this.tRaw, this.tRaw), 1e-8), function () {
-            this.tRaw = pb.sub(this.tAxis, pb.mul(this.ng, pb.dot(this.ng, this.tAxis)));
-          });
-          this.$l.t = pb.normalize(this.tRaw);
-          this.$l.b = pb.cross(this.ng, this.t);
-          if (that.doubleSidedLighting && that.cullMode !== 'back') {
-            this.$if(pb.not(this.$builtins.frontFacing), function () {
-              this.t = pb.mul(this.t, -1);
-              this.b = pb.mul(this.b, -1);
-              this.ng = pb.mul(this.ng, -1);
-            });
-          }
-          this.TBN = pb.mat3(this.t, this.b, this.ng);
-        } else {
-          this.$l.ng = pb.normalize(this.worldNormal);
+        this.$l.ng = pb.normalize(worldNormal ? this.worldNormal : pb.cross(pb.dpdx(posW), pb.dpdy(posW)));
+        if (worldNormal && worldTangent && worldBinormal) {
           this.$l.t = pb.normalize(this.worldTangent);
           this.$l.b = pb.normalize(this.worldBinormal);
-          if (that.doubleSidedLighting && that.cullMode !== 'back') {
-            this.$if(pb.not(this.$builtins.frontFacing), function () {
-              this.t = pb.mul(this.t, -1);
-              this.b = pb.mul(this.b, -1);
-              this.ng = pb.mul(this.ng, -1);
+        } else {
+          const texCoord = that.getTangentTexCoord(this);
+          if (texCoord) {
+            this.$l.uv = texCoord;
+            this.$l.uv_dx = pb.dpdx(pb.vec3(this.uv, 0));
+            this.$l.uv_dy = pb.dpdy(pb.vec3(this.uv, 0));
+            this.$if(
+              pb.lessThanEqual(pb.add(pb.length(this.uv_dx), pb.length(this.uv_dy)), 0.000001),
+              function () {
+                this.uv_dx = pb.vec3(1, 0, 0);
+                this.uv_dy = pb.vec3(0, 1, 0);
+              }
+            );
+            // t is normalized below, so any positive scale on t_ is irrelevant.
+            // Multiplying by sign(det) instead of dividing by det yields the same
+            // direction while staying finite when the screen space UV jacobian
+            // degenerates (silhouettes, folds, collapsed UV shells), where the
+            // division used to produce Inf and then NaN through the subtraction.
+            this.$l.det = pb.sub(pb.mul(this.uv_dx.x, this.uv_dy.y), pb.mul(this.uv_dx.y, this.uv_dy.x));
+            this.$l.t_ = pb.mul(
+              pb.sub(pb.mul(pb.dpdx(posW), this.uv_dy.y), pb.mul(pb.dpdy(posW), this.uv_dx.y)),
+              pb.sign(this.det)
+            );
+            // Normalize before the gram-schmidt step so the degeneracy test below
+            // is scale independent: the rejection length is then sin(angle) of t_
+            // against the normal.
+            this.$l.tn = pb.div(this.t_, pb.max(pb.length(this.t_), 1e-20));
+            this.$l.tRaw = pb.sub(this.tn, pb.mul(this.ng, pb.dot(this.ng, this.tn)));
+            this.$l.tAxis = pb.vec3(1, 0, 0);
+            this.$if(pb.greaterThan(pb.abs(this.ng.x), 0.9), function () {
+              this.tAxis = pb.vec3(0, 1, 0);
+            });
+            this.$if(pb.lessThan(pb.dot(this.tRaw, this.tRaw), 1e-8), function () {
+              // t_ vanished or is parallel to the normal: no tangent can be
+              // recovered from the derivatives, so pick an arbitrary orthogonal
+              // one. The normal map detail is misoriented on those few pixels,
+              // but the frame stays finite instead of turning the fragment black.
+              this.tRaw = pb.sub(this.tAxis, pb.mul(this.ng, pb.dot(this.ng, this.tAxis)));
+            });
+          } else {
+            // No texture axes to follow: level in the world, so the frame does not turn with the
+            // view, and along X where the surface itself is level
+            this.$l.tRaw = pb.cross(pb.vec3(0, 1, 0), this.ng);
+            this.$if(pb.lessThan(pb.dot(this.tRaw, this.tRaw), 1e-6), function () {
+              this.tRaw = pb.cross(this.ng, pb.vec3(0, 0, 1));
             });
           }
-          this.TBN = pb.mat3(this.t, this.b, this.ng);
+          this.$l.t = pb.normalize(this.tRaw);
+          this.$l.b = pb.cross(this.ng, this.t);
         }
-        this.$return(this.TBN);
+        if (that.doubleSidedLighting && that.cullMode !== 'back') {
+          this.$if(pb.not(this.$builtins.frontFacing), function () {
+            this.t = pb.mul(this.t, -1);
+            this.b = pb.mul(this.b, -1);
+            this.ng = pb.mul(this.ng, -1);
+          });
+        }
+        this.$return(pb.mat3(this.t, this.b, this.ng));
       });
       return pb.getGlobalScope()[funcName](...args) as PBShaderExp;
     }
