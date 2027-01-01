@@ -3847,6 +3847,65 @@ export function getOpenPBRMaterialClass(manager: ResourceManager): SerializableC
               return !this.$isInstance && this.coatWeight > 0 && !!this.coatNormalTexture;
             }
           },
+          {
+            name: 'FuzzWeight',
+            description:
+              'Covers the surface with fine fibers or dust that catch the light, strongest along the outline: 0 for none, 1 for velvet or a thick layer of dust',
+            type: 'float',
+            phase: 0,
+            default: 0,
+            options: { animatable: true, minValue: 0, maxValue: 1, group: 'Fuzz' },
+            get(this: OpenPBRMaterial, value) {
+              value.num[0] = this.fuzzWeight;
+            },
+            set(this: OpenPBRMaterial, value) {
+              this.fuzzWeight = value.num[0];
+            },
+            isValid(this: OpenPBRMaterial) {
+              return !this.$isInstance;
+            }
+          },
+          {
+            name: 'FuzzColor',
+            description:
+              'Color of the fibers or the dust. The surface below keeps its own color, so a dark cloth can have a bright or differently colored shimmer',
+            type: 'rgb',
+            phase: 1,
+            default: [1, 1, 1],
+            options: { animatable: true, group: 'Fuzz' },
+            get(this: OpenPBRMaterial, value) {
+              value.num[0] = this.fuzzColor.x;
+              value.num[1] = this.fuzzColor.y;
+              value.num[2] = this.fuzzColor.z;
+            },
+            set(this: OpenPBRMaterial, value) {
+              this.fuzzColor = new Vector3(value.num[0], value.num[1], value.num[2]);
+            },
+            isValid(this: OpenPBRMaterial) {
+              return !this.$isInstance && this.fuzzWeight > 0;
+            }
+          },
+          {
+            name: 'FuzzRoughness',
+            description:
+              'How far the shimmer reaches in from the outline: 0.2 is a thin bright rim as on satin, 0.5 velvet, 1 dust that covers the whole surface evenly',
+            type: 'float',
+            phase: 1,
+            default: 0.5,
+            options: { animatable: true, minValue: 0, maxValue: 1, group: 'Fuzz' },
+            get(this: OpenPBRMaterial, value) {
+              value.num[0] = this.fuzzRoughness;
+            },
+            set(this: OpenPBRMaterial, value) {
+              this.fuzzRoughness = value.num[0];
+            },
+            isValid(this: OpenPBRMaterial) {
+              return !this.$isInstance && this.fuzzWeight > 0;
+            }
+          },
+          ...getTextureProps<OpenPBRMaterial>(manager, 'fuzzTexture', '2D', true, 1, function () {
+            return this.fuzzWeight > 0;
+          }),
           ...getPBRSurfaceProps(manager),
           ...getSpecularAntiAliasingProps(),
           ...getLitMaterialProps(manager)

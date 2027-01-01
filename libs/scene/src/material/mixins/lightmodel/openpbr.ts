@@ -21,6 +21,10 @@ import {
   openPBREnergyCompensation,
   openPBRFresnelDielectric,
   openPBRFresnelMetal,
+  openPBRFuzzLobe,
+  openPBRFuzzMatrix,
+  openPBRFuzzMeanAlbedo,
+  openPBRFuzzShape,
   openPBRMetalEdge,
   openPBRModulateIor,
   openPBRRoughDiffuse,
@@ -31,6 +35,8 @@ import {
 const MIN_LIGHT_ROUGHNESS = 0.045;
 /** Largest share of the light a coat is taken to send back to the base, so that a white base stays white */
 const MAX_INTERNAL_REFLECTION = 0.999;
+/** Smallest roughness fuzz is drawn with: a smoother one would not be seen but at the very outline */
+const MIN_FUZZ_ROUGHNESS = 0.01;
 
 /**
  * Interface for OpenPBR lighting model mixin
@@ -64,6 +70,12 @@ export type IMixinOpenPBR = {
   coatDarkening: number;
   /** Strength of the normal map of the coat */
   coatNormalScale: number;
+  /** How much of the surface is covered with fuzz, such as velvet or dust, 0 for none */
+  fuzzWeight: number;
+  /** Colour of the fuzz. What lies below it keeps its own. */
+  fuzzColor: Vector3;
+  /** 0 for fine fibres that only light up the outline, 1 for dust that covers everything evenly */
+  fuzzRoughness: number;
   PBRLight(
     scope: PBInsideFunctionScope,
     worldPos: PBShaderExp,
@@ -82,14 +94,14 @@ export type IMixinOpenPBR = {
     albedo: PBShaderExp,
     TBN: PBShaderExp
   ): void;
-} & TextureMixinInstanceTypes<['metalnessRoughness', 'specularColor', 'coat', 'coatNormal']> &
+} & TextureMixinInstanceTypes<['metalnessRoughness', 'specularColor', 'coat', 'coatNormal', 'fuzz']> &
   IMixinPBRSurface &
   IMixinLight;
 
 /**
  * Lighting model of the OpenPBR Surface specification: a metal and a dielectric base mixed by the
- * metalness, the dielectric one a glossy coating over a diffuse body, and a clear or coloured coat
- * over both.
+ * metalness, the dielectric one a glossy coating over a diffuse body, a clear or coloured coat over
+ * both, and fuzz on top of everything.
  *
  * Whatever part of the light a lobe reflects is taken from the one below it. Both come from the
  * same albedo, calculated once for each pixel, so a white surface in a white environment can not
@@ -111,11 +123,13 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
     mixinTextureProps('metalnessRoughness'),
     mixinTextureProps('specularColor'),
     mixinTextureProps('coat'),
-    mixinTextureProps('coatNormal')
+    mixinTextureProps('coatNormal'),
+    mixinTextureProps('fuzz')
   );
   let FEATURE_DIFFUSE_ROUGHNESS = 0;
   let FEATURE_COAT = 0;
   let FEATURE_COAT_COLOR = 0;
+  let FEATURE_FUZZ = 0;
 
   const BASE_METALNESS_UNIFORM = S.defineInstanceUniform('baseMetalness', 'float', 'BaseMetalness');
   const SPECULAR_ROUGHNESS_UNIFORM = S.defineInstanceUniform(
@@ -143,6 +157,11 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
     private readonly _coatConstants: Vector4;
     /** Binary logarithm of the transmittance of the coat at normal incidence */
     private readonly _coatLogTransmittance: Vector3;
+    private _fuzzWeight: number;
+    private readonly _fuzzColor: Vector3;
+    private _fuzzRoughness: number;
+    /** Colour and roughness of the fuzz */
+    private readonly _fuzzParams: Vector4;
     constructor() {
       super();
       this.albedoColor = new Vector4(0.8, 0.8, 0.8, 1);
@@ -159,9 +178,14 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
       this._coatParams = new Vector4();
       this._coatConstants = new Vector4();
       this._coatLogTransmittance = new Vector3();
+      this._fuzzWeight = 0;
+      this._fuzzColor = new Vector3(1, 1, 1);
+      this._fuzzRoughness = 0.5;
+      this._fuzzParams = new Vector4();
       this.useFeature(FEATURE_DIFFUSE_ROUGHNESS, false);
       this.useFeature(FEATURE_COAT, false);
       this.useFeature(FEATURE_COAT_COLOR, false);
+      this.useFeature(FEATURE_FUZZ, false);
     }
     copyFrom(other: this) {
       super.copyFrom(other);
@@ -178,6 +202,9 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
       this.coatIor = other.coatIor;
       this.coatDarkening = other.coatDarkening;
       this.coatNormalScale = other.coatNormalScale;
+      this.fuzzWeight = other.fuzzWeight;
+      this.fuzzColor = other.fuzzColor;
+      this.fuzzRoughness = other.fuzzRoughness;
     }
     get baseWeight() {
       return this._baseParams.x;
@@ -299,14 +326,43 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
         this.uniformChanged();
       }
     }
+    get fuzzWeight() {
+      return this._fuzzWeight;
+    }
+    set fuzzWeight(val: number) {
+      if (val !== this._fuzzWeight) {
+        this._fuzzWeight = val;
+        this.useFeature(FEATURE_FUZZ, val > 0);
+        this.uniformChanged();
+      }
+    }
+    get fuzzColor(): Immutable<Vector3> {
+      return this._fuzzColor;
+    }
+    set fuzzColor(val: Immutable<Vector3>) {
+      if (!val.equalsTo(this._fuzzColor)) {
+        this._fuzzColor.set(val);
+        this.uniformChanged();
+      }
+    }
+    get fuzzRoughness() {
+      return this._fuzzRoughness;
+    }
+    set fuzzRoughness(val: number) {
+      if (val !== this._fuzzRoughness) {
+        this._fuzzRoughness = val;
+        this.uniformChanged();
+      }
+    }
     getTangentTexCoord(scope: PBInsideFunctionScope) {
       return (super.getTangentTexCoord(scope) ??
         (this.hasCoatNormalTexture() ? this.getCoatNormalTexCoord(scope) : null)) as Nullable<PBShaderExp>;
     }
-    /** Without a coat its textures take no texture unit */
+    /** The textures of a layer that is not there take no texture unit */
     isMaterialTextureEnabled(name: string) {
       return (
         ((name !== 'coat' && name !== 'coatNormal') || this.featureUsed<boolean>(FEATURE_COAT)) &&
+        (name !== 'fuzz' || this.featureUsed<boolean>(FEATURE_FUZZ)) &&
         super.isMaterialTextureEnabled(name)
       );
     }
@@ -341,6 +397,10 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
             scope.zCoatNormalScale = pb.float().uniform(2);
           }
         }
+        if (this.featureUsed<boolean>(FEATURE_FUZZ)) {
+          scope.zFuzzParams = pb.vec4().uniform(2);
+          scope.zFuzzWeight = pb.float().uniform(2);
+        }
       }
     }
     applyUniformValues(bindGroup: BindGroup, ctx: DrawContext, pass: number) {
@@ -371,6 +431,16 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
           if (this.hasCoatNormalTexture()) {
             bindGroup.setValue('zCoatNormalScale', this._coatNormalScale);
           }
+        }
+        if (this.featureUsed<boolean>(FEATURE_FUZZ)) {
+          this._fuzzParams.setXYZW(
+            this._fuzzColor.x,
+            this._fuzzColor.y,
+            this._fuzzColor.z,
+            this._fuzzRoughness
+          );
+          bindGroup.setValue('zFuzzParams', this._fuzzParams);
+          bindGroup.setValue('zFuzzWeight', Math.min(this._fuzzWeight, 1));
         }
       }
     }
@@ -469,9 +539,39 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
         pb.mul(coat.x, scope.zCoatParams.w)
       ) as PBShaderExp;
     }
+    /** Whether the light the surface emits has to pass anything */
+    hasLayersOnTop() {
+      return this.featureUsed<boolean>(FEATURE_COAT) || this.featureUsed<boolean>(FEATURE_FUZZ);
+    }
     /** Whether the coat absorbs light */
     coatHasColor() {
       return this.featureUsed<boolean>(FEATURE_COAT) && this.featureUsed<boolean>(FEATURE_COAT_COLOR);
+    }
+    /**
+     * Colour and roughness of the fuzz, each times its channels of the texture. Leaves them in
+     * scope.fuzz.
+     *
+     * @returns vec4, or null without fuzz
+     */
+    calculateFuzz(scope: PBInsideFunctionScope): Nullable<PBShaderExp> {
+      if (!this.featureUsed<boolean>(FEATURE_FUZZ)) {
+        return null;
+      }
+      const pb = scope.$builder;
+      scope.$l.fuzz = scope.zFuzzParams;
+      if (this.hasFuzzTexture()) {
+        scope.fuzz = pb.mul(scope.fuzz, this.sampleFuzzTexture(scope));
+      }
+      scope.fuzz.w = pb.clamp(scope.fuzz.w, MIN_FUZZ_ROUGHNESS, 1);
+      return scope.fuzz as PBShaderExp;
+    }
+    /** Whether the fuzz stands on a surface that is bent in another way than the base */
+    fuzzHasNormal() {
+      return (
+        this.featureUsed<boolean>(FEATURE_FUZZ) &&
+        this.featureUsed<boolean>(FEATURE_COAT) &&
+        (this.hasNormalTexture() || this.hasCoatNormalTexture())
+      );
     }
     /** What the lights have in common at a pixel */
     getSurfaceStruct(scope: PBInsideFunctionScope) {
@@ -501,11 +601,20 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
               pb.float('coatWeight'),
               // Scale of the Fresnel term and share of the light from all around, like above
               pb.float('coatScale'),
-              pb.float('coatAlbedo'),
-              // What the coat lets out of the light the surface emits
-              pb.vec3('coatTransmittance')
+              pb.float('coatAlbedo')
             ]
           : []),
+        ...(this.featureUsed<boolean>(FEATURE_FUZZ)
+          ? [
+              // Share of the light that the fuzz sends to the viewer from all around
+              pb.vec3('fuzzAlbedo'),
+              // See openPBRFuzzShape
+              pb.vec2('fuzzShape'),
+              ...(this.fuzzHasNormal() ? [pb.vec3('fuzzNormal'), pb.float('fuzzNoV')] : [])
+            ]
+          : []),
+        // What the layers on top let out of the light the surface emits
+        ...(this.hasLayersOnTop() ? [pb.vec3('emissionScale')] : []),
         // What a light loses in the coat on its way out, where the coat is and where it is not.
         // Without a colour both are in the terms above.
         ...(this.coatHasColor() ? [pb.vec3('coated'), pb.vec3('uncoated')] : [])
@@ -637,6 +746,10 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
           if (coat) {
             that.applyCoat(this, coat);
           }
+          const fuzz = that.calculateFuzz(this);
+          if (fuzz) {
+            that.applyFuzz(this, fuzz);
+          }
           this.$return(this.data);
         }
       );
@@ -705,10 +818,7 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
           data.coatNoV,
           constants.z
         );
-        data.coatTransmittance = pb.add(
-          pb.vec3(scope.uncovered),
-          pb.mul(scope.viewTransmittance, scope.covered)
-        );
+        data.emissionScale = pb.add(pb.vec3(scope.uncovered), pb.mul(scope.viewTransmittance, scope.covered));
         data.uncoated = pb.mul(scope.coatDarkening, scope.uncovered);
         data.coated = pb.mul(scope.coatDarkening, scope.viewTransmittance, scope.covered);
         // A reflection comes in at the angle it leaves at, diffuse light from everywhere
@@ -724,17 +834,53 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
           )
         );
       } else {
-        data.coatTransmittance = pb.vec3(pb.add(scope.uncovered, scope.covered));
+        data.emissionScale = pb.vec3(pb.add(scope.uncovered, scope.covered));
         scope.$l.below = pb.mul(scope.coatDarkening, pb.add(scope.uncovered, scope.covered));
-        data.dielectricScale = pb.mul(data.dielectricScale, scope.below);
-        data.metalScale = pb.mul(data.metalScale, scope.below);
-        data.specularAlbedo = pb.mul(data.specularAlbedo, scope.below);
-        data.diffuseAlbedo = pb.mul(data.diffuseAlbedo, scope.below);
-        data.diffuse = pb.mul(data.diffuse, scope.below);
-        if (this.featureUsed<boolean>(FEATURE_DIFFUSE_ROUGHNESS)) {
-          data.diffuseMultiple = pb.mul(data.diffuseMultiple, scope.below);
-        }
+        this.dimBase(scope, scope.below);
       }
+    }
+    /** Scales everything the base reflects: part of getSurface */
+    dimBase(scope: PBInsideFunctionScope, scale: PBShaderExp) {
+      const pb = scope.$builder;
+      const data = scope.data;
+      data.dielectricScale = pb.mul(data.dielectricScale, scale);
+      data.metalScale = pb.mul(data.metalScale, scale);
+      data.specularAlbedo = pb.mul(data.specularAlbedo, scale);
+      data.diffuseAlbedo = pb.mul(data.diffuseAlbedo, scale);
+      data.diffuse = pb.mul(data.diffuse, scale);
+      if (this.featureUsed<boolean>(FEATURE_DIFFUSE_ROUGHNESS)) {
+        data.diffuseMultiple = pb.mul(data.diffuseMultiple, scale);
+      }
+    }
+    /**
+     * Adds the fuzz to the surface: part of getSurface, whose variables it takes
+     *
+     * @param fuzz - What calculateFuzz returned
+     */
+    applyFuzz(scope: PBInsideFunctionScope, fuzz: PBShaderExp) {
+      const pb = scope.$builder;
+      const data = scope.data;
+      const coated = this.featureUsed<boolean>(FEATURE_COAT);
+      if (this.fuzzHasNormal()) {
+        data.fuzzNormal = pb.normalize(pb.mix(scope.normal, data.coatNormal, data.coatWeight));
+        data.fuzzNoV = pb.clamp(pb.dot(data.fuzzNormal, scope.viewVec), 0.0001, 1);
+      }
+      scope.$l.fuzzTerms = openPBRFuzzShape(
+        scope,
+        this.fuzzHasNormal() ? data.fuzzNoV : data.NoV,
+        fuzz.w as PBShaderExp
+      );
+      scope.$l.fuzzReflected = pb.mul(scope.zFuzzWeight, scope.fuzzTerms.z);
+      data.fuzzShape = scope.fuzzTerms.xy;
+      data.fuzzAlbedo = pb.mul(fuzz.rgb, scope.fuzzReflected);
+      // The fibres only scatter: what they do not send back passes, whatever their colour is
+      scope.$l.belowFuzz = pb.sub(1, scope.fuzzReflected);
+      this.dimBase(scope, scope.belowFuzz);
+      if (coated) {
+        data.coatScale = pb.mul(data.coatScale, scope.belowFuzz);
+        data.coatAlbedo = pb.mul(data.coatAlbedo, scope.belowFuzz);
+      }
+      data.emissionScale = coated ? pb.mul(data.emissionScale, scope.belowFuzz) : pb.vec3(scope.belowFuzz);
     }
     /** The colour that stands for the whole surface where one is all that is kept of it */
     calculateCaptureColor(scope: PBInsideFunctionScope, albedo: PBShaderExp) {
@@ -763,6 +909,14 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
               pb.mix(pb.vec3(1), pb.exp2(pb.mul(this.zCoatLogTransmittance, 2)), coat.x)
             );
           }
+        }
+        const fuzz = that.calculateFuzz(this);
+        if (fuzz) {
+          this.color = pb.mix(
+            this.color,
+            fuzz.rgb,
+            pb.mul(this.zFuzzWeight, openPBRFuzzMeanAlbedo(this, fuzz.w as PBShaderExp))
+          );
         }
         this.$return(this.color);
       });
@@ -894,6 +1048,16 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
           pb.vec3('outColor').inout()
         ],
         function () {
+          const fuzzy = that.featureUsed<boolean>(FEATURE_FUZZ);
+          const fuzzLight = function (this: PBInsideFunctionScope, NoV: PBShaderExp, NoL: PBShaderExp) {
+            return pb.mul(
+              this.data.fuzzAlbedo,
+              pb.mul(
+                openPBRFuzzLobe(this, NoV, NoL, pb.dot(this.L, this.viewVec), this.data.fuzzShape),
+                this.specularScale
+              )
+            ) as PBShaderExp;
+          };
           this.$l.NoL = pb.clamp(pb.dot(this.normal, this.L), 0, 1);
           this.$if(pb.greaterThan(this.NoL, 0), function () {
             this.$l.VoH = pb.float();
@@ -945,8 +1109,20 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
                 pb.add(this.data.uncoated, pb.mul(this.data.coated, this.lightTransmittance))
               );
             }
+            if (fuzzy && !that.fuzzHasNormal()) {
+              this.reflected = pb.add(this.reflected, fuzzLight.call(this, this.data.NoV, this.NoL));
+            }
             this.outColor = pb.add(this.outColor, pb.mul(this.lightColor, this.reflected));
           });
+          if (that.fuzzHasNormal()) {
+            this.$l.fuzzNoL = pb.clamp(pb.dot(this.data.fuzzNormal, this.L), 0, 1);
+            this.$if(pb.greaterThan(this.fuzzNoL, 0), function () {
+              this.outColor = pb.add(
+                this.outColor,
+                pb.mul(this.lightColor, fuzzLight.call(this, this.data.fuzzNoV, this.fuzzNoL))
+              );
+            });
+          }
           if (that.featureUsed<boolean>(FEATURE_COAT)) {
             // The coat can face the light where the bumps below it do not
             this.$if(pb.greaterThan(pb.dot(this.data.coatNormal, this.L), 0), function () {
@@ -1063,6 +1239,24 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
                 )
               );
             }
+            if (that.featureUsed<boolean>(FEATURE_FUZZ)) {
+              const ownNormal = that.fuzzHasNormal();
+              this.$l.fuzzMinv = openPBRFuzzMatrix(
+                this,
+                ownNormal ? this.data.fuzzNoV : this.data.NoV,
+                this.data.fuzzShape
+              );
+              this.specular = pb.add(
+                this.specular,
+                pb.mul(
+                  this.data.fuzzAlbedo,
+                  pb.mul(
+                    integrate(this.fuzzMinv, ownNormal ? this.data.fuzzNormal : this.normal),
+                    that.getRectSpecularScale(this)
+                  )
+                )
+              );
+            }
             this.$l.diffuse = pb.mul(
               this.data.diffuseAlbedo,
               integrate(pb.mat3(pb.vec3(1, 0, 0), pb.vec3(0, 1, 0), pb.vec3(0, 0, 1)), this.normal)
@@ -1114,6 +1308,7 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
         ],
         function () {
           const coated = that.featureUsed<boolean>(FEATURE_COAT);
+          const fuzzy = that.featureUsed<boolean>(FEATURE_FUZZ);
           // What screen space reflections weight the radiance they find with. They resolve one
           // lobe: the more coat there is the more they belong to it rather than to the surface
           // below, whose reflection of the environment is then added here.
@@ -1145,7 +1340,7 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
               this.normal,
               this.viewVec,
               this.data.roughness,
-              this.data.diffuseAlbedo
+              fuzzy ? pb.add(this.data.diffuseAlbedo, this.data.fuzzAlbedo) : this.data.diffuseAlbedo
             );
           this.specularWeight = pb.mul(this.specularWeight, specularOcclusion);
           if (coated) {
@@ -1221,10 +1416,20 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
           if (envLight.hasIrradiance()) {
             // Carries the strength of the environment already
             this.$l.irradiance = envLight.getIrradiance(this, this.normal, ctx, probes?.irradiance);
-            this.outColor = pb.add(
-              this.outColor,
-              pb.mul(this.data.diffuseAlbedo, this.irradiance, diffuseOcclusion)
-            );
+            this.$l.scattered = pb.mul(this.data.diffuseAlbedo, this.irradiance);
+            if (fuzzy) {
+              // Its lobe is wide enough for the irradiance to stand for the light it gathers
+              this.scattered = pb.add(
+                this.scattered,
+                pb.mul(
+                  this.data.fuzzAlbedo,
+                  that.fuzzHasNormal()
+                    ? envLight.getIrradiance(this, this.data.fuzzNormal, ctx)
+                    : this.irradiance
+                )
+              );
+            }
+            this.outColor = pb.add(this.outColor, pb.mul(this.scattered, diffuseOcclusion));
           }
         }
       );
@@ -1270,8 +1475,8 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
           this.$l.lightingColor = pb.vec3(0);
           if (baseLightPass) {
             this.lightingColor = that.calculateEmissiveColor(this);
-            if (coated) {
-              this.lightingColor = pb.mul(this.lightingColor, this.surface.coatTransmittance);
+            if (that.hasLayersOnTop()) {
+              this.lightingColor = pb.mul(this.lightingColor, this.surface.emissionScale);
             }
             that.indirectLighting(
               this,
@@ -1378,5 +1583,6 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
   FEATURE_DIFFUSE_ROUGHNESS = cls.defineFeature();
   FEATURE_COAT = cls.defineFeature();
   FEATURE_COAT_COLOR = cls.defineFeature();
+  FEATURE_FUZZ = cls.defineFeature();
   return cls;
 }

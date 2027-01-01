@@ -344,3 +344,132 @@ export function openPBRCoatTransmittance(
   });
   return scope.$g[funcName](logTransmittance, cosTheta, invIorSquared) as PBShaderExp;
 }
+
+/**
+ * Shape and albedo of a layer of fibres standing on a surface, seen at an angle, from Zeltner et al.,
+ * "Practical Multiple-Scattering Sheen Using Linearly Transformed Cosines" (2022). The rational
+ * functions are fitted to the tables of the paper (https://github.com/tizian/ltc-sheen, Apache
+ * License 2.0), which they are within 0.015 of but for the outline of very smooth fuzz.
+ *
+ * @param NoV - Cosine between the normal and the view, above zero
+ * @param roughness - Roughness of the fuzz, from 0.01 to 1
+ * @returns vec3: A and the slope of B for openPBRFuzzLobe and openPBRFuzzMatrix, and the share of
+ * the light from all around that white fuzz sends to the view. What is left of 1 passes through.
+ *
+ * @internal
+ */
+export function openPBRFuzzShape(scope: PBInsideFunctionScope, NoV: PBShaderExp, roughness: PBShaderExp) {
+  const pb = scope.$builder;
+  const funcName = 'Z_openPBRFuzzShape';
+  pb.func(funcName, [pb.float('x'), pb.float('y')], function () {
+    this.$l.y2 = pb.mul(this.y, this.y);
+    this.$l.xy = pb.mul(this.x, this.y);
+    this.$l.A = pb.div(
+      pb.mul(pb.add(pb.mul(this.x, 2.58126), pb.mul(this.y, 0.813703)), this.y),
+      pb.add(1, pb.mul(this.x, this.x, 0.310327), pb.mul(this.xy, 2.60994))
+    );
+    // B over the sine of the view. It comes with the square root of 1 - x, which cancels out.
+    this.$l.slope = pb.div(
+      pb.mul(pb.sub(this.y, 1), this.y2, this.y),
+      pb.mul(
+        pb.add(0.0000254053, pb.mul(this.x, 1.71228), pb.mul(this.xy, -1.71506), pb.mul(this.y2, 1.34174)),
+        pb.sqrt(pb.add(1, this.x))
+      )
+    );
+    this.$l.width = pb.div(
+      pb.mul(this.y, pb.add(0.0206607, pb.mul(this.y, 1.58491))),
+      pb.add(0.0379424, pb.mul(this.y, pb.add(1.32227, this.y)))
+    );
+    this.$l.mean = pb.div(
+      pb.mul(
+        this.y,
+        pb.add(
+          -0.193854,
+          pb.mul(this.y, pb.add(-1.14885, pb.mul(this.y, pb.sub(1.7932, pb.mul(this.y2, 0.95943)))))
+        )
+      ),
+      pb.add(0.046391, this.y)
+    );
+    this.$l.offset = pb.div(
+      pb.mul(this.y, pb.add(0.000654023, pb.mul(this.y, pb.add(-0.0207818, pb.mul(this.y, 0.119681))))),
+      pb.add(1.26264, pb.mul(this.y, pb.add(-1.92021, this.y)))
+    );
+    this.$l.t = pb.div(pb.sub(this.x, this.mean), this.width);
+    this.$l.albedo = pb.add(
+      pb.div(pb.exp(pb.mul(this.t, this.t, -0.5)), pb.mul(this.width, Math.sqrt(2 * Math.PI))),
+      this.offset
+    );
+    this.$return(pb.vec3(this.A, this.slope, pb.clamp(this.albedo, 0, 1)));
+  });
+  return scope.$g[funcName](NoV, roughness) as PBShaderExp;
+}
+
+/**
+ * How the light leaving fuzz is spread over the directions it comes from, for one light: a linearly
+ * transformed cosine, of which the integral over all directions is 1. Includes the cosine to the
+ * light.
+ *
+ * @param NoV - Cosine between the normal and the view, above zero
+ * @param NoL - Cosine between the normal and the light, above zero
+ * @param LoV - Cosine between the light and the view
+ * @param shape - From openPBRFuzzShape
+ *
+ * @internal
+ */
+export function openPBRFuzzLobe(
+  scope: PBInsideFunctionScope,
+  NoV: PBShaderExp,
+  NoL: PBShaderExp,
+  LoV: PBShaderExp,
+  shape: PBShaderExp
+) {
+  const pb = scope.$builder;
+  const funcName = 'Z_openPBRFuzzLobe';
+  pb.func(funcName, [pb.float('NoV'), pb.float('NoL'), pb.float('LoV'), pb.vec2('shape')], function () {
+    // Squared length of (A * x + B * z, A * y, z), with the light in the frame that has the view in
+    // its xz plane
+    this.$l.A2 = pb.mul(this.shape.x, this.shape.x);
+    this.$l.B2 = pb.mul(this.shape.y, this.shape.y, pb.sub(1, pb.mul(this.NoV, this.NoV)));
+    this.$l.NoL2 = pb.mul(this.NoL, this.NoL);
+    this.$l.along = pb.sub(this.LoV, pb.mul(this.NoV, this.NoL));
+    this.$l.length2 = pb.add(
+      pb.mul(this.A2, pb.sub(1, this.NoL2)),
+      pb.mul(this.shape.x, this.shape.y, this.along, this.NoL, 2),
+      pb.mul(pb.add(1, this.B2), this.NoL2)
+    );
+    this.$return(
+      pb.div(pb.mul(this.NoL, this.A2, 1 / Math.PI), pb.max(pb.mul(this.length2, this.length2), 1e-20))
+    );
+  });
+  return scope.$g[funcName](NoV, NoL, LoV, shape) as PBShaderExp;
+}
+
+/**
+ * The matrix that takes directions to where the lobe of fuzz is a plain cosine, for the integration
+ * over the area of a light
+ *
+ * @param NoV - Cosine between the normal and the view, above zero
+ * @param shape - From openPBRFuzzShape
+ * @returns mat3
+ *
+ * @internal
+ */
+export function openPBRFuzzMatrix(scope: PBInsideFunctionScope, NoV: PBShaderExp, shape: PBShaderExp) {
+  const pb = scope.$builder;
+  const B = pb.mul(shape.y, pb.sqrt(pb.max(pb.sub(1, pb.mul(NoV, NoV)), 0)));
+  return pb.mat3(pb.vec3(shape.x, 0, 0), pb.vec3(0, shape.x, 0), pb.vec3(B, 0, 1)) as PBShaderExp;
+}
+
+/**
+ * Albedo of white fuzz averaged over all views, fitted to the integral of that of openPBRFuzzShape
+ *
+ * @internal
+ */
+export function openPBRFuzzMeanAlbedo(scope: PBInsideFunctionScope, roughness: PBShaderExp) {
+  const pb = scope.$builder;
+  return pb.mul(
+    roughness,
+    roughness,
+    pb.add(0.1927, pb.mul(roughness, pb.sub(0.85, pb.mul(roughness, 0.5978))))
+  ) as PBShaderExp;
+}

@@ -2874,7 +2874,7 @@ const BASE_TOOLS = [
   {
     name: 'material_create',
     description:
-      'Create a material asset in a project asset directory from a built-in material class. PBRMetallicRoughnessMaterial is the recommended default for realistic surfaces (set baseColor/metallic/roughness with material_set_properties afterwards); OpenPBRMaterial adds rough metals that keep their brightness, metals with a colored edge (SpecularColor) clay-like diffuse surfaces (BaseDiffuseRoughness) and a clear or colored coat as on cars, lacquered wood and wet stone (CoatWeight), and is set with AlbedoColor, BaseMetalness and SpecularRoughness; use UnlitMaterial only for effects/markers, and Lambert/Blinn only when a stylized or performance-first look is explicitly wanted. Returns { path, err }.',
+      'Create a material asset in a project asset directory from a built-in material class. PBRMetallicRoughnessMaterial is the recommended default for realistic surfaces (set baseColor/metallic/roughness with material_set_properties afterwards); OpenPBRMaterial adds rough metals that keep their brightness, metals with a colored edge (SpecularColor), clay-like diffuse surfaces (BaseDiffuseRoughness), a clear or colored coat as on cars, lacquered wood and wet stone (CoatWeight) and the soft sheen of velvet, cloth and dust (FuzzWeight), and is set with AlbedoColor, BaseMetalness and SpecularRoughness; use UnlitMaterial only for effects/markers, and Lambert/Blinn only when a stylized or performance-first look is explicitly wanted. Returns { path, err }.',
     inputSchema: {
       type: 'object',
       required: ['directory', 'class', 'name'],

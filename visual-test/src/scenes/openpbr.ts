@@ -23,6 +23,9 @@ type OpenPBRParams = Partial<
     | 'coatIor'
     | 'coatDarkening'
     | 'coatNormalTexture'
+    | 'fuzzWeight'
+    | 'fuzzColor'
+    | 'fuzzRoughness'
   >
 >;
 
@@ -48,13 +51,13 @@ function sphereGrid(scene: Scene, camera: PerspectiveCamera, rows: OpenPBRParams
 }
 
 /** Strips side by side on the floor, leading up to a rect light */
-function rectLightStrips(scene: Scene, camera: PerspectiveCamera, strips: OpenPBRParams[]) {
+function rectLightStrips(scene: Scene, camera: PerspectiveCamera, strips: OpenPBRParams[], intensity = 0.9) {
   const light = new RectLight(scene);
   light.lookAt(new Vector3(0, 0.9, -1.3), new Vector3(0, 0, 0.5), Vector3.axisPY());
   light.width = 6;
   light.height = 1.5;
   light.range = 20;
-  light.intensity = 0.9;
+  light.intensity = intensity;
   strips.forEach((params, i) => {
     const strip = new Mesh(scene, new PlaneShape({ sizeX: 0.6, sizeY: 3 }), openPBR(params));
     strip.position.setXYZ((i - (strips.length - 1) / 2) * 0.65, 0, 0.4);
@@ -413,5 +416,147 @@ export const openPBRCoatSSR: VisualScene = {
       ball.position.setXYZ((i - 1.5) * 1.15, 0, -0.6);
     });
     placeCamera(camera, new Vector3(0, 1.1, 3.8), new Vector3(0, -0.35, 0));
+  }
+};
+
+/** A light from beside the camera. From behind, fuzz turns so bright at its outline that it clips. */
+function frontLight(scene: Scene, intensity: number) {
+  keyLight(scene, false, intensity).lookAt(new Vector3(1.5, 2, 5), Vector3.zero(), Vector3.axisPY());
+}
+
+/** Fibres and dust under one light: a rim while they are smooth, an even layer when they are rough */
+export const openPBRFuzz: VisualScene = {
+  name: 'openpbr-fuzz',
+  description:
+    'Roughness sweep of white fuzz on black and of pink fuzz on dark red cloth under one directional light. Pins the lobe of the fuzz and its strength towards the outline.',
+  setup({ scene, camera }) {
+    bareScene(scene);
+    frontLight(scene, 2);
+    const roughness = [0.5, 0.65, 0.8, 1];
+    const cloths: OpenPBRParams[] = [
+      { albedoColor: new Vector4(0, 0, 0, 1), specularWeight: 0 },
+      {
+        albedoColor: new Vector4(0.2, 0.01, 0.02, 1),
+        specularWeight: 0,
+        fuzzColor: new Vector3(1, 0.35, 0.45)
+      }
+    ];
+    sphereGrid(
+      scene,
+      camera,
+      cloths.map((cloth) => roughness.map((fuzzRoughness) => ({ ...cloth, fuzzWeight: 1, fuzzRoughness })))
+    );
+  }
+};
+
+/** Fuzz in a uniform environment over other layers, which it dims without colouring them */
+export const openPBRFuzzLayers: VisualScene = {
+  name: 'openpbr-fuzz-layers',
+  description:
+    'White fuzz at half and full weight and blue dust, over gold, coated wood and a glowing surface, in a uniform environment. Pins that the fuzz dims every layer and the emission below it by the same share, whatever its own colour is.',
+  tolerance: { threshold: 0.006 },
+  setup({ scene, camera }) {
+    bareScene(scene);
+    uniformEnvironment(scene, 0.9);
+    const below: OpenPBRParams[] = [
+      { albedoColor: GOLD, baseMetalness: 1, specularRoughness: 0.4 },
+      { albedoColor: WOOD, coatWeight: 1, coatColor: new Vector3(0.9, 0.5, 0.2) },
+      {
+        albedoColor: new Vector4(0, 0, 0, 1),
+        specularWeight: 0,
+        emissiveColor: new Vector3(0.9, 0.6, 0.2)
+      }
+    ];
+    const fuzz: OpenPBRParams[] = [
+      { fuzzWeight: 0.5 },
+      { fuzzWeight: 1 },
+      { fuzzWeight: 1, fuzzRoughness: 1, fuzzColor: new Vector3(0.1, 0.3, 0.8) }
+    ];
+    sphereGrid(
+      scene,
+      camera,
+      below.map((base) => fuzz.map((params) => ({ ...base, ...params })))
+    );
+  }
+};
+
+/** Dust lies on whatever is on top: on the bumps, or on the varnish that fills them */
+export const openPBRFuzzNormal: VisualScene = {
+  name: 'openpbr-fuzz-normal',
+  description:
+    'Dust and velvet over ripples, over ripples below a smooth coat and over a rippled coat, under one directional light. Pins that the fuzz follows the coat where there is one and the base elsewhere.',
+  setup({ scene, camera }) {
+    bareScene(scene);
+    frontLight(scene, 3.5);
+    const ripples = rippleNormalTexture();
+    const surfaces: OpenPBRParams[] = [
+      { normalTexture: ripples },
+      { normalTexture: ripples, coatWeight: 1, coatRoughness: 0.6 },
+      { coatNormalTexture: ripples, coatWeight: 1, coatRoughness: 0.6 }
+    ];
+    sphereGrid(
+      scene,
+      camera,
+      [1, 0.65].map((fuzzRoughness) =>
+        surfaces.map((surface) => ({
+          albedoColor: new Vector4(0.02, 0.02, 0.05, 1),
+          specularRoughness: 0.7,
+          fuzzWeight: 1,
+          fuzzColor: new Vector3(0.9, 0.7, 0.4),
+          fuzzRoughness,
+          ...surface
+        }))
+      )
+    );
+  }
+};
+
+/** Strips with fuzz under the rect light, integrated once more for it */
+export const openPBRFuzzRectLight: VisualScene = {
+  name: 'openpbr-fuzz-rect-light',
+  description:
+    'White fuzz at three roughnesses on black, and coloured fuzz on gold, on a coat and on cloth, under a rect light. Pins the area light integral of the fuzz.',
+  setup({ scene, camera }) {
+    bareScene(scene);
+    const black = { albedoColor: new Vector4(0, 0, 0, 1), specularWeight: 0, fuzzWeight: 1 };
+    const fuzzColor = new Vector3(0.2, 0.5, 1);
+    rectLightStrips(
+      scene,
+      camera,
+      [
+        { ...black, fuzzRoughness: 0.25 },
+        { ...black, fuzzRoughness: 0.5 },
+        { ...black, fuzzRoughness: 1 },
+        { albedoColor: GOLD, baseMetalness: 1, specularRoughness: 0.5, fuzzWeight: 1, fuzzColor },
+        { albedoColor: WOOD, coatWeight: 1, coatIor: 2, fuzzWeight: 0.6, fuzzRoughness: 1, fuzzColor },
+        { albedoColor: new Vector4(0.3, 0.02, 0.05, 1), specularWeight: 0, fuzzWeight: 1, fuzzColor }
+      ],
+      1.4
+    );
+  }
+};
+
+/** What the fuzz does not send back has to reach the layers below it, and nothing else */
+export const openPBRFuzzFurnace: VisualScene = {
+  name: 'openpbr-fuzz-furnace',
+  description:
+    'White furnace test of white fuzz by its roughness over metal, plastic, clay and a coat. Every sphere has to be a flat disc of the same brightness.',
+  tolerance: { threshold: 0.004 },
+  setup({ scene, camera }) {
+    bareScene(scene);
+    uniformEnvironment(scene, 0.8);
+    sphereGrid(
+      scene,
+      camera,
+      [{ baseMetalness: 1 }, {}, { baseDiffuseRoughness: 1 }, { coatWeight: 1, coatRoughness: 0.3 }].map(
+        (params) =>
+          [0, 0.3, 0.6, 1].map((fuzzRoughness) => ({
+            albedoColor: WHITE,
+            fuzzWeight: 1,
+            fuzzRoughness,
+            ...params
+          }))
+      )
+    );
   }
 };

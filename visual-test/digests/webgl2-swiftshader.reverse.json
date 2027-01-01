@@ -397,6 +397,61 @@
       },
       "size": 512
     },
+    "openpbr-fuzz": {
+      "accepted": {
+        "win32-x64": [
+          "96824efee92e8aa07df780069cc28f83"
+        ],
+        "linux-x64": [
+          "96824efee92e8aa07df780069cc28f83"
+        ]
+      },
+      "size": 512
+    },
+    "openpbr-fuzz-furnace": {
+      "accepted": {
+        "win32-x64": [
+          "cac98f67e0b80e1e79c619f9a67b0376"
+        ],
+        "linux-x64": [
+          "cac98f67e0b80e1e79c619f9a67b0376"
+        ]
+      },
+      "size": 512
+    },
+    "openpbr-fuzz-layers": {
+      "accepted": {
+        "win32-x64": [
+          "91e03a5aefbddb815944e7016802dcb3"
+        ],
+        "linux-x64": [
+          "91e03a5aefbddb815944e7016802dcb3"
+        ]
+      },
+      "size": 512
+    },
+    "openpbr-fuzz-normal": {
+      "accepted": {
+        "win32-x64": [
+          "7f874dd8fe2d55662449cca3234704a5"
+        ],
+        "linux-x64": [
+          "7f874dd8fe2d55662449cca3234704a5"
+        ]
+      },
+      "size": 512
+    },
+    "openpbr-fuzz-rect-light": {
+      "accepted": {
+        "win32-x64": [
+          "5c6648dc600195a205fbda1c65a62eb7"
+        ],
+        "linux-x64": [
+          "5c6648dc600195a205fbda1c65a62eb7"
+        ]
+      },
+      "size": 512
+    },
     "openpbr-metal": {
       "accepted": {
         "linux-x64": [
