@@ -2303,7 +2303,7 @@ export class GLTFImporter extends AbstractModelImporter {
       };
       pbrSpecularGlossness.diffuse = new Vector4(sg.diffuseFactor ?? [1, 1, 1, 1]);
       pbrSpecularGlossness.specular = new Vector3(sg.specularFactor ?? [1, 1, 1]);
-      pbrSpecularGlossness.glossness = sg.glossnessFactor ?? 1;
+      pbrSpecularGlossness.glossness = sg.glossinessFactor ?? 1;
       pbrSpecularGlossness.diffuseMap = sg.diffuseTexture
         ? await this._loadTexture(model, gltf, sg.diffuseTexture, true, vfs)
         : undefined;
