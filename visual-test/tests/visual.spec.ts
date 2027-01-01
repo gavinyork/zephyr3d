@@ -172,6 +172,8 @@ const REGRESSION_SCENE_NAMES = [
   'openpbr-transmission-lights',
   'openpbr-transmission-shadow',
   'openpbr-transmission-shadow-modes',
+  'openpbr-transmission-shadow-sun-pcss',
+  'openpbr-transmission-shadow-sun-esm',
   'pbr-clearcoat',
   'pbr-anisotropy',
   'pbr-blueprint-normal',

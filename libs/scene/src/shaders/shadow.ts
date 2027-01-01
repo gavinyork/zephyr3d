@@ -216,6 +216,55 @@ function getPCSSRotationMatrix(
   return pb.getGlobalScope()[funcName](sampleCoord) as PBShaderExp;
 }
 
+/**
+ * The texel nearest to a position that is at the place in the pattern of 4x4 texels, see
+ * `ShadowImpl.partialCasters`, whose turn it is: 16 samples in a row have one each, and with them the
+ * share of the texels that is missing, whatever their positions.
+ *
+ * @param texel - Position in texels, with the center of the first one at 0
+ * @param index - Index of the sample
+ */
+function snapToShadowPattern(scope: PBInsideFunctionScope, texel: PBShaderExp, index: PBShaderExp) {
+  const pb = scope.$builder;
+  const funcName = 'lib_snapToShadowPattern';
+  pb.func(funcName, [pb.vec2('texel'), pb.float('index')], function () {
+    this.$l.place = pb.mod(pb.vec2(this.index, pb.floor(pb.div(this.index, 4))), pb.vec2(4));
+    this.$return(
+      pb.add(this.place, pb.mul(pb.floor(pb.add(pb.div(pb.sub(this.texel, this.place), 4), pb.vec2(0.5))), 4))
+    );
+  });
+  return pb.getGlobalScope()[funcName](texel, index) as PBShaderExp;
+}
+
+/** {@link snapToShadowPattern} for a direction into a cube shadow map, on the face it is on. */
+function snapToCubeShadowPattern(scope: PBInsideFunctionScope, dir: PBShaderExp, index: PBShaderExp) {
+  const pb = scope.$builder;
+  const funcName = 'lib_snapToCubeShadowPattern';
+  pb.func(funcName, [pb.vec3('dir'), pb.float('index')], function () {
+    this.$l.halfSize = pb.mul(getShadowMapSize(this), 0.5);
+    cubeFaceAxes(this, this.dir);
+    this.$l.facePos = pb.vec2(pb.dot(this.dir, this.axisU), pb.dot(this.dir, this.axisV));
+    this.$l.texel = snapToShadowPattern(
+      this,
+      pb.sub(
+        pb.mul(pb.add(pb.div(this.facePos, this.faceAxis), pb.vec2(1)), this.halfSize),
+        pb.vec2(0.5)
+      ) as PBShaderExp,
+      this.index
+    );
+    this.$l.shift = pb.sub(
+      pb.mul(pb.sub(pb.div(pb.add(this.texel, pb.vec2(0.5)), this.halfSize), pb.vec2(1)), this.faceAxis),
+      this.facePos
+    );
+    this.$return(
+      pb.normalize(
+        pb.add(this.dir, pb.add(pb.mul(this.axisU, this.shift.x), pb.mul(this.axisV, this.shift.y)))
+      )
+    );
+  });
+  return pb.getGlobalScope()[funcName](dir, index) as PBShaderExp;
+}
+
 function getShadowMapTexelSize(scope: PBInsideFunctionScope) {
   return scope.$builder.div(1, ShaderHelper.getShadowCameraParams(scope).z) as PBShaderExp;
 }
@@ -1007,18 +1056,7 @@ function averageCubeShadowWindow(
 ) {
   const pb = scope.$builder;
   scope.$l.faceSize = getShadowMapSize(scope);
-  scope.$l.faceAxis = largestComponent(scope, dir);
-  // The axes along the face the direction is on
-  scope.$l.axisU = pb.vec3(1, 0, 0);
-  scope.$l.axisV = pb.vec3(0, 1, 0);
-  scope
-    .$if(pb.equal(pb.abs(dir.x), scope.faceAxis), function () {
-      this.axisU = pb.vec3(0, 1, 0);
-      this.axisV = pb.vec3(0, 0, 1);
-    })
-    .$elseif(pb.equal(pb.abs(dir.y), scope.faceAxis), function () {
-      this.axisV = pb.vec3(0, 0, 1);
-    });
+  cubeFaceAxes(scope, dir);
   scope.$l.facePos = pb.vec2(pb.dot(dir, scope.axisU), pb.dot(dir, scope.axisV));
   scope.$l.faceDir = pb.sub(
     dir,
@@ -1044,6 +1082,27 @@ function averageCubeShadowWindow(
       );
     }
   );
+}
+
+/**
+ * Declares `faceAxis`, the distance along `dir` to the face of a cube map it is on, and `axisU` and
+ * `axisV`, the axes along that face.
+ *
+ * @internal
+ */
+export function cubeFaceAxes(scope: PBInsideFunctionScope, dir: PBShaderExp) {
+  const pb = scope.$builder;
+  scope.$l.faceAxis = largestComponent(scope, dir);
+  scope.$l.axisU = pb.vec3(1, 0, 0);
+  scope.$l.axisV = pb.vec3(0, 1, 0);
+  scope
+    .$if(pb.equal(pb.abs(dir.x), scope.faceAxis), function () {
+      this.axisU = pb.vec3(0, 1, 0);
+      this.axisV = pb.vec3(0, 0, 1);
+    })
+    .$elseif(pb.equal(pb.abs(dir.y), scope.faceAxis), function () {
+      this.axisV = pb.vec3(0, 0, 1);
+    });
 }
 
 function largestComponent(scope: PBInsideFunctionScope, v: PBShaderExp) {
@@ -1229,17 +1288,6 @@ export function filterShadowVSM(
       }
     }
   );
-  if (lightType === LIGHT_TYPE_POINT) {
-    pb.func('lib_filterPointShadowVSM', [pb.vec4('texCoord')], function () {
-      const lookup = (dir: PBShaderExp) =>
-        pb.getGlobalScope()[funcNameFilterShadowVSM](pb.vec4(dir, this.texCoord.w)) as PBShaderExp;
-      this.$if(pb.greaterThan(ShaderHelper.getShadowImplParams(this).x, 0), function () {
-        this.$return(averageCubeShadowWindow(this, this.texCoord.xyz, lookup));
-      });
-      this.$return(lookup(this.texCoord.xyz));
-    });
-    return pb.getGlobalScope().lib_filterPointShadowVSM(texCoord) as PBShaderExp;
-  }
   return pb.getGlobalScope()[funcNameFilterShadowVSM](texCoord, ...(cascade ? [cascade] : [])) as PBShaderExp;
 }
 
@@ -1322,28 +1370,6 @@ export function filterShadowESM(
       this.$return(this.shadow);
     }
   );
-  if (lightType === LIGHT_TYPE_POINT) {
-    const params = [pb.vec3('shadowVertex'), ...(depthBias ? [pb.float('depthBias')] : [])];
-    pb.func('lib_filterPointShadowESM', params, function () {
-      const lookup = (dir: PBShaderExp) =>
-        pb
-          .getGlobalScope()
-          [funcNameFilterShadowESM](dir, ...(depthBias ? [this.depthBias] : [])) as PBShaderExp;
-      this.$if(pb.greaterThan(ShaderHelper.getShadowImplParams(this).x, 0), function () {
-        // Its length is the depth to compare with
-        this.$l.distance = pb.length(this.shadowVertex);
-        this.$return(
-          averageCubeShadowWindow(this, this.shadowVertex, (dir) =>
-            lookup(pb.mul(pb.normalize(dir), this.distance) as PBShaderExp)
-          )
-        );
-      });
-      this.$return(lookup(this.shadowVertex));
-    });
-    return pb
-      .getGlobalScope()
-      .lib_filterPointShadowESM(shadowVertex, ...(depthBias ? [depthBias] : [])) as PBShaderExp;
-  }
   return pb
     .getGlobalScope()
     [
@@ -2039,6 +2065,9 @@ export function filterShadowPCSS(
               pb.add(pb.mul(this.tangent, this.duv.x), pb.mul(this.bitangent, this.duv.y))
             )
           );
+          this.$if(pb.greaterThan(this.PCSSminFilterRadius, 0), function () {
+            this.samplePointDir = snapToCubeShadowPattern(this, this.samplePointDir, this.i);
+          });
           this.shadow = pb.add(
             this.shadow,
             samplePointShadowPCFPCSS(
@@ -2133,6 +2162,20 @@ export function filterShadowPCSS(
           this.filterRadius
         );
         this.sampleCoord = pb.add(this.texCoord.xy, this.duv);
+        this.$if(pb.greaterThan(this.PCSSminFilterRadius, 0), function () {
+          this.sampleCoord = pb.mul(
+            pb.add(
+              snapToShadowPattern(
+                this,
+                pb.sub(pb.div(this.sampleCoord, this.shadowMapTexelSize), pb.vec2(0.5)) as PBShaderExp,
+                this.i
+              ),
+              pb.vec2(0.5)
+            ),
+            this.shadowMapTexelSize
+          );
+          this.duv = pb.sub(this.sampleCoord, this.texCoord.xy);
+        });
         this.compareDepth = receiverPlaneDepthBias
           ? pb.add(this.lightDepth, pb.dot(this.duv, this.receiverPlaneDepthBias.xy))
           : this.lightDepth;

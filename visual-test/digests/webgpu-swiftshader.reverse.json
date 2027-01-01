@@ -802,7 +802,7 @@
     "openpbr-transmission-shadow": {
       "accepted": {
         "win32-x64": [
-          "fa2570bd4e38de04cdea196dbdf7c76f"
+          "5bca56676a860942427db7e141375749"
         ]
       },
       "size": 512
@@ -810,7 +810,23 @@
     "openpbr-transmission-shadow-modes": {
       "accepted": {
         "win32-x64": [
-          "fb164a8cfd5ddf06280a13794410d78e"
+          "11f761cbb83dfdc0bf9a979ad182e87b"
+        ]
+      },
+      "size": 512
+    },
+    "openpbr-transmission-shadow-sun-esm": {
+      "accepted": {
+        "win32-x64": [
+          "44742b705d3c3751343fde045614b6d9"
+        ]
+      },
+      "size": 512
+    },
+    "openpbr-transmission-shadow-sun-pcss": {
+      "accepted": {
+        "win32-x64": [
+          "0b11bbbddda2b1d9d26585280fedf6b4"
         ]
       },
       "size": 512

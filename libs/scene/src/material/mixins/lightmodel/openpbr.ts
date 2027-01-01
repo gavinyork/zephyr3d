@@ -579,6 +579,9 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
         super.castsPartialShadow(ctx)
       );
     }
+    castsShadowAsBody() {
+      return !this.geometryThinWalled;
+    }
     /** The scene behind is drawn by the surface itself, out of a copy of what was drawn before it */
     needSceneColor() {
       return this.featureUsed<boolean>(FEATURE_TRANSMISSION) || super.needSceneColor();

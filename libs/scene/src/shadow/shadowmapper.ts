@@ -2420,9 +2420,10 @@ export class ShadowMapper extends Disposable {
       cache.partialCasters ||= renderPass.partialCasters;
     }
     this._impl!.partialCasters = cache ? cache.partialCasters : renderPass.partialCasters;
-    if (this._impl!.partialCasters && this._config.normalBias > 0) {
-      const scale = 1 + this._impl!.getPartialCasterReach() / this._config.normalBias;
-      shadowMapParams.depthBiasValues.forEach((values) => (values.y *= scale));
+    if (this._impl!.partialCasters) {
+      for (const values of shadowMapParams.depthBiasValues) {
+        this._impl!.adjustPartialCasterBias(values, this._config.normalBias);
+      }
     }
     this.postRenderShadowMap(shadowMapParams);
   }

@@ -43,7 +43,7 @@ export class PCFOPT extends ShadowImpl {
   getShadowMapBorder(_shadowMapParams: ShadowMapParams) {
     return this._kernelSize;
   }
-  getPartialCasterReach() {
+  protected getPartialCasterReach() {
     return 1;
   }
   getParams(out?: Vector4) {

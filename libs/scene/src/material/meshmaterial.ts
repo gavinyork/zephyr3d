@@ -950,6 +950,14 @@ export class MeshMaterial extends Material implements Clonable<MeshMaterial> {
     return false;
   }
   /**
+   * Whether the surfaces of this material bound bodies, whose two sides the light passes one after the
+   * other, rather than being sheets that may have only one. False by default. Only asked for where
+   * {@link MeshMaterial.castsPartialShadow} is true.
+   */
+  castsShadowAsBody(): boolean {
+    return false;
+  }
+  /**
    * Share of the light that one face of the surface keeps from passing in a shadow map. Shadows have
    * no colour. Only asked for where {@link MeshMaterial.castsPartialShadow} is true.
    *
@@ -1843,15 +1851,21 @@ export class MeshMaterial extends Material implements Clonable<MeshMaterial> {
           }
           if (shadowOpacity) {
             this.$l.dither = shadowDither.call(this, false);
-            // Light passes the two faces of a body one after the other: with the base 4 digits of the
-            // threshold swapped for one of them, the texels left open by both are the product of their
-            // shares
+            // Rounded to the nearest of the 16 levels there are. The two faces of a body, which are
+            // about as dark as each other, take their steps in turn: half as high, twice as many
+            const body = that.castsShadowAsBody();
+            this.$l.rounding = pb.float(body ? 1 / 64 : 1 / 32);
+            // Light passes two faces one after the other: with the base 4 digits of the threshold
+            // swapped for one of them, and moved on by half the range, the texels left open by both
+            // are close to the product of their shares
             this.$if(pb.not(this.$builtins.frontFacing), function () {
               this.$l.digit = pb.floor(pb.mul(this.dither, 4));
-              this.dither = pb.add(pb.sub(pb.mul(this.dither, 4), this.digit), pb.div(this.digit, 16));
+              this.dither = pb.fract(
+                pb.add(pb.sub(pb.mul(this.dither, 4), this.digit), pb.div(this.digit, 16), 0.5)
+              );
+              this.rounding = pb.float(body ? 3 / 64 : 1 / 32);
             });
-            // Rounded to the nearest of the 16 levels there are
-            this.$if(pb.lessThan(this.shadowOpacity, pb.add(this.dither, 1 / 32)), function () {
+            this.$if(pb.lessThan(this.shadowOpacity, pb.add(this.dither, this.rounding)), function () {
               pb.discard();
             });
           }

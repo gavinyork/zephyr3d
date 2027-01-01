@@ -43,24 +43,21 @@ export abstract class ShadowImpl {
     this._resourceDirty = true;
     this.partialCasters = false;
   }
-  /**
-   * How many texels further the lookups reach where {@link partialCasters} is set. The normal offset
-   * grows by as much, which keeps a surface from shadowing itself there.
-   */
-  getPartialCasterReach() {
+  /** How many texels further the lookups reach where {@link partialCasters} is set. */
+  protected getPartialCasterReach() {
     return 0;
   }
   /**
-   * Reach in texels of a blur of the shadow map. Its samples, evenly spaced, cover whole periods of the
-   * pattern of {@link partialCasters} where there are such casters, which the blur then leaves nothing of.
+   * Fits the biases to a map with {@link partialCasters}. The normal offset grows by as much as the
+   * lookups reach further, which keeps a surface from shadowing itself there.
+   *
+   * @param biasValues - Depth bias in x, distance of the normal offset in y
+   * @param normalBias - The offset in texels
    */
-  protected getBlurSize(blurSize: number, kernelSize: number) {
-    if (!this.partialCasters || kernelSize < 3) {
-      return blurSize;
+  adjustPartialCasterBias(biasValues: Vector4, normalBias: number) {
+    if (normalBias > 0) {
+      biasValues.y *= 1 + this.getPartialCasterReach() / normalBias;
     }
-    const period = (2 * (kernelSize - 1)) / kernelSize;
-    const count = Math.max(1, Math.round(blurSize / period));
-    return (count % kernelSize === 0 ? count + 1 : count) * period;
   }
   invalidateResource() {
     this._resourceDirty = true;
