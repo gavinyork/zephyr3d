@@ -2,6 +2,22 @@ import type { Texture2D } from '@zephyr3d/device';
 import { getDevice } from '../../app/api';
 
 const ggxLut: Map<number, Texture2D> = new Map();
+
+/** Cosine at which the F82-tint Fresnel takes its tint, 82 degrees (Kutz et al. 2021) */
+const F82_COS = 1 / 7;
+
+/**
+ * Directional albedo of the GGX lobe, by the cosine of the view (u) and the perceptual roughness (v).
+ *
+ * The albedo of a lobe with a given Fresnel is linear in these:
+ *
+ * - r: scale of F0
+ * - g: scale of F90, so r + g is the albedo of a lobe that reflects everything
+ * - b: scale of what F82-tint takes off at grazing angles. The factor is
+ *   (1 - tint) times Schlick's Fresnel at 82 degrees.
+ *
+ * @internal
+ */
 export function getGGXLUT(size: number): Texture2D {
   let lut = ggxLut.get(size);
   if (!lut) {
@@ -68,15 +84,6 @@ function createGGXLUT(size: number) {
         this.bitangent = pb.cross(this.normal, this.tangent);
         this.$return(pb.mat3(this.tangent, this.bitangent, this.normal));
       });
-      pb.func('D_Charlie', [pb.float('sheenRoughness'), pb.float('NdotH')], function () {
-        this.$l.roughness = pb.max(this.sheenRoughness, 0.000001);
-        this.$l.invR = pb.div(1, this.roughness);
-        this.$l.cos2h = pb.mul(this.NdotH, this.NdotH);
-        this.$l.sin2h = pb.sub(1, this.cos2h);
-        this.$return(
-          pb.div(pb.mul(pb.add(this.invR, 2), pb.pow(this.sin2h, pb.mul(this.invR, 0.5))), Math.PI * 2)
-        );
-      });
       pb.func('smithGGXCorrelated', [pb.float('NoV'), pb.float('NoL'), pb.float('roughness')], function () {
         this.$l.a2 = pb.mul(this.roughness, this.roughness, this.roughness, this.roughness);
         this.$l.GGXV = pb.mul(
@@ -89,105 +96,58 @@ function createGGXLUT(size: number) {
         );
         this.$return(pb.div(0.5, pb.add(this.GGXV, this.GGXL)));
       });
-      pb.func('V_Ashikhmin', [pb.float('NdotL'), pb.float('NdotV')], function () {
-        this.$return(
-          pb.clamp(
-            pb.div(1, pb.mul(pb.sub(pb.add(this.NdotL, this.NdotV), pb.mul(this.NdotL, this.NdotV)), 4)),
-            0,
-            1
+      pb.func('importanceSample', [pb.vec2('xi'), pb.vec3('normal'), pb.float('roughness')], function () {
+        this.$l.alphaRoughness = pb.mul(this.roughness, this.roughness);
+        this.$l.cosTheta = pb.clamp(
+          pb.sqrt(
+            pb.div(
+              pb.sub(1, this.xi.y),
+              pb.add(1, pb.mul(pb.sub(pb.mul(this.alphaRoughness, this.alphaRoughness), 1), this.xi.y))
+            )
+          ),
+          0,
+          1
+        );
+        this.$l.sinTheta = pb.sqrt(pb.sub(1, pb.mul(this.cosTheta, this.cosTheta)));
+        this.$l.phi = pb.mul(this.xi.x, Math.PI * 2);
+        this.$l.localSpaceDir = pb.normalize(
+          pb.vec3(
+            pb.mul(this.sinTheta, pb.cos(this.phi)),
+            pb.mul(this.sinTheta, pb.sin(this.phi)),
+            this.cosTheta
           )
         );
+        this.$return(pb.mul(this.generateTBN(this.normal), this.localSpaceDir));
       });
-      pb.func(
-        'importanceSample',
-        [
-          pb.vec2('xi'),
-          pb.vec3('normal'),
-          pb.float('roughness'),
-          pb.vec3('ggx').out(),
-          pb.vec3('charlie').out()
-        ],
-        function () {
-          this.$l.alphaRoughness = pb.mul(this.roughness, this.roughness);
-          this.$l.cosTheta = pb.clamp(
-            pb.sqrt(
-              pb.div(
-                pb.sub(1, this.xi.y),
-                pb.add(1, pb.mul(pb.sub(pb.mul(this.alphaRoughness, this.alphaRoughness), 1), this.xi.y))
-              )
-            ),
-            0,
-            1
-          );
-          this.$l.sinTheta = pb.sqrt(pb.sub(1, pb.mul(this.cosTheta, this.cosTheta)));
-          this.$l.phi = pb.mul(this.xi.x, Math.PI * 2);
-          this.$l.TBN = this.generateTBN(this.normal);
-          this.$l.localSpaceDir = pb.normalize(
-            pb.vec3(
-              pb.mul(this.sinTheta, pb.cos(this.phi)),
-              pb.mul(this.sinTheta, pb.sin(this.phi)),
-              this.cosTheta
-            )
-          );
-          this.ggx = pb.mul(this.TBN, this.localSpaceDir);
-          this.sinTheta = pb.pow(
-            this.xi.y,
-            pb.div(this.alphaRoughness, pb.add(pb.mul(this.alphaRoughness, 2), 1))
-          );
-          this.cosTheta = pb.sqrt(pb.sub(1, pb.mul(this.sinTheta, this.sinTheta)));
-          this.localSpaceDir = pb.normalize(
-            pb.vec3(
-              pb.mul(this.sinTheta, pb.cos(this.phi)),
-              pb.mul(this.sinTheta, pb.sin(this.phi)),
-              this.cosTheta
-            )
-          );
-          this.charlie = pb.mul(this.TBN, this.localSpaceDir);
-        }
-      );
       pb.func('integrateBRDF', [pb.float('NoV'), pb.float('roughness')], function () {
-        this.$l.V = pb.vec3(pb.sub(1, pb.mul(this.NoV, this.NoV)), 0, this.NoV);
+        this.$l.V = pb.vec3(pb.sqrt(pb.sub(1, pb.mul(this.NoV, this.NoV))), 0, this.NoV);
         this.$l.a = pb.float(0);
         this.$l.b = pb.float(0);
         this.$l.c = pb.float(0);
         this.$l.n = pb.vec3(0, 0, 1);
         this.$for(pb.int('i'), 0, SAMPLE_COUNT, function () {
           this.$l.xi = this.hammersley2d(this.i, SAMPLE_COUNT);
-          this.$l.ggxSample = pb.vec3();
-          this.$l.charlieSample = pb.vec3();
-          this.importanceSample(this.xi, this.n, this.roughness, this.ggxSample, this.charlieSample);
-          this.$l.ggxL = pb.normalize(pb.reflect(pb.neg(this.V), this.ggxSample.xyz));
-          this.$l.ggxNoL = pb.clamp(this.ggxL.z, 0, 1);
-          this.$l.ggxNoH = pb.clamp(this.ggxSample.z, 0, 1);
-          this.$l.ggxVoH = pb.clamp(pb.dot(this.V, this.ggxSample.xyz), 0, 1);
-          this.$l.charlieL = pb.normalize(pb.reflect(pb.neg(this.V), this.charlieSample.xyz));
-          this.$l.charlieNoL = pb.clamp(this.charlieL.z, 0, 1);
-          this.$l.charlieNoH = pb.clamp(this.charlieSample.z, 0, 1);
-          this.$l.charlieVoH = pb.clamp(pb.dot(this.V, this.charlieSample.xyz), 0, 1);
-          this.$if(pb.greaterThan(this.ggxNoL, 0), function () {
+          this.$l.H = this.importanceSample(this.xi, this.n, this.roughness);
+          this.$l.L = pb.normalize(pb.reflect(pb.neg(this.V), this.H));
+          this.$l.NoL = pb.clamp(this.L.z, 0, 1);
+          this.$l.NoH = pb.clamp(this.H.z, 0, 1);
+          this.$l.VoH = pb.clamp(pb.dot(this.V, this.H), 0, 1);
+          this.$if(pb.greaterThan(this.NoL, 0), function () {
             this.$l.pdf = pb.div(
-              pb.mul(
-                this.smithGGXCorrelated(this.NoV, this.ggxNoL, this.roughness),
-                this.ggxVoH,
-                this.ggxNoL
-              ),
-              this.ggxNoH
+              pb.mul(this.smithGGXCorrelated(this.NoV, this.NoL, this.roughness), this.VoH, this.NoL),
+              this.NoH
             );
-            this.$l.Fc = pb.pow(pb.sub(1, this.ggxVoH), 5);
+            this.$l.Fc = pb.pow(pb.sub(1, this.VoH), 5);
             this.a = pb.add(this.a, pb.mul(pb.sub(1, this.Fc), this.pdf));
             this.b = pb.add(this.b, pb.mul(this.Fc, this.pdf));
-          });
-          this.$if(pb.greaterThan(this.charlieNoL, 0), function () {
-            this.$l.sheenDistribution = this.D_Charlie(this.roughness, this.charlieNoH);
-            this.$l.sheenVis = this.V_Ashikhmin(this.charlieNoL, this.NoV);
-            this.c = pb.add(
-              this.c,
-              pb.mul(this.sheenVis, this.sheenDistribution, this.charlieNoL, this.charlieVoH)
-            );
+            this.c = pb.add(this.c, pb.mul(this.Fc, pb.sub(1, this.VoH), this.VoH, this.pdf));
           });
         });
         this.$return(
-          pb.div(pb.vec3(pb.mul(this.a, 4), pb.mul(this.b, 4), pb.mul(this.c, 8 * Math.PI)), SAMPLE_COUNT)
+          pb.div(
+            pb.mul(pb.vec3(this.a, this.b, pb.div(this.c, F82_COS * Math.pow(1 - F82_COS, 6))), 4),
+            SAMPLE_COUNT
+          )
         );
       });
       pb.main(function () {

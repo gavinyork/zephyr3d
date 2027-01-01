@@ -66,7 +66,7 @@ How much history TAA keeps for a pixel is decided by the material that pixel bel
 
 TAA averages what changes within a pixel, provided the samples of different frames are not too far apart. On smooth thin rods, wires, bevelled edges and distant small spheres, the surface normal turns through a wide angle within one pixel: one frame catches the highlight and the next misses it, the brightness differs enormously, TAA cannot average it out, and it shows as flickering sparkles.
 
-`specularAntiAliasing` on PBR materials (`PBRMetallicRoughnessMaterial`, `PBRSpecularGlossinessMaterial`) raises the roughness by how fast the vertex normal changes between neighbouring pixels: where the surface curves faster than a pixel can show, the highlight is widened and dimmed, and no longer flickers. Flat and gently curved surfaces are unaffected, and the same rail stays sharp close up and softens only in the distance. The clearcoat roughness is raised the same way.
+`specularAntiAliasing` on PBR materials (`PBRMetallicRoughnessMaterial`, `PBRSpecularGlossinessMaterial`, `OpenPBRMaterial`) raises the roughness by how fast the vertex normal changes between neighbouring pixels: where the surface curves faster than a pixel can show, the highlight is widened and dimmed, and no longer flickers. Flat and gently curved surfaces are unaffected, and the same rail stays sharp close up and softens only in the distance. The clearcoat roughness is raised the same way.
 
 - **New materials have it on**. Materials saved before it existed load with it off and keep their look; turn it on in the editor with the material property **SpecularAntiAliasing**.
 - It does not depend on TAA, and also reduces highlight aliasing without it.

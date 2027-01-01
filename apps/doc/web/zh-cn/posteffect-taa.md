@@ -66,7 +66,7 @@ TAA 每个像素保留多少历史，由该像素所属材质决定。`MeshMater
 
 TAA 能平均掉像素内的变化，但前提是各帧的样本差得不太远。光滑的细杆、电线、倒角边、远处的小球，表面法线在一个像素内转过很大角度，这一帧采到高光、下一帧采不到，亮度相差悬殊，TAA 平均不掉，就成了闪烁的亮点。
 
-PBR 材质（`PBRMetallicRoughnessMaterial`、`PBRSpecularGlossinessMaterial`）的 `specularAntiAliasing` 按顶点法线在相邻像素间的变化提高粗糙度：表面弯曲得比一个像素能表现的更快的地方，高光被展宽、变暗，不再闪烁。平面和平缓的曲面不受影响；同一根横杆在近处仍然锐利，只有到了远处才变柔。清漆层的粗糙度同样处理。
+PBR 材质（`PBRMetallicRoughnessMaterial`、`PBRSpecularGlossinessMaterial`、`OpenPBRMaterial`）的 `specularAntiAliasing` 按顶点法线在相邻像素间的变化提高粗糙度：表面弯曲得比一个像素能表现的更快的地方，高光被展宽、变暗，不再闪烁。平面和平缓的曲面不受影响；同一根横杆在近处仍然锐利，只有到了远处才变柔。清漆层的粗糙度同样处理。
 
 - **新建的材质默认开启**。在它出现之前保存的材质加载后是关闭的，保持原来的外观；需要时在编辑器材质属性 **SpecularAntiAliasing** 中打开。
 - 它不依赖 TAA：没有 TAA 时也能减轻高光锯齿。

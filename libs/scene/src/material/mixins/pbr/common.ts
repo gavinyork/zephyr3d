@@ -11,16 +11,14 @@ import type { Immutable, Nullable } from '@zephyr3d/base';
 import { Vector3 } from '@zephyr3d/base';
 import { Vector4 } from '@zephyr3d/base';
 import type { DrawContext } from '../../../render';
-import { getGGXLUT } from '../../../utility/textures/ggxlut';
 import { getSheenLUT } from '../../../utility/textures/sheenlut';
-import { getLTCLUT } from '../../../utility/textures/ltclut';
 import { evaluateLTCRectLightTerms } from '../../../shaders/ltc_rect';
 import type { TextureMixinInstanceTypes } from '../texture';
 import { mixinTextureProps } from '../texture';
 import { ShaderHelper } from '../../shader/helper';
-import { MaterialVaryingFlags, RENDER_PASS_TYPE_LIGHT } from '../../../values';
-import type { IMixinPBRBRDF } from './brdf';
-import { mixinPBRBRDF } from './brdf';
+import { RENDER_PASS_TYPE_LIGHT } from '../../../values';
+import type { IMixinPBRSurface } from './surface';
+import { mixinPBRSurface } from './surface';
 
 /**
  * Interface for common PBR mixin
@@ -29,12 +27,6 @@ import { mixinPBRBRDF } from './brdf';
  */
 export type IMixinPBRCommon = {
   ior: number;
-  emissiveColor: Vector3;
-  emissiveStrength: number;
-  emissiveLuminance: number;
-  emissiveExposureWeight: number;
-  occlusionStrength: number;
-  rectSpecularScale: number;
   transmission: boolean;
   transmissionFactor: number;
   thicknessFactor: number;
@@ -53,7 +45,6 @@ export type IMixinPBRCommon = {
   iridescenceThicknessMax: number;
   foliageTransmission: boolean;
   foliageTransmissionColor: Vector3;
-  specularAntiAliasing: boolean;
   getCommonData(
     scope: PBInsideFunctionScope,
     albedo: PBShaderExp,
@@ -79,7 +70,6 @@ export type IMixinPBRCommon = {
     albedo: PBShaderExp,
     TBN: PBShaderExp
   ): void;
-  calculateEmissiveColor(scope: PBInsideFunctionScope): PBShaderExp;
   getF0(scope: PBInsideFunctionScope): PBShaderExp;
   getSheenAlbedoScaling(
     scope: PBInsideFunctionScope,
@@ -129,8 +119,6 @@ export type IMixinPBRCommon = {
   ): void;
 } & TextureMixinInstanceTypes<
   [
-    'occlusion',
-    'emissive',
     'sheenColor',
     'sheenRoughness',
     'clearcoatIntensity',
@@ -143,7 +131,7 @@ export type IMixinPBRCommon = {
     'foliageTransmission'
   ]
 > &
-  IMixinPBRBRDF;
+  IMixinPBRSurface;
 
 /**
  * PBR common stuff mixin
@@ -158,9 +146,7 @@ export function mixinPBRCommon<T extends typeof MeshMaterial>(BaseCls: T) {
   }
   const S = applyMaterialMixins(
     BaseCls,
-    mixinPBRBRDF,
-    mixinTextureProps('occlusion'),
-    mixinTextureProps('emissive'),
+    mixinPBRSurface,
     mixinTextureProps('sheenColor'),
     mixinTextureProps('sheenRoughness'),
     mixinTextureProps('clearcoatIntensity'),
@@ -177,39 +163,10 @@ export function mixinPBRCommon<T extends typeof MeshMaterial>(BaseCls: T) {
   let FEATURE_TRANSMISSION = 0;
   let FEATURE_IRIDESCENCE = 0;
   let FEATURE_FOLIAGE_TRANSMISSION = 0;
-  let FEATURE_SPECULAR_AA = 0;
-
-  const EMISSIVE_COLOR_UNIFORM = S.defineInstanceUniform('emissiveColor', 'rgb', 'EmissiveColor');
-  const EMISSIVE_STRENGTH_UNIFORM = S.defineInstanceUniform('emissiveStrength', 'float', 'EmissiveStrength');
-  const EMISSIVE_LUMINANCE_UNIFORM = S.defineInstanceUniform(
-    'emissiveLuminance',
-    'float',
-    'EmissiveLuminance'
-  );
-  const EMISSIVE_EXPOSURE_WEIGHT_UNIFORM = S.defineInstanceUniform(
-    'emissiveExposureWeight',
-    'float',
-    'EmissiveExposureWeight'
-  );
-  const RECT_SPECULAR_SCALE_UNIFORM = S.defineInstanceUniform(
-    'rectSpecularScale',
-    'float',
-    'RectSpecularScale'
-  );
 
   const cls = class extends S {
     static readonly pbrCommonMixed = true;
-    /** The split-sum environment specular can be resolved by SSR. @internal */
-    supportsSSR() {
-      return true;
-    }
     private readonly _f0: Vector4;
-    private readonly _emissiveColor: Vector3;
-    private _emissiveStrength: number;
-    private _emissiveLuminance: number;
-    private _emissiveExposureWeight: number;
-    private _occlusionStrength: number;
-    private _rectSpecularScale: number;
     private readonly _sheenFactor: Vector4;
     private readonly _clearcoatFactor: Vector4;
     private _transmissionFactor: number;
@@ -221,15 +178,6 @@ export function mixinPBRCommon<T extends typeof MeshMaterial>(BaseCls: T) {
     constructor() {
       super();
       this._f0 = new Vector4(0.04, 0.04, 0.04, 1.5);
-      this._occlusionStrength = 1;
-      this._emissiveColor = new Vector3(0, 0, 0);
-      this._emissiveStrength = 1;
-      // 1000 cd/m² is a lit-display-class emitter: clearly visible at interior exposures and still
-      // readable under the Sunny-16 default, unlike the 1 nit that `emissiveStrength` would mean.
-      this._emissiveLuminance = 1000;
-      // Default 1: emissive is a photometric luminance that follows camera exposure, like Filament.
-      this._emissiveExposureWeight = 1;
-      this._rectSpecularScale = 1;
       this._sheenFactor = Vector4.zero();
       this._clearcoatFactor = new Vector4(0, 0, 1, 0);
       this._transmissionFactor = 0;
@@ -238,9 +186,6 @@ export function mixinPBRCommon<T extends typeof MeshMaterial>(BaseCls: T) {
       this._attenuationDistance = 99999;
       this._iridescenceFactor = new Vector4(0, 1.3, 100, 400);
       this._foliageTransmissionColor = new Vector3(0.4, 0.6, 0.1);
-      // On for new materials; deserialization defaults it off, so materials saved before it
-      // existed keep their look.
-      this.specularAntiAliasing = true;
     }
     copyFrom(other: this) {
       super.copyFrom(other);
@@ -253,12 +198,6 @@ export function mixinPBRCommon<T extends typeof MeshMaterial>(BaseCls: T) {
       this.iridescenceIor = other.iridescenceIor;
       this.iridescenceThicknessMin = other.iridescenceThicknessMin;
       this.iridescenceThicknessMax = other.iridescenceThicknessMax;
-      this.occlusionStrength = other.occlusionStrength;
-      this.rectSpecularScale = other.rectSpecularScale;
-      this.emissiveColor = other.emissiveColor;
-      this.emissiveStrength = other.emissiveStrength;
-      this.emissiveLuminance = other.emissiveLuminance;
-      this.emissiveExposureWeight = other.emissiveExposureWeight;
       this.transmission = other.transmission;
       this.iridescence = other.iridescence;
       this.clearcoat = other.clearcoat;
@@ -269,18 +208,6 @@ export function mixinPBRCommon<T extends typeof MeshMaterial>(BaseCls: T) {
       this.sheenRoughnessFactor = other.sheenRoughnessFactor;
       this.foliageTransmission = other.foliageTransmission;
       this.foliageTransmissionColor = other.foliageTransmissionColor;
-      this.specularAntiAliasing = other.specularAntiAliasing;
-    }
-    /**
-     * Whether the roughness is raised where the geometric normal changes quickly between
-     * neighbouring pixels, so that highlights on thin or tightly curved parts do not sparkle
-     * and flicker under jitter (geometric specular antialiasing)
-     */
-    get specularAntiAliasing() {
-      return this.featureUsed<boolean>(FEATURE_SPECULAR_AA);
-    }
-    set specularAntiAliasing(val) {
-      this.useFeature(FEATURE_SPECULAR_AA, !!val);
     }
     /**
      * Whether light passes through the surface from behind, as through leaves (two-sided
@@ -398,125 +325,6 @@ export function mixinPBRCommon<T extends typeof MeshMaterial>(BaseCls: T) {
         this.uniformChanged();
       }
     }
-    get occlusionStrength() {
-      return this._occlusionStrength;
-    }
-    set occlusionStrength(val) {
-      if (val !== this._occlusionStrength) {
-        this._occlusionStrength = val;
-        this.uniformChanged();
-      }
-    }
-    /**
-     * Artistic multiplier on the rect-light specular term.
-     *
-     * @remarks
-     * 1 is neutral and physically correct: the LTC integral is already normalized, so the default
-     * needs no calibration fudge in either lighting mode.
-     */
-    get rectSpecularScale() {
-      return this._rectSpecularScale;
-    }
-    set rectSpecularScale(val) {
-      if (val !== this._rectSpecularScale) {
-        this._rectSpecularScale = val;
-        this.uniformChanged();
-      }
-    }
-    get emissiveColor(): Immutable<Vector3> {
-      return this._emissiveColor;
-    }
-    set emissiveColor(val: Immutable<Vector3>) {
-      if (
-        val.x !== this._emissiveColor.x ||
-        val.y !== this._emissiveColor.y ||
-        val.z !== this._emissiveColor.z
-      ) {
-        this._emissiveColor.set(val);
-        this.uniformChanged();
-      }
-    }
-    /**
-     * Display-referred multiplier on {@link emissiveColor}, used by legacy lighting.
-     *
-     * @remarks
-     * This is the glTF authoring quantity (`KHR_materials_emissive_strength`) and is unitless: the
-     * product with {@link emissiveColor} lands directly in the render target. Physical lighting
-     * ignores it and uses {@link emissiveLuminance} instead, exactly as a light's unitless
-     * `intensity` gives way to its photometric counterpart.
-     */
-    get emissiveStrength() {
-      return this._emissiveStrength;
-    }
-    set emissiveStrength(val) {
-      if (this._emissiveStrength !== val) {
-        this._emissiveStrength = val;
-        this.uniformChanged();
-      }
-    }
-    /**
-     * Multiplier on {@link emissiveColor} used by physical lighting. Legacy ignores it and uses
-     * {@link emissiveStrength}.
-     *
-     * @remarks
-     * The physical counterpart of {@link emissiveStrength}, mirroring how
-     * {@link DirectionalLight.illuminance} and {@link RectLight.luminance} shadow a light's unitless
-     * `intensity`. Keeping the two separate means switching {@link Scene.lightingMode} never
-     * reinterprets one authored number as two different quantities.
-     *
-     * **Its unit depends on {@link emissiveExposureWeight}**, because the shaded value is
-     * `emissiveColor * emissiveLuminance * mix(1, cameraExposure, emissiveExposureWeight)`:
-     *
-     * - At weight 1 (the constructor default) this is a photometric luminance in cd/m² (nit).
-     *   Anchors: an office display is 200-1000, a lit interior wall a few hundred, an overcast sky
-     *   ~2000, a neon sign 5,000-20,000. The default is 1000. Values around 1 are genuinely
-     *   invisible, since a sunlit white surface is ~25,000 cd/m².
-     * - At weight 0 the camera exposure cancels out and this is a display-referred multiplier
-     *   landing straight in the render target, so the useful range is around [0, 1] and 1 is very
-     *   bright. **Materials imported from glTF/FBX are in this state**: the importer writes weight 0
-     *   to preserve glTF's display-referred emissive, matching Filament's gltfio. Raise the weight
-     *   to 1 (and rescale to nits) to author such a material photometrically.
-     */
-    get emissiveLuminance() {
-      return this._emissiveLuminance;
-    }
-    set emissiveLuminance(val) {
-      const luminance = Math.max(0, val);
-      if (this._emissiveLuminance !== luminance) {
-        this._emissiveLuminance = luminance;
-        this.uniformChanged();
-      }
-    }
-    /**
-     * How strongly the emissive term follows the camera exposure, in [0, 1].
-     *
-     * @remarks
-     * Mirrors Filament's `emissive.w`: the emitter is attenuated by
-     * `mix(1, cameraExposure, emissiveExposureWeight)`.
-     *
-     * At 1, the constructor default, {@link emissiveLuminance} is read as the cd/m² value it claims
-     * to be: a neon sign keeps a constant real-world brightness and darkens as the camera stops
-     * down, like every other lit surface.
-     *
-     * At 0 the exposure cancels out of the product and {@link emissiveLuminance} becomes a
-     * display-referred multiplier instead — bright at 1, and completely unresponsive to aperture,
-     * shutter and ISO. That is what a UI-like overlay wants, and what glTF content expects, so
-     * {@link Model} writes 0 on every imported material (Filament's gltfio writes `emissive.w = 0`
-     * for the same reason). Keep this in mind when an imported emitter looks far brighter than an
-     * authored one at the same {@link emissiveLuminance}.
-     *
-     * Has no effect in legacy lighting, where the pre-exposure is always 1.
-     */
-    get emissiveExposureWeight() {
-      return this._emissiveExposureWeight;
-    }
-    set emissiveExposureWeight(val) {
-      const weight = Math.max(0, Math.min(1, val));
-      if (this._emissiveExposureWeight !== weight) {
-        this._emissiveExposureWeight = weight;
-        this.uniformChanged();
-      }
-    }
     get transmission() {
       return this.featureUsed<boolean>(FEATURE_TRANSMISSION);
     }
@@ -579,34 +387,11 @@ export function mixinPBRCommon<T extends typeof MeshMaterial>(BaseCls: T) {
         this.uniformChanged();
       }
     }
-    vertexShader(scope: PBFunctionScope) {
-      super.vertexShader(scope);
-      if (this.needFragmentColor() && this.drawContext.materialFlags & MaterialVaryingFlags.INSTANCING) {
-        scope.$outputs.zEmissiveColor = this.getInstancedUniform(scope, EMISSIVE_COLOR_UNIFORM);
-        scope.$outputs.zEmissiveStrength = this.getInstancedUniform(scope, EMISSIVE_STRENGTH_UNIFORM);
-        scope.$outputs.zEmissiveLuminance = this.getInstancedUniform(scope, EMISSIVE_LUMINANCE_UNIFORM);
-        scope.$outputs.zEmissiveExposureWeight = this.getInstancedUniform(
-          scope,
-          EMISSIVE_EXPOSURE_WEIGHT_UNIFORM
-        );
-        scope.$outputs.zRectSpecularScale = this.getInstancedUniform(scope, RECT_SPECULAR_SCALE_UNIFORM);
-      }
-    }
     fragmentShader(scope: PBFunctionScope) {
       const pb = scope.$builder;
       super.fragmentShader(scope);
       if (this.needFragmentColor()) {
         scope.zF0 = pb.vec4().uniform(2);
-        if (!(this.drawContext.materialFlags & MaterialVaryingFlags.INSTANCING)) {
-          scope.zEmissiveColor = pb.vec3().uniform(2);
-          scope.zEmissiveStrength = pb.float().uniform(2);
-          scope.zEmissiveLuminance = pb.float().uniform(2);
-          scope.zEmissiveExposureWeight = pb.float().uniform(2);
-          scope.zRectSpecularScale = pb.float().uniform(2);
-        }
-        if (this.hasOcclusionTexture()) {
-          scope.zOcclusionStrength = pb.float().uniform(2);
-        }
         if (this.sheen) {
           scope.zSheenFactor = pb.vec4().uniform(2);
           scope.zSheenLut = pb.tex2D().uniform(2);
@@ -626,10 +411,6 @@ export function mixinPBRCommon<T extends typeof MeshMaterial>(BaseCls: T) {
         if (this.foliageTransmission) {
           scope.zFoliageTransmissionColor = pb.vec3().uniform(2);
         }
-        if (this.drawContext.drawEnvLight || this.showsSceneBehind(this.drawContext)) {
-          scope.zGGXLut = pb.tex2D().uniform(2);
-        }
-        scope.zLTCLut = pb.tex2DArray().uniform(2);
       }
     }
     needSceneColor() {
@@ -639,16 +420,6 @@ export function mixinPBRCommon<T extends typeof MeshMaterial>(BaseCls: T) {
       super.applyUniformValues(bindGroup, ctx, pass);
       if (this.needFragmentColor(ctx)) {
         bindGroup.setValue('zF0', this._f0);
-        if (!(ctx.materialFlags & MaterialVaryingFlags.INSTANCING)) {
-          bindGroup.setValue('zEmissiveColor', this._emissiveColor);
-          bindGroup.setValue('zEmissiveStrength', this._emissiveStrength);
-          bindGroup.setValue('zEmissiveLuminance', this._emissiveLuminance);
-          bindGroup.setValue('zEmissiveExposureWeight', this._emissiveExposureWeight);
-          bindGroup.setValue('zRectSpecularScale', this._rectSpecularScale);
-        }
-        if (this.hasOcclusionTexture()) {
-          bindGroup.setValue('zOcclusionStrength', this._occlusionStrength);
-        }
         if (this.sheen) {
           bindGroup.setValue('zSheenFactor', this._sheenFactor);
           bindGroup.setTexture('zSheenLut', getSheenLUT(64));
@@ -668,11 +439,10 @@ export function mixinPBRCommon<T extends typeof MeshMaterial>(BaseCls: T) {
         if (this.foliageTransmission) {
           bindGroup.setValue('zFoliageTransmissionColor', this._foliageTransmissionColor);
         }
-        if (ctx.drawEnvLight || this.showsSceneBehind(ctx)) {
-          bindGroup.setTexture('zGGXLut', getGGXLUT(1024));
-        }
-        bindGroup.setTexture('zLTCLut', getLTCLUT());
       }
+    }
+    usesGGXLUT(ctx: DrawContext) {
+      return super.usesGGXLUT(ctx) || this.showsSceneBehind(ctx);
     }
     getF0(scope: PBInsideFunctionScope) {
       return scope.zF0 as PBShaderExp;
@@ -723,27 +493,14 @@ export function mixinPBRCommon<T extends typeof MeshMaterial>(BaseCls: T) {
       albedo: PBShaderExp,
       TBN: PBShaderExp
     ) {
-      const pb = scope.$builder;
       scope.$l.captureData = this.getCommonData(scope, albedo, normal, viewVec, TBN);
-      // As the indirect lighting takes it, see indirectLighting
-      if (this.hasOcclusionTexture()) {
-        scope.$l.captureOcclusion = pb.add(
-          pb.mul(scope.zOcclusionStrength, pb.sub(this.sampleOcclusionTexture(scope).r, 1)),
-          1
-        );
-      } else {
-        scope.$l.captureOcclusion = pb.float(1);
-      }
-      const customOcclusion = this.getAmbientOcclusionFactor(scope);
-      if (customOcclusion) {
-        scope.captureOcclusion = pb.mul(scope.captureOcclusion, customOcclusion);
-      }
+      const occlusion = this.calculateCaptureOcclusion(scope);
       this.outputSurfaceCapture(
         scope,
         worldPos,
         albedo,
         normal,
-        scope.captureOcclusion,
+        occlusion,
         scope.captureData.roughness,
         scope.captureData.metallic
       );
@@ -765,20 +522,12 @@ export function mixinPBRCommon<T extends typeof MeshMaterial>(BaseCls: T) {
           this.$l.data = that.getCommonDatasStruct(this)();
           that.calculateCommonData(this, this.albedo, this.normal, this.viewVec, this.TBN, this.data);
           if (that.specularAntiAliasing) {
-            // Roughness floor from the screen-space curvature of the geometric normal, the
-            // interpolated vertex normal without normal mapping. Applied after the whole
-            // calculateCommonData chain, since some light models set the roughness only after
-            // calling up to here.
-            this.$l.dNdx = pb.dpdx(this.TBN[2]);
-            this.$l.dNdy = pb.dpdy(this.TBN[2]);
-            this.$l.geometricAARoughness = pb.clamp(
-              pb.pow(pb.max(pb.dot(this.dNdx, this.dNdx), pb.dot(this.dNdy, this.dNdy)), 0.333),
-              0,
-              1
-            );
-            this.data.roughness = pb.max(this.data.roughness, this.geometricAARoughness);
+            // After the whole calculateCommonData chain, since some light models set the roughness
+            // only after calling up to here
+            const roughnessFloor = that.calculateGeometricRoughness(this, this.TBN[2]);
+            this.data.roughness = pb.max(this.data.roughness, roughnessFloor);
             if (that.clearcoat) {
-              this.data.ccFactor.y = pb.max(this.data.ccFactor.y, this.geometricAARoughness);
+              this.data.ccFactor.y = pb.max(this.data.ccFactor.y, roughnessFloor);
             }
           }
           this.$return(this.data);
@@ -880,28 +629,6 @@ export function mixinPBRCommon<T extends typeof MeshMaterial>(BaseCls: T) {
         );
       }
     }
-    getEmissiveColor(scope: PBInsideFunctionScope) {
-      const instancing = !!(this.drawContext.materialFlags & MaterialVaryingFlags.INSTANCING);
-      return (instancing ? scope.$inputs.zEmissiveColor : scope.zEmissiveColor) as PBShaderExp;
-    }
-    getEmissiveLuminance(scope: PBInsideFunctionScope) {
-      const instancing = !!(this.drawContext.materialFlags & MaterialVaryingFlags.INSTANCING);
-      return (instancing ? scope.$inputs.zEmissiveLuminance : scope.zEmissiveLuminance) as PBShaderExp;
-    }
-    getEmissiveStrength(scope: PBInsideFunctionScope) {
-      const instancing = !!(this.drawContext.materialFlags & MaterialVaryingFlags.INSTANCING);
-      return (instancing ? scope.$inputs.zEmissiveStrength : scope.zEmissiveStrength) as PBShaderExp;
-    }
-    getEmissiveExposureWeight(scope: PBInsideFunctionScope) {
-      const instancing = !!(this.drawContext.materialFlags & MaterialVaryingFlags.INSTANCING);
-      return (
-        instancing ? scope.$inputs.zEmissiveExposureWeight : scope.zEmissiveExposureWeight
-      ) as PBShaderExp;
-    }
-    getRectSpecularScale(scope: PBInsideFunctionScope) {
-      const instancing = !!(this.drawContext.materialFlags & MaterialVaryingFlags.INSTANCING);
-      return (instancing ? scope.$inputs.zRectSpecularScale : scope.zRectSpecularScale) as PBShaderExp;
-    }
     private needsSSSTransmissionData() {
       return (
         !!(this as { subsurfaceProfile?: unknown }).subsurfaceProfile &&
@@ -922,30 +649,6 @@ export function mixinPBRCommon<T extends typeof MeshMaterial>(BaseCls: T) {
     }
     private needsTransmissionData() {
       return this.transmission || this.needsSSSTransmissionData();
-    }
-    calculateEmissiveColor(scope: PBInsideFunctionScope) {
-      const pb = scope.$builder;
-      // Legacy multiplies by the unitless emissiveStrength, physical by the cd/m² emissiveLuminance.
-      // Same split as a light's `intensity` vs `illuminance`/`luminance`, so switching lightingMode
-      // never reinterprets one authored number as two different quantities. Safe to branch here
-      // because emissive is only evaluated in the light pass, whose program hash includes
-      // lightingMode (see LightPass._getGlobalBindGroupHash).
-      const strength =
-        this.drawContext.scene.lightingMode === 'physical'
-          ? this.getEmissiveLuminance(scope)
-          : this.getEmissiveStrength(scope);
-      const base = this.emissiveTexture
-        ? pb.mul(this.sampleEmissiveTexture(scope).rgb, this.getEmissiveColor(scope), strength)
-        : pb.mul(this.getEmissiveColor(scope), strength);
-      // Filament's emissive attenuation: mix(1, exposure, exposureWeight). Lights are pre-exposed on
-      // the CPU, but a material-authored emitter is not, so it is exposed here. In legacy the
-      // pre-exposure is 1, which leaves this a no-op regardless of the weight.
-      const attenuation = pb.mix(
-        pb.float(1),
-        ShaderHelper.getPreExposureUniform(scope),
-        this.getEmissiveExposureWeight(scope)
-      );
-      return pb.mul(base, attenuation) as PBShaderExp;
     }
     getSheenAlbedoScaling(
       scope: PBInsideFunctionScope,
@@ -1870,67 +1573,14 @@ export function mixinPBRCommon<T extends typeof MeshMaterial>(BaseCls: T) {
           }
           const envLightStrength = ShaderHelper.getEnvLightStrength(this);
           const envLightSpecularStrength = ShaderHelper.getEnvLightSpecularStrength(this);
-          if (that.hasOcclusionTexture()) {
-            const occlusionSample = that.sampleOcclusionTexture(this).r;
-            this.$l.ambientOcclusion = pb.add(pb.mul(this.zOcclusionStrength, pb.sub(occlusionSample, 1)), 1);
-            this.$l.occlusion = pb.mul(this.ambientOcclusion, envLightStrength);
-          } else {
-            this.$l.ambientOcclusion = pb.float(1);
-            this.$l.occlusion = envLightStrength;
-          }
-          const customOcclusion = that.getAmbientOcclusionFactor(this);
-          if (customOcclusion) {
-            this.$l.customOcclusion = customOcclusion;
-            this.ambientOcclusion = pb.mul(this.ambientOcclusion, this.customOcclusion);
-            this.occlusion = pb.mul(this.occlusion, this.customOcclusion);
-          }
-          // See LitMaterial.getScreenAmbientOcclusion
-          const screenAO = ctx.screenSpaceAO ? ShaderHelper.sampleScreenAO(this) : null;
-          if (screenAO) {
-            // The occlusion map and the screen-space occlusion mostly see the same creases:
-            // the stronger one wins rather than darkening them twice
-            this.ambientOcclusion = pb.min(this.ambientOcclusion, screenAO);
-            this.occlusion = pb.mul(this.ambientOcclusion, envLightStrength);
-          }
-          const hasOcclusion = that.hasOcclusionTexture() || !!customOcclusion || !!screenAO;
-          this.$l.NoV = pb.clamp(pb.dot(this.normal, this.viewVec), 0.0001, 1);
-          // Irradiance already carries the environment strength; only specular takes it here.
-          // The diffuse occlusion takes back the light bouncing in from the occluders, the
-          // specular one goes by the clearance of the reflection lobe.
-          if (hasOcclusion) {
-            this.$l.diffuseOcclusion = ShaderHelper.aoMultiBounce(
-              this,
-              this.ambientOcclusion,
-              this.data.diffuse.rgb
-            );
-            this.$l.specularOcclusion = ShaderHelper.specularOcclusion(
-              this,
-              this.NoV,
-              this.data.roughness,
-              this.ambientOcclusion
-            );
-          } else {
-            this.$l.diffuseOcclusion = this.ambientOcclusion;
-            this.$l.specularOcclusion = this.ambientOcclusion;
-          }
-          // Light through the surface from behind: the sky light reaching its back comes through
-          // it, so the irradiance at -N is wanted too, read in the same walk over the probes
-          const subsurfaceColor = ctx.env!.light.envLight.hasIrradiance()
-            ? that.getSubsurfaceColor(this)
-            : null;
-          // The probes sampled once, for the sky's specular occlusion and the irradiance below,
-          // unless the material has them sampled ahead
-          const probes =
-            that.getProbeSample(this, this.viewVec) ??
-            ctx.env!.light.envLight.sampleProbes(this, this.normal, ctx, !!subsurfaceColor);
-          // Darkens sky reflection where probes see little sky; not what SSR rays hit
-          this.$l.skySpecularOcclusion = ctx.env!.light.envLight.getSkySpecularOcclusion(
+          // Also leaves NoV, occlusion, diffuseOcclusion, specularOcclusion and
+          // skySpecularOcclusion in variables
+          const { probes, subsurfaceColor } = that.prepareIndirectLighting(
             this,
             this.normal,
-            this.NoV,
+            this.viewVec,
             this.data.roughness,
-            ctx,
-            probes
+            this.data.diffuse.rgb
           );
           if (that.sheen) {
             this.$l.sheenLutSample = pb.clamp(
@@ -2172,6 +1822,5 @@ export function mixinPBRCommon<T extends typeof MeshMaterial>(BaseCls: T) {
   FEATURE_TRANSMISSION = cls.defineFeature();
   FEATURE_IRIDESCENCE = cls.defineFeature();
   FEATURE_FOLIAGE_TRANSMISSION = cls.defineFeature();
-  FEATURE_SPECULAR_AA = cls.defineFeature();
   return cls;
 }

@@ -193,6 +193,7 @@ type MaterialClass =
   | 'HairMaterial'
   | 'PBRMetallicRoughnessMaterial'
   | 'PBRSpecularGlossinessMaterial'
+  | 'OpenPBRMaterial'
   | 'StandardSpriteMaterial';
 
 const builtinMaterials: Record<MaterialClass, string> = {
@@ -202,7 +203,8 @@ const builtinMaterials: Record<MaterialClass, string> = {
   HairMaterial: '/assets/@builtins/materials/hair.zmtl',
   StandardSpriteMaterial: '/assets/@builtins/materials/sprite_std.zmtl',
   PBRMetallicRoughnessMaterial: '/assets/@builtins/materials/pbr_metallic_roughness.zmtl',
-  PBRSpecularGlossinessMaterial: '/assets/@builtins/materials/pbr_specular_glossiness.zmtl'
+  PBRSpecularGlossinessMaterial: '/assets/@builtins/materials/pbr_specular_glossiness.zmtl',
+  OpenPBRMaterial: '/assets/@builtins/materials/openpbr.zmtl'
 };
 
 interface BridgeRequest {
@@ -3268,6 +3270,11 @@ ${err.stack}`
               immutable: true
             },
             {
+              path: '/assets/@builtins/materials/openpbr.zmtl',
+              type: 'openpbr',
+              immutable: true
+            },
+            {
               path: '/assets/@builtins/materials/sprite_std.zmtl',
               type: 'sprite_standard',
               immutable: true
@@ -4709,7 +4716,8 @@ ${err.stack}`
         'HairMaterial',
         'StandardSpriteMaterial',
         'PBRMetallicRoughnessMaterial',
-        'PBRSpecularGlossinessMaterial'
+        'PBRSpecularGlossinessMaterial',
+        'OpenPBRMaterial'
       ];
       return classes;
     }

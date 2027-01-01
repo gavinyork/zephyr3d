@@ -49,6 +49,12 @@ export type IMixinPBRBRDF = {
     TBN: PBShaderExp,
     angle: PBShaderExp
   ): PBShaderExp;
+  getTangentTowards(
+    scope: PBInsideFunctionScope,
+    normal: PBShaderExp,
+    TBN: PBShaderExp,
+    direction: PBShaderExp
+  ): PBShaderExp;
 };
 
 /**
@@ -184,7 +190,9 @@ export function mixinPBRBRDF<T extends typeof MeshMaterial>(BaseCls: T) {
         this.$l.a2 = pb.mul(this.roughness, this.roughness);
         this.$l.NdotH2 = pb.mul(this.NdotH, this.NdotH);
         this.$l.num = this.a2;
-        this.$l.denom = pb.add(pb.mul(this.NdotH2, pb.sub(this.a2, 1)), 1);
+        // At the peak of a perfectly smooth surface this is 0 over 0. The floor is below the smallest
+        // step of f32 next to 1, so that it changes nothing else.
+        this.$l.denom = pb.max(pb.add(pb.mul(this.NdotH2, pb.sub(this.a2, 1)), 1), 5e-8);
         this.denom = pb.mul(pb.mul(3.14159265, this.denom), this.denom);
         this.$return(pb.div(this.num, this.denom));
       });
@@ -336,20 +344,43 @@ export function mixinPBRBRDF<T extends typeof MeshMaterial>(BaseCls: T) {
       angle: PBShaderExp
     ) {
       const pb = scope.$builder;
+      const that = this;
       const funcName = 'Z_anisotropyTangent';
       pb.func(funcName, [pb.vec3('normal'), pb.mat3('TBN'), pb.float('angle')], function () {
-        this.$l.c = pb.cos(this.angle);
-        this.$l.s = pb.sin(this.angle);
-        this.$l.t = pb.add(pb.mul(this.TBN[0], this.c), pb.mul(this.TBN[1], this.s));
+        this.$return(
+          that.getTangentTowards(this, this.normal, this.TBN, pb.vec2(pb.cos(this.angle), pb.sin(this.angle)))
+        );
+      });
+      return scope.$g[funcName](normal, TBN, angle) as PBShaderExp;
+    }
+    /**
+     * A direction in the tangent frame of the surface, in world space and perpendicular to the normal
+     * the surface is shaded with.
+     *
+     * @param scope - Current shader scope
+     * @param normal - Normal the surface is shaded with
+     * @param TBN - Tangent frame of the surface
+     * @param direction - vec2: the direction along the tangent and the bitangent, not zero
+     */
+    getTangentTowards(
+      scope: PBInsideFunctionScope,
+      normal: PBShaderExp,
+      TBN: PBShaderExp,
+      direction: PBShaderExp
+    ) {
+      const pb = scope.$builder;
+      const funcName = 'Z_tangentTowards';
+      pb.func(funcName, [pb.vec3('normal'), pb.mat3('TBN'), pb.vec2('direction')], function () {
+        this.$l.t = pb.add(pb.mul(this.TBN[0], this.direction.x), pb.mul(this.TBN[1], this.direction.y));
         this.t = pb.sub(this.t, pb.mul(this.normal, pb.dot(this.normal, this.t)));
         this.$if(pb.lessThan(pb.dot(this.t, this.t), 1e-6), function () {
           // A normal map turned the normal onto the direction, which the other axis still gives
-          this.$l.b = pb.sub(pb.mul(this.TBN[1], this.c), pb.mul(this.TBN[0], this.s));
+          this.$l.b = pb.sub(pb.mul(this.TBN[1], this.direction.x), pb.mul(this.TBN[0], this.direction.y));
           this.t = pb.cross(this.b, this.normal);
         });
         this.$return(pb.normalize(this.t));
       });
-      return scope.$g[funcName](normal, TBN, angle) as PBShaderExp;
+      return scope.$g[funcName](normal, TBN, direction) as PBShaderExp;
     }
   } as unknown as T & { new (...args: any[]): IMixinPBRBRDF };
   return cls;

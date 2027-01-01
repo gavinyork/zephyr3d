@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/editor",
+      "comment": "Add the OpenPBR material to the built-in materials: create an instance of openpbr.zmtl to make car paint, brushed metal, velvet, clay and other surfaces, or let an AI agent do so.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@zephyr3d/editor"
+}

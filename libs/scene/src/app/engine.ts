@@ -20,6 +20,7 @@ import {
 import {
   BlinnMaterial,
   EyeMaterial,
+  OpenPBRMaterial,
   LambertMaterial,
   PBRMetallicRoughnessMaterial,
   PBRSpecularGlossinessMaterial,
@@ -634,7 +635,8 @@ export class Engine {
       '/materials/sprite_std.zmtl': StandardSpriteMaterial,
       '/materials/sss.zmtl': SSSMaterial,
       '/materials/hair.zmtl': HairMaterial,
-      '/materials/eye.zmtl': EyeMaterial
+      '/materials/eye.zmtl': EyeMaterial,
+      '/materials/openpbr.zmtl': OpenPBRMaterial
     } as const;
     for (const [key] of objectEntries(shapeClsMap)) {
       const obj = new shapeClsMap[key]();

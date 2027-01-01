@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Fixed the reflectance of very rough metals under environment light and in screen space reflections, which was up to 13% too low at some angles; most scenes look the same, strongly coloured rough metals get slightly lighter towards their edges.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}

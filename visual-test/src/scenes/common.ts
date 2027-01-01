@@ -174,6 +174,17 @@ export function rippleNormalTexture(size = 64, waves = 8, slope = 0.6): Texture2
   return tex;
 }
 
+/** A square texture of linear values, from a function that gives the four of a texel. */
+export function texture2D(size: number, texel: (x: number, y: number) => number[]): Texture2D {
+  const tex = getDevice().createTexture2D('rgba8unorm', size, size);
+  if (!tex) {
+    throw new Error('texture2D: texture creation failed');
+  }
+  const texels = Array.from({ length: size * size }, (_, i) => texel(i % size, Math.floor(i / size)));
+  tex.update(new Uint8Array(texels.flat().map((v) => Math.round(v * 255))), 0, 0, size, size);
+  return tex;
+}
+
 /** A texture of one colour, in linear values. */
 export function constantTexture(r: number, g: number, b: number): Texture2D {
   const tex = getDevice().createTexture2D('rgba8unorm', 4, 4);

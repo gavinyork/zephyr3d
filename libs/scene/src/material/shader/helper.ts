@@ -455,7 +455,10 @@ export class ShaderHelper {
         // Presence is keyed into the global bind group hash, so declared and bound
         // layouts always agree.
         if (ctx.screenSpaceShadowMask) {
-          scope[UNIFORM_NAME_SHADOW_MASK] = pb.tex2DArray().uniform(0);
+          scope[UNIFORM_NAME_SHADOW_MASK] = pb
+            .tex2DArray()
+            .uniform(0)
+            .withSampler(getSamplerOptions('clamp_nearest_nomip'));
           // Cluster shadow-light handling for the current queue: 1 = sample the
           // opaque shadow mask (opaque queue); 0 = skip shadow lights, which are
           // instead lit inline by the per-light additive passes (transparent queue,
@@ -474,7 +477,10 @@ export class ShaderHelper {
       // without the shadow mask the first of them is the base pass, which draws the environment
       // light. Presence is keyed into the global bind group hash through ctx.screenSpaceAO.
       if (ctx.screenSpaceAO) {
-        scope[UNIFORM_NAME_SCREEN_AO] = pb.tex2D().uniform(0);
+        scope[UNIFORM_NAME_SCREEN_AO] = pb
+          .tex2D()
+          .uniform(0)
+          .withSampler(getSamplerOptions('clamp_nearest_nomip'));
         scope[UNIFORM_NAME_SCREEN_AO_MODE] = pb.int().uniform(0);
       }
       // Baked sky cube: rgba16f without mipmaps
@@ -1478,7 +1484,7 @@ export class ShaderHelper {
       bindGroup.setTexture(
         UNIFORM_NAME_SHADOW_MASK,
         ctx.shadowMaskTexture ?? this.getDummyShadowMask(ctx.device),
-        fetchSampler('clamp_nearest')
+        fetchSampler('clamp_nearest_nomip')
       );
     }
     if (ctx.transmissionThickness) {
