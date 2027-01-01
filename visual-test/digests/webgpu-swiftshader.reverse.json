@@ -441,6 +441,83 @@
       },
       "size": 512
     },
+    "openpbr-dielectric": {
+      "accepted": {
+        "linux-x64": [
+          "b05b438f8e817dc6454ef2ced346c937"
+        ],
+        "win32-x64": [
+          "b05b438f8e817dc6454ef2ced346c937"
+        ]
+      },
+      "size": 512
+    },
+    "openpbr-diffuse": {
+      "accepted": {
+        "linux-x64": [
+          "43729a5d66ac66382f0797dc9a56d69b"
+        ],
+        "win32-x64": [
+          "43729a5d66ac66382f0797dc9a56d69b"
+        ]
+      },
+      "size": 512
+    },
+    "openpbr-env": {
+      "accepted": {
+        "linux-x64": [
+          "6cd0e432cfe17949cc31111336386bbc"
+        ],
+        "win32-x64": [
+          "6cd0e432cfe17949cc31111336386bbc"
+        ]
+      },
+      "size": 512
+    },
+    "openpbr-furnace": {
+      "accepted": {
+        "linux-x64": [
+          "cac98f67e0b80e1e79c619f9a67b0376"
+        ],
+        "win32-x64": [
+          "cac98f67e0b80e1e79c619f9a67b0376"
+        ]
+      },
+      "size": 512
+    },
+    "openpbr-metal": {
+      "accepted": {
+        "linux-x64": [
+          "03d03ec2d0d48ddbea27d88d916d98d8"
+        ],
+        "win32-x64": [
+          "03d03ec2d0d48ddbea27d88d916d98d8"
+        ]
+      },
+      "size": 512
+    },
+    "openpbr-metal-edge": {
+      "accepted": {
+        "linux-x64": [
+          "5df3b019927c796cdda5c207195596d4"
+        ],
+        "win32-x64": [
+          "5df3b019927c796cdda5c207195596d4"
+        ]
+      },
+      "size": 512
+    },
+    "openpbr-rect-light": {
+      "accepted": {
+        "linux-x64": [
+          "e761b14a19dad442fe2d29aed97a11c2"
+        ],
+        "win32-x64": [
+          "e761b14a19dad442fe2d29aed97a11c2"
+        ]
+      },
+      "size": 512
+    },
     "pbr-anisotropy": {
       "accepted": {
         "linux-x64": [

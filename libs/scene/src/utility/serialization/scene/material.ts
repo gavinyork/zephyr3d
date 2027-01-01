@@ -13,6 +13,7 @@ import {
   PBRMetallicRoughnessMaterial,
   PBRSpecularGlossinessMaterial,
   EyeMaterial,
+  OpenPBRMaterial,
   SSSMaterial,
   SubsurfaceProfile,
   SSSProfile,
@@ -36,7 +37,8 @@ import { StandardSpriteMaterial } from '../../../material/sprite_std';
 import type { PBRReflectionMode } from '../../../material/mixins/lightmodel/pbrmetallicroughness';
 
 type PBRMaterial = PBRMetallicRoughnessMaterial | PBRSpecularGlossinessMaterial;
-type LitPropTypes = LambertMaterial | BlinnMaterial | SSSMaterial | HairMaterial | PBRMaterial;
+type PBRSurfaceMaterial = PBRMaterial | OpenPBRMaterial;
+type LitPropTypes = LambertMaterial | BlinnMaterial | SSSMaterial | HairMaterial | PBRSurfaceMaterial;
 type UnlitPropTypes = UnlitMaterial | LitPropTypes;
 
 function createBlueprintOutputHiddenPredicate(_outputs: readonly PBRBlueprintOutputName[]) {
@@ -605,6 +607,174 @@ export function getSSSProfileClass(): SerializableClass {
   };
 }
 
+/** What physically based materials have in common whatever their layers are */
+function getPBRSurfaceProps(manager: ResourceManager): PropertyAccessor<PBRSurfaceMaterial>[] {
+  return defineProps([
+    {
+      name: 'OcclusionStrength',
+      description: 'Strength multiplier for the occlusion texture effect',
+      type: 'float',
+      phase: 2,
+      default: 1,
+      options: {
+        animatable: true,
+        minValue: 0,
+        maxValue: 1
+      },
+      get(this: PBRSurfaceMaterial, value) {
+        value.num[0] = this.occlusionStrength;
+      },
+      set(this: PBRSurfaceMaterial, value) {
+        this.occlusionStrength = value.num[0];
+      },
+      isHidden: createBlueprintOutputHiddenPredicate(['AO']),
+      isValid(this: PBRSurfaceMaterial) {
+        return !this.$isInstance && !!this.occlusionTexture;
+      }
+    },
+    ...getTextureProps<PBRSurfaceMaterial>(manager, 'occlusionTexture', '2D', false, 0, undefined, ['AO']),
+    {
+      name: 'EmissiveColor',
+      description: 'Base self-illumination color emitted by the material',
+      type: 'rgb',
+      options: {
+        animatable: true
+      },
+      get(this: PBRSurfaceMaterial, value) {
+        value.num[0] = this.emissiveColor.x;
+        value.num[1] = this.emissiveColor.y;
+        value.num[2] = this.emissiveColor.z;
+      },
+      set(this: PBRSurfaceMaterial, value) {
+        this.emissiveColor = new Vector3(value.num[0], value.num[1], value.num[2]);
+      },
+      isHidden: createBlueprintOutputHiddenPredicate(['Emissive']),
+      getDefaultValue(this: PBRSurfaceMaterial) {
+        return this.$isInstance ? this.coreMaterial.emissiveColor : [0, 0, 0];
+      }
+    },
+    {
+      name: 'EmissiveStrength',
+      description:
+        'Display-referred intensity multiplier for the emissive color and texture, used by legacy ' +
+        'lighting. Physical lighting uses EmissiveLuminance instead.',
+      type: 'float',
+      options: {
+        animatable: true,
+        minValue: 0
+      },
+      get(this: PBRSurfaceMaterial, value) {
+        value.num[0] = this.emissiveStrength;
+      },
+      set(this: PBRSurfaceMaterial, value) {
+        this.emissiveStrength = value.num[0];
+      },
+      isHidden: createBlueprintOutputHiddenPredicate(['Emissive']),
+      getDefaultValue(this: PBRSurfaceMaterial) {
+        return this.$isInstance ? this.coreMaterial.emissiveStrength : 1;
+      }
+    },
+    {
+      name: 'EmissiveLuminance',
+      description:
+        'Emissive multiplier used by physical lighting. With EmissiveExposureWeight at 1 it is a ' +
+        'luminance in cd/m²: a display is 200-1000, a neon sign 5,000-20,000, a sunlit white ' +
+        'surface ~25,000. With the weight at 0, as on imported glTF/FBX materials, the exposure ' +
+        'cancels out and it is a display-referred multiplier where the useful range is about [0, 1].',
+      type: 'float',
+      options: {
+        animatable: true,
+        minValue: 0
+      },
+      get(this: PBRSurfaceMaterial, value) {
+        value.num[0] = this.emissiveLuminance;
+      },
+      set(this: PBRSurfaceMaterial, value) {
+        this.emissiveLuminance = value.num[0];
+      },
+      isHidden: createBlueprintOutputHiddenPredicate(['Emissive']),
+      getDefaultValue(this: PBRSurfaceMaterial) {
+        return this.$isInstance ? this.coreMaterial.emissiveLuminance : 1000;
+      }
+    },
+    {
+      name: 'EmissiveExposureWeight',
+      description:
+        'How strongly the emissive term follows camera exposure, and therefore what unit ' +
+        'EmissiveLuminance carries. 1 reads it as a cd/m² luminance that dims as the camera stops ' +
+        'down; 0 cancels the exposure out, making it a display-referred multiplier that ignores ' +
+        'aperture, shutter and ISO. Imported glTF/FBX materials are set to 0.',
+      type: 'float',
+      options: {
+        animatable: true,
+        minValue: 0,
+        maxValue: 1
+      },
+      get(this: PBRSurfaceMaterial, value) {
+        value.num[0] = this.emissiveExposureWeight;
+      },
+      set(this: PBRSurfaceMaterial, value) {
+        this.emissiveExposureWeight = value.num[0];
+      },
+      // Materials are not scene-bound, so this cannot be gated on lightingMode. It is inert in
+      // legacy anyway (pre-exposure is 1 there), so it stays visible like the other emissive props.
+      isHidden: createBlueprintOutputHiddenPredicate(['Emissive']),
+      getDefaultValue(this: PBRSurfaceMaterial) {
+        return this.$isInstance ? this.coreMaterial.emissiveExposureWeight : 1;
+      }
+    },
+    {
+      name: 'RectSpecularScale',
+      description:
+        'Brightness of the highlights produced by rectangular area lights on this material; 1 is neutral, lower values dim the reflections of the light panels, higher values make them brighter',
+      type: 'float',
+      options: {
+        label: 'RectSpecularScale',
+        animatable: true,
+        minValue: 0,
+        maxValue: 4
+      },
+      get(this: PBRSurfaceMaterial, value) {
+        value.num[0] = this.rectSpecularScale;
+      },
+      set(this: PBRSurfaceMaterial, value) {
+        this.rectSpecularScale = value.num[0];
+      },
+      getDefaultValue(this: PBRSurfaceMaterial) {
+        if (this instanceof PBRBluePrintMaterialInstance) {
+          return this.parentMaterial?.rectSpecularScale ?? 1;
+        }
+        return this.$isInstance ? this.coreMaterial.rectSpecularScale : 1;
+      }
+    },
+    ...getTextureProps<PBRSurfaceMaterial>(manager, 'emissiveTexture', '2D', true, 0, undefined, ['Emissive'])
+  ]);
+}
+
+function getSpecularAntiAliasingProps(): PropertyAccessor<PBRSurfaceMaterial>[] {
+  return defineProps([
+    {
+      name: 'SpecularAntiAliasing',
+      description:
+        'Keeps highlights on thin or tightly curved shiny parts, such as poles, wires, rims and rounded edges, from sparkling and flickering in the distance by softening them where the surface curves faster than a pixel can show. Flat and gently curved surfaces look the same either way',
+      type: 'bool',
+      phase: 0,
+      // Off when absent so materials saved before this option existed keep their look; new
+      // materials turn it on in the constructor.
+      default: false,
+      get(this: PBRSurfaceMaterial, value) {
+        value.bool[0] = this.specularAntiAliasing;
+      },
+      set(this: PBRSurfaceMaterial, value) {
+        this.specularAntiAliasing = value.bool[0];
+      },
+      isValid() {
+        return !this.$isInstance;
+      }
+    }
+  ]);
+}
+
 function getPBRCommonProps(manager: ResourceManager): PropertyAccessor<PBRMaterial>[] {
   const supportsSSSThicknessAuthoring = function (this: PBRMaterial) {
     return (
@@ -631,144 +801,7 @@ function getPBRCommonProps(manager: ResourceManager): PropertyAccessor<PBRMateri
         return !this.$isInstance;
       }
     },
-    {
-      name: 'OcclusionStrength',
-      description: 'Strength multiplier for the occlusion texture effect',
-      type: 'float',
-      phase: 2,
-      default: 1,
-      options: {
-        animatable: true,
-        minValue: 0,
-        maxValue: 1
-      },
-      get(this: PBRMaterial, value) {
-        value.num[0] = this.occlusionStrength;
-      },
-      set(this: PBRMaterial, value) {
-        this.occlusionStrength = value.num[0];
-      },
-      isHidden: createBlueprintOutputHiddenPredicate(['AO']),
-      isValid(this: PBRMaterial) {
-        return !this.$isInstance && !!this.occlusionTexture;
-      }
-    },
-    ...getTextureProps<PBRMaterial>(manager, 'occlusionTexture', '2D', false, 0, undefined, ['AO']),
-    {
-      name: 'EmissiveColor',
-      description: 'Base self-illumination color emitted by the material',
-      type: 'rgb',
-      options: {
-        animatable: true
-      },
-      get(this: PBRMaterial, value) {
-        value.num[0] = this.emissiveColor.x;
-        value.num[1] = this.emissiveColor.y;
-        value.num[2] = this.emissiveColor.z;
-      },
-      set(this: PBRMaterial, value) {
-        this.emissiveColor = new Vector3(value.num[0], value.num[1], value.num[2]);
-      },
-      isHidden: createBlueprintOutputHiddenPredicate(['Emissive']),
-      getDefaultValue(this: PBRMaterial) {
-        return this.$isInstance ? this.coreMaterial.emissiveColor : [0, 0, 0];
-      }
-    },
-    {
-      name: 'EmissiveStrength',
-      description:
-        'Display-referred intensity multiplier for the emissive color and texture, used by legacy ' +
-        'lighting. Physical lighting uses EmissiveLuminance instead.',
-      type: 'float',
-      options: {
-        animatable: true,
-        minValue: 0
-      },
-      get(this: PBRMaterial, value) {
-        value.num[0] = this.emissiveStrength;
-      },
-      set(this: PBRMaterial, value) {
-        this.emissiveStrength = value.num[0];
-      },
-      isHidden: createBlueprintOutputHiddenPredicate(['Emissive']),
-      getDefaultValue(this: PBRMaterial) {
-        return this.$isInstance ? this.coreMaterial.emissiveStrength : 1;
-      }
-    },
-    {
-      name: 'EmissiveLuminance',
-      description:
-        'Emissive multiplier used by physical lighting. With EmissiveExposureWeight at 1 it is a ' +
-        'luminance in cd/m²: a display is 200-1000, a neon sign 5,000-20,000, a sunlit white ' +
-        'surface ~25,000. With the weight at 0, as on imported glTF/FBX materials, the exposure ' +
-        'cancels out and it is a display-referred multiplier where the useful range is about [0, 1].',
-      type: 'float',
-      options: {
-        animatable: true,
-        minValue: 0
-      },
-      get(this: PBRMaterial, value) {
-        value.num[0] = this.emissiveLuminance;
-      },
-      set(this: PBRMaterial, value) {
-        this.emissiveLuminance = value.num[0];
-      },
-      isHidden: createBlueprintOutputHiddenPredicate(['Emissive']),
-      getDefaultValue(this: PBRMaterial) {
-        return this.$isInstance ? this.coreMaterial.emissiveLuminance : 1000;
-      }
-    },
-    {
-      name: 'EmissiveExposureWeight',
-      description:
-        'How strongly the emissive term follows camera exposure, and therefore what unit ' +
-        'EmissiveLuminance carries. 1 reads it as a cd/m² luminance that dims as the camera stops ' +
-        'down; 0 cancels the exposure out, making it a display-referred multiplier that ignores ' +
-        'aperture, shutter and ISO. Imported glTF/FBX materials are set to 0.',
-      type: 'float',
-      options: {
-        animatable: true,
-        minValue: 0,
-        maxValue: 1
-      },
-      get(this: PBRMaterial, value) {
-        value.num[0] = this.emissiveExposureWeight;
-      },
-      set(this: PBRMaterial, value) {
-        this.emissiveExposureWeight = value.num[0];
-      },
-      // Materials are not scene-bound, so this cannot be gated on lightingMode. It is inert in
-      // legacy anyway (pre-exposure is 1 there), so it stays visible like the other emissive props.
-      isHidden: createBlueprintOutputHiddenPredicate(['Emissive']),
-      getDefaultValue(this: PBRMaterial) {
-        return this.$isInstance ? this.coreMaterial.emissiveExposureWeight : 1;
-      }
-    },
-    {
-      name: 'RectSpecularScale',
-      description:
-        'Brightness of the highlights produced by rectangular area lights on this material; 1 is neutral, lower values dim the reflections of the light panels, higher values make them brighter',
-      type: 'float',
-      options: {
-        label: 'RectSpecularScale',
-        animatable: true,
-        minValue: 0,
-        maxValue: 4
-      },
-      get(this: PBRMaterial, value) {
-        value.num[0] = this.rectSpecularScale;
-      },
-      set(this: PBRMaterial, value) {
-        this.rectSpecularScale = value.num[0];
-      },
-      getDefaultValue(this: PBRMaterial) {
-        if (this instanceof PBRBluePrintMaterialInstance) {
-          return this.parentMaterial?.rectSpecularScale ?? 1;
-        }
-        return this.$isInstance ? this.coreMaterial.rectSpecularScale : 1;
-      }
-    },
-    ...getTextureProps<PBRMaterial>(manager, 'emissiveTexture', '2D', true, 0, undefined, ['Emissive']),
+    ...getPBRSurfaceProps(manager),
     ...getTextureProps<PBRMaterial>(manager, 'specularTexture', '2D', false, 0, undefined, [
       'SpecularWeight'
     ]),
@@ -1197,25 +1230,7 @@ function getPBRCommonProps(manager: ResourceManager): PropertyAccessor<PBRMateri
     ...getTextureProps<PBRMaterial>(manager, 'foliageTransmissionTexture', '2D', true, 1, function () {
       return this.foliageTransmission;
     }),
-    {
-      name: 'SpecularAntiAliasing',
-      description:
-        'Keeps highlights on thin or tightly curved shiny parts, such as poles, wires, rims and rounded edges, from sparkling and flickering in the distance by softening them where the surface curves faster than a pixel can show. Flat and gently curved surfaces look the same either way',
-      type: 'bool',
-      phase: 0,
-      // Off when absent so materials saved before this option existed keep their look; new
-      // materials turn it on in the constructor.
-      default: false,
-      get(this: PBRMaterial, value) {
-        value.bool[0] = this.specularAntiAliasing;
-      },
-      set(this: PBRMaterial, value) {
-        this.specularAntiAliasing = value.bool[0];
-      },
-      isValid() {
-        return !this.$isInstance;
-      }
-    },
+    ...getSpecularAntiAliasingProps(),
     ...getLitMaterialProps(manager)
   ]);
 }
@@ -1378,7 +1393,10 @@ function getUnlitMaterialProps(manager: ResourceManager): PropertyAccessor<Unlit
       },
       isHidden: createBlueprintOutputHiddenPredicate(['BaseColor', 'Opacity']),
       getDefaultValue(this: UnlitPropTypes) {
-        return this.$isInstance ? this.coreMaterial.albedoColor : [1, 1, 1, 1];
+        if (this.$isInstance) {
+          return this.coreMaterial.albedoColor;
+        }
+        return this instanceof OpenPBRMaterial ? [0.8, 0.8, 0.8, 1] : [1, 1, 1, 1];
       }
     },
     ...getTextureProps<UnlitPropTypes>(manager, 'albedoTexture', '2D', true, 0, undefined, [
@@ -3576,6 +3594,150 @@ export function getEyeMaterialClass(manager: ResourceManager): SerializableClass
       }
     },
     getMeshMaterialInstanceUniformsClass(EyeMaterial, 'EyeMaterial')
+  ];
+}
+
+/**
+ * Serialization for {@link OpenPBRMaterial}. The defaults have to be what its constructor sets: a
+ * property equal to its default is left out when saving and gets the default when loading.
+ *
+ * @internal
+ */
+export function getOpenPBRMaterialClass(manager: ResourceManager): SerializableClass[] {
+  return [
+    {
+      ctor: OpenPBRMaterial,
+      parent: MeshMaterial,
+      name: 'OpenPBRMaterial',
+      getProps() {
+        return defineProps([
+          {
+            name: 'BaseWeight',
+            description: 'Darkens the base color evenly; 0 makes it black and leaves the highlight only',
+            type: 'float',
+            default: 1,
+            options: { animatable: true, minValue: 0, maxValue: 1, group: 'Base' },
+            get(this: OpenPBRMaterial, value) {
+              value.num[0] = this.baseWeight;
+            },
+            set(this: OpenPBRMaterial, value) {
+              this.baseWeight = value.num[0];
+            },
+            isValid(this: OpenPBRMaterial) {
+              return !this.$isInstance;
+            }
+          },
+          {
+            name: 'BaseMetalness',
+            description:
+              '0 for plastic, wood, stone and other non-metals, 1 for bare metal. In between only makes sense for the edges of worn paint or dust, usually from a texture',
+            type: 'float',
+            options: { animatable: true, minValue: 0, maxValue: 1, group: 'Base' },
+            get(this: OpenPBRMaterial, value) {
+              value.num[0] = this.baseMetalness;
+            },
+            set(this: OpenPBRMaterial, value) {
+              this.baseMetalness = value.num[0];
+            },
+            getDefaultValue(this: OpenPBRMaterial) {
+              return this.$isInstance ? this.coreMaterial.baseMetalness : 0;
+            }
+          },
+          {
+            name: 'BaseDiffuseRoughness',
+            description:
+              'Makes the surface look flatter, the edges no longer falling off into darkness: 0 for paper and paint, higher for clay, plaster, concrete or the moon. Metals do not change',
+            type: 'float',
+            default: 0,
+            options: { animatable: true, minValue: 0, maxValue: 1, group: 'Base' },
+            get(this: OpenPBRMaterial, value) {
+              value.num[0] = this.baseDiffuseRoughness;
+            },
+            set(this: OpenPBRMaterial, value) {
+              this.baseDiffuseRoughness = value.num[0];
+            },
+            isValid(this: OpenPBRMaterial) {
+              return !this.$isInstance;
+            }
+          },
+          {
+            name: 'SpecularWeight',
+            description:
+              'Strength of the highlights and reflections; 0 removes them completely and leaves a fully matt surface',
+            type: 'float',
+            default: 1,
+            options: { animatable: true, minValue: 0, maxValue: 1, group: 'Specular' },
+            get(this: OpenPBRMaterial, value) {
+              value.num[0] = this.specularWeight;
+            },
+            set(this: OpenPBRMaterial, value) {
+              this.specularWeight = value.num[0];
+            },
+            isValid(this: OpenPBRMaterial) {
+              return !this.$isInstance;
+            }
+          },
+          {
+            name: 'SpecularColor',
+            description:
+              'On metals the color of the reflection towards the edges: white brightens them as usual, darker or tinted colors give the edge of gold and copper. On non-metals it tints the highlight',
+            type: 'rgb',
+            default: [1, 1, 1],
+            options: { animatable: true, group: 'Specular' },
+            get(this: OpenPBRMaterial, value) {
+              value.num[0] = this.specularColor.x;
+              value.num[1] = this.specularColor.y;
+              value.num[2] = this.specularColor.z;
+            },
+            set(this: OpenPBRMaterial, value) {
+              this.specularColor = new Vector3(value.num[0], value.num[1], value.num[2]);
+            },
+            isValid(this: OpenPBRMaterial) {
+              return !this.$isInstance;
+            }
+          },
+          {
+            name: 'SpecularRoughness',
+            description:
+              'How blurred the highlights and reflections are: 0 is a mirror, 0.3 satin, 1 has no visible highlight',
+            type: 'float',
+            options: { animatable: true, minValue: 0, maxValue: 1, group: 'Specular' },
+            get(this: OpenPBRMaterial, value) {
+              value.num[0] = this.specularRoughness;
+            },
+            set(this: OpenPBRMaterial, value) {
+              this.specularRoughness = value.num[0];
+            },
+            getDefaultValue(this: OpenPBRMaterial) {
+              return this.$isInstance ? this.coreMaterial.specularRoughness : 0.3;
+            }
+          },
+          {
+            name: 'SpecularIor',
+            description:
+              'How strongly non-metals reflect when looked at straight on: 1.33 water, 1.5 plastic and glass, 1.76 sapphire, 2.4 diamond. Metals do not change',
+            type: 'float',
+            default: 1.5,
+            options: { animatable: true, minValue: 1, maxValue: 3, group: 'Specular' },
+            get(this: OpenPBRMaterial, value) {
+              value.num[0] = this.specularIor;
+            },
+            set(this: OpenPBRMaterial, value) {
+              this.specularIor = value.num[0];
+            },
+            isValid(this: OpenPBRMaterial) {
+              return !this.$isInstance;
+            }
+          },
+          ...getTextureProps<OpenPBRMaterial>(manager, 'metalnessRoughnessTexture', '2D', false, 0),
+          ...getTextureProps<OpenPBRMaterial>(manager, 'specularColorTexture', '2D', true, 0),
+          ...getPBRSurfaceProps(manager),
+          ...getSpecularAntiAliasingProps(),
+          ...getLitMaterialProps(manager)
+        ]);
+      }
+    },
+    getMeshMaterialInstanceUniformsClass(OpenPBRMaterial, 'OpenPBRMaterial')
   ];
 }
 

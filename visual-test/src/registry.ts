@@ -22,6 +22,15 @@ import {
 } from './scenes/materials';
 import { pbrEnvRoughMetal, pbrIbl, skyAtmosphere } from './scenes/env';
 import {
+  openPBRDielectric,
+  openPBRDiffuse,
+  openPBREnv,
+  openPBRFurnace,
+  openPBRMetal,
+  openPBRMetalEdge,
+  openPBRRectLight
+} from './scenes/openpbr';
+import {
   shadowCsm,
   shadowCsmTransition,
   shadowDefaults,
@@ -158,6 +167,13 @@ export const SCENES: VisualScene[] = [
   pbrMetalRoughGrid,
   pbrIbl,
   pbrEnvRoughMetal,
+  openPBRMetal,
+  openPBRMetalEdge,
+  openPBRDielectric,
+  openPBRDiffuse,
+  openPBREnv,
+  openPBRRectLight,
+  openPBRFurnace,
   pbrClearcoat,
   pbrAnisotropy,
   pbrBlueprintNormal,

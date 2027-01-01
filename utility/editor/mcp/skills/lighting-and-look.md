@@ -77,6 +77,7 @@ Tools are in the `node`, `scene`, `camera`, `material`, `mesh`, `gi` and `editor
 
 ## Materials that look wrong
 - `PBRMetallicRoughnessMaterial` starts at `Metallic` 1 and `Roughness` 1. A metal has no diffuse colour, so it looks dark grey and only reflects its surroundings: set `Metallic` 0 for anything that is not bare metal.
+- `OpenPBRMaterial` has the parameters of the OpenPBR Surface specification and starts as a light grey plastic: `AlbedoColor`, `BaseMetalness` and `SpecularRoughness` take the place of the three above. Use it for rough metals, which the other material darkens under lights, for the coloured edge of gold and copper (`SpecularColor`), and for clay, plaster and concrete (`BaseDiffuseRoughness`).
 - Mirror or chrome look: `Metallic` 1 with low `Roughness`. Nearly black: metal under `EnvLightType: none` or a dark environment.
 - `AlbedoColor` is RGBA 0-1. `EmissiveColor` defaults to black, so a strength alone glows nothing: set the colour, then `EmissiveStrength` (legacy) or `EmissiveLuminance` (physical).
 - `mesh_create_shape` meshes share the read-only `/assets/@builtins/materials/pbr_metallic_roughness.zmtl`. Make a material with `material_create` (or `material_clone`), edit it with `material_set_properties` and assign it with `mesh_set_material`. Editing a material changes every mesh that uses it.
