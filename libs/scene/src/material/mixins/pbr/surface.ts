@@ -25,6 +25,8 @@ import { mixinPBRBRDF } from './brdf';
 export type PBRIndirectInputs = {
   /** float: cosine between the normal and the view, above zero */
   NoV: PBShaderExp;
+  /** float: occlusion of the surface, or null if nothing occludes it */
+  ambientOcclusion: Nullable<PBShaderExp>;
   /** float: occlusion of the surface times the strength of the environment */
   occlusion: PBShaderExp;
   /** What the diffuse light is multiplied by, with the light bouncing in from the occluders */
@@ -532,6 +534,7 @@ export function mixinPBRSurface<T extends typeof MeshMaterial>(BaseCls: T) {
       );
       return {
         NoV: scope.NoV,
+        ambientOcclusion: hasOcclusion ? scope.ambientOcclusion : null,
         occlusion: scope.occlusion,
         diffuseOcclusion: scope.diffuseOcclusion,
         specularOcclusion: scope.specularOcclusion,

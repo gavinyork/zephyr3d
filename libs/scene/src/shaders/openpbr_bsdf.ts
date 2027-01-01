@@ -276,3 +276,71 @@ export function openPBRRoughDiffuse(
   );
   return scope.$g[funcName](NoV, NoL, LoV, roughness, single, multiple) as PBShaderExp;
 }
+
+/**
+ * What the shading of a coat needs of its index of refraction, the same for every pixel
+ *
+ * @param ior - Index of refraction of the coat, from 1 to 3
+ * @returns The reflectance at normal incidence; the share of the light leaving a rough base that the
+ * coat reflects back onto it; one over the index squared; and the mean length of the paths of light
+ * coming in evenly from all around, in thicknesses of the coat. The second one takes the average
+ * Fresnel reflectance from d'Eon, "A Hitchhiker's Guide to Multiple Scattering" (2021); the last one
+ * is the integral of 2 * cos / cosInside over the cosine.
+ *
+ * @internal
+ */
+export function openPBRCoatConstants(ior: number): [number, number, number, number] {
+  const n2 = ior * ior;
+  const r = (ior - 1) / (ior + 1);
+  const average = Math.min(
+    Math.max(Math.log((10893 * ior - 1438.2) / (-774.4 * n2 + 10212 * ior + 1)), r * r),
+    0.999
+  );
+  return [r * r, 1 - (1 - average) / n2, 1 / n2, 2 * n2 * (1 - Math.sqrt(1 - 1 / n2))];
+}
+
+/**
+ * How much a coat darkens what lies below it, by reflecting a part of the light that leaves the base
+ * back onto it, from the specification of OpenPBR Surface, "Darkening"
+ *
+ * @param albedo - Albedo of the base at normal incidence
+ * @param internalReflection - Share of the light leaving the base that returns to it
+ * @returns vec3: 1 for a white base, which takes nothing of the light however often it returns
+ *
+ * @internal
+ */
+export function openPBRCoatDarkening(
+  scope: PBInsideFunctionScope,
+  albedo: PBShaderExp,
+  internalReflection: PBShaderExp
+) {
+  const pb = scope.$builder;
+  return pb.div(
+    pb.vec3(pb.sub(1, internalReflection)),
+    pb.sub(pb.vec3(1), pb.mul(albedo, internalReflection))
+  ) as PBShaderExp;
+}
+
+/**
+ * Light left after one way through the coat, along a ray that is bent towards the normal inside
+ *
+ * @param logTransmittance - Binary logarithm of the transmittance at normal incidence
+ * @param cosTheta - Cosine of the ray to the normal of the coat, outside of it
+ * @param invIorSquared - One over the square of the index of refraction of the coat
+ *
+ * @internal
+ */
+export function openPBRCoatTransmittance(
+  scope: PBInsideFunctionScope,
+  logTransmittance: PBShaderExp,
+  cosTheta: PBShaderExp,
+  invIorSquared: PBShaderExp
+) {
+  const pb = scope.$builder;
+  const funcName = 'Z_openPBRCoatTransmittance';
+  pb.func(funcName, [pb.vec3('logT'), pb.float('c'), pb.float('invIorSquared')], function () {
+    this.$l.cosInside2 = pb.sub(1, pb.mul(pb.sub(1, pb.mul(this.c, this.c)), this.invIorSquared));
+    this.$return(pb.exp2(pb.mul(this.logT, pb.inverseSqrt(pb.max(this.cosInside2, 1e-4)))));
+  });
+  return scope.$g[funcName](logTransmittance, cosTheta, invIorSquared) as PBShaderExp;
+}

@@ -3729,8 +3729,124 @@ export function getOpenPBRMaterialClass(manager: ResourceManager): SerializableC
               return !this.$isInstance;
             }
           },
+          {
+            name: 'CoatWeight',
+            description:
+              'Lays clear varnish over the surface, such as the lacquer of a car or a polished floor: 0 for none, in between for varnish that is worn off in parts',
+            type: 'float',
+            phase: 0,
+            default: 0,
+            options: { animatable: true, minValue: 0, maxValue: 1, group: 'Coat' },
+            get(this: OpenPBRMaterial, value) {
+              value.num[0] = this.coatWeight;
+            },
+            set(this: OpenPBRMaterial, value) {
+              this.coatWeight = value.num[0];
+            },
+            isValid(this: OpenPBRMaterial) {
+              return !this.$isInstance;
+            }
+          },
+          {
+            name: 'CoatColor',
+            description:
+              'Color the varnish gives to what lies below it, deeper towards the edges; its own highlight stays white. White for clear varnish',
+            type: 'rgb',
+            phase: 1,
+            default: [1, 1, 1],
+            options: { animatable: true, group: 'Coat' },
+            get(this: OpenPBRMaterial, value) {
+              value.num[0] = this.coatColor.x;
+              value.num[1] = this.coatColor.y;
+              value.num[2] = this.coatColor.z;
+            },
+            set(this: OpenPBRMaterial, value) {
+              this.coatColor = new Vector3(value.num[0], value.num[1], value.num[2]);
+            },
+            isValid(this: OpenPBRMaterial) {
+              return !this.$isInstance && this.coatWeight > 0;
+            }
+          },
+          {
+            name: 'CoatRoughness',
+            description:
+              'How blurred the reflections of the varnish are: 0 is high gloss, 0.3 satin varnish. Rough varnish blurs the highlight of the surface below it as well',
+            type: 'float',
+            phase: 1,
+            default: 0,
+            options: { animatable: true, minValue: 0, maxValue: 1, group: 'Coat' },
+            get(this: OpenPBRMaterial, value) {
+              value.num[0] = this.coatRoughness;
+            },
+            set(this: OpenPBRMaterial, value) {
+              this.coatRoughness = value.num[0];
+            },
+            isValid(this: OpenPBRMaterial) {
+              return !this.$isInstance && this.coatWeight > 0;
+            }
+          },
+          {
+            name: 'CoatIor',
+            description:
+              'How strongly the varnish reflects when looked at straight on. Higher values also make the color below it darker and richer; 1.5 to 1.6 is common lacquer',
+            type: 'float',
+            phase: 1,
+            default: 1.6,
+            options: { animatable: true, minValue: 1, maxValue: 3, group: 'Coat' },
+            get(this: OpenPBRMaterial, value) {
+              value.num[0] = this.coatIor;
+            },
+            set(this: OpenPBRMaterial, value) {
+              this.coatIor = value.num[0];
+            },
+            isValid(this: OpenPBRMaterial) {
+              return !this.$isInstance && this.coatWeight > 0;
+            }
+          },
+          {
+            name: 'CoatDarkening',
+            description:
+              'How much darker and richer the color below the varnish gets, like wood that is oiled or stone that is wet: 1 as in reality, 0 keeps the color as it is without varnish',
+            type: 'float',
+            phase: 1,
+            default: 1,
+            options: { animatable: true, minValue: 0, maxValue: 1, group: 'Coat' },
+            get(this: OpenPBRMaterial, value) {
+              value.num[0] = this.coatDarkening;
+            },
+            set(this: OpenPBRMaterial, value) {
+              this.coatDarkening = value.num[0];
+            },
+            isValid(this: OpenPBRMaterial) {
+              return !this.$isInstance && this.coatWeight > 0;
+            }
+          },
           ...getTextureProps<OpenPBRMaterial>(manager, 'metalnessRoughnessTexture', '2D', false, 0),
           ...getTextureProps<OpenPBRMaterial>(manager, 'specularColorTexture', '2D', true, 0),
+          ...getTextureProps<OpenPBRMaterial>(manager, 'coatTexture', '2D', false, 1, function () {
+            return this.coatWeight > 0;
+          }),
+          ...getTextureProps<OpenPBRMaterial>(manager, 'coatNormalTexture', '2D', false, 1, function () {
+            return this.coatWeight > 0;
+          }),
+          {
+            name: 'CoatNormalScale',
+            description:
+              'How strong the bumps of the varnish are, from its own normal map. Without one the varnish is smooth, whatever bumps lie below it',
+            type: 'float',
+            phase: 2,
+            default: 1,
+            options: { animatable: true, minValue: 0, maxValue: 2, group: 'Coat' },
+            get(this: OpenPBRMaterial, value) {
+              value.num[0] = this.coatNormalScale;
+            },
+            set(this: OpenPBRMaterial, value) {
+              this.coatNormalScale = value.num[0];
+            },
+            isValid(this: OpenPBRMaterial) {
+              return !this.$isInstance && this.coatWeight > 0 && !!this.coatNormalTexture;
+            }
+          },
           ...getPBRSurfaceProps(manager),
           ...getSpecularAntiAliasingProps(),
           ...getLitMaterialProps(manager)

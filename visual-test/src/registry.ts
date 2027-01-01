@@ -22,6 +22,13 @@ import {
 } from './scenes/materials';
 import { pbrEnvRoughMetal, pbrIbl, skyAtmosphere } from './scenes/env';
 import {
+  openPBRCoat,
+  openPBRCoatColor,
+  openPBRCoatFurnace,
+  openPBRCoatNormal,
+  openPBRCoatRectLight,
+  openPBRCoatRoughness,
+  openPBRCoatSSR,
   openPBRDielectric,
   openPBRDiffuse,
   openPBREnv,
@@ -174,6 +181,13 @@ export const SCENES: VisualScene[] = [
   openPBREnv,
   openPBRRectLight,
   openPBRFurnace,
+  openPBRCoat,
+  openPBRCoatColor,
+  openPBRCoatRoughness,
+  openPBRCoatNormal,
+  openPBRCoatRectLight,
+  openPBRCoatFurnace,
+  openPBRCoatSSR,
   pbrClearcoat,
   pbrAnisotropy,
   pbrBlueprintNormal,

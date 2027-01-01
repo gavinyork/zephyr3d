@@ -17,7 +17,8 @@ import type { Clonable } from '@zephyr3d/base';
  *
  * Compared to {@link PBRMetallicRoughnessMaterial}, rough metals keep their brightness and get a
  * richer colour under lights, metals can have a coloured edge, and the diffuse reflection can be
- * as flat as that of clay or plaster.
+ * as flat as that of clay or plaster. The coat deepens the colour of what it covers like varnish
+ * does, can be coloured itself, and reflects the objects around it in screen space reflections.
  *
  * @public
  */
@@ -134,6 +135,8 @@ export class OpenPBRMaterial
     );
     if (storesSurface) {
       scope.$l.outRoughness = pb.vec4();
+      // Of the reflection, which comes from the coat where there is one
+      scope.$l.outNormal = pb.vec3();
     }
     scope.$l.litColor = this.PBRLight(
       scope,
@@ -142,14 +145,15 @@ export class OpenPBRMaterial
       scope.viewVec,
       scope.albedo,
       scope.normalInfo.TBN,
-      storesSurface ? scope.outRoughness : undefined
+      storesSurface ? scope.outRoughness : undefined,
+      storesSurface ? scope.outNormal : undefined
     );
     this.outputFragmentColor(
       scope,
       scope.$inputs.worldPos,
       pb.vec4(scope.litColor, scope.albedo.a),
       storesSurface ? scope.outRoughness : undefined,
-      storesSurface ? pb.vec4(pb.add(pb.mul(scope.normalInfo.normal, 0.5), pb.vec3(0.5)), 1) : undefined
+      storesSurface ? pb.vec4(pb.add(pb.mul(scope.outNormal, 0.5), pb.vec3(0.5)), 1) : undefined
     );
   }
 }

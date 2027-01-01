@@ -1,5 +1,5 @@
 import type { BindGroup, PBFunctionScope, PBInsideFunctionScope, PBShaderExp } from '@zephyr3d/device';
-import type { Immutable } from '@zephyr3d/base';
+import type { Immutable, Nullable } from '@zephyr3d/base';
 import { Vector3, Vector4 } from '@zephyr3d/base';
 import type { MeshMaterial } from '../../meshmaterial';
 import { applyMaterialMixins } from '../../meshmaterial';
@@ -14,6 +14,9 @@ import { ShaderHelper } from '../../shader/helper';
 import { LIGHT_TYPE_POINT, MaterialVaryingFlags, RENDER_PASS_TYPE_LIGHT } from '../../../values';
 import { defineLTCRectLightFunctions } from '../../../shaders/ltc_rect';
 import {
+  openPBRCoatConstants,
+  openPBRCoatDarkening,
+  openPBRCoatTransmittance,
   openPBRDielectricF90,
   openPBREnergyCompensation,
   openPBRFresnelDielectric,
@@ -26,6 +29,8 @@ import {
 
 /** Smallest roughness the highlight of a light is drawn with: a sharper one would not be seen */
 const MIN_LIGHT_ROUGHNESS = 0.045;
+/** Largest share of the light a coat is taken to send back to the base, so that a white base stays white */
+const MAX_INTERNAL_REFLECTION = 0.999;
 
 /**
  * Interface for OpenPBR lighting model mixin
@@ -47,6 +52,18 @@ export type IMixinOpenPBR = {
   specularRoughness: number;
   /** Index of refraction, which sets how much a dielectric reflects. Not used by metals. */
   specularIor: number;
+  /** How much of the surface a coat of clear varnish covers, 0 for no coat */
+  coatWeight: number;
+  /** Colour the coat gives to what lies below it, which deepens towards the edges */
+  coatColor: Vector3;
+  /** Roughness of the coat, which blurs the highlight of the surface below it too */
+  coatRoughness: number;
+  /** Index of refraction of the coat, from 1 to 3 */
+  coatIor: number;
+  /** How much the coat darkens and saturates the surface below it: 1 as in reality, 0 not at all */
+  coatDarkening: number;
+  /** Strength of the normal map of the coat */
+  coatNormalScale: number;
   PBRLight(
     scope: PBInsideFunctionScope,
     worldPos: PBShaderExp,
@@ -54,7 +71,8 @@ export type IMixinOpenPBR = {
     viewVec: PBShaderExp,
     albedo: PBShaderExp,
     TBN: PBShaderExp,
-    outRoughness?: PBShaderExp
+    outRoughness?: PBShaderExp,
+    outNormal?: PBShaderExp
   ): PBShaderExp;
   calculateCaptureColor(scope: PBInsideFunctionScope, albedo: PBShaderExp): PBShaderExp;
   captureSurface(
@@ -64,13 +82,14 @@ export type IMixinOpenPBR = {
     albedo: PBShaderExp,
     TBN: PBShaderExp
   ): void;
-} & TextureMixinInstanceTypes<['metalnessRoughness', 'specularColor']> &
+} & TextureMixinInstanceTypes<['metalnessRoughness', 'specularColor', 'coat', 'coatNormal']> &
   IMixinPBRSurface &
   IMixinLight;
 
 /**
  * Lighting model of the OpenPBR Surface specification: a metal and a dielectric base mixed by the
- * metalness, the dielectric one a glossy coating over a diffuse body.
+ * metalness, the dielectric one a glossy coating over a diffuse body, and a clear or coloured coat
+ * over both.
  *
  * Whatever part of the light a lobe reflects is taken from the one below it. Both come from the
  * same albedo, calculated once for each pixel, so a white surface in a white environment can not
@@ -90,9 +109,13 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
     mixinPBRSurface,
     mixinLight,
     mixinTextureProps('metalnessRoughness'),
-    mixinTextureProps('specularColor')
+    mixinTextureProps('specularColor'),
+    mixinTextureProps('coat'),
+    mixinTextureProps('coatNormal')
   );
   let FEATURE_DIFFUSE_ROUGHNESS = 0;
+  let FEATURE_COAT = 0;
+  let FEATURE_COAT_COLOR = 0;
 
   const BASE_METALNESS_UNIFORM = S.defineInstanceUniform('baseMetalness', 'float', 'BaseMetalness');
   const SPECULAR_ROUGHNESS_UNIFORM = S.defineInstanceUniform(
@@ -108,6 +131,18 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
     private readonly _specularColor: Vector3;
     /** Base weight, diffuse roughness, specular weight and index of refraction */
     private readonly _baseParams: Vector4;
+    private _coatWeight: number;
+    private readonly _coatColor: Vector3;
+    private _coatRoughness: number;
+    private _coatIor: number;
+    private _coatDarkening: number;
+    private _coatNormalScale: number;
+    /** Weight, roughness, index of refraction and darkening of the coat */
+    private readonly _coatParams: Vector4;
+    /** See openPBRCoatConstants */
+    private readonly _coatConstants: Vector4;
+    /** Binary logarithm of the transmittance of the coat at normal incidence */
+    private readonly _coatLogTransmittance: Vector3;
     constructor() {
       super();
       this.albedoColor = new Vector4(0.8, 0.8, 0.8, 1);
@@ -115,7 +150,18 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
       this._specularRoughness = 0.3;
       this._specularColor = new Vector3(1, 1, 1);
       this._baseParams = new Vector4(1, 0, 1, 1.5);
+      this._coatWeight = 0;
+      this._coatColor = new Vector3(1, 1, 1);
+      this._coatRoughness = 0;
+      this._coatIor = 1.6;
+      this._coatDarkening = 1;
+      this._coatNormalScale = 1;
+      this._coatParams = new Vector4();
+      this._coatConstants = new Vector4();
+      this._coatLogTransmittance = new Vector3();
       this.useFeature(FEATURE_DIFFUSE_ROUGHNESS, false);
+      this.useFeature(FEATURE_COAT, false);
+      this.useFeature(FEATURE_COAT_COLOR, false);
     }
     copyFrom(other: this) {
       super.copyFrom(other);
@@ -126,6 +172,12 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
       this.specularColor = other.specularColor;
       this.specularRoughness = other.specularRoughness;
       this.specularIor = other.specularIor;
+      this.coatWeight = other.coatWeight;
+      this.coatColor = other.coatColor;
+      this.coatRoughness = other.coatRoughness;
+      this.coatIor = other.coatIor;
+      this.coatDarkening = other.coatDarkening;
+      this.coatNormalScale = other.coatNormalScale;
     }
     get baseWeight() {
       return this._baseParams.x;
@@ -191,6 +243,73 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
         this.uniformChanged();
       }
     }
+    get coatWeight() {
+      return this._coatWeight;
+    }
+    set coatWeight(val: number) {
+      if (val !== this._coatWeight) {
+        this._coatWeight = val;
+        this.useFeature(FEATURE_COAT, val > 0);
+        this.uniformChanged();
+      }
+    }
+    get coatColor(): Immutable<Vector3> {
+      return this._coatColor;
+    }
+    set coatColor(val: Immutable<Vector3>) {
+      if (!val.equalsTo(this._coatColor)) {
+        this._coatColor.set(val);
+        this.useFeature(FEATURE_COAT_COLOR, val.x !== 1 || val.y !== 1 || val.z !== 1);
+        this.uniformChanged();
+      }
+    }
+    get coatRoughness() {
+      return this._coatRoughness;
+    }
+    set coatRoughness(val: number) {
+      if (val !== this._coatRoughness) {
+        this._coatRoughness = val;
+        this.uniformChanged();
+      }
+    }
+    get coatIor() {
+      return this._coatIor;
+    }
+    set coatIor(val: number) {
+      if (val !== this._coatIor) {
+        this._coatIor = val;
+        this.uniformChanged();
+      }
+    }
+    get coatDarkening() {
+      return this._coatDarkening;
+    }
+    set coatDarkening(val: number) {
+      if (val !== this._coatDarkening) {
+        this._coatDarkening = val;
+        this.uniformChanged();
+      }
+    }
+    get coatNormalScale() {
+      return this._coatNormalScale;
+    }
+    set coatNormalScale(val: number) {
+      if (val !== this._coatNormalScale) {
+        this._coatNormalScale = val;
+        this.uniformChanged();
+      }
+    }
+    getTangentTexCoord(scope: PBInsideFunctionScope) {
+      return (super.getTangentTexCoord(scope) ??
+        (this.hasCoatNormalTexture() ? this.getCoatNormalTexCoord(scope) : null)) as Nullable<PBShaderExp>;
+    }
+    /** Without a coat its textures take no texture unit */
+    isMaterialTextureEnabled(name: string) {
+      return (
+        ((name !== 'coat' && name !== 'coatNormal') || this.featureUsed<boolean>(FEATURE_COAT)) &&
+        super.isMaterialTextureEnabled(name)
+      );
+    }
     /** The albedo of the highlight weights the light of every light and what lies below it */
     usesGGXLUT(ctx: DrawContext) {
       return ctx.renderPass?.type === RENDER_PASS_TYPE_LIGHT;
@@ -212,6 +331,16 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
         }
         scope.zBaseParams = pb.vec4().uniform(2);
         scope.zSpecularColor = pb.vec3().uniform(2);
+        if (this.featureUsed<boolean>(FEATURE_COAT)) {
+          scope.zCoatParams = pb.vec4().uniform(2);
+          scope.zCoatConstants = pb.vec4().uniform(2);
+          if (this.featureUsed<boolean>(FEATURE_COAT_COLOR)) {
+            scope.zCoatLogTransmittance = pb.vec3().uniform(2);
+          }
+          if (this.hasCoatNormalTexture()) {
+            scope.zCoatNormalScale = pb.float().uniform(2);
+          }
+        }
       }
     }
     applyUniformValues(bindGroup: BindGroup, ctx: DrawContext, pass: number) {
@@ -223,14 +352,54 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
         }
         bindGroup.setValue('zBaseParams', this._baseParams);
         bindGroup.setValue('zSpecularColor', this._specularColor);
+        if (this.featureUsed<boolean>(FEATURE_COAT)) {
+          const ior = Math.min(Math.max(this._coatIor, 1), 3);
+          this._coatParams.setXYZW(this._coatWeight, this._coatRoughness, ior, this._coatDarkening);
+          bindGroup.setValue('zCoatParams', this._coatParams);
+          this._coatConstants.setXYZW(...openPBRCoatConstants(ior));
+          bindGroup.setValue('zCoatConstants', this._coatConstants);
+          if (this.featureUsed<boolean>(FEATURE_COAT_COLOR)) {
+            // The colour is what passes on the way in and out again
+            const log = (c: number) => 0.5 * Math.log2(Math.min(Math.max(c, 1e-4), 1));
+            this._coatLogTransmittance.setXYZ(
+              log(this._coatColor.x),
+              log(this._coatColor.y),
+              log(this._coatColor.z)
+            );
+            bindGroup.setValue('zCoatLogTransmittance', this._coatLogTransmittance);
+          }
+          if (this.hasCoatNormalTexture()) {
+            bindGroup.setValue('zCoatNormalScale', this._coatNormalScale);
+          }
+        }
       }
     }
     /**
-     * Metalness and roughness of the surface, each times its channel of the texture
+     * How much of the surface the coat covers and its roughness, each times its channel of the
+     * texture. Leaves them in scope.coat.
      *
+     * @returns vec2, or null without a coat
+     */
+    calculateCoat(scope: PBInsideFunctionScope): Nullable<PBShaderExp> {
+      if (!this.featureUsed<boolean>(FEATURE_COAT)) {
+        return null;
+      }
+      const pb = scope.$builder;
+      scope.$l.coat = scope.zCoatParams.xy;
+      if (this.hasCoatTexture()) {
+        scope.coat = pb.mul(scope.coat, this.sampleCoatTexture(scope).xy);
+      }
+      scope.coat = pb.clamp(scope.coat, pb.vec2(0), pb.vec2(1));
+      return scope.coat as PBShaderExp;
+    }
+    /**
+     * Metalness and roughness of the surface, each times its channel of the texture. Leaves the
+     * roughness without the blur of the coat in scope.roughnessBelow.
+     *
+     * @param coat - What calculateCoat returned
      * @returns vec2
      */
-    calculateMetalnessRoughness(scope: PBInsideFunctionScope, geometricNormal: PBShaderExp) {
+    calculateMetalnessRoughness(scope: PBInsideFunctionScope, coat: Nullable<PBShaderExp>) {
       const pb = scope.$builder;
       const instancing = !!(this.drawContext.materialFlags & MaterialVaryingFlags.INSTANCING);
       scope.$l.metalnessRoughness = instancing
@@ -242,13 +411,67 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
           this.sampleMetalnessRoughnessTexture(scope).zy
         );
       }
-      if (this.specularAntiAliasing) {
-        scope.metalnessRoughness.y = pb.max(
-          scope.metalnessRoughness.y,
-          this.calculateGeometricRoughness(scope, geometricNormal)
+      scope.metalnessRoughness = pb.clamp(scope.metalnessRoughness, pb.vec2(0), pb.vec2(1));
+      scope.$l.roughnessBelow = scope.metalnessRoughness.y;
+      if (coat) {
+        // Light crosses the coat on its way in and out, and is spread by it both times
+        scope.$l.spread = pb.mul(scope.roughnessBelow, scope.roughnessBelow);
+        scope.$l.coatSpread = pb.mul(coat.y, coat.y);
+        scope.$l.blurred = pb.sqrt(
+          pb.sqrt(
+            pb.min(
+              pb.add(pb.mul(scope.spread, scope.spread), pb.mul(scope.coatSpread, scope.coatSpread, 2)),
+              1
+            )
+          )
         );
+        scope.metalnessRoughness.y = pb.mix(scope.roughnessBelow, scope.blurred, coat.x);
       }
-      return pb.clamp(scope.metalnessRoughness, pb.vec2(0), pb.vec2(1)) as PBShaderExp;
+      return scope.metalnessRoughness as PBShaderExp;
+    }
+    /**
+     * How much the coat darkens the surface below it
+     *
+     * @param coat - What calculateCoat returned
+     * @param metalness - Metalness of the surface
+     * @param roughness - Roughness of the surface, as if it had no coat
+     * @param metalAlbedo - vec3: what the surface reflects at normal incidence if it is metal
+     * @param dielectricAlbedo - vec3: the same if it is not
+     * @param dielectricF0 - Share of the latter that is its highlight
+     * @param coatFresnel - Fresnel term of the coat at the view
+     * @returns vec3
+     */
+    calculateCoatDarkening(
+      scope: PBInsideFunctionScope,
+      coat: PBShaderExp,
+      metalness: PBShaderExp,
+      roughness: PBShaderExp,
+      metalAlbedo: PBShaderExp,
+      dielectricAlbedo: PBShaderExp,
+      dielectricF0: PBShaderExp,
+      coatFresnel: PBShaderExp
+    ) {
+      const pb = scope.$builder;
+      // A smooth base sends the light back out the way it came in, which the coat mostly lets
+      // through. From a rough one it leaves at all angles, many of which the coat reflects.
+      scope.$l.spreading = pb.mix(pb.mix(pb.float(1), roughness, dielectricF0), roughness, metalness);
+      scope.$l.internalReflection = pb.min(
+        pb.mix(coatFresnel, scope.zCoatConstants.y, scope.spreading),
+        MAX_INTERNAL_REFLECTION
+      );
+      return pb.mix(
+        pb.vec3(1),
+        openPBRCoatDarkening(
+          scope,
+          pb.mix(dielectricAlbedo, metalAlbedo, metalness),
+          scope.internalReflection
+        ),
+        pb.mul(coat.x, scope.zCoatParams.w)
+      ) as PBShaderExp;
+    }
+    /** Whether the coat absorbs light */
+    coatHasColor() {
+      return this.featureUsed<boolean>(FEATURE_COAT) && this.featureUsed<boolean>(FEATURE_COAT_COLOR);
     }
     /** What the lights have in common at a pixel */
     getSurfaceStruct(scope: PBInsideFunctionScope) {
@@ -269,7 +492,23 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
         pb.vec3('diffuse'),
         ...(this.featureUsed<boolean>(FEATURE_DIFFUSE_ROUGHNESS)
           ? [pb.vec3('diffuseMultiple'), pb.float('diffuseRoughness')]
-          : [])
+          : []),
+        ...(this.featureUsed<boolean>(FEATURE_COAT)
+          ? [
+              pb.vec3('coatNormal'),
+              pb.float('coatNoV'),
+              pb.float('coatRoughness'),
+              pb.float('coatWeight'),
+              // Scale of the Fresnel term and share of the light from all around, like above
+              pb.float('coatScale'),
+              pb.float('coatAlbedo'),
+              // What the coat lets out of the light the surface emits
+              pb.vec3('coatTransmittance')
+            ]
+          : []),
+        // What a light loses in the coat on its way out, where the coat is and where it is not.
+        // Without a colour both are in the terms above.
+        ...(this.coatHasColor() ? [pb.vec3('coated'), pb.vec3('uncoated')] : [])
       ]);
     }
     /**
@@ -288,12 +527,23 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
       const funcName = 'Z_openPBRSurface';
       pb.func(
         funcName,
-        [pb.vec3('baseColor'), pb.vec3('normal'), pb.vec3('viewVec'), pb.vec3('geometricNormal')],
+        [pb.vec3('baseColor'), pb.vec3('normal'), pb.vec3('viewVec'), pb.mat3('TBN')],
         function () {
           this.$l.data = that.getSurfaceStruct(this)();
-          this.$l.mr = that.calculateMetalnessRoughness(this, this.geometricNormal);
+          const coat = that.calculateCoat(this);
+          this.$l.mr = that.calculateMetalnessRoughness(this, coat);
           this.$l.metalness = this.mr.x;
           this.data.roughness = this.mr.y;
+          if (coat) {
+            this.data.coatRoughness = coat.y;
+          }
+          if (that.specularAntiAliasing) {
+            this.$l.geometricRoughness = that.calculateGeometricRoughness(this, this.TBN[2]);
+            this.data.roughness = pb.max(this.data.roughness, this.geometricRoughness);
+            if (coat) {
+              this.data.coatRoughness = pb.max(this.data.coatRoughness, this.geometricRoughness);
+            }
+          }
           this.data.NoV = pb.clamp(pb.dot(this.normal, this.viewVec), 0.0001, 1);
           this.$l.specularColor = this.zSpecularColor;
           this.$l.specularWeight = this.zBaseParams.z;
@@ -325,7 +575,14 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
           );
 
           // Dielectric
-          this.$l.dielectric = openPBRModulateIor(this, this.zBaseParams.w, this.specularWeight);
+          this.$l.ior = this.zBaseParams.w;
+          if (coat) {
+            // Light comes to it out of the coat. The ratio is turned over where the coat is the
+            // denser one: light from outside is bent too much by the coat to be reflected totally.
+            this.$l.coatedIor = pb.div(this.ior, this.zCoatParams.z);
+            this.ior = pb.mix(this.ior, pb.max(this.coatedIor, pb.div(1, this.coatedIor)), coat.x);
+          }
+          this.$l.dielectric = openPBRModulateIor(this, this.ior, this.specularWeight);
           this.data.dielectricIor = this.dielectric.y;
           this.$l.dielectricCompensation = openPBREnergyCompensation(
             this,
@@ -377,15 +634,139 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
             this.data.diffuseAlbedo = pb.mul(this.baseColor, this.bodyWeight);
             this.data.diffuse = this.data.diffuseAlbedo;
           }
+          if (coat) {
+            that.applyCoat(this, coat);
+          }
           this.$return(this.data);
         }
       );
-      return scope.$g[funcName](albedo.rgb, normal, viewVec, TBN[2]) as PBShaderExp;
+      return scope.$g[funcName](albedo.rgb, normal, viewVec, TBN) as PBShaderExp;
+    }
+    /**
+     * Adds the coat to the surface: part of getSurface, whose variables it takes
+     *
+     * @param coat - What calculateCoat returned
+     */
+    applyCoat(scope: PBInsideFunctionScope, coat: PBShaderExp) {
+      const pb = scope.$builder;
+      const data = scope.data;
+      if (this.hasCoatNormalTexture()) {
+        scope.$l.coatNormalSample = pb.mul(
+          pb.sub(pb.mul(this.sampleCoatNormalTexture(scope).rgb, 2), pb.vec3(1)),
+          pb.vec3(scope.zCoatNormalScale, scope.zCoatNormalScale, 1)
+        );
+        data.coatNormal = pb.normalize(pb.mul(scope.TBN, scope.coatNormalSample));
+      } else {
+        // Varnish fills the bumps of what it covers
+        data.coatNormal = scope.TBN[2];
+      }
+      data.coatNoV = pb.clamp(pb.dot(data.coatNormal, scope.viewVec), 0.0001, 1);
+      data.coatWeight = coat.x;
+      scope.$l.coatLobe = pb.textureSampleLevel(scope.zGGXLut, pb.vec2(data.coatNoV, data.coatRoughness), 0);
+      scope.$l.coatFresnel = openPBRFresnelDielectric(scope, data.coatNoV, scope.zCoatParams.z);
+      scope.$l.coatCompensation = openPBREnergyCompensation(
+        scope,
+        pb.max(pb.add(scope.coatLobe.x, scope.coatLobe.y), 0.0001),
+        scope.coatFresnel
+      );
+      scope.$l.coatReflected = pb.clamp(
+        pb.mul(
+          pb.add(
+            pb.mul(scope.zCoatConstants.x, scope.coatLobe.x),
+            pb.mul(openPBRDielectricF90(scope, scope.zCoatConstants.x), scope.coatLobe.y)
+          ),
+          scope.coatCompensation
+        ),
+        0,
+        1
+      );
+      data.coatScale = pb.mul(coat.x, scope.coatCompensation);
+      data.coatAlbedo = pb.mul(coat.x, scope.coatReflected);
+
+      // What is left for the surface below
+      scope.$l.bodyColor = pb.mul(scope.baseColor, scope.zBaseParams.x);
+      scope.$l.coatDarkening = this.calculateCoatDarkening(
+        scope,
+        coat,
+        scope.metalness,
+        scope.roughnessBelow,
+        pb.mul(scope.bodyColor, scope.metalWeight),
+        pb.mix(scope.bodyColor, pb.vec3(1), scope.dielectric.x),
+        scope.dielectric.x,
+        scope.coatFresnel
+      );
+      scope.$l.uncovered = pb.sub(1, coat.x);
+      scope.$l.covered = pb.mul(coat.x, pb.sub(1, scope.coatReflected));
+      if (this.coatHasColor()) {
+        const constants = scope.zCoatConstants;
+        scope.$l.viewTransmittance = openPBRCoatTransmittance(
+          scope,
+          scope.zCoatLogTransmittance,
+          data.coatNoV,
+          constants.z
+        );
+        data.coatTransmittance = pb.add(
+          pb.vec3(scope.uncovered),
+          pb.mul(scope.viewTransmittance, scope.covered)
+        );
+        data.uncoated = pb.mul(scope.coatDarkening, scope.uncovered);
+        data.coated = pb.mul(scope.coatDarkening, scope.viewTransmittance, scope.covered);
+        // A reflection comes in at the angle it leaves at, diffuse light from everywhere
+        data.specularAlbedo = pb.mul(
+          data.specularAlbedo,
+          pb.add(data.uncoated, pb.mul(data.coated, scope.viewTransmittance))
+        );
+        data.diffuseAlbedo = pb.mul(
+          data.diffuseAlbedo,
+          pb.add(
+            data.uncoated,
+            pb.mul(data.coated, pb.exp2(pb.mul(scope.zCoatLogTransmittance, constants.w)))
+          )
+        );
+      } else {
+        data.coatTransmittance = pb.vec3(pb.add(scope.uncovered, scope.covered));
+        scope.$l.below = pb.mul(scope.coatDarkening, pb.add(scope.uncovered, scope.covered));
+        data.dielectricScale = pb.mul(data.dielectricScale, scope.below);
+        data.metalScale = pb.mul(data.metalScale, scope.below);
+        data.specularAlbedo = pb.mul(data.specularAlbedo, scope.below);
+        data.diffuseAlbedo = pb.mul(data.diffuseAlbedo, scope.below);
+        data.diffuse = pb.mul(data.diffuse, scope.below);
+        if (this.featureUsed<boolean>(FEATURE_DIFFUSE_ROUGHNESS)) {
+          data.diffuseMultiple = pb.mul(data.diffuseMultiple, scope.below);
+        }
+      }
     }
     /** The colour that stands for the whole surface where one is all that is kept of it */
     calculateCaptureColor(scope: PBInsideFunctionScope, albedo: PBShaderExp) {
       const pb = scope.$builder;
-      return pb.vec4(pb.mul(albedo.rgb, scope.zBaseParams.x), albedo.a) as PBShaderExp;
+      const that = this;
+      const funcName = 'Z_openPBRCaptureColor';
+      pb.func(funcName, [pb.vec3('baseColor')], function () {
+        this.$l.color = pb.mul(this.baseColor, this.zBaseParams.x);
+        const coat = that.calculateCoat(this);
+        if (coat) {
+          this.$l.mr = that.calculateMetalnessRoughness(this, null);
+          this.$l.coatDarkening = that.calculateCoatDarkening(
+            this,
+            coat,
+            this.mr.x,
+            this.mr.y,
+            this.color,
+            this.color,
+            pb.float(0),
+            this.zCoatConstants.x
+          );
+          this.color = pb.mul(this.color, this.coatDarkening);
+          if (that.coatHasColor()) {
+            this.color = pb.mul(
+              this.color,
+              pb.mix(pb.vec3(1), pb.exp2(pb.mul(this.zCoatLogTransmittance, 2)), coat.x)
+            );
+          }
+        }
+        this.$return(this.color);
+      });
+      return pb.vec4(scope.$g[funcName](albedo.rgb), albedo.a) as PBShaderExp;
     }
     /**
      * Writes the surface attributes the lighting would use, in the surface capture pass, see
@@ -398,7 +779,13 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
       albedo: PBShaderExp,
       TBN: PBShaderExp
     ) {
-      scope.$l.captureMR = this.calculateMetalnessRoughness(scope, TBN[2]);
+      scope.$l.captureMR = this.calculateMetalnessRoughness(scope, this.calculateCoat(scope));
+      if (this.specularAntiAliasing) {
+        scope.captureMR.y = scope.$builder.max(
+          scope.captureMR.y,
+          this.calculateGeometricRoughness(scope, TBN[2])
+        );
+      }
       const occlusion = this.calculateCaptureOcclusion(scope);
       this.outputSurfaceCapture(
         scope,
@@ -409,6 +796,73 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
         scope.captureMR.y,
         scope.captureMR.x
       );
+    }
+    /**
+     * The GGX lobe of one light without its Fresnel term, times the cosine to the light
+     *
+     * @param outVoH - Receives the cosine the Fresnel term goes by
+     */
+    highlight(
+      scope: PBInsideFunctionScope,
+      lightDir: PBShaderExp,
+      normal: PBShaderExp,
+      viewVec: PBShaderExp,
+      NoV: PBShaderExp,
+      roughness: PBShaderExp,
+      sourceRadiusFactor: PBShaderExp,
+      outVoH: PBShaderExp
+    ) {
+      const pb = scope.$builder;
+      const that = this;
+      const funcName = 'Z_openPBRHighlight';
+      pb.func(
+        funcName,
+        [
+          pb.vec3('L'),
+          pb.vec3('normal'),
+          pb.vec3('viewVec'),
+          pb.float('NoV'),
+          pb.float('roughness'),
+          pb.float('sourceRadiusFactor'),
+          pb.float('VoH').out()
+        ],
+        function () {
+          // A sphere light shines from its point closest to the reflected view
+          this.$l.specularL = this.L;
+          this.$if(pb.greaterThan(this.sourceRadiusFactor, 0), function () {
+            this.$l.R = pb.reflect(pb.neg(this.viewVec), this.normal);
+            this.$l.centerToRay = pb.sub(pb.mul(this.R, pb.dot(this.L, this.R)), this.L);
+            this.$l.towardsRay = pb.clamp(
+              pb.div(this.sourceRadiusFactor, pb.max(pb.length(this.centerToRay), 0.0001)),
+              0,
+              1
+            );
+            this.specularL = pb.normalize(pb.add(this.L, pb.mul(this.centerToRay, this.towardsRay)));
+          });
+          this.$l.H = pb.normalize(pb.add(this.viewVec, this.specularL));
+          this.$l.NoH = pb.clamp(pb.dot(this.normal, this.H), 0, 1);
+          this.VoH = pb.clamp(pb.dot(this.viewVec, this.H), 0, 1);
+          this.$l.specularNoL = pb.clamp(pb.dot(this.normal, this.specularL), 0, 1);
+          this.$l.lightRoughness = pb.max(this.roughness, MIN_LIGHT_ROUGHNESS);
+          this.$l.alpha = pb.mul(this.lightRoughness, this.lightRoughness);
+          this.$return(
+            pb.mul(
+              that.distributionGGX(this, this.NoH, this.alpha),
+              that.visGGX(this, this.NoV, this.specularNoL, this.alpha),
+              this.specularNoL
+            )
+          );
+        }
+      );
+      return scope.$g[funcName](
+        lightDir,
+        normal,
+        viewVec,
+        NoV,
+        roughness,
+        sourceRadiusFactor,
+        outVoH
+      ) as PBShaderExp;
     }
     /** Adds the light of a directional, point or spot light */
     directLighting(
@@ -442,24 +896,17 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
         function () {
           this.$l.NoL = pb.clamp(pb.dot(this.normal, this.L), 0, 1);
           this.$if(pb.greaterThan(this.NoL, 0), function () {
-            // A sphere light shines from its point closest to the reflected view
-            this.$l.specularL = this.L;
-            this.$if(pb.greaterThan(this.sourceRadiusFactor, 0), function () {
-              this.$l.R = pb.reflect(pb.neg(this.viewVec), this.normal);
-              this.$l.centerToRay = pb.sub(pb.mul(this.R, pb.dot(this.L, this.R)), this.L);
-              this.$l.towardsRay = pb.clamp(
-                pb.div(this.sourceRadiusFactor, pb.max(pb.length(this.centerToRay), 0.0001)),
-                0,
-                1
-              );
-              this.specularL = pb.normalize(pb.add(this.L, pb.mul(this.centerToRay, this.towardsRay)));
-            });
-            this.$l.H = pb.normalize(pb.add(this.viewVec, this.specularL));
-            this.$l.NoH = pb.clamp(pb.dot(this.normal, this.H), 0, 1);
-            this.$l.VoH = pb.clamp(pb.dot(this.viewVec, this.H), 0, 1);
-            this.$l.specularNoL = pb.clamp(pb.dot(this.normal, this.specularL), 0, 1);
-            this.$l.lightRoughness = pb.max(this.data.roughness, MIN_LIGHT_ROUGHNESS);
-            this.$l.alpha = pb.mul(this.lightRoughness, this.lightRoughness);
+            this.$l.VoH = pb.float();
+            this.$l.lobe = that.highlight(
+              this,
+              this.L,
+              this.normal,
+              this.viewVec,
+              this.data.NoV,
+              this.data.roughness,
+              this.sourceRadiusFactor,
+              this.VoH
+            );
             this.$l.fresnel = pb.add(
               pb.mul(
                 this.data.dielectricScale,
@@ -470,15 +917,7 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
                 openPBRFresnelMetal(this, this.VoH, this.data.metalF0, this.data.metalEdge)
               )
             );
-            this.$l.specular = pb.mul(
-              this.fresnel,
-              pb.mul(
-                that.distributionGGX(this, this.NoH, this.alpha),
-                that.visGGX(this, this.data.NoV, this.specularNoL, this.alpha),
-                this.specularNoL,
-                this.specularScale
-              )
-            );
+            this.$l.specular = pb.mul(this.fresnel, pb.mul(this.lobe, this.specularScale));
             if (that.featureUsed<boolean>(FEATURE_DIFFUSE_ROUGHNESS)) {
               this.$l.diffuse = openPBRRoughDiffuse(
                 this,
@@ -493,11 +932,45 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
               this.$l.diffuse = this.data.diffuse;
             }
             this.diffuse = pb.mul(this.diffuse, pb.mul(this.NoL, this.diffuseScale, 1 / Math.PI));
-            this.outColor = pb.add(
-              this.outColor,
-              pb.mul(this.lightColor, pb.add(this.diffuse, this.specular))
-            );
+            this.$l.reflected = pb.add(this.diffuse, this.specular);
+            if (that.coatHasColor()) {
+              this.$l.lightTransmittance = openPBRCoatTransmittance(
+                this,
+                this.zCoatLogTransmittance,
+                pb.clamp(pb.dot(this.data.coatNormal, this.L), 0, 1),
+                this.zCoatConstants.z
+              );
+              this.reflected = pb.mul(
+                this.reflected,
+                pb.add(this.data.uncoated, pb.mul(this.data.coated, this.lightTransmittance))
+              );
+            }
+            this.outColor = pb.add(this.outColor, pb.mul(this.lightColor, this.reflected));
           });
+          if (that.featureUsed<boolean>(FEATURE_COAT)) {
+            // The coat can face the light where the bumps below it do not
+            this.$if(pb.greaterThan(pb.dot(this.data.coatNormal, this.L), 0), function () {
+              this.$l.coatVoH = pb.float();
+              this.$l.coatLobe = that.highlight(
+                this,
+                this.L,
+                this.data.coatNormal,
+                this.viewVec,
+                this.data.coatNoV,
+                this.data.coatRoughness,
+                this.sourceRadiusFactor,
+                this.coatVoH
+              );
+              this.$l.coatFresnel = openPBRFresnelDielectric(this, this.coatVoH, this.zCoatParams.z);
+              this.outColor = pb.add(
+                this.outColor,
+                pb.mul(
+                  this.lightColor,
+                  pb.mul(this.coatFresnel, this.coatLobe, this.data.coatScale, this.specularScale)
+                )
+              );
+            });
+          }
         }
       );
       scope.$g[funcName](
@@ -558,9 +1031,9 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
             this.p3
           );
           this.$if(pb.greaterThan(this.falloff, 0), function () {
-            const integrate = (matrix: PBShaderExp) =>
+            const integrate = (matrix: PBShaderExp, lobeNormal: PBShaderExp) =>
               this.Z_LTCEvaluateRect(
-                this.normal,
+                lobeNormal,
                 this.viewVec,
                 this.worldPos,
                 matrix,
@@ -575,11 +1048,24 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
             this.Z_LTCSpecularLobe(this.data.NoV, this.data.roughness, this.Minv);
             this.$l.specular = pb.mul(
               this.data.specularAlbedo,
-              pb.mul(integrate(this.Minv), that.getRectSpecularScale(this))
+              pb.mul(integrate(this.Minv, this.normal), that.getRectSpecularScale(this))
             );
+            if (that.featureUsed<boolean>(FEATURE_COAT)) {
+              this.Z_LTCSpecularLobe(this.data.coatNoV, this.data.coatRoughness, this.Minv);
+              this.specular = pb.add(
+                this.specular,
+                pb.vec3(
+                  pb.mul(
+                    this.data.coatAlbedo,
+                    integrate(this.Minv, this.data.coatNormal),
+                    that.getRectSpecularScale(this)
+                  )
+                )
+              );
+            }
             this.$l.diffuse = pb.mul(
               this.data.diffuseAlbedo,
-              integrate(pb.mat3(pb.vec3(1, 0, 0), pb.vec3(0, 1, 0), pb.vec3(0, 0, 1)))
+              integrate(pb.mat3(pb.vec3(1, 0, 0), pb.vec3(0, 1, 0), pb.vec3(0, 0, 1)), this.normal)
             );
             this.outColor = pb.add(
               this.outColor,
@@ -627,16 +1113,33 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
           ...(outRoughness ? [pb.vec4('outRoughness').out()] : [])
         ],
         function () {
-          // What screen space reflections weight the radiance they find with
+          const coated = that.featureUsed<boolean>(FEATURE_COAT);
+          // What screen space reflections weight the radiance they find with. They resolve one
+          // lobe: the more coat there is the more they belong to it rather than to the surface
+          // below, whose reflection of the environment is then added here.
           this.$l.specularWeight = this.data.specularAlbedo;
+          if (coated) {
+            this.$l.coatSpecularWeight = this.data.coatAlbedo;
+          }
+          const writeReflection = function (this: PBInsideFunctionScope) {
+            if (outRoughness) {
+              this.outRoughness = coated
+                ? pb.vec4(
+                    pb.add(
+                      pb.mul(this.specularWeight, pb.sub(1, this.data.coatWeight)),
+                      pb.vec3(this.coatSpecularWeight)
+                    ),
+                    pb.mix(this.data.roughness, this.data.coatRoughness, this.data.coatWeight)
+                  )
+                : pb.vec4(this.specularWeight, this.data.roughness);
+            }
+          };
           const envLight = ctx.env!.light.envLight;
           if (!ctx.drawEnvLight || (!envLight.hasRadiance() && !envLight.hasIrradiance())) {
-            if (outRoughness) {
-              this.outRoughness = pb.vec4(this.specularWeight, this.data.roughness);
-            }
+            writeReflection.call(this);
             return;
           }
-          const { probes, diffuseOcclusion, specularOcclusion, skySpecularOcclusion } =
+          const { probes, ambientOcclusion, diffuseOcclusion, specularOcclusion, skySpecularOcclusion } =
             that.prepareIndirectLighting(
               this,
               this.normal,
@@ -645,32 +1148,75 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
               this.data.diffuseAlbedo
             );
           this.specularWeight = pb.mul(this.specularWeight, specularOcclusion);
-          if (outRoughness) {
-            this.outRoughness = pb.vec4(this.specularWeight, this.data.roughness);
+          if (coated) {
+            if (ambientOcclusion) {
+              this.coatSpecularWeight = pb.mul(
+                this.coatSpecularWeight,
+                ShaderHelper.specularOcclusion(
+                  this,
+                  this.data.coatNoV,
+                  this.data.coatRoughness,
+                  ambientOcclusion
+                )
+              );
+            }
+            this.$l.coatSkyOcclusion = envLight.getSkySpecularOcclusion(
+              this,
+              this.data.coatNormal,
+              this.data.coatNoV,
+              this.data.coatRoughness,
+              ctx,
+              probes
+            );
           }
+          writeReflection.call(this);
           // Left to the reflections in screen space where they add it, see MeshMaterial.receivesSSR
           const ssrResolvesSpecular = !!outRoughness && that.receivesSSR(ctx, that.pass);
           if (ssrResolvesSpecular && probes) {
-            that.setSSRSpecularOcclusion(this, skySpecularOcclusion);
-          }
-          if (!ssrResolvesSpecular && envLight.hasRadiance()) {
-            this.$l.radiance = envLight.getRadiance(
+            that.setSSRSpecularOcclusion(
               this,
-              pb.reflect(pb.neg(this.viewVec), this.normal),
-              this.data.roughness
+              coated
+                ? pb.mix(skySpecularOcclusion, this.coatSkyOcclusion, this.data.coatWeight)
+                : skySpecularOcclusion
             );
-            this.outColor = pb.add(
-              this.outColor,
-              pb.mul(
-                this.radiance,
-                this.specularWeight,
+          }
+          if (envLight.hasRadiance() && (coated || !ssrResolvesSpecular)) {
+            const addReflection = function (
+              this: PBInsideFunctionScope,
+              normal: PBShaderExp,
+              roughness: PBShaderExp,
+              weight: PBShaderExp,
+              skyOcclusion: PBShaderExp
+            ) {
+              this.outColor = pb.add(
+                this.outColor,
                 pb.mul(
-                  ShaderHelper.getEnvLightStrength(this),
-                  ShaderHelper.getEnvLightSpecularStrength(this),
-                  skySpecularOcclusion
+                  envLight.getRadiance(this, pb.reflect(pb.neg(this.viewVec), normal), roughness)!,
+                  weight,
+                  pb.mul(
+                    ShaderHelper.getEnvLightStrength(this),
+                    ShaderHelper.getEnvLightSpecularStrength(this),
+                    skyOcclusion
+                  )
                 )
-              )
+              );
+            };
+            addReflection.call(
+              this,
+              this.normal,
+              this.data.roughness,
+              ssrResolvesSpecular ? pb.mul(this.specularWeight, this.data.coatWeight) : this.specularWeight,
+              skySpecularOcclusion
             );
+            if (coated && !ssrResolvesSpecular) {
+              addReflection.call(
+                this,
+                this.data.coatNormal,
+                this.data.coatRoughness,
+                pb.vec3(this.coatSpecularWeight),
+                this.coatSkyOcclusion
+              );
+            }
           }
           if (envLight.hasIrradiance()) {
             // Carries the strength of the environment already
@@ -695,11 +1241,12 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
       viewVec: PBShaderExp,
       albedo: PBShaderExp,
       TBN: PBShaderExp,
-      outRoughness?: PBShaderExp
+      outRoughness?: PBShaderExp,
+      outNormal?: PBShaderExp
     ) {
       const pb = scope.$builder;
       const that = this;
-      const funcName = outRoughness ? 'Z_openPBRLight_R' : 'Z_openPBRLight';
+      const funcName = `Z_openPBRLight${outRoughness ? '_R' : ''}${outNormal ? '_N' : ''}`;
       const baseLightPass = !that.drawContext.lightBlending;
       pb.func(
         funcName,
@@ -709,13 +1256,23 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
           pb.mat3('TBN'),
           pb.vec3('viewVec'),
           pb.vec4('albedo'),
-          ...(outRoughness ? [pb.vec4('outRoughness').out()] : [])
+          ...(outRoughness ? [pb.vec4('outRoughness').out()] : []),
+          ...(outNormal ? [pb.vec3('outNormal').out()] : [])
         ],
         function () {
+          const coated = that.featureUsed<boolean>(FEATURE_COAT);
           this.$l.surface = that.getSurface(this, this.albedo, this.normal, this.viewVec, this.TBN);
+          if (outNormal) {
+            this.outNormal = coated
+              ? pb.normalize(pb.mix(this.normal, this.surface.coatNormal, this.surface.coatWeight))
+              : this.normal;
+          }
           this.$l.lightingColor = pb.vec3(0);
           if (baseLightPass) {
             this.lightingColor = that.calculateEmissiveColor(this);
+            if (coated) {
+              this.lightingColor = pb.mul(this.lightingColor, this.surface.coatTransmittance);
+            }
             that.indirectLighting(
               this,
               this.normal,
@@ -807,13 +1364,19 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
           this.$return(this.lightingColor);
         }
       );
-      return (
-        outRoughness
-          ? scope.$g[funcName](worldPos, normal, TBN, viewVec, albedo, outRoughness)
-          : scope.$g[funcName](worldPos, normal, TBN, viewVec, albedo)
+      return scope.$g[funcName](
+        worldPos,
+        normal,
+        TBN,
+        viewVec,
+        albedo,
+        ...(outRoughness ? [outRoughness] : []),
+        ...(outNormal ? [outNormal] : [])
       ) as PBShaderExp;
     }
   } as unknown as T & { new (...args: any[]): IMixinOpenPBR };
   FEATURE_DIFFUSE_ROUGHNESS = cls.defineFeature();
+  FEATURE_COAT = cls.defineFeature();
+  FEATURE_COAT_COLOR = cls.defineFeature();
   return cls;
 }
