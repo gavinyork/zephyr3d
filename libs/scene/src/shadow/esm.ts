@@ -5,17 +5,15 @@ import { GaussianBlurBlitter } from '../blitter';
 import {
   computeShadowMapDepth,
   filterShadowESM,
-  isDeviceDepthShadow,
   ndcToShadowCoord,
   shadowCoordDepthInRange
 } from '../shaders/shadow';
 import { decodeNormalizedFloatFromRGBA, encodeNormalizedFloatToRGBA } from '../shaders/misc';
 import { LIGHT_TYPE_POINT } from '../values';
 import type { ShadowMapParams, ShadowMapType } from './shadowmapper';
-import { DepthPatternAverage } from './pattern_average';
 import { ShaderHelper } from '../material/shader/helper';
 import { getDevice } from '../app/api';
-import { REVERSE_Z, Vector4, type Nullable } from '@zephyr3d/base';
+import { Vector4, type Nullable } from '@zephyr3d/base';
 import { computeShadowBias, computeShadowBiasCSM } from './shader';
 
 type ESMImplData = {
@@ -230,10 +228,8 @@ export class ESM extends ShadowImpl {
   protected _blitterV: BlurBlitter;
   /** @internal */
   protected _mipmap: boolean;
-  private _patternAverage: Nullable<DepthPatternAverage>;
   constructor(kernelSize?: number, blurSize?: number, depthScale?: number) {
     super();
-    this._patternAverage = null;
     this._blur = true;
     this._depthScale = depthScale ?? 500;
     this._kernelSize = kernelSize ?? 5;
@@ -286,6 +282,10 @@ export class ESM extends ShadowImpl {
   }
   getType() {
     return 'esm' as const;
+  }
+  /** The pattern they are drawn in would show through the blur of the map */
+  supportsPartialCasters() {
+    return false;
   }
   getShadowMapBorder(_shadowMapParams: ShadowMapParams) {
     return this._blur ? Math.ceil(((this._kernelSize + 1) / 2) * this._blurSize) : 0;
@@ -392,56 +392,7 @@ export class ESM extends ShadowImpl {
     shadowMapParams.shadowMap = this.getShadowMap(shadowMapParams);
     shadowMapParams.shadowMapSampler = shadowMapParams.shadowMap?.getDefaultSampler(false) ?? null;
   }
-  /**
-   * What the map lets pass is the exponent of how much further away than the receiver the caster is:
-   * with the receiver moved towards the light, light that passes in part would be multiplied. A lit
-   * surface does not shadow itself without that either, its average of exponents is not below 1.
-   */
-  adjustPartialCasterBias(biasValues: Vector4) {
-    biasValues.x = 0;
-    biasValues.y = 0;
-  }
-  /**
-   * Averages the pattern of casters that let a part of the light pass out of the map, see
-   * {@link ShadowImpl.partialCasters}, which the blur would not reach all of evenly, and blurs it.
-   */
-  private averagePattern(shadowMapParams: ShadowMapParams, source: ShadowMapType) {
-    const fetchFramebuffer = (format: TextureFormat) =>
-      this.fetchTemporalFramebuffer(
-        true,
-        shadowMapParams.lightType,
-        shadowMapParams.numShadowCascades,
-        source.width,
-        source.height,
-        format,
-        null,
-        false
-      );
-    if (!shadowMapParams.implData) {
-      shadowMapParams.implData = {
-        blurFramebuffer: null,
-        blurFramebuffer2: fetchFramebuffer(source.format)
-      } satisfies ESMImplData;
-      shadowMapParams.shadowMap = this.getShadowMap(shadowMapParams);
-    }
-    const format = source.format === 'rg32f' ? 'rgba32f' : 'rgba16f';
-    const growsTowardsLight = REVERSE_Z && isDeviceDepthShadow(shadowMapParams.lightType);
-    this._patternAverage ??= new DepthPatternAverage();
-    this._patternAverage.render(
-      source,
-      (shadowMapParams.implData as ESMImplData).blurFramebuffer2!,
-      growsTowardsLight ? -this._depthScale : this._depthScale,
-      this._blur && this._logSpace ? this._depthScale : 1,
-      [fetchFramebuffer(format), fetchFramebuffer(format)],
-      this._blur ? { kernelSize: this._kernelSize, spacing: this._blurSize } : null
-    );
-  }
   postRenderShadowMap(shadowMapParams: ShadowMapParams) {
-    const shadowMap = shadowMapParams.shadowMapFramebuffer!.getColorAttachments()[0] as ShadowMapType;
-    if (this.partialCasters && shadowMap.format !== 'rgba8unorm') {
-      this.averagePattern(shadowMapParams, shadowMap);
-      return;
-    }
     if (shadowMapParams.implData) {
       const implData = shadowMapParams.implData as ESMImplData;
       const colorAttachment = shadowMapParams.shadowMapFramebuffer!.getColorAttachments()[0];

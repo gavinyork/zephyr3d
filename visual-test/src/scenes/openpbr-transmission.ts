@@ -428,7 +428,7 @@ export const openPBRTransmissionShadow: VisualScene = {
 export const openPBRTransmissionShadowModes: VisualScene = {
   name: 'openpbr-transmission-shadow-modes',
   description:
-    'A clear, a tinted and an opaque sheet above a floor, in the light of a point light in the top row and of a spot light in the bottom one, by the kind of shadow map: hard, pcf, pcss, vsm, esm. Pins that no filter shows the pattern the shadow of glass is drawn in, and that all of them let about as much light through.',
+    'A clear, a tinted and an opaque sheet above a floor, in the light of a point light in the top row and of a spot light in the bottom one, by the kind of shadow map: hard, pcf, pcss, vsm, esm. Pins that the first three let as much light through and do not show the pattern the shadow of glass is drawn in, and that the last two, which have no partial shadows, give glass a solid one.',
   setup({ scene, camera }) {
     bareScene(scene);
     scene.env.light.type = 'constant';
@@ -468,59 +468,44 @@ export const openPBRTransmissionShadowModes: VisualScene = {
   }
 };
 
-/** Shadows of glass in the sun, in two cascades of a shadow map of a given kind */
-function shadowInTheSun(scene: Scene, camera: PerspectiveCamera, mode: 'pcss' | 'esm') {
-  bareScene(scene);
-  scene.env.light.type = 'constant';
-  scene.env.light.ambientColor = new Vector4(0.1, 0.1, 0.1, 1);
-  matteFloor(scene, 0);
-  [
-    { transmissionColor: new Vector3(0.85, 0.85, 0.85) },
-    { transmissionColor: new Vector3(0.45, 0.45, 0.45) },
-    { transmissionWeight: 0 }
-  ].forEach((params, i) => {
-    const x = (i - 1) * 1.5;
-    glassPane(scene, 0.9, new Vector3(x, 0.8, -1.4), true, { ...params, geometryThinWalled: true });
-    const ball = new Mesh(
-      scene,
-      new SphereShape({ radius: 0.45 }),
-      openPBR({
-        albedoColor: BLACK,
-        specularRoughness: 0,
-        transmissionWeight: 1,
-        geometryThickness: 0.9,
-        ...params
-      })
-    );
-    ball.position.setXYZ(x, 0.8, 0.9);
-  });
-  const sun = new DirectionalLight(scene);
-  sun.lookAt(new Vector3(2, 6, -6), Vector3.zero(), Vector3.axisPY());
-  sun.castShadow = true;
-  sun.shadow.mode = mode;
-  sun.shadow.shadowMapSize = 1024;
-  sun.shadow.numShadowCascades = 2;
-  sun.shadow.shadowDistance = 20;
-  sun.intensity = Math.PI;
-  placeCamera(camera, new Vector3(0, 6, 3.4), new Vector3(0, 0, 0.4));
-}
-
 /** The sun through the filter that takes single samples of the shadow map */
 export const openPBRTransmissionShadowSunPCSS: VisualScene = {
   name: 'openpbr-transmission-shadow-sun-pcss',
   description:
     'Sheets and balls of clear, tinted and opaque material above a floor in the sun, with pcss shadows in two cascades. Pins that the shadow of glass is even, with no grain and no mesh in it.',
   setup({ scene, camera }) {
-    shadowInTheSun(scene, camera, 'pcss');
-  }
-};
-
-/** The sun through the blurred shadow map of depths */
-export const openPBRTransmissionShadowSunESM: VisualScene = {
-  name: 'openpbr-transmission-shadow-sun-esm',
-  description:
-    'Sheets and balls of clear, tinted and opaque material above a floor in the sun, with exponential shadows in two cascades. Pins that the shadow of glass is as light as with the other kinds of shadow map, where the depth in the map grows towards the light.',
-  setup({ scene, camera }) {
-    shadowInTheSun(scene, camera, 'esm');
+    bareScene(scene);
+    scene.env.light.type = 'constant';
+    scene.env.light.ambientColor = new Vector4(0.1, 0.1, 0.1, 1);
+    matteFloor(scene, 0);
+    [
+      { transmissionColor: new Vector3(0.85, 0.85, 0.85) },
+      { transmissionColor: new Vector3(0.45, 0.45, 0.45) },
+      { transmissionWeight: 0 }
+    ].forEach((params, i) => {
+      const x = (i - 1) * 1.5;
+      glassPane(scene, 0.9, new Vector3(x, 0.8, -1.4), true, { ...params, geometryThinWalled: true });
+      const ball = new Mesh(
+        scene,
+        new SphereShape({ radius: 0.45 }),
+        openPBR({
+          albedoColor: BLACK,
+          specularRoughness: 0,
+          transmissionWeight: 1,
+          geometryThickness: 0.9,
+          ...params
+        })
+      );
+      ball.position.setXYZ(x, 0.8, 0.9);
+    });
+    const sun = new DirectionalLight(scene);
+    sun.lookAt(new Vector3(2, 6, -6), Vector3.zero(), Vector3.axisPY());
+    sun.castShadow = true;
+    sun.shadow.mode = 'pcss';
+    sun.shadow.shadowMapSize = 1024;
+    sun.shadow.numShadowCascades = 2;
+    sun.shadow.shadowDistance = 20;
+    sun.intensity = Math.PI;
+    placeCamera(camera, new Vector3(0, 6, 3.4), new Vector3(0, 0, 0.4));
   }
 };

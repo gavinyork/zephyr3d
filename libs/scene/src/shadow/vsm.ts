@@ -17,7 +17,6 @@ import {
   shadowCoordDepthInRange
 } from '../shaders/shadow';
 import type { ShadowMapParams, ShadowMapType } from './shadowmapper';
-import { MomentsPatternAverage } from './pattern_average';
 import { decode2HalfFromRGBA, decodeNormalizedFloatFromRGBA, encode2HalfToRGBA } from '../shaders/misc';
 import { LIGHT_TYPE_POINT, LIGHT_TYPE_SPOT } from '../values';
 import { ShaderHelper } from '../material/shader/helper';
@@ -197,10 +196,8 @@ export class VSM extends ShadowImpl {
   protected _mipmap: boolean;
   /** @internal */
   protected _darkness: number;
-  private _patternAverage: Nullable<MomentsPatternAverage>;
   constructor(kernelSize?: number, blurSize?: number, darkness?: number) {
     super();
-    this._patternAverage = null;
     this._blur = true;
     this._kernelSize = kernelSize ?? 5;
     this._blurSize = blurSize ?? 1;
@@ -252,6 +249,10 @@ export class VSM extends ShadowImpl {
   }
   getType() {
     return 'vsm' as const;
+  }
+  /** The pattern they are drawn in would show through the blur of the map */
+  supportsPartialCasters() {
+    return false;
   }
   getShadowMapClearColor(_shadowMapParams: ShadowMapParams) {
     return new Vector4(0, 0, 0, 1);
@@ -313,66 +314,38 @@ export class VSM extends ShadowImpl {
     return fb;
   }
   doUpdateResources(shadowMapParams: ShadowMapParams) {
+    const colorFormat = this.getShadowMapColorFormat(shadowMapParams)!;
+    //const target = shadowMapParams.shadowMapFramebuffer.getColorAttachments()[0].target;
+    const shadowMapWidth = shadowMapParams.shadowMapFramebuffer!.getColorAttachments()[0].width;
+    const shadowMapHeight = shadowMapParams.shadowMapFramebuffer!.getColorAttachments()[0].height;
     if (this._blur) {
-      shadowMapParams.implData = this.fetchBlurFramebuffers(shadowMapParams);
-    } else {
-      shadowMapParams.implData = null;
+      shadowMapParams.implData = {
+        blurFramebuffer: this.fetchTemporalFramebuffer(
+          true,
+          shadowMapParams.lightType,
+          shadowMapParams.numShadowCascades,
+          shadowMapWidth,
+          shadowMapHeight,
+          colorFormat,
+          null,
+          false
+        ),
+        blurFramebuffer2: this.fetchTemporalFramebuffer(
+          true,
+          shadowMapParams.lightType,
+          shadowMapParams.numShadowCascades,
+          shadowMapWidth,
+          shadowMapHeight,
+          colorFormat,
+          null,
+          this._mipmap
+        )
+      };
     }
     shadowMapParams.shadowMap = this.getShadowMap(shadowMapParams);
     shadowMapParams.shadowMapSampler = shadowMapParams.shadowMap?.getDefaultSampler(false) ?? null;
   }
-  private fetchBlurFramebuffers(shadowMapParams: ShadowMapParams): VSMImplData {
-    const colorFormat = this.getShadowMapColorFormat(shadowMapParams)!;
-    const { width: shadowMapWidth, height: shadowMapHeight } =
-      shadowMapParams.shadowMapFramebuffer!.getColorAttachments()[0];
-    return {
-      blurFramebuffer: this.fetchTemporalFramebuffer(
-        true,
-        shadowMapParams.lightType,
-        shadowMapParams.numShadowCascades,
-        shadowMapWidth,
-        shadowMapHeight,
-        colorFormat,
-        null,
-        false
-      ),
-      blurFramebuffer2: this.fetchTemporalFramebuffer(
-        true,
-        shadowMapParams.lightType,
-        shadowMapParams.numShadowCascades,
-        shadowMapWidth,
-        shadowMapHeight,
-        colorFormat,
-        null,
-        this._mipmap
-      )
-    };
-  }
-  /**
-   * Averages the pattern of casters that let a part of the light pass out of the map, see
-   * {@link ShadowImpl.partialCasters}: a blur would not reach all of it evenly.
-   *
-   * @returns The map to blur
-   */
-  private averagePattern(shadowMapParams: ShadowMapParams) {
-    const source = shadowMapParams.shadowMapFramebuffer!.getColorAttachments()[0] as ShadowMapType;
-    if (!this.partialCasters || source.format === 'rgba8unorm') {
-      return source;
-    }
-    if (!this._blur) {
-      shadowMapParams.implData = this.fetchBlurFramebuffers(shadowMapParams);
-    }
-    const { blurFramebuffer, blurFramebuffer2 } = shadowMapParams.implData as VSMImplData;
-    this._patternAverage ??= new MomentsPatternAverage();
-    this._patternAverage.render(source, blurFramebuffer!, blurFramebuffer2!);
-    const average = blurFramebuffer2!.getColorAttachments()[0] as ShadowMapType;
-    if (!this._blur) {
-      shadowMapParams.shadowMap = average;
-    }
-    return average;
-  }
   postRenderShadowMap(shadowMapParams: ShadowMapParams) {
-    const source = this.averagePattern(shadowMapParams);
     if (this._blur) {
       const implData = shadowMapParams.implData as VSMImplData;
       this._blitterH.blurSize = this._blurSize / shadowMapParams.shadowMap!.width;
@@ -381,7 +354,10 @@ export class VSM extends ShadowImpl {
       this._blitterV.blurSize = this._blurSize / shadowMapParams.shadowMap!.height;
       this._blitterV.kernelSize = this._kernelSize;
       this._blitterV.packFloat = shadowMapParams.shadowMap!.format === 'rgba8unorm';
-      this._blitterH.blit(source as any, implData.blurFramebuffer);
+      this._blitterH.blit(
+        shadowMapParams.shadowMapFramebuffer!.getColorAttachments()[0] as any,
+        implData.blurFramebuffer
+      );
       this._blitterV.blit(
         implData.blurFramebuffer.getColorAttachments()[0] as any,
         implData.blurFramebuffer2

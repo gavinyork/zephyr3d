@@ -3,7 +3,7 @@ import type { Immutable, Nullable } from '@zephyr3d/base';
 import { Vector3, Vector4 } from '@zephyr3d/base';
 import type { MeshMaterial } from '../../meshmaterial';
 import { applyMaterialMixins } from '../../meshmaterial';
-import type { DrawContext } from '../../../render';
+import type { DrawContext, ShadowMapPass } from '../../../render';
 import type { IMixinLight } from '../lit';
 import { mixinLight } from '../lit';
 import type { TextureMixinInstanceTypes } from '../texture';
@@ -573,9 +573,14 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
       }
     }
     castsPartialShadow(ctx?: DrawContext) {
+      const drawContext = ctx ?? this.drawContext;
+      const renderPass = drawContext?.renderPass;
       return (
-        ((ctx ?? this.drawContext)?.renderPass?.type === RENDER_PASS_TYPE_SHADOWMAP &&
-          this.featureUsed<boolean>(FEATURE_TRANSMISSION)) ||
+        (renderPass?.type === RENDER_PASS_TYPE_SHADOWMAP &&
+          this.featureUsed<boolean>(FEATURE_TRANSMISSION) &&
+          !!drawContext
+            .shadowMapInfo!.get((renderPass as ShadowMapPass).light!)!
+            .impl!.supportsPartialCasters()) ||
         super.castsPartialShadow(ctx)
       );
     }

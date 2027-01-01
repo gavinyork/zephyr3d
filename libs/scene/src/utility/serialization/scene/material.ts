@@ -4005,7 +4005,7 @@ export function getOpenPBRMaterialClass(manager: ResourceManager): SerializableC
           {
             name: 'TransmissionWeight',
             description:
-              'Makes the surface see-through like glass, water or ice: 0 is opaque, 1 is clear. What is behind shows through bent and, on a rough surface, blurred the more the further away it is. Metals stay opaque',
+              'Makes the surface see-through like glass, water or ice: 0 is opaque, 1 is clear. What is behind shows through bent and, on a rough surface, blurred the more the further away it is. Metals stay opaque. Lights with Hard, PCF or PCSS shadows give it a pale shadow, those with VSM or ESM a solid one',
             type: 'float',
             phase: 0,
             default: 0,

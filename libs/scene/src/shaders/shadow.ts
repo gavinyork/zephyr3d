@@ -1090,7 +1090,7 @@ function averageCubeShadowWindow(
  *
  * @internal
  */
-export function cubeFaceAxes(scope: PBInsideFunctionScope, dir: PBShaderExp) {
+function cubeFaceAxes(scope: PBInsideFunctionScope, dir: PBShaderExp) {
   const pb = scope.$builder;
   scope.$l.faceAxis = largestComponent(scope, dir);
   scope.$l.axisU = pb.vec3(1, 0, 0);

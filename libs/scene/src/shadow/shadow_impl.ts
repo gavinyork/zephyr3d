@@ -43,21 +43,19 @@ export abstract class ShadowImpl {
     this._resourceDirty = true;
     this.partialCasters = false;
   }
-  /** How many texels further the lookups reach where {@link partialCasters} is set. */
-  protected getPartialCasterReach() {
+  /**
+   * How many texels further the lookups reach where {@link partialCasters} is set. The normal offset
+   * grows by as much, which keeps a surface from shadowing itself there.
+   */
+  getPartialCasterReach() {
     return 0;
   }
   /**
-   * Fits the biases to a map with {@link partialCasters}. The normal offset grows by as much as the
-   * lookups reach further, which keeps a surface from shadowing itself there.
-   *
-   * @param biasValues - Depth bias in x, distance of the normal offset in y
-   * @param normalBias - The offset in texels
+   * Whether casters that let a part of the light pass can leave a partial shadow in the map, see
+   * {@link partialCasters}. They cast a solid one otherwise.
    */
-  adjustPartialCasterBias(biasValues: Vector4, normalBias: number) {
-    if (normalBias > 0) {
-      biasValues.y *= 1 + this.getPartialCasterReach() / normalBias;
-    }
+  supportsPartialCasters() {
+    return true;
   }
   invalidateResource() {
     this._resourceDirty = true;

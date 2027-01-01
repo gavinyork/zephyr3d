@@ -645,15 +645,7 @@
     "openpbr-transmission-shadow-modes": {
       "accepted": {
         "win32-x64": [
-          "d277492b86c4f7175516341d24e2e135"
-        ]
-      },
-      "size": 512
-    },
-    "openpbr-transmission-shadow-sun-esm": {
-      "accepted": {
-        "win32-x64": [
-          "6e1755cd171eb3a1cabfb8d02e0f8f1f"
+          "4bdac36347a35299de241f4d81249a3f"
         ]
       },
       "size": 512
