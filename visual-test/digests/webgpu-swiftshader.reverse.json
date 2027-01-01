@@ -126,10 +126,10 @@
     "gltf-compression": {
       "accepted": {
         "linux-x64": [
-          "95ac9278348cef7f989bb3425594545e"
+          "f324ca02dd69c790bf2d968045b32576"
         ],
         "win32-x64": [
-          "95ac9278348cef7f989bb3425594545e"
+          "f324ca02dd69c790bf2d968045b32576"
         ]
       },
       "size": 512
@@ -474,13 +474,24 @@
       },
       "size": 512
     },
+    "pbr-env-rough-metal": {
+      "accepted": {
+        "linux-x64": [
+          "e6f51dbeb7ccf1e621093a292ca18494"
+        ],
+        "win32-x64": [
+          "e6f51dbeb7ccf1e621093a292ca18494"
+        ]
+      },
+      "size": 512
+    },
     "pbr-ibl": {
       "accepted": {
         "linux-x64": [
-          "8efb83dc75f137f8d707691c97b51e4a"
+          "8484cdcb5ba10cccc2057ac276b27ec4"
         ],
         "win32-x64": [
-          "8efb83dc75f137f8d707691c97b51e4a"
+          "8484cdcb5ba10cccc2057ac276b27ec4"
         ]
       },
       "size": 512
@@ -488,10 +499,10 @@
     "pbr-iridescence": {
       "accepted": {
         "linux-x64": [
-          "d558ab3744f1f24530217c4762dbd256"
+          "99023fed3892e4950cb0f6fd588ceade"
         ],
         "win32-x64": [
-          "d558ab3744f1f24530217c4762dbd256"
+          "99023fed3892e4950cb0f6fd588ceade"
         ]
       },
       "size": 512
@@ -521,10 +532,10 @@
     "pbr-transmission": {
       "accepted": {
         "linux-x64": [
-          "fb6e330d1262cdf1e577731682285946"
+          "d90ef9de92029f25b94acb7c41cbed59"
         ],
         "win32-x64": [
-          "fb6e330d1262cdf1e577731682285946"
+          "d90ef9de92029f25b94acb7c41cbed59"
         ]
       },
       "size": 512
@@ -532,10 +543,10 @@
     "pbr-transmission-ambient": {
       "accepted": {
         "linux-x64": [
-          "890082b490dd3d8eb8a046237d5e638e"
+          "ee6d82092c6ec6ae1a815cc121c8234e"
         ],
         "win32-x64": [
-          "890082b490dd3d8eb8a046237d5e638e"
+          "ee6d82092c6ec6ae1a815cc121c8234e"
         ]
       },
       "size": 512
@@ -543,10 +554,10 @@
     "physics-drop": {
       "accepted": {
         "linux-x64": [
-          "0412e1594ee10bbfd38a949860da0603"
+          "dff461f7f5df05818860085b66b4b7d4"
         ],
         "win32-x64": [
-          "0412e1594ee10bbfd38a949860da0603"
+          "dff461f7f5df05818860085b66b4b7d4"
         ]
       },
       "size": 512
@@ -554,10 +565,10 @@
     "physics-joints": {
       "accepted": {
         "linux-x64": [
-          "22ccc09d7f218a842a29bf30abc5d5f5"
+          "269009cac74a3e429e2f4430e89dde6f"
         ],
         "win32-x64": [
-          "22ccc09d7f218a842a29bf30abc5d5f5"
+          "269009cac74a3e429e2f4430e89dde6f"
         ]
       },
       "size": 512
@@ -565,10 +576,10 @@
     "physics-mesh-ground": {
       "accepted": {
         "linux-x64": [
-          "23dc77bd752fbbb335e493944568c3c2"
+          "0a0afc5f50cd2c778cbe3889571ef2b2"
         ],
         "win32-x64": [
-          "23dc77bd752fbbb335e493944568c3c2"
+          "0a0afc5f50cd2c778cbe3889571ef2b2"
         ]
       },
       "size": 512
@@ -576,10 +587,10 @@
     "physics-vehicle": {
       "accepted": {
         "linux-x64": [
-          "db62dd9a3982f9193793afed3eb277f2"
+          "28f19dd9176cea9a38ab8f15632577d7"
         ],
         "win32-x64": [
-          "db62dd9a3982f9193793afed3eb277f2"
+          "28f19dd9176cea9a38ab8f15632577d7"
         ]
       },
       "size": 512
@@ -587,10 +598,10 @@
     "point-light-shadow-dom": {
       "accepted": {
         "linux-x64": [
-          "dd58d405cfa4dd8aad1adfd327d91997"
+          "350f853485a39efb8b956abd32645d97"
         ],
         "win32-x64": [
-          "dd58d405cfa4dd8aad1adfd327d91997"
+          "350f853485a39efb8b956abd32645d97"
         ]
       },
       "size": 512
@@ -741,10 +752,10 @@
     "rect-light-pcss-large": {
       "accepted": {
         "linux-x64": [
-          "ed9b200fed9cdfe03f30c6b74d589a7d"
+          "2e0bb162d5011726dd95909c9db73dcb"
         ],
         "win32-x64": [
-          "ed9b200fed9cdfe03f30c6b74d589a7d"
+          "2e0bb162d5011726dd95909c9db73dcb"
         ]
       },
       "size": 512
@@ -752,10 +763,10 @@
     "rect-light-pcss-small": {
       "accepted": {
         "linux-x64": [
-          "c382e46726371bffa84d2634c5f05538"
+          "72e409ab44e2e52feeb161c33f216017"
         ],
         "win32-x64": [
-          "c382e46726371bffa84d2634c5f05538"
+          "72e409ab44e2e52feeb161c33f216017"
         ]
       },
       "size": 512
@@ -763,10 +774,10 @@
     "rect-light-pcss-wall": {
       "accepted": {
         "linux-x64": [
-          "880abd51f309d46feefd5b637af98607"
+          "c604a0c79acab4b4e4d2a7e5407b3d8a"
         ],
         "win32-x64": [
-          "880abd51f309d46feefd5b637af98607"
+          "c604a0c79acab4b4e4d2a7e5407b3d8a"
         ]
       },
       "size": 512
@@ -785,10 +796,10 @@
     "rect-light-shadow": {
       "accepted": {
         "linux-x64": [
-          "8fbf35ceb513db50aea5fc5dd091fa3c"
+          "1ec467206a813d29f887d35ce34a90ba"
         ],
         "win32-x64": [
-          "8fbf35ceb513db50aea5fc5dd091fa3c"
+          "1ec467206a813d29f887d35ce34a90ba"
         ]
       },
       "size": 512
@@ -796,10 +807,10 @@
     "rect-light-shadow-dom": {
       "accepted": {
         "linux-x64": [
-          "8b6b39996f7313d021bd0cd0cc16698e"
+          "1ec9efdf5213fd29f5d98b004259542a"
         ],
         "win32-x64": [
-          "8b6b39996f7313d021bd0cd0cc16698e"
+          "1ec9efdf5213fd29f5d98b004259542a"
         ]
       },
       "size": 512
@@ -917,10 +928,10 @@
     "skin-animation-bank": {
       "accepted": {
         "linux-x64": [
-          "b8ba7dc0c96b8e144a3903f759078f90"
+          "8cd75a4ea4307429bf37eaf8b8997f8d"
         ],
         "win32-x64": [
-          "b8ba7dc0c96b8e144a3903f759078f90"
+          "8cd75a4ea4307429bf37eaf8b8997f8d"
         ]
       },
       "size": 512
@@ -928,10 +939,10 @@
     "skin-batch-instance-culling": {
       "accepted": {
         "linux-x64": [
-          "1c8b00db70a8ce586b109335e5356cc7"
+          "da73f6d1503e0adc7bd6d281c8aab03e"
         ],
         "win32-x64": [
-          "1c8b00db70a8ce586b109335e5356cc7"
+          "da73f6d1503e0adc7bd6d281c8aab03e"
         ]
       },
       "size": 512
@@ -939,10 +950,10 @@
     "skin-batch-instance-culling-off": {
       "accepted": {
         "linux-x64": [
-          "1c8b00db70a8ce586b109335e5356cc7"
+          "da73f6d1503e0adc7bd6d281c8aab03e"
         ],
         "win32-x64": [
-          "1c8b00db70a8ce586b109335e5356cc7"
+          "da73f6d1503e0adc7bd6d281c8aab03e"
         ]
       },
       "size": 512
@@ -950,10 +961,10 @@
     "skin-gpu-animation": {
       "accepted": {
         "linux-x64": [
-          "7c65cf915a097ebd5193ac002d6c422f"
+          "ad464edf0bbb8b2aac25489a0fa56254"
         ],
         "win32-x64": [
-          "7c65cf915a097ebd5193ac002d6c422f"
+          "ad464edf0bbb8b2aac25489a0fa56254"
         ]
       },
       "size": 512
@@ -961,10 +972,10 @@
     "skin-instanced-cpu": {
       "accepted": {
         "linux-x64": [
-          "b6597630967f8cbaaa6297252e533de6"
+          "587a6fd93dc36ebf2b44abee31f18512"
         ],
         "win32-x64": [
-          "b6597630967f8cbaaa6297252e533de6"
+          "587a6fd93dc36ebf2b44abee31f18512"
         ]
       },
       "size": 512
@@ -1016,10 +1027,10 @@
     "sss-shadow": {
       "accepted": {
         "linux-x64": [
-          "e0a778a3ee6be56d7b9f344fb3facd2e"
+          "fc841bf2b6fc9e8b1e6ba63509384acb"
         ],
         "win32-x64": [
-          "e0a778a3ee6be56d7b9f344fb3facd2e"
+          "fc841bf2b6fc9e8b1e6ba63509384acb"
         ]
       },
       "size": 512

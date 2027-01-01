@@ -20,7 +20,7 @@ import {
   pbrTransmission,
   pbrTransmissionAmbient
 } from './scenes/materials';
-import { pbrIbl, skyAtmosphere } from './scenes/env';
+import { pbrEnvRoughMetal, pbrIbl, skyAtmosphere } from './scenes/env';
 import {
   shadowCsm,
   shadowCsmTransition,
@@ -157,6 +157,7 @@ export const SCENES: VisualScene[] = [
   zmshBinary,
   pbrMetalRoughGrid,
   pbrIbl,
+  pbrEnvRoughMetal,
   pbrClearcoat,
   pbrAnisotropy,
   pbrBlueprintNormal,

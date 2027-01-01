@@ -134,6 +134,7 @@ const REGRESSION_SCENE_NAMES = [
   'zmsh-binary',
   'pbr-metalrough-grid',
   'pbr-ibl',
+  'pbr-env-rough-metal',
   'pbr-clearcoat',
   'pbr-anisotropy',
   'pbr-blueprint-normal',
