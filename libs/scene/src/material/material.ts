@@ -311,6 +311,13 @@ export class Material extends Disposable implements Clonable<Material>, IDisposa
     return false;
   }
   /**
+   * Whether this material blurs the scene color so much that it reads coarser levels of it than
+   * there are for every other material, such as frosted glass does.
+   */
+  needSceneColorMips(): boolean {
+    return false;
+  }
+  /**
    * Whether this material requires the linear scene depth texture (e.g., for depth-aware effects).
    */
   needSceneDepth(): boolean {

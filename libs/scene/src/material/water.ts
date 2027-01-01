@@ -18,7 +18,7 @@ import type { WaterFlowMap } from '../render/water_flow';
 import { FlowWaveGenerator } from '../render/flow_wave_generator';
 import { FlowFoamSource } from '../render/flow_foam';
 import type { GlobalSDF } from '../render/sdf/global_sdf';
-import { LIGHT_TYPE_DIRECTIONAL, MaterialVaryingFlags } from '../values';
+import { LIGHT_TYPE_DIRECTIONAL, MaterialVaryingFlags, SCENE_COLOR_MAX_LOD } from '../values';
 import { ShaderHelper } from './shader/helper';
 import type { Nullable } from '@zephyr3d/base';
 import { DRef, Vector2, Vector3, Vector4 } from '@zephyr3d/base';
@@ -308,7 +308,7 @@ const REFRACT_BLUR_GEOMETRIC = 0.02;
 /** Maps the scattering coefficient (1/m) onto refraction blur mip widths per meter. */
 const REFRACT_BLUR_DENSITY = 1.5;
 /** Cap on the refraction blur LOD. */
-export const REFRACT_BLUR_MAX_LOD = 6;
+export const REFRACT_BLUR_MAX_LOD = SCENE_COLOR_MAX_LOD;
 /**
  * Foam look: a white foam layer cut from the foam texture by the foam
  * density with a feathered black point, lit through a normal taken from the slope of that

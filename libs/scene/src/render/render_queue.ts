@@ -299,6 +299,7 @@ export class RenderQueue extends Disposable {
   /** @internal */
   private _needSceneColor: boolean;
   private _needSceneDepth: boolean;
+  private _needSceneColorMips: boolean;
   private _needHiZNearest: boolean;
   private _needHiZ: boolean;
   private _needSceneColorWithDepth: boolean;
@@ -353,6 +354,7 @@ export class RenderQueue extends Disposable {
     this._instanceInfo = new Map();
     this._needSceneColor = false;
     this._needSceneDepth = false;
+    this._needSceneColorMips = false;
     this._needHiZNearest = false;
     this._needHiZ = false;
     this._needSceneColorWithDepth = false;
@@ -468,6 +470,14 @@ export class RenderQueue extends Disposable {
   /** @internal */
   needSceneColor() {
     return this._needSceneColor;
+  }
+  /**
+   * Whether a drawable blurs the scene color beyond the levels it always has, see
+   * {@link Material.needSceneColorMips}
+   * @internal
+   */
+  needSceneColorMips() {
+    return this._needSceneColorMips;
   }
   /** @internal */
   needSceneDepth() {
@@ -624,6 +634,7 @@ export class RenderQueue extends Disposable {
     this._itemList.transmission_trans.unlit.push(...newItemLists.transmission_trans.unlit);
     this._needSceneColor ||= queue._needSceneColor;
     this._needSceneDepth ||= queue._needSceneDepth;
+    this._needSceneColorMips ||= queue._needSceneColorMips;
     this._needHiZNearest ||= queue._needHiZNearest;
     this._needHiZ ||= queue._needHiZ;
     this._needSceneColorWithDepth ||= queue._needSceneColorWithDepth;
@@ -669,6 +680,7 @@ export class RenderQueue extends Disposable {
       const transmission = !!drawable.needSceneColor() || needDepth;
       this._needSceneColor ||= transmission;
       this._needSceneDepth ||= drawable.needSceneDepth();
+      this._needSceneColorMips ||= transmission && !!material?.needSceneColorMips();
       this._needHiZNearest ||= !!drawable.needHiZNearest?.();
       this._needHiZ ||= !!drawable.needHiZ?.();
       this._needSceneColorWithDepth ||= transmission && needDepth;
@@ -882,6 +894,7 @@ export class RenderQueue extends Disposable {
     this._waterList = [];
     this._needSceneColor = false;
     this._needSceneDepth = false;
+    this._needSceneColorMips = false;
     this._needHiZNearest = false;
     this._needHiZ = false;
     this._needSceneColorWithDepth = false;

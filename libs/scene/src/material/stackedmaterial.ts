@@ -66,6 +66,13 @@ export class StackedMaterial extends Material implements Clonable<StackedMateria
     return this._subMaterials.some((m) => m.get()?.needSceneColor());
   }
   /**
+   * {@inheritDoc Material.needSceneColorMips}
+   * @override
+   */
+  needSceneColorMips(): boolean {
+    return this._subMaterials.some((m) => m.get()?.needSceneColorMips());
+  }
+  /**
    * {@inheritDoc Material.needSceneDepth}
    * @override
    */

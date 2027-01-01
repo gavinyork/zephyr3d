@@ -90,6 +90,9 @@ let FEATURE_RECEIVE_SSR = 0;
 
 /** The global holding what {@link MeshMaterial.setSSRSpecularOcclusion} sets */
 const SSR_SPECULAR_OCCLUSION = 'zSSRSpecularOcclusion';
+/** The globals holding what {@link MeshMaterial.setSceneBehind} sets */
+const SCENE_BEHIND_COLOR = 'zSceneBehindColor';
+const SCENE_BEHIND_COVERAGE = 'zSceneBehindCoverage';
 
 /**
  * Instance uniform data type
@@ -799,6 +802,28 @@ export class MeshMaterial extends Material implements Clonable<MeshMaterial> {
       global[SSR_SPECULAR_OCCLUSION] = pb.float(1);
     }
     scope[SSR_SPECULAR_OCCLUSION] = occlusion;
+  }
+  /**
+   * Hands the output what is seen of the scene behind the surface. The colour given to
+   * {@link MeshMaterial.outputFragmentColor} is then the surface's own. The scene behind has all
+   * of the fog up to the camera already, so only what the surface covers of it takes the fog in
+   * front of the surface. Call it in the first light pass, anywhere in the fragment shader before
+   * the output, inside the lighting functions too.
+   *
+   * @param scope - Current shader scope
+   * @param color - vec3: the scene behind, times the share of it that passes the surface
+   * @param coverage - vec3: one less that share
+   * @internal
+   */
+  setSceneBehind(scope: PBInsideFunctionScope, color: PBShaderExp, coverage: PBShaderExp) {
+    const pb = scope.$builder;
+    const global = pb.getGlobalScope();
+    if (!global[SCENE_BEHIND_COLOR]) {
+      global[SCENE_BEHIND_COLOR] = pb.vec3(0);
+      global[SCENE_BEHIND_COVERAGE] = pb.vec3(1);
+    }
+    scope[SCENE_BEHIND_COLOR] = color;
+    scope[SCENE_BEHIND_COVERAGE] = coverage;
   }
   /**
    * Material opacity in [0, 1].
@@ -1591,6 +1616,16 @@ export class MeshMaterial extends Material implements Clonable<MeshMaterial> {
         }
         // Whether outColor.rgb is premultiplied by coverage when fog is applied.
         let premultiplied = true;
+        const sceneBehind = pb.getGlobalScope()[SCENE_BEHIND_COLOR] as Nullable<PBShaderExp>;
+        const sceneBehindCoverage = pb.getGlobalScope()[SCENE_BEHIND_COVERAGE] as Nullable<PBShaderExp>;
+        if (sceneBehind) {
+          this.$l.sceneBehind = sceneBehind;
+        }
+        const addSceneBehind = function (this: PBInsideFunctionScope) {
+          if (sceneBehind) {
+            this.outColor = pb.vec4(pb.add(this.outColor.rgb, this.sceneBehind), this.outColor.a);
+          }
+        };
         if (that.isTransparentPass(that.pass, that.drawContext)) {
           if (this.zAlphaCutoff) {
             this.$if(pb.getGlobalScope()[alphaClipFuncName](this.outColor.a, this.zAlphaCutoff), function () {
@@ -1606,6 +1641,9 @@ export class MeshMaterial extends Material implements Clonable<MeshMaterial> {
             // color-only to avoid duplicating per-fragment transmittance.
             this.outColor = pb.vec4(this.outColor.rgb, 0);
           } else if (!that.drawContext.oit || that.drawContext.oit.wantsPremultipliedAlpha()) {
+            if (sceneBehind) {
+              this.sceneBehind = pb.mul(this.sceneBehind, this.outColor.a);
+            }
             this.outColor = pb.vec4(
               pb.mul(this.outColor.rgb, this.outColor.a),
               that.featureUsed<BlendMode>(FEATURE_ALPHABLEND) === 'additive' ? 0 : this.outColor.a
@@ -1614,12 +1652,28 @@ export class MeshMaterial extends Material implements Clonable<MeshMaterial> {
             premultiplied = false;
           }
           // Fog before handing the fragment to OIT, which otherwise consumes it unfogged.
-          ShaderHelper.applyFog(this, this.worldPos, this.outColor, that.drawContext, premultiplied);
+          ShaderHelper.applyFog(
+            this,
+            this.worldPos,
+            this.outColor,
+            that.drawContext,
+            premultiplied,
+            sceneBehindCoverage
+          );
+          addSceneBehind.call(this);
           output =
             !that.drawContext.oit ||
             !that.drawContext.oit.outputFragmentColor(this, this.outColor, that.drawContext);
         } else {
-          ShaderHelper.applyFog(this, this.worldPos, this.outColor, that.drawContext);
+          ShaderHelper.applyFog(
+            this,
+            this.worldPos,
+            this.outColor,
+            that.drawContext,
+            true,
+            sceneBehindCoverage
+          );
+          addSceneBehind.call(this);
         }
         if (output) {
           this.$outputs.zFragmentOutput = ShaderHelper.encodeColorOutput(this, this.outColor);

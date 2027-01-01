@@ -33,9 +33,8 @@ import { prepareLocalFogVolumes, updateLocalFogVolumeLighting } from '../local_f
 import { LocalFogVolumeTiles } from '../local_fog_volume/lfv_tiles';
 import { CopyBlitter } from '../../blitter';
 import { fetchSampler } from '../../utility/misc';
-import { MaterialVaryingFlags } from '../../values';
+import { MaterialVaryingFlags, SCENE_COLOR_MAX_LOD } from '../../values';
 import { MAX_CAUSTIC_WATERS, ShaderHelper } from '../../material/shader/helper';
-import { REFRACT_BLUR_MAX_LOD } from '../../material/water';
 import { AbstractPostEffect, PostEffectLayer } from '../../posteffect/posteffect';
 import { RenderGraph } from './rendergraph';
 import { RenderGraphExecutor } from './executor';
@@ -343,18 +342,17 @@ function getFullMipLevelCount(width: number, height: number): number {
 /**
  * Levels the scene colour copy is allocated with.
  *
- * Deep enough to serve the refraction blur, which clamps its own LOD, and no
- * deeper: the coarsest levels of a full chain are averages of the whole frame,
- * which is not a plausible answer for "what is behind this water", and every
- * level costs bandwidth to generate on each grab. Capped against the full chain
- * so a small render target stays legal.
+ * Deep enough to serve the refraction blur of water and of most materials, which
+ * clamp their own LOD, and no deeper: every level costs a pass to generate on each
+ * grab. Capped against the full chain so a small render target stays legal.
  *
- * Derived from the water material's clamp rather than restated, so the two
- * cannot drift: a level count one short of it would leave the sampler asking for
- * a level that does not exist.
+ * Frosted glass spreads the light of what is far behind it over much of the screen.
+ * Where a surface asks for it the levels go on until the shorter side is two or three
+ * texels: one of them still tells the left from the right and the ground from the sky.
  */
-function getSceneColorMipLevelCount(width: number, height: number): number {
-  return Math.min(REFRACT_BLUR_MAX_LOD + 1, getFullMipLevelCount(width, height));
+function getSceneColorMipLevelCount(width: number, height: number, deep: boolean): number {
+  const count = Math.min(SCENE_COLOR_MAX_LOD + 1, getFullMipLevelCount(width, height));
+  return deep ? Math.max(count, Math.floor(Math.log2(Math.max(1, Math.min(width, height))))) : count;
 }
 
 /**
@@ -452,12 +450,13 @@ function importPrevSceneColor(fg: FrameGraphContext): Nullable<RGHandle> {
  * being "what is behind the water" and becomes the mean of the image. Generating them
  * would cost bandwidth every frame to produce levels nothing may read.
  */
-function createSceneColorCopy(builder: RGPassBuilder, ctx: DrawContext) {
+function createSceneColorCopy(builder: RGPassBuilder, ctx: DrawContext, options: ForwardPlusOptions) {
+  const deep = options.needSceneColorMips;
   return builder.createTexture({
     format: ctx.colorFormat!,
     label: 'sceneColorCopy',
-    mipLevels: getSceneColorMipLevelCount(ctx.renderWidth, ctx.renderHeight),
-    allocationKey: 'ForwardPlus.SceneColorCopy'
+    mipLevels: getSceneColorMipLevelCount(ctx.renderWidth, ctx.renderHeight, deep),
+    allocationKey: `ForwardPlus.SceneColorCopy${deep ? '.Deep' : ''}`
   });
 }
 
@@ -533,6 +532,8 @@ export interface ForwardPlusOptions {
   gpuPicking: boolean;
   /** Whether transmission/refraction materials are present. */
   needSceneColor: boolean;
+  /** Whether one of them reads levels of it above SCENE_COLOR_MAX_LOD. */
+  needSceneColorMips: boolean;
   /** Whether scene-color-dependent materials also require scene depth. */
   needSceneColorWithDepth: boolean;
   /** Whether SSR needs transmission depth before the main light pass. */
@@ -587,6 +588,7 @@ export function deriveForwardPlusOptions(
     ssgi: !!ssgi,
     gpuPicking: camera.needsObjectColors(),
     needSceneColor,
+    needSceneColorMips: renderQueue.needSceneColorMips(),
     needSceneColorWithDepth,
     needsTransmissionDepthForSSR: !!ssr && needSceneColor && !needSceneColorWithDepth,
     sss: !!sss,
@@ -1699,7 +1701,7 @@ const SceneColorGrabModule: RenderModule<FrameGraphContext> = {
         // from recycling it while this pass is still sampling it.
         builder.read(waterCausticsHandle);
       }
-      const copyHandle = createSceneColorCopy(builder, ctx);
+      const copyHandle = createSceneColorCopy(builder, ctx, options);
       // Isolate depth when SSR inserts transmission depth before LightPass.
       const copyFramebufferHandle = !options.needsTransmissionDepthForSSR
         ? builder.createFramebuffer({
@@ -1835,7 +1837,7 @@ const LightPassModule: RenderModule<FrameGraphContext> = {
         builder.read(sceneColorCopyHandle);
       }
       // The refraction background, taken off the target once the opaque scene is in it
-      const grabbedCopyHandle = grabSceneColor ? createSceneColorCopy(builder, ctx) : undefined;
+      const grabbedCopyHandle = grabSceneColor ? createSceneColorCopy(builder, ctx, options) : undefined;
       if (sssProfileHandle) {
         builder.read(sssProfileHandle);
       }

@@ -16,7 +16,7 @@ import { evaluateLTCRectLightTerms } from '../../../shaders/ltc_rect';
 import type { TextureMixinInstanceTypes } from '../texture';
 import { mixinTextureProps } from '../texture';
 import { ShaderHelper } from '../../shader/helper';
-import { RENDER_PASS_TYPE_LIGHT } from '../../../values';
+import { RENDER_PASS_TYPE_LIGHT, SCENE_COLOR_MAX_LOD } from '../../../values';
 import type { IMixinPBRSurface } from './surface';
 import { mixinPBRSurface } from './surface';
 
@@ -873,9 +873,9 @@ export function mixinPBRCommon<T extends typeof MeshMaterial>(BaseCls: T) {
           this.roughness,
           pb.clamp(pb.sub(pb.mul(this.ior, 2), 2), 0.0, 1.0)
         );
-        this.$l.framebufferLod = pb.mul(
-          pb.log2(ShaderHelper.getSceneColorTextureSize(this).x),
-          this.applyIorToRoughness
+        this.$l.framebufferLod = pb.min(
+          pb.mul(pb.log2(ShaderHelper.getSceneColorTextureSize(this).x), this.applyIorToRoughness),
+          SCENE_COLOR_MAX_LOD
         );
         this.$return(
           pb.textureSampleLevel(ShaderHelper.getSceneColorTexture(this), this.fragCoord, this.framebufferLod)
@@ -1047,9 +1047,20 @@ export function mixinPBRCommon<T extends typeof MeshMaterial>(BaseCls: T) {
       );
       return pb
         .getGlobalScope()
-        [
-          funcName
-        ](brdf, normal, viewVec, roughness, baseColor, f0, f90, position, ior, thickness, attenuationColor, attenuationDistance) as PBShaderExp;
+        [funcName](
+          brdf,
+          normal,
+          viewVec,
+          roughness,
+          baseColor,
+          f0,
+          f90,
+          position,
+          ior,
+          thickness,
+          attenuationColor,
+          attenuationDistance
+        ) as PBShaderExp;
     }
     directLighting(
       scope: PBInsideFunctionScope,
