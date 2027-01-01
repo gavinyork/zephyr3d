@@ -589,8 +589,54 @@ export function openPBRMetalIor(
   scope.$g[funcName](f0, edge, ior, extinction);
 }
 
-/** Reflectance of a film on one base, see openPBRThinFilm */
-function thinFilmOnBase(
+/**
+ * Reflectance of a film on a dielectric, see openPBRThinFilm. Nothing is absorbed, so the phases are
+ * those of the way through the film alone and every colour has the same factors.
+ *
+ * @returns vec3: what does not interfere, and the factors of the first two orders of what does
+ */
+function thinFilmOnDielectric(
+  scope: PBInsideFunctionScope,
+  indices: PBShaderExp,
+  cosines: PBShaderExp,
+  sin2: PBShaderExp,
+  ior: PBShaderExp
+) {
+  const pb = scope.$builder;
+  const funcName = 'Z_openPBRThinFilmOnDielectric';
+  pb.func(funcName, [pb.vec2('indices'), pb.vec2('cosines'), pb.float('sin2'), pb.float('n')], function () {
+    // Both polarizations at once: the electric field along the surface, and the magnetic one
+    this.$l.squares = pb.mul(this.indices, this.indices);
+    this.$l.n2 = pb.mul(this.n, this.n);
+    this.$l.q3 = pb.sqrt(pb.max(pb.sub(this.n2, this.sin2), 1e-6));
+    this.$l.above = pb.mul(pb.vec2(1, this.squares.y), this.cosines.x);
+    this.$l.inside = pb.mul(pb.vec2(1, this.squares.x), this.cosines.y);
+    this.$l.r12 = pb.div(pb.sub(this.above, this.inside), pb.add(this.above, this.inside));
+    this.inside = pb.mul(pb.vec2(1, this.n2), this.cosines.y);
+    this.$l.base = pb.mul(pb.vec2(1, this.squares.y), this.q3);
+    this.$l.r23 = pb.div(pb.sub(this.inside, this.base), pb.add(this.inside, this.base));
+    this.$l.z = pb.neg(pb.mul(this.r12, this.r23));
+    this.$l.R12 = pb.mul(this.r12, this.r12);
+    this.$l.T12 = pb.sub(pb.vec2(1), this.R12);
+    this.$l.Rs = pb.div(
+      pb.mul(this.r23, this.r23, this.T12, this.T12),
+      pb.max(pb.sub(pb.vec2(1), pb.mul(this.z, this.z)), pb.vec2(1e-5))
+    );
+    // Each is the mean of the two, with the factor 2 of the orders
+    this.$l.order = pb.mul(pb.sub(this.Rs, this.T12), this.z);
+    this.$return(
+      pb.vec3(
+        pb.dot(pb.add(this.R12, this.Rs), pb.vec2(0.5)),
+        pb.add(this.order.x, this.order.y),
+        pb.dot(this.order, this.z)
+      )
+    );
+  });
+  return scope.$g[funcName](indices, cosines, sin2, ior) as PBShaderExp;
+}
+
+/** Reflectance of a film on a base that absorbs light, see openPBRThinFilm */
+function thinFilmOnMetal(
   scope: PBInsideFunctionScope,
   indices: PBShaderExp,
   cosines: PBShaderExp,
@@ -625,7 +671,7 @@ function thinFilmOnBase(
       pb.add(pb.vec3(this.R12), this.Rs, pb.mul(pb.sub(this.Rs, pb.vec3(this.T12)), this.orders, 2))
     );
   });
-  const funcName = 'Z_openPBRThinFilmOnBase';
+  const funcName = 'Z_openPBRThinFilmOnMetal';
   pb.func(
     funcName,
     [
@@ -731,12 +777,15 @@ export function openPBRThinFilm(
         pb.max(pb.sub(pb.mul(this.film.xy, this.film.xy), pb.vec2(this.sin2)), pb.vec2(1e-6))
       );
       this.$l.phase = pb.mul(this.cosines.y, this.film.z, 4 * Math.PI);
-      this.$l.decay = pb.mul(pb.vec4(...FILM_VARIANCES), pb.neg(pb.mul(this.phase, this.phase)));
-      this.$l.w1 = pb.mul(pb.vec4(...FILM_WEIGHTS), pb.exp(this.decay));
-      this.$l.w2 = pb.mul(pb.vec4(...FILM_WEIGHTS), pb.exp(pb.mul(this.decay, 4)));
+      this.$l.decay = pb.exp(pb.mul(pb.vec4(...FILM_VARIANCES), pb.neg(pb.mul(this.phase, this.phase))));
+      this.$l.w1 = pb.mul(pb.vec4(...FILM_WEIGHTS), this.decay);
+      // The second order goes twice as far
+      this.$l.decay2 = pb.mul(this.decay, this.decay);
+      this.$l.w2 = pb.mul(this.w1, this.decay2, this.decay);
       this.$l.angle = pb.mul(pb.vec4(...FILM_CENTERS), this.phase);
       this.$l.c = pb.cos(this.angle);
-      this.$l.s = pb.sin(this.angle);
+      this.$l.c1 = pb.mul(this.w1, this.c);
+      this.$l.c2 = pb.mul(this.w2, pb.sub(pb.mul(this.c, this.c, 2), pb.vec4(1)));
       // XYZ to linear sRGB, with the even spectrum the response is normalized for as white
       this.$l.toRGB = pb.mat3(
         3.146251,
@@ -751,28 +800,28 @@ export function openPBRThinFilm(
       );
       const rgb = (xyzx: PBShaderExp) =>
         pb.mul(this.toRGB, pb.vec3(pb.add(xyzx.x, xyzx.w), xyzx.y, xyzx.z)) as PBShaderExp;
-      this.$l.c1x = pb.mul(this.w1, this.c);
-      this.$l.s1x = pb.mul(this.w1, this.s);
-      this.$l.c2x = pb.mul(this.w2, pb.sub(pb.mul(this.c, this.c, 2), pb.vec4(1)));
-      this.$l.s2x = pb.mul(this.w2, this.c, this.s, 2);
-      this.$l.c1 = rgb(this.c1x);
-      this.$l.s1 = rgb(this.s1x);
-      this.$l.c2 = rgb(this.c2x);
-      this.$l.s2 = rgb(this.s2x);
-      const onBase = (n: PBShaderExp, k: PBShaderExp) =>
-        thinFilmOnBase(this, this.film.xy, this.cosines, this.sin2, n, k, [
-          this.c1,
-          this.s1,
-          this.c2,
-          this.s2
-        ]);
       this.metal = pb.vec3(0);
       this.$if(pb.greaterThan(this.film.w, 0), function () {
-        this.metal = onBase(this.metalIor, this.metalExtinction);
+        this.$l.s = pb.sin(this.angle);
+        this.$l.s1 = pb.mul(this.w1, this.s);
+        this.$l.s2 = pb.mul(this.w2, this.c, this.s, 2);
+        this.metal = thinFilmOnMetal(
+          this,
+          this.film.xy,
+          this.cosines,
+          this.sin2,
+          this.metalIor,
+          this.metalExtinction,
+          [rgb(this.c1), rgb(this.s1), rgb(this.c2), rgb(this.s2)]
+        );
       });
       this.$l.dielectric = pb.vec3(0);
       this.$if(pb.lessThan(this.film.w, 1), function () {
-        this.dielectric = onBase(pb.vec3(this.ior), pb.vec3(0));
+        this.$l.terms = thinFilmOnDielectric(this, this.film.xy, this.cosines, this.sin2, this.ior);
+        this.$l.interference = rgb(
+          pb.add(pb.mul(this.c1, this.terms.y), pb.mul(this.c2, this.terms.z)) as PBShaderExp
+        );
+        this.dielectric = pb.clamp(pb.add(pb.vec3(this.terms.x), this.interference), pb.vec3(0), pb.vec3(1));
       });
       this.$return(this.dielectric);
     }
