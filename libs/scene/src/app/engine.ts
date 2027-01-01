@@ -643,6 +643,12 @@ export class Engine {
       await this.writeSerializableObject(fs, 'Default', obj, key);
       obj.dispose();
     }
+    const glass = new OpenPBRMaterial();
+    glass.specularRoughness = 0;
+    glass.transmissionWeight = 1;
+    glass.geometryThickness = 1;
+    await this.writeSerializableObject(fs, 'Default', glass, '/materials/openpbr_glass.zmtl');
+    glass.dispose();
     fs.readOnly = true;
     return fs;
   }

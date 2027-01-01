@@ -3275,6 +3275,11 @@ ${err.stack}`
               immutable: true
             },
             {
+              path: '/assets/@builtins/materials/openpbr_glass.zmtl',
+              type: 'openpbr_glass',
+              immutable: true
+            },
+            {
               path: '/assets/@builtins/materials/sprite_std.zmtl',
               type: 'sprite_standard',
               immutable: true

@@ -4002,6 +4002,93 @@ export function getOpenPBRMaterialClass(manager: ResourceManager): SerializableC
           ...getTextureProps<OpenPBRMaterial>(manager, 'fuzzTexture', '2D', true, 1, function () {
             return this.fuzzWeight > 0;
           }),
+          {
+            name: 'TransmissionWeight',
+            description:
+              'Makes the surface see-through like glass, water or ice: 0 is opaque, 1 is clear. What is behind shows through bent and, on a rough surface, blurred the more the further away it is. Metals stay opaque',
+            type: 'float',
+            phase: 0,
+            default: 0,
+            options: { animatable: true, minValue: 0, maxValue: 1, group: 'Transmission' },
+            get(this: OpenPBRMaterial, value) {
+              value.num[0] = this.transmissionWeight;
+            },
+            set(this: OpenPBRMaterial, value) {
+              this.transmissionWeight = value.num[0];
+            },
+            isValid(this: OpenPBRMaterial) {
+              return !this.$isInstance;
+            }
+          },
+          {
+            name: 'TransmissionColor',
+            description:
+              'Color of the glass or liquid, which everything seen through it takes on. With a TransmissionDepth thin parts are paler and thick parts deeper than this',
+            type: 'rgb',
+            phase: 1,
+            default: [1, 1, 1],
+            options: { animatable: true, group: 'Transmission' },
+            get(this: OpenPBRMaterial, value) {
+              value.num[0] = this.transmissionColor.x;
+              value.num[1] = this.transmissionColor.y;
+              value.num[2] = this.transmissionColor.z;
+            },
+            set(this: OpenPBRMaterial, value) {
+              this.transmissionColor = new Vector3(value.num[0], value.num[1], value.num[2]);
+            },
+            isValid(this: OpenPBRMaterial) {
+              return !this.$isInstance && this.transmissionWeight > 0;
+            }
+          },
+          {
+            name: 'TransmissionDepth',
+            description:
+              'How thick the glass or liquid has to be, in world units, to show TransmissionColor: smaller values look darker and denser, like syrup rather than tea. 0 gives the same color at any thickness. Needs a GeometryThickness',
+            type: 'float',
+            phase: 1,
+            default: 0,
+            options: { animatable: true, minValue: 0, maxValue: 1000, group: 'Transmission' },
+            get(this: OpenPBRMaterial, value) {
+              value.num[0] = this.transmissionDepth;
+            },
+            set(this: OpenPBRMaterial, value) {
+              this.transmissionDepth = value.num[0];
+            },
+            isValid(this: OpenPBRMaterial) {
+              return !this.$isInstance && this.transmissionWeight > 0;
+            }
+          },
+          {
+            name: 'GeometryThickness',
+            description:
+              'How thick the object is, in units of the mesh; for a ball its diameter. The thicker it is the further what is behind appears shifted and the deeper the color gets. 0 is a sheet that shifts nothing',
+            type: 'float',
+            phase: 1,
+            default: 0,
+            options: { animatable: true, minValue: 0, maxValue: 1000, group: 'Transmission' },
+            get(this: OpenPBRMaterial, value) {
+              value.num[0] = this.geometryThickness;
+            },
+            set(this: OpenPBRMaterial, value) {
+              this.geometryThickness = value.num[0];
+            },
+            isValid(this: OpenPBRMaterial) {
+              return !this.$isInstance && this.transmissionWeight > 0;
+            }
+          },
+          ...getTextureProps<OpenPBRMaterial>(manager, 'transmissionTexture', '2D', false, 1, function () {
+            return this.transmissionWeight > 0;
+          }),
+          ...getTextureProps<OpenPBRMaterial>(
+            manager,
+            'transmissionColorTexture',
+            '2D',
+            true,
+            1,
+            function () {
+              return this.transmissionWeight > 0;
+            }
+          ),
           ...getPBRSurfaceProps(manager),
           ...getSpecularAntiAliasingProps(),
           ...getLitMaterialProps(manager)

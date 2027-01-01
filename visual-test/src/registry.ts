@@ -50,6 +50,14 @@ import {
   openPBRThinFilmLight
 } from './scenes/openpbr';
 import {
+  openPBRTransmission,
+  openPBRTransmissionColor,
+  openPBRTransmissionDistance,
+  openPBRTransmissionFog,
+  openPBRTransmissionFurnace,
+  openPBRTransmissionLayers
+} from './scenes/openpbr-transmission';
+import {
   shadowCsm,
   shadowCsmTransition,
   shadowDefaults,
@@ -212,6 +220,12 @@ export const SCENES: VisualScene[] = [
   openPBRThinFilmLight,
   openPBRThinFilmLayers,
   openPBRThinFilmFurnace,
+  openPBRTransmission,
+  openPBRTransmissionDistance,
+  openPBRTransmissionColor,
+  openPBRTransmissionLayers,
+  openPBRTransmissionFog,
+  openPBRTransmissionFurnace,
   pbrClearcoat,
   pbrAnisotropy,
   pbrBlueprintNormal,

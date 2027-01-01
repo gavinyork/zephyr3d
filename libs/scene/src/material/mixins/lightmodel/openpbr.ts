@@ -33,6 +33,11 @@ import {
   openPBRRoughDiffuseSetup,
   openPBRThinFilm
 } from '../../../shaders/openpbr_bsdf';
+import {
+  openPBRRefractedPath,
+  openPBRSceneBehind,
+  openPBRTransmissionAlpha
+} from '../../../shaders/openpbr_transmission';
 
 /** Smallest roughness the highlight of a light is drawn with: a sharper one would not be seen */
 const MIN_LIGHT_ROUGHNESS = 0.045;
@@ -40,6 +45,8 @@ const MIN_LIGHT_ROUGHNESS = 0.045;
 const MAX_INTERNAL_REFLECTION = 0.999;
 /** Smallest roughness fuzz is drawn with: a smoother one would not be seen but at the very outline */
 const MIN_FUZZ_ROUGHNESS = 0.01;
+/** Largest roughness whose blur the levels every scene colour has are enough for */
+const MAX_SHALLOW_ROUGHNESS = 0.2;
 
 /**
  * Interface for OpenPBR lighting model mixin
@@ -89,6 +96,20 @@ export type IMixinOpenPBR = {
   fuzzColor: Vector3;
   /** 0 for fine fibres that only light up the outline, 1 for dust that covers everything evenly */
   fuzzRoughness: number;
+  /** How much of the light passes into the surface like into glass or a liquid, 0 for an opaque one */
+  transmissionWeight: number;
+  /** Colour of the light that has passed the distance {@link IMixinOpenPBR.transmissionDepth} */
+  transmissionColor: Vector3;
+  /**
+   * Distance in world units after which light has the colour {@link IMixinOpenPBR.transmissionColor}.
+   * 0 for the same colour at any thickness.
+   */
+  transmissionDepth: number;
+  /**
+   * How thick the body behind the surface is, in units of the mesh: the diameter of a ball. Sets how
+   * far the scene behind is displaced and how much of the light is absorbed.
+   */
+  geometryThickness: number;
   PBRLight(
     scope: PBInsideFunctionScope,
     worldPos: PBShaderExp,
@@ -108,7 +129,17 @@ export type IMixinOpenPBR = {
     TBN: PBShaderExp
   ): void;
 } & TextureMixinInstanceTypes<
-  ['metalnessRoughness', 'specularColor', 'anisotropy', 'thinFilm', 'coat', 'coatNormal', 'fuzz']
+  [
+    'metalnessRoughness',
+    'specularColor',
+    'anisotropy',
+    'thinFilm',
+    'coat',
+    'coatNormal',
+    'fuzz',
+    'transmission',
+    'transmissionColor'
+  ]
 > &
   IMixinPBRSurface &
   IMixinLight;
@@ -141,7 +172,9 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
     mixinTextureProps('thinFilm'),
     mixinTextureProps('coat'),
     mixinTextureProps('coatNormal'),
-    mixinTextureProps('fuzz')
+    mixinTextureProps('fuzz'),
+    mixinTextureProps('transmission'),
+    mixinTextureProps('transmissionColor')
   );
   let FEATURE_DIFFUSE_ROUGHNESS = 0;
   let FEATURE_ANISOTROPY = 0;
@@ -149,6 +182,7 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
   let FEATURE_COAT = 0;
   let FEATURE_COAT_COLOR = 0;
   let FEATURE_FUZZ = 0;
+  let FEATURE_TRANSMISSION = 0;
 
   const BASE_METALNESS_UNIFORM = S.defineInstanceUniform('baseMetalness', 'float', 'BaseMetalness');
   const SPECULAR_ROUGHNESS_UNIFORM = S.defineInstanceUniform(
@@ -187,6 +221,12 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
     private _fuzzRoughness: number;
     /** Colour and roughness of the fuzz */
     private readonly _fuzzParams: Vector4;
+    private _transmissionWeight: number;
+    private readonly _transmissionColor: Vector3;
+    private _transmissionDepth: number;
+    private _geometryThickness: number;
+    /** See calculateTransmission */
+    private readonly _transmissionParams: Vector4;
     constructor() {
       super();
       this.albedoColor = new Vector4(0.8, 0.8, 0.8, 1);
@@ -211,12 +251,18 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
       this._fuzzColor = new Vector3(1, 1, 1);
       this._fuzzRoughness = 0.5;
       this._fuzzParams = new Vector4();
+      this._transmissionWeight = 0;
+      this._transmissionColor = new Vector3(1, 1, 1);
+      this._transmissionDepth = 0;
+      this._geometryThickness = 0;
+      this._transmissionParams = new Vector4();
       this.useFeature(FEATURE_DIFFUSE_ROUGHNESS, false);
       this.useFeature(FEATURE_ANISOTROPY, false);
       this.useFeature(FEATURE_THIN_FILM, false);
       this.useFeature(FEATURE_COAT, false);
       this.useFeature(FEATURE_COAT_COLOR, false);
       this.useFeature(FEATURE_FUZZ, false);
+      this.useFeature(FEATURE_TRANSMISSION, false);
     }
     copyFrom(other: this) {
       super.copyFrom(other);
@@ -241,6 +287,10 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
       this.fuzzWeight = other.fuzzWeight;
       this.fuzzColor = other.fuzzColor;
       this.fuzzRoughness = other.fuzzRoughness;
+      this.transmissionWeight = other.transmissionWeight;
+      this.transmissionColor = other.transmissionColor;
+      this.transmissionDepth = other.transmissionDepth;
+      this.geometryThickness = other.geometryThickness;
     }
     get baseWeight() {
       return this._baseParams.x;
@@ -437,6 +487,59 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
         this.uniformChanged();
       }
     }
+    get transmissionWeight() {
+      return this._transmissionWeight;
+    }
+    set transmissionWeight(val: number) {
+      if (val !== this._transmissionWeight) {
+        this._transmissionWeight = val;
+        this.useFeature(FEATURE_TRANSMISSION, val > 0);
+        this.uniformChanged();
+      }
+    }
+    get transmissionColor(): Immutable<Vector3> {
+      return this._transmissionColor;
+    }
+    set transmissionColor(val: Immutable<Vector3>) {
+      if (!val.equalsTo(this._transmissionColor)) {
+        this._transmissionColor.set(val);
+        this.uniformChanged();
+      }
+    }
+    get transmissionDepth() {
+      return this._transmissionDepth;
+    }
+    set transmissionDepth(val: number) {
+      if (val !== this._transmissionDepth) {
+        this._transmissionDepth = val;
+        this.uniformChanged();
+      }
+    }
+    get geometryThickness() {
+      return this._geometryThickness;
+    }
+    set geometryThickness(val: number) {
+      if (val !== this._geometryThickness) {
+        this._geometryThickness = val;
+        this.uniformChanged();
+      }
+    }
+    /** The scene behind is drawn by the surface itself, out of a copy of what was drawn before it */
+    needSceneColor() {
+      return this.featureUsed<boolean>(FEATURE_TRANSMISSION) || super.needSceneColor();
+    }
+    /** How far away the scene behind is sets how much it is blurred */
+    needSceneDepth() {
+      return this.featureUsed<boolean>(FEATURE_TRANSMISSION) || super.needSceneDepth();
+    }
+    needSceneColorMips() {
+      return (
+        (this.featureUsed<boolean>(FEATURE_TRANSMISSION) &&
+          (this.specularRoughness > MAX_SHALLOW_ROUGHNESS ||
+            (this._coatWeight > 0 && this._coatRoughness > MAX_SHALLOW_ROUGHNESS))) ||
+        super.needSceneColorMips()
+      );
+    }
     getTangentTexCoord(scope: PBInsideFunctionScope) {
       return (super.getTangentTexCoord(scope) ??
         (this.hasCoatNormalTexture() ? this.getCoatNormalTexCoord(scope) : null) ??
@@ -449,6 +552,8 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
         (name !== 'fuzz' || this.featureUsed<boolean>(FEATURE_FUZZ)) &&
         (name !== 'anisotropy' || this.featureUsed<boolean>(FEATURE_ANISOTROPY)) &&
         (name !== 'thinFilm' || this.featureUsed<boolean>(FEATURE_THIN_FILM)) &&
+        ((name !== 'transmission' && name !== 'transmissionColor') ||
+          this.featureUsed<boolean>(FEATURE_TRANSMISSION)) &&
         super.isMaterialTextureEnabled(name)
       );
     }
@@ -461,6 +566,22 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
       if (this.needFragmentColor() && this.drawContext.materialFlags & MaterialVaryingFlags.INSTANCING) {
         scope.$outputs.zBaseMetalness = this.getInstancedUniform(scope, BASE_METALNESS_UNIFORM);
         scope.$outputs.zSpecularRoughness = this.getInstancedUniform(scope, SPECULAR_ROUGHNESS_UNIFORM);
+      }
+      if (
+        this.featureUsed<boolean>(FEATURE_TRANSMISSION) &&
+        this.drawContext.renderPass!.type === RENDER_PASS_TYPE_LIGHT
+      ) {
+        const pb = scope.$builder;
+        scope.$l.thicknessSpace = ShaderHelper.getWorldMatrix(scope);
+        scope.$outputs.zThicknessScale = pb.pow(
+          pb.abs(
+            pb.dot(
+              scope.thicknessSpace[0].xyz,
+              pb.cross(scope.thicknessSpace[1].xyz, scope.thicknessSpace[2].xyz)
+            )
+          ),
+          1 / 3
+        );
       }
     }
     fragmentShader(scope: PBFunctionScope) {
@@ -492,6 +613,10 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
         if (this.featureUsed<boolean>(FEATURE_FUZZ)) {
           scope.zFuzzParams = pb.vec4().uniform(2);
           scope.zFuzzWeight = pb.float().uniform(2);
+        }
+        if (this.featureUsed<boolean>(FEATURE_TRANSMISSION)) {
+          scope.zTransmissionParams = pb.vec4().uniform(2);
+          scope.zTransmissionColor = pb.vec3().uniform(2);
         }
       }
     }
@@ -545,6 +670,17 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
           );
           bindGroup.setValue('zFuzzParams', this._fuzzParams);
           bindGroup.setValue('zFuzzWeight', Math.min(this._fuzzWeight, 1));
+        }
+        if (this.featureUsed<boolean>(FEATURE_TRANSMISSION)) {
+          const absorbs = this._transmissionDepth > 0;
+          this._transmissionParams.setXYZW(
+            this._transmissionWeight,
+            Math.max(this._geometryThickness, 0),
+            absorbs ? 1 / this._transmissionDepth : 0,
+            absorbs ? 0 : 1
+          );
+          bindGroup.setValue('zTransmissionParams', this._transmissionParams);
+          bindGroup.setValue('zTransmissionColor', this._transmissionColor);
         }
       }
     }
@@ -669,6 +805,33 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
       scope.fuzz.w = pb.clamp(scope.fuzz.w, MIN_FUZZ_ROUGHNESS, 1);
       return scope.fuzz as PBShaderExp;
     }
+    /**
+     * How much of the light passes into the surface and the thickness of the body behind it, each
+     * times its channel of the texture. Leaves them in scope.transmission.
+     *
+     * @returns vec2, or null for an opaque surface
+     */
+    calculateTransmission(scope: PBInsideFunctionScope): Nullable<PBShaderExp> {
+      if (!this.featureUsed<boolean>(FEATURE_TRANSMISSION)) {
+        return null;
+      }
+      const pb = scope.$builder;
+      scope.$l.transmission = scope.zTransmissionParams.xy;
+      if (this.hasTransmissionTexture()) {
+        scope.transmission = pb.mul(scope.transmission, this.sampleTransmissionTexture(scope).xy);
+      }
+      scope.transmission.x = pb.clamp(scope.transmission.x, 0, 1);
+      return scope.transmission as PBShaderExp;
+    }
+    /** Colour of the light that has passed the surface: see transmissionColor */
+    calculateTransmissionColor(scope: PBInsideFunctionScope) {
+      const pb = scope.$builder;
+      return (
+        this.hasTransmissionColorTexture()
+          ? pb.mul(scope.zTransmissionColor, this.sampleTransmissionColorTexture(scope).rgb)
+          : scope.zTransmissionColor
+      ) as PBShaderExp;
+    }
     /** Whether the fuzz stands on a surface that is bent in another way than the base */
     fuzzHasNormal() {
       return (
@@ -734,6 +897,16 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
               // See openPBRFuzzShape
               pb.vec2('fuzzShape'),
               ...(this.fuzzHasNormal() ? [pb.vec3('fuzzNormal'), pb.float('fuzzNoV')] : [])
+            ]
+          : []),
+        ...(this.featureUsed<boolean>(FEATURE_TRANSMISSION)
+          ? [
+              // Share of the light from behind that reaches the viewer
+              pb.vec3('transmitted'),
+              // From the surface to where the ray from the viewer leaves the body
+              pb.vec3('refractedPath'),
+              // See openPBRTransmissionAlpha
+              pb.float('transmissionAlpha')
             ]
           : []),
         // What the layers on top let out of the light the surface emits
@@ -869,6 +1042,10 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
             this.dielectricWeight,
             pb.sub(1, this.dielectricAlbedo)
           );
+          const transmission = that.calculateTransmission(this);
+          if (transmission) {
+            that.applyTransmission(this, transmission);
+          }
           if (that.featureUsed<boolean>(FEATURE_DIFFUSE_ROUGHNESS)) {
             this.$l.single = pb.vec3();
             this.$l.multiple = pb.vec3();
@@ -895,10 +1072,50 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
           if (fuzz) {
             that.applyFuzz(this, fuzz);
           }
+          if (transmission && that.hasLayersOnTop()) {
+            // The light comes from below them, like that the surface emits
+            this.data.transmitted = pb.mul(this.data.transmitted, this.data.emissionScale);
+          }
           this.$return(this.data);
         }
       );
       return scope.$g[funcName](albedo.rgb, normal, viewVec, TBN) as PBShaderExp;
+    }
+    /**
+     * Lets light pass into the base instead of scattering it back: part of getSurface, whose variables
+     * it takes
+     *
+     * @param transmission - What calculateTransmission returned
+     */
+    applyTransmission(scope: PBInsideFunctionScope, transmission: PBShaderExp) {
+      const pb = scope.$builder;
+      const data = scope.data;
+      // A coat bends the light by as much as it makes the base bend it less
+      scope.$l.bodyIor = pb.max(openPBRModulateIor(scope, scope.zBaseParams.w, scope.specularWeight).y, 1);
+      scope.$l.path = openPBRRefractedPath(
+        scope,
+        scope.normal,
+        scope.viewVec,
+        scope.bodyIor,
+        pb.mul(transmission.y, scope.$inputs.zThicknessScale)
+      );
+      data.refractedPath = scope.path.xyz;
+      data.transmissionAlpha = openPBRTransmissionAlpha(
+        scope,
+        pb.mul(data.roughness, data.roughness),
+        scope.bodyIor
+      );
+      // The colour is what the distance it is given for leaves of the light, or any distance
+      scope.$l.transmittance = pb.pow(
+        pb.clamp(this.calculateTransmissionColor(scope), pb.vec3(1e-4), pb.vec3(1)),
+        pb.vec3(pb.add(pb.mul(scope.path.w, scope.zTransmissionParams.z), scope.zTransmissionParams.w))
+      );
+      data.transmitted = pb.mul(
+        scope.transmittance,
+        pb.mul(transmission.x, scope.dielectricWeight),
+        pb.sub(pb.vec3(1), scope.dielectricAlbedo)
+      );
+      scope.bodyWeight = pb.mul(scope.bodyWeight, pb.sub(1, transmission.x));
     }
     /**
      * Draws the highlight of the base out along one direction: part of getSurface, whose variables it
@@ -1067,6 +1284,7 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
 
       // What is left for the surface below
       scope.$l.bodyColor = pb.mul(scope.baseColor, scope.zBaseParams.x);
+      const transmissive = this.featureUsed<boolean>(FEATURE_TRANSMISSION);
       scope.$l.coatDarkening = this.calculateCoatDarkening(
         scope,
         coat,
@@ -1076,14 +1294,15 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
           filmed ? pb.mix(scope.bodyColor, scope.filmMetal, data.filmWeight) : scope.bodyColor,
           scope.metalWeight
         ),
+        // What passes into the base does not come back to the coat
         pb.mix(
-          scope.bodyColor,
+          transmissive ? pb.mul(scope.bodyColor, pb.sub(1, scope.transmission.x)) : scope.bodyColor,
           pb.vec3(1),
           filmed
             ? pb.mix(pb.vec3(scope.dielectric.x), scope.filmDielectric, data.filmWeight)
             : scope.dielectric.x
         ),
-        scope.dielectric.x,
+        transmissive ? pb.mix(scope.dielectric.x, 1, scope.transmission.x) : scope.dielectric.x,
         scope.coatFresnel
       );
       scope.$l.uncovered = pb.sub(1, coat.x);
@@ -1169,8 +1388,16 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
         this.$l.color = pb.mul(this.baseColor, this.zBaseParams.x);
         const coat = that.calculateCoat(this);
         const film = that.calculateThinFilm(this);
-        if (coat || film) {
+        const transmission = that.calculateTransmission(this);
+        if (coat || film || transmission) {
           this.$l.mr = that.calculateMetalnessRoughness(this, null);
+        }
+        if (transmission) {
+          this.color = pb.mix(
+            this.color,
+            that.calculateTransmissionColor(this),
+            pb.mul(transmission.x, pb.sub(1, this.mr.x))
+          );
         }
         if (film) {
           // Metals take the colour of the film seen straight on
@@ -1638,6 +1865,50 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
         outColor
       );
     }
+    /**
+     * What is seen through the surface. Only the first light pass draws it, the others add their light
+     * to it. Most of the time it goes straight to the output, see MeshMaterial.setSceneBehind.
+     *
+     * @returns vec3: what to add to the light from the surface, or null for nothing
+     */
+    getSceneBehind(
+      scope: PBInsideFunctionScope,
+      worldPos: PBShaderExp,
+      viewVec: PBShaderExp,
+      surface: PBShaderExp
+    ): Nullable<PBShaderExp> {
+      const pb = scope.$builder;
+      const ctx = this.drawContext;
+      if (ctx.sceneColorTexture && ctx.linearDepthTexture) {
+        scope.$l.sceneBehind = openPBRSceneBehind(
+          scope,
+          worldPos,
+          pb.add(worldPos, surface.refractedPath),
+          surface.transmissionAlpha
+        );
+        this.setSceneBehind(
+          scope,
+          pb.mul(scope.sceneBehind, surface.transmitted),
+          pb.sub(pb.vec3(1), surface.transmitted)
+        );
+        return null;
+      }
+      // Where the scene is not drawn in this order, such as in reflections, the environment stands for it
+      const envLight = ctx.env!.light.envLight;
+      if (!ctx.drawEnvLight || !envLight.hasRadiance()) {
+        return null;
+      }
+      return pb.mul(
+        envLight.getRadiance(
+          scope,
+          // Straight on where the body has no thickness
+          pb.normalize(pb.sub(surface.refractedPath, pb.mul(viewVec, 1e-4))),
+          pb.sqrt(surface.transmissionAlpha)
+        )!,
+        surface.transmitted,
+        ShaderHelper.getEnvLightStrength(scope)
+      ) as PBShaderExp;
+    }
     /** The normal the base reflects its surroundings by */
     getReflectionNormal(normal: PBShaderExp, surface: PBShaderExp) {
       return (
@@ -1847,6 +2118,12 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
               this.lightingColor,
               outRoughness ? this.outRoughness : undefined
             );
+            if (that.featureUsed<boolean>(FEATURE_TRANSMISSION)) {
+              const behind = that.getSceneBehind(this, this.worldPos, this.viewVec, this.surface);
+              if (behind) {
+                this.lightingColor = pb.add(this.lightingColor, behind);
+              }
+            }
           }
           that.forEachLight(this, function (type, posRange, dirCutoff, colorIntensity, extra, shadow) {
             const rectLight = function (this: PBInsideFunctionScope) {
@@ -1947,5 +2224,6 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
   FEATURE_COAT = cls.defineFeature();
   FEATURE_COAT_COLOR = cls.defineFeature();
   FEATURE_FUZZ = cls.defineFeature();
+  FEATURE_TRANSMISSION = cls.defineFeature();
   return cls;
 }

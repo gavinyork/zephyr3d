@@ -4,6 +4,7 @@ import {
   RGHistoryResources,
   FrameResources,
   type RGTextureAllocator,
+  type RGTextureDesc,
   type RenderModule
 } from '../../../libs/scene/src/render/rendergraph';
 import {
@@ -127,6 +128,7 @@ function createOptions(overrides: Partial<ForwardPlusOptions> = {}): ForwardPlus
     gpuPicking: false,
     needSceneColor: false,
     needSceneColorWithDepth: false,
+    needSceneColorMips: false,
     needsTransmissionDepthForSSR: false,
     sss: false,
     postSSS: false,
@@ -328,13 +330,15 @@ describe('Forward+ render graph builder', () => {
     expect(
       deriveForwardPlusOptions(scene as any, camera as any, 'webgpu', {
         ...baseRenderQueue,
-        needSceneColorWithDepth: () => false
+        needSceneColorWithDepth: () => false,
+        needSceneColorMips: () => false
       } as any).needsTransmissionDepthForSSR
     ).toBe(true);
     expect(
       deriveForwardPlusOptions(scene as any, camera as any, 'webgpu', {
         ...baseRenderQueue,
-        needSceneColorWithDepth: () => true
+        needSceneColorWithDepth: () => true,
+        needSceneColorMips: () => false
       } as any).needsTransmissionDepthForSSR
     ).toBe(false);
   });
@@ -366,6 +370,7 @@ describe('Forward+ render graph builder', () => {
     const renderQueue = {
       needSceneColor: () => false,
       needSceneColorWithDepth: () => false,
+      needSceneColorMips: () => false,
       needHiZNearest: () => false,
       itemList: {
         opaque: emptyBundle,
@@ -407,6 +412,7 @@ describe('Forward+ render graph builder', () => {
     const renderQueue = {
       needSceneColor: () => false,
       needSceneColorWithDepth: () => false,
+      needSceneColorMips: () => false,
       needHiZNearest: () => false,
       itemList: {
         opaque: {
@@ -573,6 +579,7 @@ describe('Forward+ render graph builder', () => {
     const renderQueue = {
       needSceneColor: () => false,
       needSceneColorWithDepth: () => false,
+      needSceneColorMips: () => false,
       needHiZNearest: () => false,
       itemList: { opaque: { lit: [], unlit: [] } }
     };
@@ -1005,6 +1012,22 @@ describe('SceneColorGrab pass (P2)', () => {
     const lightPass = graph.passes.find((pass) => pass.name === 'LightPass');
 
     expect(lightPass?.reads.map((res) => res.name)).toContain('sceneColorCopy');
+  });
+
+  test('the copy has coarser levels only where a surface blurs the scene that much', () => {
+    const levels = (needSceneColorMips: boolean) => {
+      const { graph } = buildForwardPlusGraphForTest(
+        createOptions({ needSceneColor: true, needSceneColorMips })
+      );
+      const copy = graph.passes
+        .find((pass) => pass.name === 'LightPass')
+        ?.reads.find((res) => res.name === 'sceneColorCopy');
+      return (copy?.desc as RGTextureDesc | undefined)?.mipLevels;
+    };
+
+    expect(levels(false)).toBe(7);
+    // 1920x1080 down to 3x2
+    expect(levels(true)).toBe(10);
   });
 });
 

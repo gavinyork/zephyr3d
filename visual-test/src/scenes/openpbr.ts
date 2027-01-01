@@ -4,7 +4,7 @@ import { Mesh, OpenPBRMaterial, PlaneShape, RectLight, SphereShape } from '@zeph
 import type { VisualScene } from '../types';
 import { bareScene, keyLight, placeCamera, rippleNormalTexture, texture2D } from './common';
 
-type OpenPBRParams = Partial<
+export type OpenPBRParams = Partial<
   Pick<
     OpenPBRMaterial,
     | 'albedoColor'
@@ -32,6 +32,12 @@ type OpenPBRParams = Partial<
     | 'thinFilmWeight'
     | 'thinFilmThickness'
     | 'thinFilmIor'
+    | 'transmissionWeight'
+    | 'transmissionColor'
+    | 'transmissionDepth'
+    | 'transmissionTexture'
+    | 'transmissionColorTexture'
+    | 'geometryThickness'
   >
 >;
 
@@ -47,7 +53,7 @@ const STEEL: OpenPBRParams = {
   baseMetalness: 1
 };
 
-function openPBR(params: OpenPBRParams) {
+export function openPBR(params: OpenPBRParams) {
   return Object.assign(new OpenPBRMaterial(), params);
 }
 
@@ -79,7 +85,7 @@ function rectLightStrips(scene: Scene, camera: PerspectiveCamera, strips: OpenPB
 }
 
 /** An environment of the same brightness all around: the image is the albedo of the surfaces */
-function uniformEnvironment(scene: Scene, brightness: number) {
+export function uniformEnvironment(scene: Scene, brightness: number) {
   scene.env.light.type = 'constant';
   scene.env.light.ambientColor = new Vector4(brightness, brightness, brightness, 1);
 }

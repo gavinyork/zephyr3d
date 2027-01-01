@@ -23,6 +23,11 @@ import type { Clonable } from '@zephyr3d/base';
  * it in screen space reflections. The fuzz on top is that of velvet and other cloth, or a layer of
  * dust.
  *
+ * With a {@link OpenPBRMaterial.transmissionWeight} the surface is that of glass or a liquid: the
+ * opaque scene behind it shows through, displaced by the refraction, blurred by the roughness the
+ * more the further away it is, and coloured by the way through the body. This takes no blending:
+ * {@link MeshMaterial.blendMode} stays at 'none'. Other such surfaces behind it do not show.
+ *
  * @public
  */
 export class OpenPBRMaterial
