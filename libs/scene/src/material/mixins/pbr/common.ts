@@ -419,6 +419,10 @@ export function mixinPBRCommon<T extends typeof MeshMaterial>(BaseCls: T) {
     distortsSceneColor() {
       return this.transmission || super.distortsSceneColor();
     }
+    /** No further than the thickness of the body */
+    getSceneColorReach() {
+      return super.distortsSceneColor() ? super.getSceneColorReach() : Math.abs(this._thicknessFactor);
+    }
     applyUniformValues(bindGroup: BindGroup, ctx: DrawContext, pass: number) {
       super.applyUniformValues(bindGroup, ctx, pass);
       if (this.needFragmentColor(ctx)) {

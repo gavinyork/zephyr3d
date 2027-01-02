@@ -15,7 +15,7 @@ import type { RGHandle, RGTextureDesc } from '../render/rendergraph/types';
 
 /** @internal */
 export class TAA extends AbstractPostEffect {
-  /** Resolve programs by debug view and whether they upsample */
+  /** Resolve programs by debug view, whether they upsample and whether only a region is resolved */
   private static _resolveProgram: Map<string, GPUProgram> = new Map();
   private static _skyMotionVectorProgram: Nullable<GPUProgram> = null;
   private static _box: Primitive;
@@ -23,12 +23,12 @@ export class TAA extends AbstractPostEffect {
   private static readonly _inputSize = new Vector2();
   private static readonly _jitterShift = new Vector2();
   private static readonly _filterWeights = new Vector4();
-  /** Bind groups of the resolve at 1:1 and upsampling, whose layouts differ */
-  private _bindGroup: [Nullable<BindGroup>, Nullable<BindGroup>];
+  /** Bind groups of the resolve at 1:1, upsampling and of a region, whose layouts differ */
+  private _bindGroup: [Nullable<BindGroup>, Nullable<BindGroup>, Nullable<BindGroup>];
   private _skyMotionVectorBindGroup: Nullable<BindGroup>;
   constructor() {
     super();
-    this._bindGroup = [null, null];
+    this._bindGroup = [null, null, null];
     this._layer = PostEffectLayer.end;
     this._skyMotionVectorBindGroup = null;
   }
@@ -40,6 +40,8 @@ export class TAA extends AbstractPostEffect {
    * @param history - What this wrote in the last frame
    * @param prevMotionVectors - Motion vectors of the last frame
    * @param target - Receives the scene without jitter
+   * @param region - Texture coordinates of the corners of the part that is resolved, (u0, v0, u1, v1).
+   *   The rest is only copied.
    * @internal
    */
   resolveSceneColor(
@@ -47,7 +49,8 @@ export class TAA extends AbstractPostEffect {
     source: Texture2D,
     history: Texture2D,
     prevMotionVectors: Texture2D,
-    target: Texture2D
+    target: Texture2D,
+    region: Vector4
   ) {
     const device = ctx.device;
     const framebuffer = device.pool.fetchTemporalFramebuffer(false, 0, 0, target, null);
@@ -64,7 +67,8 @@ export class TAA extends AbstractPostEffect {
         history,
         prevMotionVectors,
         false,
-        TAA_DEBUG_NONE
+        TAA_DEBUG_NONE,
+        region
       );
     } finally {
       device.popDeviceStates();
@@ -134,7 +138,8 @@ export class TAA extends AbstractPostEffect {
     prevColorTex: Texture2D,
     prevMotionVectorTex: Texture2D,
     srgbOutput: boolean,
-    debug = ctx.camera.TAADebug
+    debug = ctx.camera.TAADebug,
+    region: Nullable<Vector4> = null
   ) {
     // The history, and the target, are at the output size; the current frame is smaller when the
     // camera renders at a reduced resolution
@@ -142,16 +147,17 @@ export class TAA extends AbstractPostEffect {
     const outputWidth = target ? target.getWidth() : ctx.device.getDrawingBufferWidth();
     const outputHeight = target ? target.getHeight() : ctx.device.getDrawingBufferHeight();
     const upsample = outputWidth !== inputColorTexture.width || outputHeight !== inputColorTexture.height;
-    const key = `${debug}:${upsample ? 1 : 0}`;
+    const key = `${debug}:${upsample ? 1 : 0}:${region ? 1 : 0}`;
     let program = TAA._resolveProgram.get(key);
     if (!program) {
-      program = TAA._getResolveProgram(ctx, debug, upsample);
+      program = TAA._getResolveProgram(ctx, debug, upsample, !!region);
       TAA._resolveProgram.set(key, program);
     }
-    let bindGroup = this._bindGroup[upsample ? 1 : 0];
+    const variant = region ? 2 : upsample ? 1 : 0;
+    let bindGroup = this._bindGroup[variant];
     if (!bindGroup) {
       bindGroup = ctx.device.createBindGroup(program.bindGroupLayouts[0]);
-      this._bindGroup[upsample ? 1 : 0] = bindGroup;
+      this._bindGroup[variant] = bindGroup;
     }
     bindGroup.setTexture('historyColorTex', prevColorTex, fetchSampler('clamp_linear_nomip'));
     bindGroup.setTexture('currentColorTex', inputColorTexture, fetchSampler('clamp_nearest_nomip'));
@@ -185,6 +191,9 @@ export class TAA extends AbstractPostEffect {
       );
     }
     bindGroup.setValue('texSize', TAA._texSize);
+    if (region) {
+      bindGroup.setValue('region', region);
+    }
     ctx.device.setProgram(program);
     ctx.device.setBindGroup(0, bindGroup);
     this.drawFullscreenQuad();
@@ -373,7 +382,7 @@ export class TAA extends AbstractPostEffect {
     }
     return this._box;
   }
-  private static _getResolveProgram(ctx: DrawContext, debug: number, upsample: boolean) {
+  private static _getResolveProgram(ctx: DrawContext, debug: number, upsample: boolean, region: boolean) {
     const program = ctx.device.buildRenderProgram({
       vertex(pb) {
         this.flip = pb.int().uniform(0);
@@ -405,9 +414,24 @@ export class TAA extends AbstractPostEffect {
           // Current frame reconstruction weights, see computeTemporalFilterWeights
           this.filterWeights = pb.vec4().uniform(0);
         }
+        if (region) {
+          this.region = pb.vec4().uniform(0);
+        }
         this.$outputs.outColor = pb.vec4();
         pb.main(function () {
           this.$l.screenUV = pb.div(pb.vec2(this.$builtins.fragCoord.xy), this.texSize);
+          if (region) {
+            this.$if(
+              pb.or(
+                pb.any(pb.lessThan(this.screenUV, this.region.xy)),
+                pb.any(pb.greaterThan(this.screenUV, this.region.zw))
+              ),
+              function () {
+                this.$outputs.outColor = pb.textureSampleLevel(this.currentColorTex, this.screenUV, 0);
+                this.$return();
+              }
+            );
+          }
           this.$l.resolvedColor = temporalResolve(
             this,
             this.currentColorTex,
@@ -430,7 +454,7 @@ export class TAA extends AbstractPostEffect {
         });
       }
     })!;
-    program.name = upsample ? '@TAA_ResolveUpsample' : '@TAA_Resolve';
+    program.name = region ? '@TAA_ResolveRegion' : upsample ? '@TAA_ResolveUpsample' : '@TAA_Resolve';
     return program;
   }
 }

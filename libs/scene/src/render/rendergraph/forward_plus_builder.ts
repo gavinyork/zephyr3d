@@ -30,6 +30,7 @@ import { GTAORenderer } from '../gtao';
 import { GIResolveRenderer } from '../gi/gi_resolve';
 import { VolumetricFogRenderer } from '../volumetric_fog/volumetric_fog';
 import { prepareLocalFogVolumes, updateLocalFogVolumeLighting } from '../local_fog_volume/lfv_renderer';
+import { computeSceneColorRegion } from '../scene_color_region';
 import { LocalFogVolumeTiles } from '../local_fog_volume/lfv_tiles';
 import { CopyBlitter } from '../../blitter';
 import { fetchSampler } from '../../utility/misc';
@@ -75,6 +76,7 @@ const _waterCausticsRenderer = new WaterCausticsRenderer();
 const _underwaterRenderer = new UnderwaterRenderer();
 /** Resolves the refraction background, see stabilizesSceneColorCopy */
 let _sceneColorCopyTAA: Nullable<TAA> = null;
+const _sceneColorRegion = new Vector4();
 const _devicePoolAllocator = new DevicePoolAllocator();
 /** Clear value of the light pass's main target, the scene color */
 const LIGHT_PASS_CLEAR_COLOR = new Vector4(0, 0, 0, 1);
@@ -2021,7 +2023,13 @@ const LightPassModule: RenderModule<FrameGraphContext> = {
                       source,
                       rgCtx.getTexture<Texture2D>(copyHistoryHandle),
                       rgCtx.getTexture<Texture2D>(prevMotionVectorHandle),
-                      target
+                      target,
+                      computeSceneColorRegion(
+                        frame.renderQueue.sceneColorDistorters,
+                        ctx.camera,
+                        ctx.renderWidth / ctx.renderHeight,
+                        _sceneColorRegion
+                      )
                     );
                   } else {
                     new CopyBlitter().blit(source, target, fetchSampler('clamp_nearest_nomip'));

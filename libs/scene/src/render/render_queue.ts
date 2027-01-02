@@ -300,7 +300,8 @@ export class RenderQueue extends Disposable {
   private _needSceneColor: boolean;
   private _needSceneDepth: boolean;
   private _needSceneColorMips: boolean;
-  private _distortsSceneColor: boolean;
+  /** @internal What shows the scene color bent or blurred, see Material.distortsSceneColor */
+  private readonly _sceneColorDistorters: Drawable[];
   private _needHiZNearest: boolean;
   private _needHiZ: boolean;
   private _needSceneColorWithDepth: boolean;
@@ -356,7 +357,7 @@ export class RenderQueue extends Disposable {
     this._needSceneColor = false;
     this._needSceneDepth = false;
     this._needSceneColorMips = false;
-    this._distortsSceneColor = false;
+    this._sceneColorDistorters = [];
     this._needHiZNearest = false;
     this._needHiZ = false;
     this._needSceneColorWithDepth = false;
@@ -483,7 +484,11 @@ export class RenderQueue extends Disposable {
   }
   /** Whether a drawable shows the scene color bent or blurred, see {@link Material.distortsSceneColor} @internal */
   distortsSceneColor() {
-    return this._distortsSceneColor;
+    return this._sceneColorDistorters.length > 0;
+  }
+  /** The drawables that do so, see {@link RenderQueue.distortsSceneColor} @internal */
+  get sceneColorDistorters(): readonly Drawable[] {
+    return this._sceneColorDistorters;
   }
   /** @internal */
   needSceneDepth() {
@@ -641,7 +646,7 @@ export class RenderQueue extends Disposable {
     this._needSceneColor ||= queue._needSceneColor;
     this._needSceneDepth ||= queue._needSceneDepth;
     this._needSceneColorMips ||= queue._needSceneColorMips;
-    this._distortsSceneColor ||= queue._distortsSceneColor;
+    this._sceneColorDistorters.push(...queue._sceneColorDistorters);
     this._needHiZNearest ||= queue._needHiZNearest;
     this._needHiZ ||= queue._needHiZ;
     this._needSceneColorWithDepth ||= queue._needSceneColorWithDepth;
@@ -688,7 +693,9 @@ export class RenderQueue extends Disposable {
       this._needSceneColor ||= transmission;
       this._needSceneDepth ||= drawable.needSceneDepth();
       this._needSceneColorMips ||= transmission && !!material?.needSceneColorMips();
-      this._distortsSceneColor ||= transmission && !!material?.distortsSceneColor();
+      if (transmission && material?.distortsSceneColor()) {
+        this._sceneColorDistorters.push(drawable);
+      }
       this._needHiZNearest ||= !!drawable.needHiZNearest?.();
       this._needHiZ ||= !!drawable.needHiZ?.();
       this._needSceneColorWithDepth ||= transmission && needDepth;
@@ -903,7 +910,7 @@ export class RenderQueue extends Disposable {
     this._needSceneColor = false;
     this._needSceneDepth = false;
     this._needSceneColorMips = false;
-    this._distortsSceneColor = false;
+    this._sceneColorDistorters.length = 0;
     this._needHiZNearest = false;
     this._needHiZ = false;
     this._needSceneColorWithDepth = false;

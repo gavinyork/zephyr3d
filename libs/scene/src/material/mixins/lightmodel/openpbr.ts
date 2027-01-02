@@ -694,6 +694,14 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
     distortsSceneColor() {
       return this.featureUsed<boolean>(FEATURE_TRANSMISSION) || super.distortsSceneColor();
     }
+    /** No further than the thickness of the body, and straight behind a sheet */
+    getSceneColorReach() {
+      return super.distortsSceneColor()
+        ? super.getSceneColorReach()
+        : this.geometryThinWalled
+          ? 0
+          : Math.max(this._geometryThickness, 0);
+    }
     /** How far away the scene behind is sets how much it is blurred */
     needSceneDepth() {
       return this.featureUsed<boolean>(FEATURE_TRANSMISSION) || super.needSceneDepth();
