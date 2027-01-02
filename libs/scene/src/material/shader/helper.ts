@@ -186,6 +186,7 @@ export class ShaderHelper {
     normalBiasScales: new Vector4(),
     cascadeTransitions: new Vector4(),
     implParams: new Vector4(),
+    partialRegions: new Float32Array(4 * 4),
     shadowMatrices: new Float32Array(16 * 4),
     shadowStrength: 1,
     envLightStrength: 1,
@@ -413,6 +414,7 @@ export class ShaderHelper {
             pb.vec4('normalBiasScales'),
             pb.vec4('cascadeTransitions'),
             pb.vec4('implParams'),
+            pb.vec4[4]('partialRegions'),
             pb.vec4[16]('shadowMatrices'),
             pb.float('shadowStrength'),
             pb.float('envLightStrength'),
@@ -2109,6 +2111,7 @@ export class ShaderHelper {
     this._lightUniformShadow.normalBiasScales.set(shadowMapParams.normalBiasScales);
     this._lightUniformShadow.cascadeTransitions.set(shadowMapParams.cascadeTransitions);
     shadowMapParams.impl!.getParams(this._lightUniformShadow.implParams);
+    this._lightUniformShadow.partialRegions.set(shadowMapParams.partialRegions);
     this._lightUniformShadow.shadowMatrices.set(shadowMapParams.shadowMatrices);
     this._lightUniformShadow.shadowStrength = light.shadow.shadowStrength;
     this._lightUniformShadow.envLightStrength = this.getEnvLightLuminance(ctx);
@@ -2855,6 +2858,10 @@ export class ShaderHelper {
   static getShadowImplParams(scope: PBInsideFunctionScope): PBShaderExp {
     return scope.light.implParams;
   }
+  /** `ShadowMapParams.partialRegions`, undefined in passes that do not have them @internal */
+  static getPartialShadowRegions(scope: PBInsideFunctionScope): PBShaderExp | undefined {
+    return scope.light.partialRegions;
+  }
   /** @internal */
   static getDepthBiasValues(scope: PBInsideFunctionScope): PBShaderExp {
     return scope.light.depthBiasValues;
@@ -2890,6 +2897,15 @@ export class ShaderHelper {
   /** @internal */
   static getLightPositionAndRangeForShadow(scope: PBInsideFunctionScope): PBShaderExp {
     return scope.light.positionAndRange;
+  }
+  /** Direction to the light the shadow map is drawn for. @internal */
+  static getLightDirectionForShadow(scope: PBInsideFunctionScope, worldPos: PBShaderExp): PBShaderExp {
+    const pb = scope.$builder;
+    return scope.$choice(
+      pb.equal(this.getLightTypeForShadow(scope), LIGHT_TYPE_DIRECTIONAL),
+      pb.neg(scope.light.directionCutoff.xyz),
+      pb.normalize(pb.sub(this.getLightPositionAndRangeForShadow(scope).xyz, worldPos))
+    ) as PBShaderExp;
   }
   /** @internal */
   static getLightViewMatrixForShadow(scope: PBInsideFunctionScope): PBShaderExp {
@@ -3300,7 +3316,8 @@ export class ShaderHelper {
     worldPos: PBShaderExp,
     color: PBShaderExp,
     ctx: DrawContext,
-    premultiplied = true
+    premultiplied = true,
+    coverage?: Nullable<PBShaderExp>
   ) {
     const pb = scope.$builder;
     const that = this;
@@ -3312,8 +3329,13 @@ export class ShaderHelper {
       const localSkyNames = ctx.localFogVolumes?.envSkyNames;
       // The passes adding the light of one more light each only dim what is behind the fog
       const inScattering = !ctx.lightBlending;
-      const funcName = premultiplied ? 'Z_applyFog' : 'Z_applyFogStraight';
-      pb.func(funcName, [pb.vec3('worldPos'), pb.vec4('color').inout()], function () {
+      const funcName = `Z_applyFog${premultiplied ? '' : 'Straight'}${coverage ? 'Covering' : ''}`;
+      const params = [
+        pb.vec3('worldPos'),
+        pb.vec4('color').inout(),
+        ...(coverage ? [pb.vec3('coverage')] : [])
+      ];
+      pb.func(funcName, params, function () {
         this.$l.uv = pb.div(pb.vec2(this.$builtins.fragCoord.xy), that.getRenderSize(this));
         if (volumetric) {
           // The volume is laid over the unjittered view
@@ -3388,7 +3410,12 @@ export class ShaderHelper {
         // Premultiplied color: attenuate by the fog transmittance and add the in-scattering weighted
         // by coverage. Additive light passes and additive blending (alpha 0) get attenuation only --
         // calculateFog already zeroes the in-scattering for the former. Straight (non-premultiplied)
-        // color is scaled by coverage later, so the in-scattering is added unweighted.
+        // color is scaled by coverage later, so the in-scattering is added unweighted. Where the
+        // scene behind shows through it is weighted by what the surface leaves of it: the scene
+        // behind has this light already.
+        if (coverage) {
+          this.fogging = pb.vec4(pb.mul(this.fogging.rgb, this.coverage), this.fogging.a);
+        }
         this.color = pb.vec4(
           pb.add(
             pb.mul(this.color.rgb, this.fogging.a),
@@ -3397,7 +3424,11 @@ export class ShaderHelper {
           this.color.a
         );
       });
-      scope[funcName](worldPos, color);
+      if (coverage) {
+        scope[funcName](worldPos, color, coverage);
+      } else {
+        scope[funcName](worldPos, color);
+      }
     }
   }
   /**

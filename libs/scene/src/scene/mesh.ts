@@ -64,9 +64,10 @@ const LOD_COLORATION_COLORS: [number, number, number][] = [
 /**
  * How a mesh takes part in the scene's signed distance field.
  *
- * - `auto`: `dynamic` when the mesh or a node above it has a non-static rigid
- *   body or a character controller, or the mesh is skinned or morphed;
- *   `static` otherwise.
+ * - `auto`: `none` when its material lets most of the light through, such as
+ *   glass (see {@link MeshMaterial.letsLightThrough}); `dynamic` when the mesh
+ *   or a node above it has a non-static rigid body or a character controller,
+ *   or the mesh is skinned or morphed; `static` otherwise.
  * - `none`: left out.
  * - `static`: baked into the cached global field; moving it rebuilds the region.
  * - `dynamic`: queried at its current transform every frame.
@@ -412,6 +413,9 @@ export class Mesh extends MeshBase implements BatchDrawable {
     if (this._sdfMode !== 'auto') {
       return this._sdfMode;
     }
+    if (this.material?.coreMaterial.letsLightThrough()) {
+      return 'none';
+    }
     return this.movesOnItsOwn() ? 'dynamic' : 'static';
   }
   /**
@@ -584,6 +588,7 @@ export class Mesh extends MeshBase implements BatchDrawable {
   }
   set material(m) {
     if (this._material.get() !== m) {
+      const sdfMode = this.effectiveSDFMode;
       this._material.set(m);
       if (m) {
         RenderBundleWrapper.materialAttached(m.coreMaterial, this);
@@ -596,6 +601,9 @@ export class Mesh extends MeshBase implements BatchDrawable {
       this._materialChangeTag = null;
       this.scene?.notifyShadowCasterChanged(this);
       this.dispatchEvent('material_changed', m);
+      if (this.effectiveSDFMode !== sdfMode) {
+        this.dispatchEvent('sdfmode_changed', this);
+      }
     }
   }
   /**

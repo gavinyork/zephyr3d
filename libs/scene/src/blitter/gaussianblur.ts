@@ -6,7 +6,7 @@ import type {
   Texture2D
 } from '@zephyr3d/device';
 import type { BlitType } from './blitter';
-import { Blitter } from './blitter';
+import { Blitter, getBlurDirection } from './blitter';
 import type { Nullable } from '@zephyr3d/base';
 
 /**
@@ -105,7 +105,7 @@ export class GaussianBlurBlitter extends Blitter {
    * {@inheritDoc Blitter.setup}
    * @override
    */
-  setup(scope: PBGlobalScope, type: BlitType) {
+  setup(scope: PBGlobalScope, _type: BlitType) {
     const pb = scope.$builder;
     if (pb.shaderKind === 'fragment') {
       if (this._depthTex) {
@@ -123,14 +123,6 @@ export class GaussianBlurBlitter extends Blitter {
       if (!Number.isInteger(this._kernelSize) || this._kernelSize < 0 || (this._kernelSize & 1) === 0) {
         throw new Error(`GaussianBlurFilter.setupFilter() failed: invalid kernel size: ${this._kernelSize}`);
       }
-      scope.blurMultiplyVec =
-        type === 'cube'
-          ? this._phase === 'horizonal'
-            ? pb.vec3(1, 0, 0)
-            : pb.vec3(0, 1, 0)
-          : this._phase === 'horizonal'
-            ? pb.vec2(1, 0)
-            : pb.vec2(0, 1);
       scope.numBlurPixelsPerSide = pb.float((this._kernelSize + 1) / 2);
     }
   }
@@ -169,6 +161,7 @@ export class GaussianBlurBlitter extends Blitter {
         this.$return(this.depthValue.r);
       });
     }
+    scope.$l.blurMultiplyVec = getBlurDirection(scope, type, that._phase);
     scope.incrementalGaussian = pb.vec3();
     scope.incrementalGaussian.x = pb.div(1, pb.mul(scope.sigma, Math.sqrt(2 * Math.PI)));
     scope.incrementalGaussian.y = pb.exp(pb.div(-0.5, pb.mul(scope.sigma, scope.sigma)));

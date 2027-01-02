@@ -50,6 +50,14 @@ export const RENDER_PASS_TYPE_CAPTURE = 5;
 export const STENCIL_BIT_SSR_RECEIVER = 0x80;
 
 /**
+ * Coarsest level of the scene colour behind surfaces that show it, unless one of them asks for
+ * more, see Material.needSceneColorMips. Whoever does not has to clamp the level it reads to this.
+ *
+ * @internal
+ */
+export const SCENE_COLOR_MAX_LOD = 6;
+
+/**
  * Builtin texture name for sheen LUT
  * @public
  */

@@ -1,5 +1,6 @@
 import { Vector3 } from '@zephyr3d/base';
 import type { ShadowMode } from '@zephyr3d/scene';
+import { BoxShape, LambertMaterial, Mesh, PointLight, SphereShape } from '@zephyr3d/scene';
 import type { SceneContext, VisualScene } from '../types';
 import { bareScene, placeCamera, shadowKeyLight, shadowStage } from './common';
 
@@ -56,6 +57,103 @@ export const shadowEsm = shadowScene(
   'esm',
   'Exponential shadow map. Sensitive to float precision in the exponent, and to shadow-map density - it degrades to a smeared mess long before the other filters do.'
 );
+
+/**
+ * ESM on ground that casts a shadow as well.
+ *
+ * The ground of the other scenes is a plane, which is not in the map: what is
+ * beside a shadow there has no caster at all, and the soft edge comes from the
+ * coverage alone. Solid ground is a caster, and the edge is an average of
+ * exponents that are far apart.
+ */
+function shadowEsmGroundScene(name: string, description: string, point: boolean): VisualScene {
+  return {
+    name,
+    description,
+    setup({ scene, camera }) {
+      bareScene(scene);
+      const box = (size: number[], position: number[]) => {
+        const mesh = new Mesh(
+          scene,
+          new BoxShape({ sizeX: size[0], sizeY: size[1], sizeZ: size[2] }),
+          new LambertMaterial()
+        );
+        mesh.position.setXYZ(position[0], position[1], position[2]);
+      };
+      box([9, 0.5, 9], [0, -0.25, 0]);
+      box([1, 1.6, 1], [-2.4, 0.8, 0.4]);
+      box([1, 1.6, 1], [1, 0.8, -2]);
+      const ball = new Mesh(scene, new SphereShape({ radius: 0.9 }), new LambertMaterial());
+      ball.position.setXYZ(1, 1, 1.6);
+      if (point) {
+        const light = new PointLight(scene);
+        light.position.setXYZ(-4, 6, -4);
+        light.range = 20;
+        light.intensity = 100;
+        light.castShadow = true;
+        light.shadow.mode = 'esm';
+      } else {
+        shadowKeyLight(scene, 'esm');
+      }
+      placeCamera(camera, EYE, TARGET);
+      camera.far = FAR;
+    }
+  };
+}
+
+export const shadowEsmGround = shadowEsmGroundScene(
+  'shadow-esm-ground',
+  'Exponential shadow map of a directional light on a slab that is in the map itself. The edges of the shadows fade evenly to black, without a step or the texels of the map showing on the inside.',
+  false
+);
+export const shadowEsmGroundPoint = shadowEsmGroundScene(
+  'shadow-esm-ground-point',
+  'The same with a point light, whose map is a cube: the texels are interpolated across its faces.',
+  true
+);
+
+/**
+ * A point light in the corner of a room, with the same plate before the floor
+ * and each of the two walls.
+ *
+ * Each shadow is in another face of the cube map, along which a blur has to
+ * move in other directions. The soft edges are as wide on every side of each.
+ */
+function shadowCornerScene(mode: 'vsm' | 'esm'): VisualScene {
+  return {
+    name: `shadow-${mode}-corner`,
+    description: `The ${mode.toUpperCase()} shadow of a point light on the floor and two walls. Pins that the cube map is blurred along both sides of each of its faces.`,
+    setup({ scene, camera }) {
+      bareScene(scene);
+      const box = (size: number[], position: number[]) => {
+        const mesh = new Mesh(
+          scene,
+          new BoxShape({ sizeX: size[0], sizeY: size[1], sizeZ: size[2] }),
+          new LambertMaterial()
+        );
+        mesh.position.setXYZ(position[0], position[1], position[2]);
+      };
+      box([6, 0.2, 6], [0, -3.1, 0]);
+      box([0.2, 6, 6], [-3.1, 0, 0]);
+      box([6, 6, 0.2], [0, 0, -3.1]);
+      box([0.7, 0.05, 0.7], [0, -1.2, 0]);
+      box([0.05, 0.7, 0.7], [-1.2, 0, 0]);
+      box([0.7, 0.7, 0.05], [0, 0, -1.2]);
+      const light = new PointLight(scene);
+      light.range = 12;
+      light.intensity = 25;
+      light.castShadow = true;
+      light.shadow.mode = mode;
+      // Few texels, so that the blur is wide
+      light.shadow.shadowMapSize = 256;
+      placeCamera(camera, new Vector3(4, 4, 4), new Vector3(-1, -1, -1));
+      camera.far = FAR;
+    }
+  };
+}
+
+export const shadowVsmCorner = shadowCornerScene('vsm');
+export const shadowEsmCorner = shadowCornerScene('esm');
 
 /**
  * The depth-bias sentinel. This one is supposed to look bad.

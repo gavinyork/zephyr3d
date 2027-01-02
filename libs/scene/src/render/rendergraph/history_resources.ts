@@ -2,6 +2,8 @@
 export const RGHistoryResources = {
   TAA_COLOR: 'taaColor',
   TAA_MOTION_VECTOR: 'taaMotionVector',
+  /** Scene behind glass, temporally anti-aliased on its own: the scene color copy of the last frame. */
+  SCENE_COLOR_COPY: 'sceneColorCopy',
   SSR_REFLECT: 'ssrReflect',
   SSR_MOTION_VECTOR: 'ssrMotionVector',
   /**

@@ -8,7 +8,7 @@ import type {
 } from '@zephyr3d/device';
 import { ShadowImpl } from './shadow_impl';
 import type { BlitType } from '../blitter';
-import { Blitter } from '../blitter';
+import { Blitter, getBlurDirection } from '../blitter';
 import {
   applyShadowDepthBias,
   computeShadowMapDepth,
@@ -22,6 +22,8 @@ import { LIGHT_TYPE_POINT, LIGHT_TYPE_SPOT } from '../values';
 import { ShaderHelper } from '../material/shader/helper';
 import { computeShadowBias, computeShadowBiasCSM } from './shader';
 import { getDevice } from '../app/api';
+import { fetchSampler } from '../utility/misc';
+import { getShadowMapReduction, ShadowMapReduceBlitter } from './reduce';
 import { Vector4, type Nullable } from '@zephyr3d/base';
 
 type VSMImplData = {
@@ -65,18 +67,10 @@ class VSMBlitter extends Blitter {
       this.invalidateHash();
     }
   }
-  setup(scope: PBGlobalScope, type: BlitType) {
+  setup(scope: PBGlobalScope, _type: BlitType) {
     const pb = scope.$builder;
     if (pb.shaderKind === 'fragment') {
       scope.blurSize = pb.float().uniform(0);
-      scope.blurMultiplyVec =
-        type === 'cube'
-          ? this._phase === 'horizonal'
-            ? pb.vec3(1, 0, 0)
-            : pb.vec3(0, 1, 0)
-          : this._phase === 'horizonal'
-            ? pb.vec2(1, 0)
-            : pb.vec2(0, 1);
       scope.numBlurPixelsPerSide = pb.float((this._kernelSize + 1) / 2);
       scope.blurStep = pb.float(2 / (this._kernelSize - 1));
     }
@@ -122,46 +116,30 @@ class VSMBlitter extends Blitter {
   ) {
     const that = this;
     const pb = scope.$builder;
+    scope.$l.blurMultiplyVec = getBlurDirection(scope, type, that._phase);
+    // The moments are zero where there is no caster, so that their sum is that of the casters
     scope.d0 = that.readTexel(scope, type, srcTex, srcUV, srcLayer, sampleType);
+    scope.moment1 = scope.d0.x;
     if (that._packFloat) {
-      scope.moment1 = scope.d0.x;
       scope.moment2 = that._phase === 'horizonal' ? pb.mul(scope.d0.x, scope.d0.x) : scope.d0.y;
     } else {
-      scope.moment1 = that._phase === 'horizonal' ? pb.mul(scope.d0.x, scope.d0.z) : scope.d0.x;
-      scope.moment2 = that._phase === 'horizonal' ? pb.mul(scope.d0.y, scope.d0.z) : scope.d0.y;
+      scope.moment2 = scope.d0.y;
       scope.coverage = scope.d0.z;
     }
     scope.$for(pb.float('i'), 1, scope.numBlurPixelsPerSide, function () {
       this.$l.blurOffset = pb.mul(this.blurMultiplyVec, this.blurSize, this.blurStep, this.i);
       this.d1 = that.readTexel(this, type, srcTex, pb.sub(srcUV, this.blurOffset), srcLayer, sampleType);
       this.d2 = that.readTexel(this, type, srcTex, pb.add(srcUV, this.blurOffset), srcLayer, sampleType);
-      if (that._packFloat) {
-        this.moment1 = pb.add(this.moment1, this.d1.x);
-        this.moment1 = pb.add(this.moment1, this.d2.x);
-        if (that._phase === 'horizonal') {
-          this.moment2 = pb.add(this.moment2, pb.mul(this.d1.x, this.d1.x));
-          this.moment2 = pb.add(this.moment2, pb.mul(this.d2.x, this.d2.x));
-        } else {
-          this.moment2 = pb.add(this.moment2, this.d1.y);
-          this.moment2 = pb.add(this.moment2, this.d2.y);
-        }
+      this.moment1 = pb.add(this.moment1, this.d1.x);
+      this.moment1 = pb.add(this.moment1, this.d2.x);
+      if (that._packFloat && that._phase === 'horizonal') {
+        this.moment2 = pb.add(this.moment2, pb.mul(this.d1.x, this.d1.x));
+        this.moment2 = pb.add(this.moment2, pb.mul(this.d2.x, this.d2.x));
       } else {
-        this.moment1 = pb.add(
-          this.moment1,
-          that._phase === 'horizonal' ? pb.mul(this.d1.x, this.d1.z) : this.d1.x
-        );
-        this.moment1 = pb.add(
-          this.moment1,
-          that._phase === 'horizonal' ? pb.mul(this.d2.x, this.d2.z) : this.d2.x
-        );
-        this.moment2 = pb.add(
-          this.moment2,
-          that._phase === 'horizonal' ? pb.mul(this.d1.y, this.d1.z) : this.d1.y
-        );
-        this.moment2 = pb.add(
-          this.moment2,
-          that._phase === 'horizonal' ? pb.mul(this.d2.y, this.d2.z) : this.d2.y
-        );
+        this.moment2 = pb.add(this.moment2, this.d1.y);
+        this.moment2 = pb.add(this.moment2, this.d2.y);
+      }
+      if (!that._packFloat) {
         this.coverage = pb.add(this.coverage, this.d1.z);
         this.coverage = pb.add(this.coverage, this.d2.z);
       }
@@ -180,6 +158,30 @@ class VSMBlitter extends Blitter {
   }
 }
 
+/** Averages blocks of texels of a shadow map for VSM: the moments, and the coverage */
+class MomentReduceBlitter extends ShadowMapReduceBlitter {
+  filter(
+    scope: PBInsideFunctionScope,
+    type: BlitType,
+    srcTex: PBShaderExp,
+    srcUV: PBShaderExp,
+    srcLayer: PBShaderExp,
+    sampleType: 'int' | 'float' | 'uint'
+  ) {
+    const pb = scope.$builder;
+    // Linear interpolation makes one sample of four texels
+    const count = this.factor / 2;
+    scope.$l.sum = pb.vec4(0);
+    this.forEachSample(scope, srcUV, count, (scope, uv) => {
+      scope.sum = pb.add(
+        scope.sum,
+        this.readTexel(scope, type, srcTex, uv, srcLayer, sampleType) as PBShaderExp
+      );
+    });
+    return pb.div(scope.sum, count * count) as PBShaderExp;
+  }
+}
+
 /** @internal */
 export class VSM extends ShadowImpl {
   /** @internal */
@@ -193,7 +195,7 @@ export class VSM extends ShadowImpl {
   /** @internal */
   protected _blitterV: VSMBlitter;
   /** @internal */
-  protected _mipmap: boolean;
+  protected _blitterReduce: MomentReduceBlitter;
   /** @internal */
   protected _darkness: number;
   constructor(kernelSize?: number, blurSize?: number, darkness?: number) {
@@ -202,9 +204,9 @@ export class VSM extends ShadowImpl {
     this._kernelSize = kernelSize ?? 5;
     this._blurSize = blurSize ?? 1;
     this._darkness = darkness ?? 0;
-    this._mipmap = true;
     this._blitterH = new VSMBlitter('horizonal', this._kernelSize, 1 / 1024, false);
     this._blitterV = new VSMBlitter('vertical', this._kernelSize, 1 / 1024, false);
+    this._blitterReduce = new MomentReduceBlitter();
   }
   resourceDirty() {
     return this._resourceDirty;
@@ -216,17 +218,6 @@ export class VSM extends ShadowImpl {
     if (this._blur !== !!val) {
       this._blur = !!val;
       this._resourceDirty = true;
-    }
-  }
-  get mipmap() {
-    return this._mipmap;
-  }
-  set mipmap(b) {
-    if (this._mipmap !== !!b) {
-      this._mipmap = !!b;
-      if (this._blur) {
-        this._resourceDirty = true;
-      }
     }
   }
   get kernelSize() {
@@ -250,11 +241,26 @@ export class VSM extends ShadowImpl {
   getType() {
     return 'vsm' as const;
   }
+  /** The pattern they are drawn in would show through the blur of the map */
+  supportsPartialCasters() {
+    return false;
+  }
   getShadowMapClearColor(_shadowMapParams: ShadowMapParams) {
     return new Vector4(0, 0, 0, 1);
   }
-  getShadowMapBorder(_shadowMapParams: ShadowMapParams) {
-    return this._blur ? Math.ceil(this._blurSize) + 1 : 0;
+  getShadowMapBorder(shadowMapParams: ShadowMapParams) {
+    if (!this._blur) {
+      return 0;
+    }
+    // A sample of the blur reaches half a block, and the lookup of the receiver up to another block
+    const reduction = this.getReduction(shadowMapParams);
+    return Math.ceil(this._blurSize) + (reduction > 1 ? reduction * 1.5 : 1);
+  }
+  private getReduction(shadowMapParams: ShadowMapParams) {
+    return getShadowMapReduction(
+      shadowMapParams.shadowMapFramebuffer!.getColorAttachments()[0],
+      (this._blurSize * 2) / Math.max(1, this._kernelSize - 1)
+    );
   }
   getShadowMap(shadowMapParams: ShadowMapParams) {
     const implData = shadowMapParams.implData as VSMImplData;
@@ -312,16 +318,18 @@ export class VSM extends ShadowImpl {
   doUpdateResources(shadowMapParams: ShadowMapParams) {
     const colorFormat = this.getShadowMapColorFormat(shadowMapParams)!;
     //const target = shadowMapParams.shadowMapFramebuffer.getColorAttachments()[0].target;
-    const shadowMapWidth = shadowMapParams.shadowMapFramebuffer!.getColorAttachments()[0].width;
-    const shadowMapHeight = shadowMapParams.shadowMapFramebuffer!.getColorAttachments()[0].height;
+    const shadowMap = shadowMapParams.shadowMapFramebuffer!.getColorAttachments()[0];
     if (this._blur) {
+      const reduction = this.getReduction(shadowMapParams);
+      const blurredWidth = shadowMap.width / reduction;
+      const blurredHeight = shadowMap.height / reduction;
       shadowMapParams.implData = {
         blurFramebuffer: this.fetchTemporalFramebuffer(
           true,
           shadowMapParams.lightType,
           shadowMapParams.numShadowCascades,
-          shadowMapWidth,
-          shadowMapHeight,
+          blurredWidth,
+          blurredHeight,
           colorFormat,
           null,
           false
@@ -330,11 +338,11 @@ export class VSM extends ShadowImpl {
           true,
           shadowMapParams.lightType,
           shadowMapParams.numShadowCascades,
-          shadowMapWidth,
-          shadowMapHeight,
+          blurredWidth,
+          blurredHeight,
           colorFormat,
           null,
-          this._mipmap
+          false
         )
       };
     }
@@ -344,14 +352,25 @@ export class VSM extends ShadowImpl {
   postRenderShadowMap(shadowMapParams: ShadowMapParams) {
     if (this._blur) {
       const implData = shadowMapParams.implData as VSMImplData;
-      this._blitterH.blurSize = this._blurSize / shadowMapParams.shadowMap!.width;
+      const shadowMap = shadowMapParams.shadowMapFramebuffer!.getColorAttachments()[0];
+      const packFloat = shadowMap.format === 'rgba8unorm';
+      const reduction = this.getReduction(shadowMapParams);
+      this._blitterH.blurSize = this._blurSize / shadowMap.width;
       this._blitterH.kernelSize = this._kernelSize;
-      this._blitterH.packFloat = shadowMapParams.shadowMap!.format === 'rgba8unorm';
-      this._blitterV.blurSize = this._blurSize / shadowMapParams.shadowMap!.height;
+      this._blitterH.packFloat = packFloat;
+      this._blitterV.blurSize = this._blurSize / shadowMap.height;
       this._blitterV.kernelSize = this._kernelSize;
-      this._blitterV.packFloat = shadowMapParams.shadowMap!.format === 'rgba8unorm';
+      this._blitterV.packFloat = packFloat;
+      if (reduction > 1) {
+        this._blitterReduce.factor = reduction;
+        this._blitterReduce.blit(
+          shadowMap as any,
+          implData.blurFramebuffer2,
+          fetchSampler('clamp_linear_nomip')
+        );
+      }
       this._blitterH.blit(
-        shadowMapParams.shadowMapFramebuffer!.getColorAttachments()[0] as any,
+        (reduction > 1 ? implData.blurFramebuffer2.getColorAttachments()[0] : shadowMap) as any,
         implData.blurFramebuffer
       );
       this._blitterV.blit(

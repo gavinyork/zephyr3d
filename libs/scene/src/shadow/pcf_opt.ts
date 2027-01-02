@@ -3,7 +3,10 @@ import { ShadowImpl } from './shadow_impl';
 import {
   applyShadowDepthBias,
   computeShadowMapDepth,
+  filterPartialCubeShadow,
   filterShadowPCF,
+  getPartialCubeShadowShare,
+  getPartialShadowShare,
   ndcToShadowCoord,
   shadowCoordDepthInRange
 } from '../shaders/shadow';
@@ -42,8 +45,14 @@ export class PCFOPT extends ShadowImpl {
   getShadowMapBorder(_shadowMapParams: ShadowMapParams) {
     return this._kernelSize;
   }
+  getPartialCasterReach() {
+    return 1;
+  }
+  getPartialCasterLookupReach() {
+    return this._kernelSize * 0.5 + 2;
+  }
   getParams(out?: Vector4) {
-    return out ?? Vector4.zero();
+    return (out ?? new Vector4()).setXYZW(this.partialCasters ? 1 : 0, 0, 0, 0);
   }
   getShadowMap(shadowMapParams: ShadowMapParams) {
     return shadowMapParams.shadowMapFramebuffer!.getDepthAttachment() as ShadowMapType;
@@ -106,14 +115,7 @@ export class PCFOPT extends ShadowImpl {
         this.$if(this.inShadow, function () {
           this.$l.shadowBias = computeShadowBiasCSM(this, this.NdotL, this.split);
           this.shadowCoord.z = applyShadowDepthBias(this, this.shadowCoord.z, this.shadowBias, true);
-          this.shadow = filterShadowPCF(
-            this,
-            shadowMapParams.lightType,
-            shadowMapParams.shadowMap!.format,
-            that._kernelSize,
-            this.shadowCoord,
-            this.split
-          );
+          this.shadow = that.filterShadow(this, shadowMapParams, this.shadowCoord, this.split);
         });
         this.$return(this.shadow);
       }
@@ -124,12 +126,20 @@ export class PCFOPT extends ShadowImpl {
     shadowMapParams: ShadowMapParams,
     scope: PBInsideFunctionScope,
     shadowVertex: PBShaderExp,
-    NdotL: PBShaderExp
+    NdotL: PBShaderExp,
+    worldNormal?: PBShaderExp
   ) {
-    const funcNameComputeShadow = 'lib_computeShadow';
+    // Only the cube branch reads the normal, so only it gets the extra parameter.
+    const withNormal = !!worldNormal && shadowMapParams.lightType === LIGHT_TYPE_POINT;
+    const funcNameComputeShadow = withNormal ? 'lib_computeShadow_N' : 'lib_computeShadow';
     const pb = scope.$builder;
     const that = this;
-    pb.func(funcNameComputeShadow, [pb.vec4('shadowVertex'), pb.float('NdotL')], function () {
+    const params = [
+      pb.vec4('shadowVertex'),
+      pb.float('NdotL'),
+      ...(withNormal ? [pb.vec3('worldNormal')] : [])
+    ];
+    pb.func(funcNameComputeShadow, params, function () {
       if (shadowMapParams.lightType === LIGHT_TYPE_POINT) {
         this.$l.dir = pb.sub(this.shadowVertex.xyz, ShaderHelper.getLightPositionAndRangeForShadow(this).xyz);
         this.$l.nearFar = ShaderHelper.getShadowCameraParams(this).xy;
@@ -142,7 +152,31 @@ export class PCFOPT extends ShadowImpl {
           this.NdotL,
           true
         );
-        this.$return(that.sampleShadowMap(shadowMapParams, this, this.dir, this.distance, this.shadowBias));
+        this.$l.shadow = that.sampleShadowMap(
+          shadowMapParams,
+          this,
+          this.dir,
+          this.distance,
+          this.shadowBias
+        );
+        this.$l.partialShare = getPartialCubeShadowShare(
+          this,
+          this.dir,
+          pb.greaterThan(ShaderHelper.getShadowImplParams(this).x, 0)
+        );
+        this.$if(pb.greaterThan(this.partialShare, 0), function () {
+          this.shadow = pb.mix(
+            this.shadow,
+            filterPartialCubeShadow(
+              this,
+              this.dir,
+              this.shadowBias,
+              withNormal ? (this.worldNormal as PBShaderExp) : undefined
+            ),
+            this.partialShare
+          );
+        });
+        this.$return(this.shadow);
       } else {
         this.$l.shadowCoord = pb.div(this.shadowVertex, this.shadowVertex.w);
         this.$l.shadowCoord = ndcToShadowCoord(this, this.shadowCoord);
@@ -169,18 +203,14 @@ export class PCFOPT extends ShadowImpl {
             false
           );
           this.shadowCoord.z = applyShadowDepthBias(this, this.shadowCoord.z, this.shadowBias, true);
-          this.shadow = filterShadowPCF(
-            this,
-            shadowMapParams.lightType,
-            shadowMapParams.shadowMap!.format,
-            that._kernelSize,
-            this.shadowCoord
-          );
+          this.shadow = that.filterShadow(this, shadowMapParams, this.shadowCoord);
         });
         this.$return(this.shadow);
       }
     });
-    return pb.getGlobalScope()[funcNameComputeShadow](shadowVertex, NdotL) as PBShaderExp;
+    return pb
+      .getGlobalScope()
+      [funcNameComputeShadow](shadowVertex, NdotL, ...(withNormal ? [worldNormal] : [])) as PBShaderExp;
   }
   useNativeShadowMap(_shadowMapParams: ShadowMapParams) {
     return true;
@@ -209,6 +239,46 @@ export class PCFOPT extends ShadowImpl {
       );
     });
     return pb.getGlobalScope()[funcNameSampleShadowMap](coords, z, bias) as PBShaderExp;
+  }
+  /** @internal */
+  private filterShadow(
+    scope: PBInsideFunctionScope,
+    shadowMapParams: ShadowMapParams,
+    shadowCoord: PBShaderExp,
+    split?: PBShaderExp
+  ) {
+    const pb = scope.$builder;
+    const lookup = (coord: PBShaderExp) =>
+      filterShadowPCF(
+        scope,
+        shadowMapParams.lightType,
+        shadowMapParams.shadowMap!.format,
+        this._kernelSize,
+        coord,
+        split
+      );
+    // Casters that let a part of the light pass are drawn in a pattern of 4x4 texels. What repeats
+    // every two texels is not seen through the kernels, and what does every four cancels out between
+    // two of them that are two texels apart along both axes. Away from those casters the two are one.
+    scope.$l.partialShare = getPartialShadowShare(
+      scope,
+      shadowCoord.xy,
+      pb.greaterThan(ShaderHelper.getShadowImplParams(scope).x, 0),
+      split
+    );
+    scope.$l.aside = pb.vec4(
+      pb.vec2(pb.div(scope.partialShare, ShaderHelper.getShadowCameraParams(scope).z)),
+      0,
+      0
+    );
+    scope.$l.filtered = lookup(pb.add(shadowCoord, scope.aside) as PBShaderExp);
+    scope.$if(pb.greaterThan(scope.aside.x, 0), function () {
+      this.filtered = pb.mul(
+        pb.add(this.filtered, lookup(pb.sub(shadowCoord, this.aside) as PBShaderExp)),
+        0.5
+      );
+    });
+    return scope.filtered as PBShaderExp;
   }
   /** @internal */
   sampleShadowMapCSM(

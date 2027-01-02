@@ -182,7 +182,7 @@ export function getMeshClass(manager: ResourceManager): SerializableClass {
         {
           name: 'SDFMode',
           description:
-            "How the mesh takes part in the scene's signed distance field. Auto is dynamic for a mesh that moves on its own (a non-static rigid body or a character controller on it or above it, skinning or morph targets) and static otherwise; static meshes are cached in the global field, dynamic ones are queried where they are each frame. Needs a baked field (Mesh Settings > Bake SDF).",
+            "How the mesh takes part in the scene's signed distance field, in which global illumination finds what is in the way of the light. Auto is none for glass, which lets the light through, dynamic for a mesh that moves on its own (a non-static rigid body or a character controller on it or above it, skinning or morph targets) and static otherwise; static meshes are cached in the global field, dynamic ones are queried where they are each frame. Needs a baked field (Mesh Settings > Bake SDF).",
           type: 'string',
           default: 'auto',
           options: {

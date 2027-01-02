@@ -32,8 +32,37 @@ export function getPackedShadowMapClearColor(lightType: number) {
 /** @internal */
 export abstract class ShadowImpl {
   protected _resourceDirty: boolean;
+  /**
+   * Whether the shadow map in use holds casters that let a part of the light pass, drawn with that
+   * part of their texels missing in a pattern of 4x4 texels, see `MeshMaterial.castsPartialShadow`.
+   * Set by the shadow mapper once the map is drawn. A lookup of fewer texels than that widens where
+   * it is set, so that the pattern does not show.
+   */
+  partialCasters: boolean;
   constructor() {
     this._resourceDirty = true;
+    this.partialCasters = false;
+  }
+  /**
+   * How many texels further the lookups reach where {@link partialCasters} is set. The normal offset
+   * grows by as much, which keeps a surface from shadowing itself there.
+   */
+  getPartialCasterReach() {
+    return 0;
+  }
+  /**
+   * How many texels from its center a lookup widened for {@link partialCasters} reads at most. It is
+   * only widened where it could read them, see `ShadowMapParams.partialRegions`.
+   */
+  getPartialCasterLookupReach() {
+    return 0;
+  }
+  /**
+   * Whether casters that let a part of the light pass can leave a partial shadow in the map, see
+   * {@link partialCasters}. They cast a solid one otherwise.
+   */
+  supportsPartialCasters() {
+    return true;
   }
   invalidateResource() {
     this._resourceDirty = true;

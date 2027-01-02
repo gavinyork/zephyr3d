@@ -23,6 +23,20 @@ import type { Clonable } from '@zephyr3d/base';
  * it in screen space reflections. The fuzz on top is that of velvet and other cloth, or a layer of
  * dust.
  *
+ * With a {@link OpenPBRMaterial.transmissionWeight} the surface is that of glass or a liquid: the
+ * opaque scene behind it shows through, displaced by the refraction, blurred by the roughness the
+ * more the further away it is, and coloured by the way through the body. This takes no blending:
+ * {@link MeshMaterial.blendMode} stays at 'none'. Other such surfaces behind it do not show. With
+ * {@link OpenPBRMaterial.geometryThinWalled} it is a sheet instead, such as a window pane or a soap
+ * bubble, which is seen from both sides and displaces nothing. Lights shine through such surfaces,
+ * and the shadow they cast is a shade of grey that is as light as the glass. Where most of the light
+ * passes, a mesh is not in the way of the global illumination either, see {@link Mesh.sdfMode}.
+ *
+ * {@link OpenPBRMaterial.transmissionScatter} makes the inside of the body cloudy, from mist and ice to
+ * milk and opal glass, which glow when they are lit from behind. It is made for round bodies. With
+ * {@link OpenPBRMaterial.transmissionDispersionScale}, sharp edges behind the body get the coloured
+ * fringes that are seen through a prism.
+ *
  * @public
  */
 export class OpenPBRMaterial

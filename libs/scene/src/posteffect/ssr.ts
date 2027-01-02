@@ -421,8 +421,8 @@ export class SSR extends AbstractPostEffect {
       if (linearDepthHandle) {
         builder.read(linearDepthHandle);
       }
-      // Roughness/normal MRT outputs, HiZ and the scene color copy are reached
-      // through DrawContext fields; the dependency list carries their handles.
+      // Roughness/normal MRT outputs and HiZ are reached through DrawContext
+      // fields; the dependency list carries their handles.
       for (const dep of s.dependencies) {
         builder.read(dep);
       }
@@ -487,10 +487,7 @@ export class SSR extends AbstractPostEffect {
             historySize
           )
         : null;
-    const getSceneColor = (rg: RGExecuteContext) =>
-      noFogHandle
-        ? rg.getTexture<Texture2D>(noFogHandle)
-        : (ctx.sceneColorTexture ?? rg.getTexture<Texture2D>(s.input));
+    const getSceneColor = (rg: RGExecuteContext) => rg.getTexture<Texture2D>(noFogHandle ?? s.input);
     const resolveHandle = graph.addPass('SSR:Resolve', (builder) => {
       builder.read(s.input);
       if (noFogHandle) {

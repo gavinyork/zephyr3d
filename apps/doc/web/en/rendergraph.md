@@ -19,7 +19,7 @@ Typical reasons to read this page:
 The frame graph is not written by hand. It is assembled from a **pipeline** (`RenderPipeline`) holding
 a sequence of **modules** (`RenderModule`), each contributing its own passes.
 
-The default pipeline is built by `createForwardPlusPipeline()` and contains 17 modules in this order:
+The default pipeline is built by `createForwardPlusPipeline()` and contains 21 modules in this order:
 
 | # | Module `type` | Key in `ForwardPlusModules` | Responsibility |
 | --- | --- | --- | --- |
@@ -32,14 +32,18 @@ The default pipeline is built by `createForwardPlusPipeline()` and contains 17 m
 | 7 | `VirtualTextureUpdate` | `VirtualTextureUpdate` | Terrain virtual texture update |
 | 8 | `ShadowMaskPass` | `ShadowMask` | Screen-space shadow mask |
 | 9 | `TransmissionThicknessPass` | `TransmissionThickness` | Transmission thickness from shadow depth (for skin and other transmissive materials) |
-| 10 | `TransmissionDepthForSSR` | `TransmissionDepthForSSR` | Transmissive depth for SSR |
-| 11 | `HiZ` | `HiZ` | Build the hierarchical depth buffer |
-| 12 | `SSSProfile` | `SSSProfile` | Subsurface scattering profiles |
-| 13 | `SceneColorGrab` | `SceneColorGrab` | Grab scene color for refraction |
-| 14 | `LightPass` | `LightPass` | Main lighting pass |
-| 15 | `SkyPass` | `SkyPass` | Sky and fog |
-| 16 | `Underwater` | `Underwater` | Underwater effects |
-| 17 | `CompositeTail` | `CompositeTail` | Post-processing chain and final composite |
+| 10 | `HiZ` | `HiZ` | Build the hierarchical depth buffer |
+| 11 | `GTAO` | `GTAO` | Ambient occlusion |
+| 12 | `GIResolve` | `GIResolve` | Per-pixel lighting from the global illumination probes |
+| 13 | `LocalFogVolumes` | `LocalFogVolumes` | Local fog volumes |
+| 14 | `VolumetricFog` | `VolumetricFog` | Volumetric fog |
+| 15 | `SSSProfile` | `SSSProfile` | Subsurface scattering profiles |
+| 16 | `LightPass` | `LightPass` | Main lighting of opaque objects |
+| 17 | `SkyPass` | `SkyPass` | Sky and fog |
+| 18 | `OpaqueEffects` | `OpaqueEffects` | Post-processing of opaque objects (SSR, SSGI, subsurface scattering) |
+| 19 | `TransmissionPass` | `Transmission` | Grab scene color, then draw the glass and water that refract it |
+| 20 | `Underwater` | `Underwater` | Underwater effects |
+| 21 | `CompositeTail` | `CompositeTail` | Transparent objects, the rest of the post-processing chain and final composite |
 
 These modules are available through `ForwardPlusModules`, e.g. `ForwardPlusModules.LightPass`. A few keys differ from the module `type` (for example `ShadowMask` for `ShadowMaskPass`).
 

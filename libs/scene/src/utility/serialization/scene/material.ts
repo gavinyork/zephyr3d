@@ -4002,6 +4002,202 @@ export function getOpenPBRMaterialClass(manager: ResourceManager): SerializableC
           ...getTextureProps<OpenPBRMaterial>(manager, 'fuzzTexture', '2D', true, 1, function () {
             return this.fuzzWeight > 0;
           }),
+          {
+            name: 'TransmissionWeight',
+            description:
+              'Makes the surface see-through like glass, water or ice: 0 is opaque, 1 is clear. What is behind shows through bent and, on a rough surface, blurred the more the further away it is. Metals stay opaque. Lights with Hard, PCF or PCSS shadows give it a pale shadow, those with VSM or ESM a solid one',
+            type: 'float',
+            phase: 0,
+            default: 0,
+            options: { animatable: true, minValue: 0, maxValue: 1, group: 'Transmission' },
+            get(this: OpenPBRMaterial, value) {
+              value.num[0] = this.transmissionWeight;
+            },
+            set(this: OpenPBRMaterial, value) {
+              this.transmissionWeight = value.num[0];
+            },
+            isValid(this: OpenPBRMaterial) {
+              return !this.$isInstance;
+            }
+          },
+          {
+            name: 'TransmissionColor',
+            description:
+              'Color of the glass or liquid, which everything seen through it takes on. With a TransmissionDepth thin parts are paler and thick parts deeper than this',
+            type: 'rgb',
+            phase: 1,
+            default: [1, 1, 1],
+            options: { animatable: true, group: 'Transmission' },
+            get(this: OpenPBRMaterial, value) {
+              value.num[0] = this.transmissionColor.x;
+              value.num[1] = this.transmissionColor.y;
+              value.num[2] = this.transmissionColor.z;
+            },
+            set(this: OpenPBRMaterial, value) {
+              this.transmissionColor = new Vector3(value.num[0], value.num[1], value.num[2]);
+            },
+            isValid(this: OpenPBRMaterial) {
+              return !this.$isInstance && this.transmissionWeight > 0;
+            }
+          },
+          {
+            name: 'GeometryThinWalled',
+            description:
+              'Turn on for thin sheets and hollow things, such as window panes, light bulbs and soap bubbles: they are seen from both sides and shift nothing behind them. Leave off for solid things, such as a crystal ball or a drink',
+            type: 'bool',
+            phase: 0,
+            default: false,
+            options: { group: 'Transmission' },
+            get(this: OpenPBRMaterial, value) {
+              value.bool[0] = this.geometryThinWalled;
+            },
+            set(this: OpenPBRMaterial, value) {
+              this.geometryThinWalled = value.bool[0];
+            },
+            isValid(this: OpenPBRMaterial) {
+              return !this.$isInstance;
+            }
+          },
+          {
+            name: 'TransmissionDepth',
+            description:
+              'How thick the glass or liquid has to be, in world units, to show TransmissionColor: smaller values look darker and denser, like syrup rather than tea. 0 gives the same color at any thickness. Needs a GeometryThickness',
+            type: 'float',
+            phase: 1,
+            default: 0,
+            options: { animatable: true, minValue: 0, maxValue: 1000, group: 'Transmission' },
+            get(this: OpenPBRMaterial, value) {
+              value.num[0] = this.transmissionDepth;
+            },
+            set(this: OpenPBRMaterial, value) {
+              this.transmissionDepth = value.num[0];
+            },
+            isValid(this: OpenPBRMaterial) {
+              return !this.$isInstance && this.transmissionWeight > 0 && !this.geometryThinWalled;
+            }
+          },
+          {
+            name: 'GeometryThickness',
+            description:
+              'How thick the object is, in units of the mesh; for a ball its diameter. The thicker it is the further what is behind appears shifted and the deeper the color gets. 0 is a sheet that shifts nothing',
+            type: 'float',
+            phase: 1,
+            default: 0,
+            options: { animatable: true, minValue: 0, maxValue: 1000, group: 'Transmission' },
+            get(this: OpenPBRMaterial, value) {
+              value.num[0] = this.geometryThickness;
+            },
+            set(this: OpenPBRMaterial, value) {
+              this.geometryThickness = value.num[0];
+            },
+            isValid(this: OpenPBRMaterial) {
+              return !this.$isInstance && this.transmissionWeight > 0 && !this.geometryThinWalled;
+            }
+          },
+          {
+            name: 'TransmissionScatter',
+            description:
+              'Makes the inside cloudy, in this color: black is clear, a dim color misty like juice or frosted ice, a bright one milky like opal glass or soap. What is behind fades, and the object glows softly in the light that falls on it, also from behind. Smaller TransmissionDepth values make it denser. Needs a TransmissionDepth and a GeometryThickness',
+            type: 'rgb',
+            phase: 1,
+            default: [0, 0, 0],
+            options: { animatable: true, group: 'Transmission' },
+            get(this: OpenPBRMaterial, value) {
+              value.num[0] = this.transmissionScatter.x;
+              value.num[1] = this.transmissionScatter.y;
+              value.num[2] = this.transmissionScatter.z;
+            },
+            set(this: OpenPBRMaterial, value) {
+              this.transmissionScatter = new Vector3(value.num[0], value.num[1], value.num[2]);
+            },
+            isValid(this: OpenPBRMaterial) {
+              return (
+                !this.$isInstance &&
+                this.transmissionWeight > 0 &&
+                !this.geometryThinWalled &&
+                this.transmissionDepth > 0
+              );
+            }
+          },
+          {
+            name: 'TransmissionScatterAnisotropy',
+            description:
+              'Which way the cloudy inside sends the light on: above 0 it looks clearer and glows more with a light behind it, as milk and skin do, below 0 it looks whiter from the side of the light',
+            type: 'float',
+            phase: 1,
+            default: 0,
+            options: { animatable: true, minValue: -1, maxValue: 1, group: 'Transmission' },
+            get(this: OpenPBRMaterial, value) {
+              value.num[0] = this.transmissionScatterAnisotropy;
+            },
+            set(this: OpenPBRMaterial, value) {
+              this.transmissionScatterAnisotropy = value.num[0];
+            },
+            isValid(this: OpenPBRMaterial) {
+              return (
+                !this.$isInstance &&
+                this.transmissionWeight > 0 &&
+                !this.geometryThinWalled &&
+                this.transmissionDepth > 0 &&
+                Math.max(this.transmissionScatter.x, this.transmissionScatter.y, this.transmissionScatter.z) >
+                  0
+              );
+            }
+          },
+          {
+            name: 'TransmissionDispersionScale',
+            description:
+              'Gives what is seen through the object colored fringes, as a prism or a cut diamond does: 0 for none, 1 for the strongest. They widen towards the outline and with GeometryThickness',
+            type: 'float',
+            phase: 1,
+            default: 0,
+            options: { animatable: true, minValue: 0, maxValue: 1, group: 'Transmission' },
+            get(this: OpenPBRMaterial, value) {
+              value.num[0] = this.transmissionDispersionScale;
+            },
+            set(this: OpenPBRMaterial, value) {
+              this.transmissionDispersionScale = value.num[0];
+            },
+            isValid(this: OpenPBRMaterial) {
+              return !this.$isInstance && this.transmissionWeight > 0 && !this.geometryThinWalled;
+            }
+          },
+          {
+            name: 'TransmissionDispersionAbbeNumber',
+            description:
+              'How wide the colored fringes are at a TransmissionDispersionScale of 1, as known from data sheets of glass: 20 for heavy crystal glass with wide fringes, 55 for water and diamond, 64 for window glass with hardly any',
+            type: 'float',
+            phase: 1,
+            default: 20,
+            options: { animatable: true, minValue: 9, maxValue: 91, group: 'Transmission' },
+            get(this: OpenPBRMaterial, value) {
+              value.num[0] = this.transmissionDispersionAbbeNumber;
+            },
+            set(this: OpenPBRMaterial, value) {
+              this.transmissionDispersionAbbeNumber = value.num[0];
+            },
+            isValid(this: OpenPBRMaterial) {
+              return (
+                !this.$isInstance &&
+                this.transmissionWeight > 0 &&
+                !this.geometryThinWalled &&
+                this.transmissionDispersionScale > 0
+              );
+            }
+          },
+          ...getTextureProps<OpenPBRMaterial>(manager, 'transmissionTexture', '2D', false, 1, function () {
+            return this.transmissionWeight > 0;
+          }),
+          ...getTextureProps<OpenPBRMaterial>(
+            manager,
+            'transmissionColorTexture',
+            '2D',
+            true,
+            1,
+            function () {
+              return this.transmissionWeight > 0;
+            }
+          ),
           ...getPBRSurfaceProps(manager),
           ...getSpecularAntiAliasingProps(),
           ...getLitMaterialProps(manager)

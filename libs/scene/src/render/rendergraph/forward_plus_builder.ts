@@ -30,13 +30,14 @@ import { GTAORenderer } from '../gtao';
 import { GIResolveRenderer } from '../gi/gi_resolve';
 import { VolumetricFogRenderer } from '../volumetric_fog/volumetric_fog';
 import { prepareLocalFogVolumes, updateLocalFogVolumeLighting } from '../local_fog_volume/lfv_renderer';
+import { computeSceneColorRegion } from '../scene_color_region';
 import { LocalFogVolumeTiles } from '../local_fog_volume/lfv_tiles';
 import { CopyBlitter } from '../../blitter';
 import { fetchSampler } from '../../utility/misc';
-import { MaterialVaryingFlags } from '../../values';
+import { MaterialVaryingFlags, SCENE_COLOR_MAX_LOD } from '../../values';
 import { MAX_CAUSTIC_WATERS, ShaderHelper } from '../../material/shader/helper';
-import { REFRACT_BLUR_MAX_LOD } from '../../material/water';
 import { AbstractPostEffect, PostEffectLayer } from '../../posteffect/posteffect';
+import { TAA } from '../../posteffect/taa';
 import { RenderGraph } from './rendergraph';
 import { RenderGraphExecutor } from './executor';
 import { RGTextureAffinityCache } from './texture_affinity_cache';
@@ -73,6 +74,9 @@ const _shadowMaskRenderer = new ShadowMaskRenderer();
 const _transmissionThicknessRenderer = new TransmissionThicknessRenderer();
 const _waterCausticsRenderer = new WaterCausticsRenderer();
 const _underwaterRenderer = new UnderwaterRenderer();
+/** Resolves the refraction background, see stabilizesSceneColorCopy */
+let _sceneColorCopyTAA: Nullable<TAA> = null;
+const _sceneColorRegion = new Vector4();
 const _devicePoolAllocator = new DevicePoolAllocator();
 /** Clear value of the light pass's main target, the scene color */
 const LIGHT_PASS_CLEAR_COLOR = new Vector4(0, 0, 0, 1);
@@ -85,13 +89,13 @@ const SURFACE_DATA_CLEAR_COLOR = new Vector4(0, 0, 0, 0);
  * Sets the light pass clears for a target with the given number of color attachments: the main
  * target to the given value, or left as it is with null, and every surface target to empty.
  */
-function setLightPassClearColors(colorTargetCount: number, sceneColorClear: Nullable<Vector4>) {
+function setLightPassClearColors(colorTargetCount: number) {
   if (colorTargetCount > 1) {
     const colors: Nullable<Vector4>[] = new Array(colorTargetCount).fill(SURFACE_DATA_CLEAR_COLOR);
-    colors[0] = sceneColorClear;
+    colors[0] = LIGHT_PASS_CLEAR_COLOR;
     _scenePass.clearColors = colors;
   } else {
-    _scenePass.clearColor = sceneColorClear;
+    _scenePass.clearColor = LIGHT_PASS_CLEAR_COLOR;
   }
 }
 /**
@@ -266,7 +270,6 @@ function createActualSSSRenderQueue(renderQueue: RenderQueue): RenderQueue | nul
     _primaryTransmissionLight: typeof renderQueue.primaryTransmissionLight;
     _needSceneColor: boolean;
     _needSceneDepth: boolean;
-    _needSceneColorWithDepth: boolean;
     _drawTransparent: boolean;
   };
   target._itemList = {
@@ -282,7 +285,6 @@ function createActualSSSRenderQueue(renderQueue: RenderQueue): RenderQueue | nul
   target._primaryTransmissionLight = renderQueue.primaryTransmissionLight;
   target._needSceneColor = false;
   target._needSceneDepth = false;
-  target._needSceneColorWithDepth = false;
   target._drawTransparent = false;
   return queue;
 }
@@ -343,18 +345,17 @@ function getFullMipLevelCount(width: number, height: number): number {
 /**
  * Levels the scene colour copy is allocated with.
  *
- * Deep enough to serve the refraction blur, which clamps its own LOD, and no
- * deeper: the coarsest levels of a full chain are averages of the whole frame,
- * which is not a plausible answer for "what is behind this water", and every
- * level costs bandwidth to generate on each grab. Capped against the full chain
- * so a small render target stays legal.
+ * Deep enough to serve the refraction blur of water and of most materials, which
+ * clamp their own LOD, and no deeper: every level costs a pass to generate on each
+ * grab. Capped against the full chain so a small render target stays legal.
  *
- * Derived from the water material's clamp rather than restated, so the two
- * cannot drift: a level count one short of it would leave the sampler asking for
- * a level that does not exist.
+ * Frosted glass spreads the light of what is far behind it over much of the screen.
+ * Where a surface asks for it the levels go on until the shorter side is two or three
+ * texels: one of them still tells the left from the right and the ground from the sky.
  */
-function getSceneColorMipLevelCount(width: number, height: number): number {
-  return Math.min(REFRACT_BLUR_MAX_LOD + 1, getFullMipLevelCount(width, height));
+function getSceneColorMipLevelCount(width: number, height: number, deep: boolean): number {
+  const count = Math.min(SCENE_COLOR_MAX_LOD + 1, getFullMipLevelCount(width, height));
+  return deep ? Math.max(count, Math.floor(Math.log2(Math.max(1, Math.min(width, height))))) : count;
 }
 
 /**
@@ -366,41 +367,17 @@ function rendersAtOutputSize(ctx: DrawContext): boolean {
   return ctx.renderWidth === ctx.outputWidth && ctx.renderHeight === ctx.outputHeight;
 }
 
+/**
+ * Whether the refraction background can be copied off the final framebuffer as it would be off a
+ * scene color texture: not off a face of a cube map, nor off a format with less range.
+ */
+function holdsSceneColor(ctx: DrawContext): boolean {
+  const color = ctx.finalFramebuffer?.getColorAttachments()[0];
+  return !!color?.isTexture2D() && color.format === ctx.colorFormat;
+}
+
 function hasSurfaceMRT(ctx: DrawContext): boolean {
   return !!(ctx.materialFlags & SURFACE_MRT_FLAGS);
-}
-
-/**
- * Whether the light pass writes surface targets beside the scene colour (see
- * LightPassModule), from the options alone, before any of them exists.
- */
-function lightPassWritesSurfaceTargets(ctx: DrawContext, options: ForwardPlusOptions): boolean {
-  return (
-    options.sceneRoughness ||
-    options.sceneNormal ||
-    options.postSSS ||
-    (options.sss && (shouldStoreSSSDiffuse(ctx) || shouldStoreSSSTransmission(ctx)))
-  );
-}
-
-/**
- * Whether the light pass copies the refraction background off its own target once the
- * opaque scene, the sky and the fog are in it, in place of the SceneColorGrab pass
- * rendering them ahead of it. Taken where the light pass writes surface targets: the
- * copy has none, so the light pass would otherwise draw the whole opaque scene a second
- * time to fill them. The background then has the opaque surfaces as the light pass
- * shades them, which is without the reflections SSR adds back afterwards.
- *
- * Not where SSR has put the transmission surfaces into the depth buffer ahead of the
- * light pass: the background is what lies behind them, which the grab pass renders
- * against a depth of its own.
- */
-function grabsSceneColorInLightPass(ctx: DrawContext, options: ForwardPlusOptions): boolean {
-  return (
-    options.needSceneColor &&
-    !options.needsTransmissionDepthForSSR &&
-    lightPassWritesSurfaceTargets(ctx, options)
-  );
 }
 
 /**
@@ -432,7 +409,20 @@ function importPrevSceneColor(fg: FrameGraphContext): Nullable<RGHandle> {
 }
 
 /**
- * Declares the refraction background texture, see FrameResources.SceneColorCopy.
+ * Whether the refraction background gets an anti-aliasing of its own, see Material.distortsSceneColor
+ */
+function stabilizesSceneColorCopy(fg: FrameGraphContext) {
+  return (
+    !!fg.history &&
+    fg.options.needSceneColor &&
+    fg.options.motionVectors &&
+    fg.ctx.camera.TAA &&
+    fg.frame.renderQueue.distortsSceneColor()
+  );
+}
+
+/**
+ * Describes the refraction background texture, see FrameResources.SceneColorCopy.
  *
  * @remarks
  * A few mip levels, because the refraction background is sampled at a LOD and not
@@ -452,13 +442,14 @@ function importPrevSceneColor(fg: FrameGraphContext): Nullable<RGHandle> {
  * being "what is behind the water" and becomes the mean of the image. Generating them
  * would cost bandwidth every frame to produce levels nothing may read.
  */
-function createSceneColorCopy(builder: RGPassBuilder, ctx: DrawContext) {
-  return builder.createTexture({
+function getSceneColorCopyDesc(ctx: DrawContext, options: ForwardPlusOptions): RGTextureDesc {
+  const deep = options.needSceneColorMips;
+  return {
     format: ctx.colorFormat!,
     label: 'sceneColorCopy',
-    mipLevels: getSceneColorMipLevelCount(ctx.renderWidth, ctx.renderHeight),
-    allocationKey: 'ForwardPlus.SceneColorCopy'
-  });
+    mipLevels: getSceneColorMipLevelCount(ctx.renderWidth, ctx.renderHeight, deep),
+    allocationKey: `ForwardPlus.SceneColorCopy${deep ? '.Deep' : ''}`
+  };
 }
 
 function getLightPassColorAttachments(
@@ -533,10 +524,8 @@ export interface ForwardPlusOptions {
   gpuPicking: boolean;
   /** Whether transmission/refraction materials are present. */
   needSceneColor: boolean;
-  /** Whether scene-color-dependent materials also require scene depth. */
-  needSceneColorWithDepth: boolean;
-  /** Whether SSR needs transmission depth before the main light pass. */
-  needsTransmissionDepthForSSR: boolean;
+  /** Whether one of them reads levels of it above SCENE_COLOR_MAX_LOD. */
+  needSceneColorMips: boolean;
   /** Enable screen-space subsurface scattering. */
   sss: boolean;
   /** Enable the stylized skin-specific SSS pass. */
@@ -567,7 +556,6 @@ export function deriveForwardPlusOptions(
   // and the queue already says whether the frame draws any.
   const postSSS = renderQueueHasActivePostSSS(renderQueue);
   const needSceneColor = renderQueue.needSceneColor();
-  const needSceneColorWithDepth = renderQueue.needSceneColorWithDepth();
   // Requested by materials rather than by a post effect, so it is resolved here
   // instead of in resolveFrameResourceRequirements.
   const needHiZNearest = renderQueue.needHiZNearest() || camera.HiZNearest;
@@ -587,8 +575,7 @@ export function deriveForwardPlusOptions(
     ssgi: !!ssgi,
     gpuPicking: camera.needsObjectColors(),
     needSceneColor,
-    needSceneColorWithDepth,
-    needsTransmissionDepthForSSR: !!ssr && needSceneColor && !needSceneColorWithDepth,
+    needSceneColorMips: renderQueue.needSceneColorMips(),
     sss: !!sss,
     postSSS: !!postSSS,
     // Driven entirely by postSSS: the id exists to serve the diffusion and the
@@ -716,8 +703,6 @@ export interface ForwardPlusBuildState {
   renderDepthAttachment: Nullable<RGTextureAttachment>;
   /** True when the scene renders directly into the final framebuffer. */
   useFinalFramebufferAsIntermediate: boolean;
-  /** Ordering token from the pre-light transmission-depth pass, if any. */
-  preLightTransmissionDepthToken?: RGHandle;
   /** History textures kept in a read scope while the light pass executes. */
   lightHistoryReadBindings: HistoryReadBinding[];
   /** The last frame's TAA output, read by the geometry drawn over the scene color copy. */
@@ -743,6 +728,61 @@ function requireBuildState<K extends keyof ForwardPlusBuildState>(
     );
   }
   return value;
+}
+
+/** What the passes that draw surfaces over the opaque scene read besides its color, see getOverlayInputs */
+interface OverlayInputs {
+  declare(builder: RGPassBuilder): void;
+  bind(rgCtx: RGExecuteContext): void;
+}
+
+/**
+ * The textures the surfaces drawn over the opaque scene take from the passes before.
+ *
+ * @remarks
+ * They go through the same clustered-light bind group as the opaque scene, which reaches most of
+ * these through DrawContext and not through a handle. The executor derives each resource's last
+ * use from the declared reads and returns it to the pool right after, so every pass that draws
+ * such surfaces has to declare them, or samples a texture that has been recycled since the light
+ * pass. Bound anew in each pass, too, so that none depends on what the one before left behind.
+ */
+function getOverlayInputs(fg: FrameGraphContext, consumerType: string): OverlayInputs {
+  const { ctx, blackboard } = fg;
+  const depthPassResult = requireBuildState(fg, 'depth', 'DepthPrepass', consumerType);
+  const lightPassResult = requireBuildState(fg, 'lightPass', 'LightPass', consumerType);
+  const linearDepthHandle = blackboard.expect(FrameResources.LinearDepth);
+  // Materials may march rays through it
+  const hiZHandle = blackboard.get(FrameResources.HiZ);
+  const shadowMaskHandle = blackboard.get(FrameResources.ShadowMask);
+  const screenAOHandle = blackboard.get(FrameResources.ScreenAO);
+  const thicknessHandle = blackboard.get(FrameResources.TransmissionThickness);
+  const waterCausticsHandle = blackboard.get(FrameResources.WaterCaustics);
+  return {
+    declare(builder) {
+      builder.read(linearDepthHandle);
+      readVirtualTextureToken(builder, blackboard);
+      builder.read(depthPassResult.depthFramebufferHandle);
+      for (const handle of [
+        hiZHandle,
+        lightPassResult.sceneColorFramebufferHandle,
+        shadowMaskHandle,
+        screenAOHandle,
+        thicknessHandle,
+        waterCausticsHandle
+      ]) {
+        if (handle) {
+          builder.read(handle);
+        }
+      }
+    },
+    bind(rgCtx) {
+      ctx.shadowMaskTexture = shadowMaskHandle ? rgCtx.getTexture<Texture2DArray>(shadowMaskHandle) : null;
+      ctx.screenAOTexture = screenAOHandle ? rgCtx.getTexture<Texture2D>(screenAOHandle) : null;
+      ctx.transmissionThicknessTexture = thicknessHandle
+        ? rgCtx.getTexture<Texture2DArray>(thicknessHandle)
+        : null;
+    }
+  };
 }
 
 /** @internal */
@@ -1116,7 +1156,8 @@ const DepthPrepassModule: RenderModule<FrameGraphContext> = {
     fg.state.useFinalFramebufferAsIntermediate =
       !!result.externalDepthAttachment &&
       result.externalDepthAttachment === ctx.finalFramebuffer?.getDepthAttachment() &&
-      !opaqueLayerHasEffects;
+      !opaqueLayerHasEffects &&
+      (!fg.options.needSceneColor || holdsSceneColor(ctx));
   }
 };
 
@@ -1294,33 +1335,6 @@ const TransmissionThicknessModule: RenderModule<FrameGraphContext> = {
 };
 
 /** @internal */
-const TransmissionDepthForSSRModule: RenderModule<FrameGraphContext> = {
-  type: 'TransmissionDepthForSSR',
-  writes: [FrameResources.LinearDepth],
-  prepare: ({ options }) => ({ enabled: options.needsTransmissionDepthForSSR }),
-  setup(fg: FrameGraphContext) {
-    const { graph, frame, blackboard } = fg;
-    const depthPassResult = requireBuildState(fg, 'depth', 'DepthPrepass', 'TransmissionDepthForSSR');
-    const transmissionDepthResult = graph.addPass('TransmissionDepthForSSR', (builder) => {
-      const currentDepth = blackboard.expect(FrameResources.LinearDepth);
-      builder.read(currentDepth);
-      builder.read(depthPassResult.depthFramebufferHandle);
-      // Version the in-place depth mutation for downstream dependencies.
-      const depthOut = builder.write(currentDepth);
-      const done = builder.createToken('TransmissionDepthForSSRDone');
-      builder.sideEffect();
-      builder.setExecute((rgCtx) => {
-        renderTransmissionDepthPass(frame, rgCtx);
-      });
-      return { done, depthOut };
-    });
-    fg.state.preLightTransmissionDepthToken = transmissionDepthResult.done;
-    // Publish the post-transmission depth version.
-    blackboard.set(FrameResources.LinearDepth, transmissionDepthResult.depthOut);
-  }
-};
-
-/** @internal */
 const HiZModule: RenderModule<FrameGraphContext> = {
   type: 'HiZ',
   writes: [FrameResources.HiZ],
@@ -1328,16 +1342,12 @@ const HiZModule: RenderModule<FrameGraphContext> = {
   setup(fg: FrameGraphContext) {
     const { graph, ctx, frame, blackboard, options } = fg;
     const depthPassResult = requireBuildState(fg, 'depth', 'DepthPrepass', 'HiZ');
-    const preLightTransmissionDepthToken = fg.state.preLightTransmissionDepthToken;
     //const hiZWidth = nextPowerOf2(ctx.renderWidth);
     //const hiZHeight = nextPowerOf2(ctx.renderHeight);
     let hiZHandle: RGTextureHandle | undefined;
     graph.addPass('HiZ', (builder) => {
       builder.read(blackboard.expect(FrameResources.LinearDepth));
       builder.read(depthPassResult.depthFramebufferHandle);
-      if (preLightTransmissionDepthToken) {
-        builder.read(preLightTransmissionDepthToken);
-      }
       hiZHandle = builder.createTexture({
         format: getHiZFormat(options.hiZNearest),
         label: 'hiZ',
@@ -1586,7 +1596,6 @@ const SSSProfileModule: RenderModule<FrameGraphContext> = {
   setup(fg: FrameGraphContext) {
     const { graph, ctx, frame, blackboard } = fg;
     const depthPassResult = requireBuildState(fg, 'depth', 'DepthPrepass', 'SSSProfile');
-    const preLightTransmissionDepthToken = fg.state.preLightTransmissionDepthToken;
     const shadowMaskHandle = blackboard.get(FrameResources.ShadowMask);
     const screenAOHandle = blackboard.get(FrameResources.ScreenAO);
     const thicknessHandle = blackboard.get(FrameResources.TransmissionThickness);
@@ -1596,9 +1605,6 @@ const SSSProfileModule: RenderModule<FrameGraphContext> = {
       builder.read(blackboard.expect(FrameResources.LinearDepth));
       readVirtualTextureToken(builder, blackboard);
       builder.read(depthPassResult.depthFramebufferHandle);
-      if (preLightTransmissionDepthToken) {
-        builder.read(preLightTransmissionDepthToken);
-      }
       if (shadowMaskHandle) {
         builder.read(shadowMaskHandle);
       }
@@ -1661,71 +1667,6 @@ const SSSProfileModule: RenderModule<FrameGraphContext> = {
 };
 
 /** @internal */
-const SceneColorGrabModule: RenderModule<FrameGraphContext> = {
-  type: 'SceneColorGrab',
-  // Unless the light pass takes the background off its own target
-  prepare: ({ ctx, options }) => ({
-    enabled: options.needSceneColor && !grabsSceneColorInLightPass(ctx, options)
-  }),
-  setup(fg: FrameGraphContext) {
-    // Refraction samples this non-transmission scene copy.
-    const { graph, ctx, frame, blackboard, options } = fg;
-    const depthPassResult = requireBuildState(fg, 'depth', 'DepthPrepass', 'SceneColorGrab');
-    const preLightTransmissionDepthToken = fg.state.preLightTransmissionDepthToken;
-    const shadowMaskHandle = blackboard.get(FrameResources.ShadowMask);
-    const screenAOHandle = blackboard.get(FrameResources.ScreenAO);
-    const thicknessHandle = blackboard.get(FrameResources.TransmissionThickness);
-    const waterCausticsHandle = blackboard.get(FrameResources.WaterCaustics);
-    const renderDepthAttachment = fg.state.renderDepthAttachment;
-    const grabResult = graph.addPass('SceneColorGrab', (builder) => {
-      builder.read(blackboard.expect(FrameResources.LinearDepth));
-      readVirtualTextureToken(builder, blackboard);
-      builder.read(depthPassResult.depthFramebufferHandle);
-      if (preLightTransmissionDepthToken) {
-        builder.read(preLightTransmissionDepthToken);
-      }
-      if (shadowMaskHandle) {
-        builder.read(shadowMaskHandle);
-      }
-      if (screenAOHandle) {
-        builder.read(screenAOHandle);
-      }
-      if (thicknessHandle) {
-        builder.read(thicknessHandle);
-      }
-      if (waterCausticsHandle) {
-        // Same reason as the shadow mask: the map reaches the shader through
-        // ctx.waterCausticTexture, so only a declared read stops the executor
-        // from recycling it while this pass is still sampling it.
-        builder.read(waterCausticsHandle);
-      }
-      const copyHandle = createSceneColorCopy(builder, ctx);
-      // Isolate depth when SSR inserts transmission depth before LightPass.
-      const copyFramebufferHandle = !options.needsTransmissionDepthForSSR
-        ? builder.createFramebuffer({
-            label: 'SceneColorCopyFramebuffer',
-            width: ctx.renderWidth,
-            height: ctx.renderHeight,
-            colorAttachments: copyHandle,
-            depthAttachment: renderDepthAttachment,
-            ignoreDepthStencil: false
-          })
-        : undefined;
-      builder.setExecute((rgCtx) => {
-        ctx.shadowMaskTexture = shadowMaskHandle ? rgCtx.getTexture<Texture2DArray>(shadowMaskHandle) : null;
-        ctx.screenAOTexture = screenAOHandle ? rgCtx.getTexture<Texture2D>(screenAOHandle) : null;
-        ctx.transmissionThicknessTexture = thicknessHandle
-          ? rgCtx.getTexture<Texture2DArray>(thicknessHandle)
-          : null;
-        renderSceneColorGrab(frame, rgCtx, copyHandle, copyFramebufferHandle);
-      });
-      return { copyHandle, copyFramebufferHandle };
-    });
-    blackboard.set(FrameResources.SceneColorCopy, grabResult.copyHandle);
-  }
-};
-
-/** @internal */
 const LightPassModule: RenderModule<FrameGraphContext> = {
   type: 'LightPass',
   writes: [
@@ -1744,20 +1685,14 @@ const LightPassModule: RenderModule<FrameGraphContext> = {
     const screenAOHandle = blackboard.get(FrameResources.ScreenAO);
     const thicknessHandle = blackboard.get(FrameResources.TransmissionThickness);
     const waterCausticsHandle = blackboard.get(FrameResources.WaterCaustics);
-    const preLightTransmissionDepthToken = fg.state.preLightTransmissionDepthToken;
     const hiZHandle = blackboard.get(FrameResources.HiZ);
     const sssProfileHandle = blackboard.get(FrameResources.SSSProfile);
     const sssParamHandle = blackboard.get(FrameResources.SSSParam);
     const sssProfileIdHandle = blackboard.get(FrameResources.SSSProfileId);
-    const sceneColorCopyHandle = blackboard.get(FrameResources.SceneColorCopy);
-    const grabSceneColor = grabsSceneColorInLightPass(ctx, options);
     const useFinalFramebufferAsIntermediate = fg.state.useFinalFramebufferAsIntermediate;
     const renderDepthAttachment = fg.state.renderDepthAttachment;
     const historyManager = fg.history;
-
     const lightHistoryReadBindings = fg.state.lightHistoryReadBindings;
-    const prevSceneColorHandle = importPrevSceneColor(fg);
-    fg.state.prevSceneColorHandle = prevSceneColorHandle ?? undefined;
     if (historyManager && options.ssgi) {
       const ssgiHistorySize = { width: ctx.renderWidth, height: ctx.renderHeight };
       const irradianceHistoryHandle = historyManager.importPreviousIfCompatible(
@@ -1790,7 +1725,7 @@ const LightPassModule: RenderModule<FrameGraphContext> = {
       }
     }
 
-    const opaquePassResult = graph.addPass('LightPass', (builder) => {
+    const lightPassResult = graph.addPass('LightPass', (builder) => {
       builder.read(blackboard.expect(FrameResources.LinearDepth));
       readVirtualTextureToken(builder, blackboard);
       builder.read(depthPassResult.depthFramebufferHandle);
@@ -1809,19 +1744,12 @@ const LightPassModule: RenderModule<FrameGraphContext> = {
         // from recycling it while this pass is still sampling it.
         builder.read(waterCausticsHandle);
       }
-      if (preLightTransmissionDepthToken) {
-        builder.read(preLightTransmissionDepthToken);
-      }
       if (hiZHandle) {
         builder.read(hiZHandle);
       }
       for (const binding of lightHistoryReadBindings) {
         builder.read(binding.handle);
       }
-      if (prevSceneColorHandle) {
-        builder.read(prevSceneColorHandle);
-      }
-
       // Direct rendering writes the backbuffer; otherwise create a texture.
       const sceneColorHandle = useFinalFramebufferAsIntermediate
         ? builder.write(backbuffer)
@@ -1831,11 +1759,6 @@ const LightPassModule: RenderModule<FrameGraphContext> = {
             allocationKey: 'ForwardPlus.SceneColor'
           });
 
-      if (sceneColorCopyHandle) {
-        builder.read(sceneColorCopyHandle);
-      }
-      // The refraction background, taken off the target once the opaque scene is in it
-      const grabbedCopyHandle = grabSceneColor ? createSceneColorCopy(builder, ctx) : undefined;
       if (sssProfileHandle) {
         builder.read(sssProfileHandle);
       }
@@ -1914,8 +1837,6 @@ const LightPassModule: RenderModule<FrameGraphContext> = {
 
       builder.setExecute((rgCtx) => {
         const sceneColorTex = rgCtx.getTexture<Texture2D>(sceneColorHandle);
-        const copyHandle = sceneColorCopyHandle ?? grabbedCopyHandle;
-        const sceneColorCopyTex = copyHandle ? rgCtx.getTexture<Texture2D>(copyHandle) : null;
         // Legacy effects still read resolved MRT textures from DrawContext.
         ctx.shadowMaskTexture = shadowMaskHandle ? rgCtx.getTexture<Texture2DArray>(shadowMaskHandle) : null;
         ctx.screenAOTexture = screenAOHandle ? rgCtx.getTexture<Texture2D>(screenAOHandle) : null;
@@ -1935,19 +1856,8 @@ const LightPassModule: RenderModule<FrameGraphContext> = {
           : null;
         ctx.SSSMaskTexture = postSSSHandle ? rgCtx.getTexture<Texture2D>(postSSSHandle) : null;
         ctx.SSSProfileIdTexture = sssProfileIdHandle ? rgCtx.getTexture<Texture2D>(sssProfileIdHandle) : null;
-        const prevSceneColorTex = prevSceneColorHandle
-          ? rgCtx.getTexture<Texture2D>(prevSceneColorHandle)
-          : null;
         const renderLightPass = () =>
-          renderOpaqueScenePass(
-            frame,
-            sceneColorTex,
-            sceneColorCopyTex,
-            rgCtx,
-            sceneColorFramebufferHandle,
-            !!grabbedCopyHandle,
-            prevSceneColorTex
-          );
+          renderOpaqueScenePass(frame, sceneColorTex, rgCtx, sceneColorFramebufferHandle);
         if (historyManager && lightHistoryReadBindings.length > 0) {
           const ssgiIrradianceBinding = lightHistoryReadBindings.find(
             (binding) => binding.name === RGHistoryResources.SSGI_IRRADIANCE
@@ -1986,16 +1896,10 @@ const LightPassModule: RenderModule<FrameGraphContext> = {
         sceneNormalHandle,
         sssDiffuseHandle,
         sssTransmissionHandle,
-        postSSSHandle: postSSSHandle,
-        grabbedCopyHandle
+        postSSSHandle: postSSSHandle
       };
     });
-    const { grabbedCopyHandle, ...lightPassResult } = opaquePassResult;
     fg.state.lightPass = lightPassResult;
-    if (grabbedCopyHandle) {
-      // For the passes after this one, as from the grab pass
-      blackboard.set(FrameResources.SceneColorCopy, grabbedCopyHandle);
-    }
     blackboard.set(FrameResources.SceneColor, lightPassResult.sceneColorHandle);
     if (lightPassResult.sceneRoughnessHandle) {
       blackboard.set(FrameResources.SceneRoughness, lightPassResult.sceneRoughnessHandle);
@@ -2025,14 +1929,11 @@ const SkyPassModule: RenderModule<FrameGraphContext> = {
     const { graph, ctx, frame, blackboard, options } = fg;
     const depthPassResult = requireBuildState(fg, 'depth', 'DepthPrepass', 'SkyPass');
     const lightPassResult = requireBuildState(fg, 'lightPass', 'LightPass', 'SkyPass');
-    const sceneColorCopyHandle = blackboard.get(FrameResources.SceneColorCopy);
     const sceneColorHandle = blackboard.expect(FrameResources.SceneColor);
     // Screen-space passes must not read fog as surface radiance. Snapshot the lit
     // scene with sky but before fog, and only when fog is actually present and a
-    // consumer exists, so fog-free scenes allocate nothing extra. The refraction
-    // background path already baked sky and fog into the copy, so no fog-free
-    // version can be recovered there and consumers keep their existing input.
-    const captureNoFog = !sceneColorCopyHandle && (options.ssgi || options.ssr) && options.fogPresents;
+    // consumer exists, so fog-free scenes allocate nothing extra.
+    const captureNoFog = (options.ssgi || options.ssr) && options.fogPresents;
 
     const skyPassResult = graph.addPass('SkyPass', (builder) => {
       builder.read(sceneColorHandle);
@@ -2049,15 +1950,13 @@ const SkyPassModule: RenderModule<FrameGraphContext> = {
         : null;
       const out = builder.write(sceneColorHandle);
       builder.setExecute((rgCtx) => {
-        // The refraction background already contains sky and fog.
-        if (!sceneColorCopyHandle) {
-          renderSkyScenePass(
-            frame,
-            rgCtx,
-            lightPassResult.sceneColorFramebufferHandle,
-            noFog ? rgCtx.getTexture<Texture2D>(noFog) : null
-          );
-        }
+        renderSkyScenePass(
+          frame,
+          rgCtx,
+          sceneColorHandle,
+          lightPassResult.sceneColorFramebufferHandle,
+          noFog ? rgCtx.getTexture<Texture2D>(noFog) : null
+        );
       });
       return { color: out, noFog };
     });
@@ -2067,6 +1966,161 @@ const SkyPassModule: RenderModule<FrameGraphContext> = {
     if (skyPassResult.noFog) {
       blackboard.set(FrameResources.SceneColorNoFog, skyPassResult.noFog);
     }
+  }
+};
+
+/** @internal */
+const OpaqueEffectsModule: RenderModule<FrameGraphContext> = {
+  type: 'OpaqueEffects',
+  reads: [{ resource: FrameResources.SceneColor, version: 'current' }],
+  writes: [FrameResources.SceneColor],
+  prepare: () => ({ enabled: true }),
+  setup(fg: FrameGraphContext) {
+    const { graph, ctx, blackboard } = fg;
+    const hiZHandle = blackboard.get(FrameResources.HiZ);
+    const lightPassResult = requireBuildState(fg, 'lightPass', 'LightPass', 'OpaqueEffects');
+    const renderDepthAttachment = fg.state.renderDepthAttachment;
+    const lightHistoryReadBindings = fg.state.lightHistoryReadBindings;
+    const historyManager = fg.history;
+
+    // They finish before any surface that shows the scene behind it, or blends with it, is drawn.
+    const opaqueChainInput = blackboard.expect(FrameResources.SceneColor);
+    // Include textures sampled indirectly through DrawContext.
+    const opaqueChainDeps: RGHandle[] = [blackboard.expect(FrameResources.LinearDepth)];
+    if (hiZHandle) {
+      opaqueChainDeps.push(hiZHandle);
+    }
+    if (lightPassResult.sceneColorFramebufferHandle) {
+      opaqueChainDeps.push(lightPassResult.sceneColorFramebufferHandle);
+    }
+    for (const handle of [
+      blackboard.get(FrameResources.SSSProfile),
+      blackboard.get(FrameResources.SSSParam),
+      blackboard.get(FrameResources.SceneRoughness),
+      blackboard.get(FrameResources.SceneNormal),
+      blackboard.get(FrameResources.SSSDiffuse),
+      blackboard.get(FrameResources.SSSTransmission),
+      blackboard.get(FrameResources.PostSSS),
+      // Reached through ctx.SSSProfileIdTexture: without the dependency the
+      // allocator may hand the prepass target to a later pass.
+      blackboard.get(FrameResources.SSSProfileId)
+    ]) {
+      if (handle) {
+        opaqueChainDeps.push(handle);
+      }
+    }
+    const opaqueChainResult = ctx.compositor
+      ? ctx.compositor.buildLayer({
+          graph,
+          ctx,
+          layer: PostEffectLayer.opaque,
+          blackboard,
+          input: opaqueChainInput,
+          finalOutput: null,
+          sceneDepthAttachment: renderDepthAttachment,
+          dependencies: opaqueChainDeps,
+          historyReads: lightHistoryReadBindings,
+          history: historyManager
+        })
+      : { color: opaqueChainInput, wroteFinal: false };
+    blackboard.set(FrameResources.SceneColor, opaqueChainResult.color);
+  }
+};
+
+/** @internal */
+const TransmissionModule: RenderModule<FrameGraphContext> = {
+  type: 'TransmissionPass',
+  reads: [{ resource: FrameResources.SceneColor, version: 'current' }],
+  writes: [FrameResources.SceneColor, FrameResources.SceneColorCopy],
+  prepare: ({ options }) => ({ enabled: options.needSceneColor }),
+  setup(fg: FrameGraphContext) {
+    // Copies the scene so far and draws the surfaces that show what is behind them over it. The
+    // opaque effects have run by now, so the reflections they add are in the background too, and
+    // they have seen the opaque scene, not the surfaces in front of it.
+    const { graph, ctx, frame, blackboard, options } = fg;
+    const lightPassResult = requireBuildState(fg, 'lightPass', 'LightPass', 'TransmissionPass');
+    const inputs = getOverlayInputs(fg, 'TransmissionPass');
+    const sceneColorHandle = blackboard.expect(FrameResources.SceneColor);
+    const historyManager = fg.history;
+    const stabilizeCopy = stabilizesSceneColorCopy(fg);
+    const copySize = { width: ctx.renderWidth, height: ctx.renderHeight };
+    const copyDesc = getSceneColorCopyDesc(ctx, options);
+    const copyHistoryHandle = stabilizeCopy
+      ? historyManager!.importPreviousIfCompatible(
+          graph,
+          RGHistoryResources.SCENE_COLOR_COPY,
+          copyDesc,
+          copySize
+        )
+      : null;
+    const prevMotionVectorHandle = stabilizeCopy
+      ? historyManager!.importPreviousIfCompatible(
+          graph,
+          RGHistoryResources.TAA_MOTION_VECTOR,
+          { format: 'rgba16f', sizeMode: 'absolute', ...copySize },
+          copySize
+        )
+      : null;
+    const prevSceneColorHandle = importPrevSceneColor(fg);
+    fg.state.prevSceneColorHandle = prevSceneColorHandle ?? undefined;
+
+    const result = graph.addPass('TransmissionPass', (builder) => {
+      inputs.declare(builder);
+      if (prevSceneColorHandle) {
+        builder.read(prevSceneColorHandle);
+      }
+      if (stabilizeCopy) {
+        builder.read(blackboard.expect(FrameResources.MotionVector));
+        for (const handle of [copyHistoryHandle, prevMotionVectorHandle]) {
+          if (handle) {
+            builder.read(handle);
+          }
+        }
+      }
+      builder.read(sceneColorHandle);
+      const copyHandle = builder.createTexture(copyDesc);
+      const color = builder.write(sceneColorHandle);
+      builder.setExecute((rgCtx) => {
+        inputs.bind(rgCtx);
+        const source = rgCtx.getTexture<Texture2D>(sceneColorHandle);
+        const copy = rgCtx.getTexture<Texture2D>(copyHandle);
+        if (copyHistoryHandle && prevMotionVectorHandle) {
+          // The background without the jitter of the camera, out of that of this frame and the last
+          (_sceneColorCopyTAA ??= new TAA()).resolveSceneColor(
+            ctx,
+            source,
+            rgCtx.getTexture<Texture2D>(copyHistoryHandle),
+            rgCtx.getTexture<Texture2D>(prevMotionVectorHandle),
+            copy,
+            computeSceneColorRegion(
+              frame.renderQueue.sceneColorDistorters,
+              ctx.camera,
+              ctx.renderWidth / ctx.renderHeight,
+              _sceneColorRegion
+            )
+          );
+        } else {
+          new CopyBlitter().blit(source, copy, fetchSampler('clamp_nearest_nomip'));
+        }
+        if (stabilizeCopy) {
+          historyManager!.queueRetainedCommit(RGHistoryResources.SCENE_COLOR_COPY, copyDesc, copySize, copy);
+        }
+        ctx.sceneColorTexture = copy;
+        ctx.prevSceneColorTexture = prevSceneColorHandle
+          ? rgCtx.getTexture<Texture2D>(prevSceneColorHandle)
+          : null;
+        renderTransmissionScenePass(
+          frame,
+          rgCtx,
+          sceneColorHandle,
+          lightPassResult.sceneColorFramebufferHandle
+        );
+      });
+      return { color, copyHandle };
+    });
+    blackboard.set(FrameResources.SceneColor, result.color);
+    // For the passes after this one
+    blackboard.set(FrameResources.SceneColorCopy, result.copyHandle);
   }
 };
 
@@ -2135,118 +2189,29 @@ const CompositeTailModule: RenderModule<FrameGraphContext> = {
   setup(fg: FrameGraphContext) {
     const { graph, ctx, frame, blackboard, options, backbuffer } = fg;
     const depthPassResult = requireBuildState(fg, 'depth', 'DepthPrepass', 'CompositeTail');
-    const hiZHandle = blackboard.get(FrameResources.HiZ);
+    const inputs = getOverlayInputs(fg, 'CompositeTail');
     const sceneColorCopyHandle = blackboard.get(FrameResources.SceneColorCopy);
-    const shadowMaskHandle = blackboard.get(FrameResources.ShadowMask);
-    const screenAOHandle = blackboard.get(FrameResources.ScreenAO);
-    const thicknessHandle = blackboard.get(FrameResources.TransmissionThickness);
-    const waterCausticsHandle = blackboard.get(FrameResources.WaterCaustics);
     const lightPassResult = requireBuildState(fg, 'lightPass', 'LightPass', 'CompositeTail');
     const renderDepthAttachment = fg.state.renderDepthAttachment;
     const useFinalFramebufferAsIntermediate = fg.state.useFinalFramebufferAsIntermediate;
-    const lightHistoryReadBindings = fg.state.lightHistoryReadBindings;
     const prevSceneColorHandle = fg.state.prevSceneColorHandle;
     const historyManager = fg.history;
 
-    // Opaque effects finish before transparent geometry uses their output.
-    const opaqueChainInput = blackboard.expect(FrameResources.SceneColor);
-    // Include textures sampled indirectly through DrawContext.
-    const opaqueChainDeps: RGHandle[] = [blackboard.expect(FrameResources.LinearDepth)];
-    if (hiZHandle) {
-      opaqueChainDeps.push(hiZHandle);
-    }
-    if (lightPassResult.sceneColorFramebufferHandle) {
-      opaqueChainDeps.push(lightPassResult.sceneColorFramebufferHandle);
-    }
-    if (sceneColorCopyHandle) {
-      opaqueChainDeps.push(sceneColorCopyHandle);
-    }
-    for (const handle of [
-      blackboard.get(FrameResources.SSSProfile),
-      blackboard.get(FrameResources.SSSParam),
-      blackboard.get(FrameResources.SceneRoughness),
-      blackboard.get(FrameResources.SceneNormal),
-      blackboard.get(FrameResources.SSSDiffuse),
-      blackboard.get(FrameResources.SSSTransmission),
-      blackboard.get(FrameResources.PostSSS),
-      // Reached through ctx.SSSProfileIdTexture: without the dependency the
-      // allocator may hand the prepass target to a later pass.
-      blackboard.get(FrameResources.SSSProfileId)
-    ]) {
-      if (handle) {
-        opaqueChainDeps.push(handle);
-      }
-    }
-    const opaqueChainResult = ctx.compositor
-      ? ctx.compositor.buildLayer({
-          graph,
-          ctx,
-          layer: PostEffectLayer.opaque,
-          blackboard,
-          input: opaqueChainInput,
-          finalOutput: null,
-          sceneDepthAttachment: renderDepthAttachment,
-          dependencies: opaqueChainDeps,
-          historyReads: lightHistoryReadBindings,
-          history: historyManager
-        })
-      : { color: opaqueChainInput, wroteFinal: false };
-    const opaqueChainRan = opaqueChainResult.color !== opaqueChainInput;
-
-    // Transparent geometry writes a new version of the opaque-chain output.
+    // Transparent geometry writes a new version of the scene color.
+    const sceneColorInput = blackboard.expect(FrameResources.SceneColor);
     const sceneColorHandle = graph.addPass('TransparentPass', (builder) => {
-      builder.read(blackboard.expect(FrameResources.LinearDepth));
-      readVirtualTextureToken(builder, blackboard);
-      builder.read(depthPassResult.depthFramebufferHandle);
-      if (hiZHandle) {
-        // Transparent materials may ray-march HiZ.
-        builder.read(hiZHandle);
-      }
-      if (lightPassResult.sceneColorFramebufferHandle) {
-        builder.read(lightPassResult.sceneColorFramebufferHandle);
-      }
+      inputs.declare(builder);
       if (sceneColorCopyHandle) {
         builder.read(sceneColorCopyHandle);
-      }
-      if (shadowMaskHandle) {
-        // Transparent geometry goes through the same clustered-light bind group
-        // as the opaque pass, which binds ctx.shadowMaskTexture whenever
-        // screenSpaceShadowMask is on (ShaderHelper, UNIFORM_NAME_SHADOW_MASK).
-        // Declaring the read is what keeps the mask alive: the executor derives
-        // each resource's lastUse from declared reads and returns the texture to
-        // the pool immediately after, so without this the mask would be recycled
-        // after LightPass while this pass is still sampling it.
-        builder.read(shadowMaskHandle);
-      }
-      if (screenAOHandle) {
-        // Bound by the same clustered-light bind group, kept alive the same way
-        builder.read(screenAOHandle);
-      }
-      if (thicknessHandle) {
-        // Same reasoning as the shadow mask above: the thickness texture is
-        // bound by the shared clustered-light bind group, so its lifetime has to
-        // reach this pass too.
-        builder.read(thicknessHandle);
-      }
-      if (waterCausticsHandle) {
-        // Same lifetime argument as the shadow mask above.
-        builder.read(waterCausticsHandle);
       }
       if (prevSceneColorHandle) {
         builder.read(prevSceneColorHandle);
       }
-      builder.read(opaqueChainResult.color);
-      const out = builder.write(opaqueChainResult.color);
+      builder.read(sceneColorInput);
+      const out = builder.write(sceneColorInput);
       builder.setExecute((rgCtx) => {
-        // Pulled here rather than inherited from LightPass's execute. The value
-        // is the same, but relying on the leftover would make this pass depend
-        // on execution order instead of on its own declared inputs.
-        ctx.shadowMaskTexture = shadowMaskHandle ? rgCtx.getTexture<Texture2DArray>(shadowMaskHandle) : null;
-        ctx.screenAOTexture = screenAOHandle ? rgCtx.getTexture<Texture2D>(screenAOHandle) : null;
-        ctx.transmissionThicknessTexture = thicknessHandle
-          ? rgCtx.getTexture<Texture2DArray>(thicknessHandle)
-          : null;
-        // Alongside the scene color copy, which the light pass left bound
+        inputs.bind(rgCtx);
+        // Alongside the scene color copy, which the transmission pass left bound
         ctx.prevSceneColorTexture =
           prevSceneColorHandle && ctx.sceneColorTexture
             ? rgCtx.getTexture<Texture2D>(prevSceneColorHandle)
@@ -2254,7 +2219,7 @@ const CompositeTailModule: RenderModule<FrameGraphContext> = {
         renderTransparentScenePass(
           frame,
           rgCtx,
-          opaqueChainRan ? opaqueChainResult.color : null,
+          sceneColorInput,
           lightPassResult.sceneColorFramebufferHandle
         );
       });
@@ -2287,7 +2252,7 @@ const CompositeTailModule: RenderModule<FrameGraphContext> = {
 
     // WAR orders this depth mutation after pre-transmission readers.
     let transmissionDepthToken: RGHandle | undefined;
-    if (options.needSceneColor && !options.needsTransmissionDepthForSSR) {
+    if (options.needSceneColor) {
       const transmissionDepthResult = graph.addPass('TransmissionDepth', (builder) => {
         const currentDepth = blackboard.expect(FrameResources.LinearDepth);
         builder.read(sceneColorHandle);
@@ -2423,16 +2388,16 @@ export const ForwardPlusModules = {
   VirtualTextureUpdate: VirtualTextureModule,
   ShadowMask: ShadowMaskModule,
   TransmissionThickness: TransmissionThicknessModule,
-  TransmissionDepthForSSR: TransmissionDepthForSSRModule,
   HiZ: HiZModule,
   GTAO: GTAOModule,
   GIResolve: GIResolveModule,
   LocalFogVolumes: LocalFogVolumesModule,
   VolumetricFog: VolumetricFogModule,
   SSSProfile: SSSProfileModule,
-  SceneColorGrab: SceneColorGrabModule,
   LightPass: LightPassModule,
   SkyPass: SkyPassModule,
+  OpaqueEffects: OpaqueEffectsModule,
+  Transmission: TransmissionModule,
   Underwater: UnderwaterModule,
   CompositeTail: CompositeTailModule
 } as const;
@@ -2448,16 +2413,16 @@ const DEFAULT_FORWARD_PLUS_MODULES: readonly RenderModule<FrameGraphContext>[] =
   VirtualTextureModule,
   ShadowMaskModule,
   TransmissionThicknessModule,
-  TransmissionDepthForSSRModule,
   HiZModule,
   GTAOModule,
   GIResolveModule,
   LocalFogVolumesModule,
   VolumetricFogModule,
   SSSProfileModule,
-  SceneColorGrabModule,
   LightPassModule,
   SkyPassModule,
+  OpaqueEffectsModule,
+  TransmissionModule,
   UnderwaterModule,
   CompositeTailModule
 ];
@@ -2973,92 +2938,12 @@ function renderSkyMotionVectors(
   device.popDeviceStates();
 }
 
-function blitToCurrentColorAttachment(ctx: DrawContext, source: Texture2D): void {
-  const framebuffer = ctx.device.getFramebuffer();
-  const destination = framebuffer?.getColorAttachment<Texture2D>(0) ?? null;
-  new CopyBlitter().blit(source, destination, fetchSampler('clamp_nearest_nomip'));
-}
-
-/** Render the refraction background before LightPass. @internal */
-function renderSceneColorGrab(
-  frame: FrameState,
-  rgCtx: RGExecuteContext,
-  copyHandle: RGHandle,
-  copyFramebufferHandle?: RGHandle
-): void {
-  const { ctx, renderQueue } = frame;
-  const device = ctx.device;
-  const depthTex = frame.depthFramebuffer?.getDepthAttachment() as Texture2D;
-  const copyTex = rgCtx.getTexture<Texture2D>(copyHandle);
-  const compositor = ctx.compositor;
-  ctx.compositor = null;
-  const isolateSceneColorDepth = frame.options.needsTransmissionDepthForSSR;
-  const savedDepthPrepassAttachment = ctx.depthPrepassAttachment;
-  const savedMaterialFlags = ctx.materialFlags;
-  const savedRenderOpaque = _scenePass.renderOpaque;
-  const savedRenderTransparent = _scenePass.renderTransparent;
-
-  // The background copy has no surface MRT attachments.
-  const sceneColorMaterialFlags = ctx.materialFlags & ~SURFACE_MRT_FLAGS;
-  const sceneColorFramebuffer = copyFramebufferHandle
-    ? rgCtx.getFramebuffer(copyFramebufferHandle)
-    : rgCtx.createFramebuffer({
-        width: copyTex.width,
-        height: copyTex.height,
-        colorAttachments: copyTex,
-        depthAttachment: isolateSceneColorDepth ? ctx.depthFormat : depthTex,
-        ignoreDepthStencil: false
-      });
-  let sceneColorStatePushed = false;
-  try {
-    device.pushDeviceStates();
-    sceneColorStatePushed = true;
-    device.setFramebuffer(sceneColorFramebuffer);
-    _scenePass.transmission = false;
-    // The opaque scene, sky and fog only, as renderMainLightPass grabs it when it takes the
-    // background off its own target: the light pass seeds the main target with this copy and the
-    // transparent pass draws the transparent queue over it, which would blend it twice
-    _scenePass.renderOpaque = true;
-    _scenePass.renderTransparent = false;
-    if (isolateSceneColorDepth) {
-      ctx.depthPrepassAttachment = undefined;
-      _scenePass.clearDepth = DEPTH_CLEAR_VALUE;
-      _scenePass.clearStencil = 0;
-    } else {
-      _scenePass.clearDepth = depthTex ? null : DEPTH_CLEAR_VALUE;
-      _scenePass.clearStencil = depthTex ? null : 0;
-    }
-    ctx.materialFlags = sceneColorMaterialFlags;
-    _scenePass.render(ctx, null, null, renderQueue);
-  } finally {
-    ctx.materialFlags = savedMaterialFlags;
-    _scenePass.renderOpaque = savedRenderOpaque;
-    _scenePass.renderTransparent = savedRenderTransparent;
-    if (isolateSceneColorDepth) {
-      ctx.depthPrepassAttachment = savedDepthPrepassAttachment;
-    }
-    if (sceneColorStatePushed) {
-      device.popDeviceStates();
-    }
-    ctx.compositor = compositor;
-  }
-}
-
-/**
- * Renders the opaque scene, then the transmission surfaces over it where any need the
- * refraction background `sceneColorCopyTex`. With `grabSceneColor` it takes the
- * background off the target itself, see grabsSceneColorInLightPass; otherwise the grab
- * pass rendered it.
- * @internal
- */
+/** Renders the opaque scene. @internal */
 export function renderOpaqueScenePass(
   frame: FrameState,
   sceneColorTex: Texture2D,
-  sceneColorCopyTex: Nullable<Texture2D>,
   rgCtx: RGExecuteContext,
-  sceneColorFramebufferHandle?: RGHandle,
-  grabSceneColor = false,
-  prevSceneColorTex: Nullable<Texture2D> = null
+  sceneColorFramebufferHandle?: RGHandle
 ): void {
   const { ctx, renderQueue } = frame;
 
@@ -3117,52 +3002,11 @@ export function renderOpaqueScenePass(
     // with clears of their own: uncleared, a surface target holds whatever its pooled texture held
     // last - the previous frame's, or another view's - wherever no opaque surface writes it.
     const colorTargetCount = ctx.intermediateFramebuffer?.getColorAttachments().length ?? 1;
-    setLightPassClearColors(colorTargetCount, LIGHT_PASS_CLEAR_COLOR);
+    setLightPassClearColors(colorTargetCount);
     _scenePass.transmission = false;
     _scenePass.renderSky = false;
     _scenePass.clearDepth = depthTex ? null : DEPTH_CLEAR_VALUE;
     _scenePass.clearStencil = depthTex ? null : 0;
-
-    if (grabSceneColor && sceneColorCopyTex) {
-      // The opaque scene once, with the sky and the fog over it as the grab pass would
-      // have drawn them, then the background copied off the target. The sky pass has
-      // nothing left to draw, the background being there.
-      _scenePass.renderSky = true;
-      _scenePass.renderOpaque = true;
-      _scenePass.renderTransparent = false;
-      _scenePass.render(ctx, null, null, renderQueue);
-      _scenePass.renderSky = false;
-      new CopyBlitter().blit(sceneColorTex, sceneColorCopyTex, fetchSampler('clamp_nearest_nomip'));
-      ctx.sceneColorTexture = sceneColorCopyTex;
-      ctx.prevSceneColorTexture = prevSceneColorTex;
-      ctx.device.setFramebuffer(ctx.intermediateFramebuffer);
-      ctx.device.setViewport(null);
-      ctx.device.setScissor(null);
-      // Keeps the surface targets too, which hold the opaque scene's
-      _scenePass.transmission = true;
-      _scenePass.clearColor = null;
-      _scenePass.clearDepth = null;
-      _scenePass.clearStencil = null;
-    } else if (renderQueue.needSceneColor() && sceneColorCopyTex) {
-      // Seed the main target with the refraction background.
-      ctx.sceneColorTexture = sceneColorCopyTex;
-      ctx.prevSceneColorTexture = prevSceneColorTex;
-      blitToCurrentColorAttachment(ctx, ctx.sceneColorTexture);
-      if (hasSurfaceMRT(ctx)) {
-        // Re-render opaque lists to populate MRT data missing from the copy. The copy is the main
-        // target's content, so only the surface targets are cleared.
-        setLightPassClearColors(colorTargetCount, null);
-        _scenePass.clearDepth = null;
-        _scenePass.clearStencil = null;
-        _scenePass.renderOpaque = true;
-        _scenePass.renderTransparent = false;
-        _scenePass.render(ctx, null, null, renderQueue);
-      }
-      _scenePass.transmission = true;
-      _scenePass.clearColor = null;
-      _scenePass.clearDepth = null;
-      _scenePass.clearStencil = null;
-    }
     _scenePass.renderOpaque = true;
     _scenePass.renderTransparent = false;
     _scenePass.render(ctx, null, null, renderQueue);
@@ -3175,17 +3019,42 @@ export function renderOpaqueScenePass(
   }
 }
 
+/**
+ * What to draw over the scene color in: the framebuffer of the light pass, without its surface
+ * targets, for as long as the scene color is in that. The effects on the opaque scene, and modules
+ * an application adds, may have put it into another texture.
+ */
+function getSceneColorFramebuffer(
+  frame: FrameState,
+  rgCtx: RGExecuteContext,
+  sceneColorHandle: RGHandle,
+  lightPassFramebufferHandle?: RGHandle
+): FrameBuffer {
+  const colorTex = rgCtx.getTexture<Texture2D>(sceneColorHandle);
+  const framebuffer = lightPassFramebufferHandle
+    ? rgCtx.getFramebuffer(lightPassFramebufferHandle)
+    : frame.ctx.finalFramebuffer;
+  if (framebuffer?.getColorAttachments()[0] === colorTex) {
+    return framebuffer;
+  }
+  return rgCtx.createFramebuffer({
+    width: colorTex.width,
+    height: colorTex.height,
+    colorAttachments: colorTex,
+    depthAttachment: frame.depthFramebuffer?.getDepthAttachment() as Texture2D
+  });
+}
+
 /** Render sky and fog after opaque geometry. @internal */
 export function renderSkyScenePass(
   frame: FrameState,
   rgCtx: RGExecuteContext,
-  sceneColorFramebufferHandle?: RGHandle,
+  sceneColorHandle: RGHandle,
+  lightPassFramebufferHandle?: RGHandle,
   sceneColorNoFog?: Nullable<Texture2D>
 ): void {
   const { ctx } = frame;
-  const framebuffer = sceneColorFramebufferHandle
-    ? rgCtx.getFramebuffer(sceneColorFramebufferHandle)
-    : ctx.finalFramebuffer;
+  const framebuffer = getSceneColorFramebuffer(frame, rgCtx, sceneColorHandle, lightPassFramebufferHandle);
   const device = ctx.device;
   device.pushDeviceStates();
   try {
@@ -3218,35 +3087,51 @@ export function renderSkyScenePass(
   }
 }
 
-/** Render transmission, transparency, and OIT over the opaque result. @internal */
-export function renderTransparentScenePass(
+/** Renders the surfaces that show the scene behind them over the opaque scene. @internal */
+function renderTransmissionScenePass(
   frame: FrameState,
   rgCtx: RGExecuteContext,
-  opaqueChainOutput: Nullable<RGHandle>,
-  sceneColorFramebufferHandle?: RGHandle
+  sceneColorHandle: RGHandle,
+  lightPassFramebufferHandle?: RGHandle
 ): void {
   const { ctx, renderQueue } = frame;
   const device = ctx.device;
-  let framebuffer: Nullable<FrameBuffer>;
-  if (opaqueChainOutput) {
-    // Opaque effects redirect transparent rendering to their chain output.
-    const chainTex = rgCtx.getTexture<Texture2D>(opaqueChainOutput);
-    const depthTex = frame.depthFramebuffer?.getDepthAttachment() as Texture2D;
-    framebuffer = rgCtx.createFramebuffer({
-      width: chainTex.width,
-      height: chainTex.height,
-      colorAttachments: chainTex,
-      depthAttachment: depthTex
-    });
-    // The chain output has no surface MRT attachments.
-    ctx.materialFlags &= ~SURFACE_MRT_FLAGS;
-  } else if (sceneColorFramebufferHandle) {
-    // Continue in the light pass target when no opaque effect ran.
-    framebuffer = rgCtx.getFramebuffer(sceneColorFramebufferHandle);
-  } else {
-    // Scene color already resides in the final framebuffer.
-    framebuffer = ctx.finalFramebuffer;
+  const framebuffer = getSceneColorFramebuffer(frame, rgCtx, sceneColorHandle, lightPassFramebufferHandle);
+  ctx.materialFlags &= ~SURFACE_MRT_FLAGS;
+  device.pushDeviceStates();
+  try {
+    // setFramebuffer may no-op, so reset viewport and scissor explicitly.
+    device.setFramebuffer(framebuffer);
+    device.setViewport(null);
+    device.setScissor(null);
+    _scenePass.transmission = true;
+    _scenePass.clearColor = null;
+    _scenePass.clearDepth = null;
+    _scenePass.clearStencil = null;
+    _scenePass.renderOpaque = true;
+    _scenePass.renderTransparent = false;
+    _scenePass.renderSky = false;
+    _scenePass.render(ctx, null, null, renderQueue);
+  } finally {
+    // Restore shared pass flags before the next graph pass.
+    _scenePass.renderTransparent = true;
+    _scenePass.renderSky = true;
+    _scenePass.transmission = false;
+    device.popDeviceStates();
   }
+}
+
+/** Render transparency and OIT over the opaque result. @internal */
+export function renderTransparentScenePass(
+  frame: FrameState,
+  rgCtx: RGExecuteContext,
+  sceneColorHandle: RGHandle,
+  lightPassFramebufferHandle?: RGHandle
+): void {
+  const { ctx, renderQueue } = frame;
+  const device = ctx.device;
+  const framebuffer = getSceneColorFramebuffer(frame, rgCtx, sceneColorHandle, lightPassFramebufferHandle);
+  ctx.materialFlags &= ~SURFACE_MRT_FLAGS;
   device.pushDeviceStates();
   try {
     // setFramebuffer may no-op, so reset viewport and scissor explicitly.

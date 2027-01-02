@@ -53,7 +53,8 @@ Forgetting this option usually shows up as incorrect bump direction and strength
 <div class="showcase" case="tut-6"></div>
 
 For surfaces such as car paint, brushed metal, velvet, clay and rough metal, the
-[OpenPBR material](en/material-openpbr.md) is more accurate, and can use the same textures.
+[OpenPBR material](en/material-openpbr.md) is more accurate, and can use the same textures. It also makes
+[glass and liquids](en/material-glass.md).
 
 ---
 

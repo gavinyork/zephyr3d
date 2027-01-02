@@ -24,8 +24,9 @@
 | 车漆、上漆的木头、打湿的石头 | 漆面下的颜色会变深、变浓，底层的高光也会被粗糙的漆面模糊 |
 | 布料、灰尘 | 绒毛有自己的颜色，并遮住下面的表面 |
 | 肥皂膜、油膜、烧蓝的钢 | 按薄膜的真实厚度得到颜色，金属上同样有效 |
+| 玻璃、液体、冰 | 磨砂玻璃后的东西贴近时清楚、远处模糊；影子是淡的；可以做窗玻璃、肥皂泡和牛奶，见[玻璃与液体](zh-cn/material-glass.md) |
 
-透明折射和次表面散射不在 `OpenPBRMaterial` 里。玻璃继续用 `PBRMetallicRoughnessMaterial`，皮肤见[皮肤与次表面散射](zh-cn/material-skin.md)。
+次表面散射不在 `OpenPBRMaterial` 里，皮肤见[皮肤与次表面散射](zh-cn/material-skin.md)。
 
 ### 从 glTF 材质换过来
 
@@ -41,6 +42,9 @@
 | `clearcoat`、`clearcoatIntensity`、`clearcoatRoughnessFactor` | `coatWeight`、`coatRoughness` | `coatWeight` 大于 0 就开启，不需要单独的开关 |
 | `sheen`、`sheenColorFactor`、`sheenRoughnessFactor` | `fuzzWeight`、`fuzzColor`、`fuzzRoughness` | 同上 |
 | `iridescence`、`iridescenceFactor`、`iridescenceThicknessMax` | `thinFilmWeight`、`thinFilmThickness` | 厚度的单位是**微米**，不是纳米 |
+| `transmission`、`transmissionFactor` | `transmissionWeight` | 大于 0 就开启，不需要单独的开关 |
+| `thicknessFactor`、`thicknessTexture` | `geometryThickness`、`transmissionTexture` | 贴图通道相同：R 透射的强弱，G 厚度，两张合成一张 |
+| `attenuationColor`、`attenuationDistance` | `transmissionColor`、`transmissionDepth` | `albedoColor` 不再给玻璃染色，颜色都放在 `transmissionColor` 里 |
 
 ## 环境决定了一半的效果
 
@@ -151,6 +155,7 @@
 
 ## 相关
 
+- [玻璃与液体](zh-cn/material-glass.md) —— 同一个材质的透射
 - [网格及材质](zh-cn/mesh-material.md) —— 网格、材质和贴图的基本用法
 - [间接光照](zh-cn/lighting-indirect.md) —— 环境光照与反射
 - [皮肤与次表面散射](zh-cn/material-skin.md) —— 皮肤等光线会透入的表面

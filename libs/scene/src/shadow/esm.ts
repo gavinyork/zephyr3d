@@ -1,10 +1,18 @@
-import type { FrameBuffer, TextureFormat, PBShaderExp, PBInsideFunctionScope } from '@zephyr3d/device';
+import type {
+  BindGroup,
+  FrameBuffer,
+  TextureFormat,
+  PBGlobalScope,
+  PBShaderExp,
+  PBInsideFunctionScope
+} from '@zephyr3d/device';
 import { getPackedShadowMapClearColor, getShadowMapFarthestDepth, ShadowImpl } from './shadow_impl';
 import type { BlitType } from '../blitter';
-import { GaussianBlurBlitter } from '../blitter';
+import { GaussianBlurBlitter, getBlurDirection } from '../blitter';
 import {
   computeShadowMapDepth,
   filterShadowESM,
+  isDeviceDepthShadow,
   ndcToShadowCoord,
   shadowCoordDepthInRange
 } from '../shaders/shadow';
@@ -13,8 +21,10 @@ import { LIGHT_TYPE_POINT } from '../values';
 import type { ShadowMapParams, ShadowMapType } from './shadowmapper';
 import { ShaderHelper } from '../material/shader/helper';
 import { getDevice } from '../app/api';
-import { Vector4, type Nullable } from '@zephyr3d/base';
+import { fetchSampler } from '../utility/misc';
+import { REVERSE_Z, Vector4, type Nullable } from '@zephyr3d/base';
 import { computeShadowBias, computeShadowBiasCSM } from './shader';
+import { getShadowMapReduction, ShadowMapReduceBlitter } from './reduce';
 
 type ESMImplData = {
   blurFramebuffer: Nullable<FrameBuffer>;
@@ -23,12 +33,26 @@ type ESMImplData = {
 
 class BlurBlitter extends GaussianBlurBlitter {
   protected _packFloat = false;
+  protected _negateOutput = false;
   get packFloat() {
     return this._packFloat;
   }
   set packFloat(b) {
     if (this._packFloat !== !!b) {
       this._packFloat = !!b;
+      this.invalidateHash();
+    }
+  }
+  /**
+   * In logarithmic space, whether the filtered exponent is written with its sign changed. The last
+   * pass does so for a map whose depth grows towards the light: its exponents are averaged negated.
+   */
+  get negateOutput() {
+    return this._negateOutput;
+  }
+  set negateOutput(b) {
+    if (this._negateOutput !== !!b) {
+      this._negateOutput = !!b;
       this.invalidateHash();
     }
   }
@@ -58,6 +82,7 @@ class BlurBlitter extends GaussianBlurBlitter {
   ) {
     const that = this;
     const pb = scope.$builder;
+    scope.$l.blurMultiplyVec = getBlurDirection(scope, type, that._phase);
     scope.incrementalGaussian = pb.vec3();
     scope.incrementalGaussian.x = pb.div(1, pb.mul(scope.sigma, Math.sqrt(2 * Math.PI)));
     scope.incrementalGaussian.y = pb.exp(pb.div(-0.5, pb.mul(scope.sigma, scope.sigma)));
@@ -188,7 +213,12 @@ class BlurBlitter extends GaussianBlurBlitter {
       scope.$if(pb.greaterThan(scope.coverageSum, 0.000001), function () {
         this.moment = pb.add(this.maxLogValue, pb.log(pb.div(this.momentSum, this.coverageSum)));
       });
-      return pb.vec4(scope.moment, pb.div(scope.coverageSum, scope.coefficientSum), 0, 1);
+      return pb.vec4(
+        that._negateOutput ? pb.neg(scope.moment) : scope.moment,
+        pb.div(scope.coverageSum, scope.coefficientSum),
+        0,
+        1
+      );
     } else {
       scope.$l.depth = pb.float(1);
       scope.$if(pb.greaterThan(scope.coverageSum, 0.000001), function () {
@@ -206,7 +236,88 @@ class BlurBlitter extends GaussianBlurBlitter {
     }
   }
   protected calcHash() {
-    return `${super.calcHash()}-${Number(this.packFloat)}`;
+    return `${super.calcHash()}-${Number(this.packFloat)}-${Number(this._negateOutput)}`;
+  }
+}
+
+/**
+ * Averages blocks of texels of a shadow map for ESM: the average of their exponents in logarithmic space,
+ * that of their depths otherwise.
+ */
+class ExponentReduceBlitter extends ShadowMapReduceBlitter {
+  private _logSpace = false;
+  private _multiplier = 1;
+  /** Whether the exponents are averaged, which are then written in place of the depth */
+  get logSpace() {
+    return this._logSpace;
+  }
+  set logSpace(val) {
+    if (this._logSpace !== !!val) {
+      this._logSpace = !!val;
+      this.invalidateHash();
+    }
+  }
+  /** What the depth is multiplied by to get the exponent */
+  get multiplier() {
+    return this._multiplier;
+  }
+  set multiplier(val) {
+    this._multiplier = val;
+  }
+  setup(scope: PBGlobalScope, _type: BlitType) {
+    const pb = scope.$builder;
+    if (this._logSpace && pb.shaderKind === 'fragment') {
+      scope.multiplier = pb.float().uniform(0);
+    }
+  }
+  setUniforms(bindGroup: BindGroup) {
+    if (this._logSpace) {
+      bindGroup.setValue('multiplier', this._multiplier);
+    }
+  }
+  filter(
+    scope: PBInsideFunctionScope,
+    type: BlitType,
+    srcTex: PBShaderExp,
+    srcUV: PBShaderExp,
+    srcLayer: PBShaderExp,
+    sampleType: 'float' | 'int' | 'uint'
+  ) {
+    const that = this;
+    const pb = scope.$builder;
+    scope.$l.largest = pb.float(-1e20);
+    scope.$l.sum = pb.float(0);
+    scope.$l.coverage = pb.float(0);
+    this.forEachSample(scope, srcUV, this.factor, (scope, uv) => {
+      scope.$l.texel = that.readTexel(scope, type, srcTex, uv, srcLayer, sampleType);
+      // Texels without a caster count for the coverage only
+      scope.$if(pb.greaterThan(scope.texel.y, 0), function () {
+        this.coverage = pb.add(this.coverage, 1);
+        if (that._logSpace) {
+          // The sum is relative to the largest exponent so far, the exponential of which may overflow
+          this.$l.value = pb.mul(this.texel.x, this.multiplier);
+          this.$l.next = pb.max(this.largest, this.value);
+          this.sum = pb.add(
+            pb.mul(this.sum, pb.exp(pb.sub(this.largest, this.next))),
+            pb.exp(pb.sub(this.value, this.next))
+          );
+          this.largest = this.next;
+        } else {
+          this.sum = pb.add(this.sum, this.texel.x);
+        }
+      });
+    });
+    scope.$l.mean = pb.float(this._logSpace ? 0 : 1);
+    scope.$if(pb.greaterThan(scope.coverage, 0), function () {
+      this.mean = pb.div(this.sum, this.coverage);
+      if (that._logSpace) {
+        this.mean = pb.add(this.largest, pb.log(this.mean));
+      }
+    });
+    return pb.vec4(scope.mean, pb.div(scope.coverage, this.factor * this.factor), 0, 1);
+  }
+  protected calcHash() {
+    return `${super.calcHash()}-${Number(this._logSpace)}`;
   }
 }
 
@@ -227,7 +338,7 @@ export class ESM extends ShadowImpl {
   /** @internal */
   protected _blitterV: BlurBlitter;
   /** @internal */
-  protected _mipmap: boolean;
+  protected _blitterReduce: ExponentReduceBlitter;
   constructor(kernelSize?: number, blurSize?: number, depthScale?: number) {
     super();
     this._blur = true;
@@ -235,9 +346,9 @@ export class ESM extends ShadowImpl {
     this._kernelSize = kernelSize ?? 5;
     this._blurSize = blurSize ?? 1;
     this._logSpace = true;
-    this._mipmap = true;
     this._blitterH = new BlurBlitter('horizonal', this._kernelSize, 4, 1 / 1024);
     this._blitterV = new BlurBlitter('vertical', this._kernelSize, 4, 1 / 1024);
+    this._blitterReduce = new ExponentReduceBlitter();
   }
   resourceDirty() {
     return this._resourceDirty;
@@ -249,17 +360,6 @@ export class ESM extends ShadowImpl {
     if (this._blur !== !!val) {
       this._blur = !!val;
       this._resourceDirty = true;
-    }
-  }
-  get mipmap() {
-    return this._mipmap;
-  }
-  set mipmap(b) {
-    if (this._mipmap !== !!b) {
-      this._mipmap = !!b;
-      if (this._blur) {
-        this._resourceDirty = true;
-      }
     }
   }
   get kernelSize() {
@@ -278,10 +378,17 @@ export class ESM extends ShadowImpl {
     return this._logSpace;
   }
   set logSpace(val) {
-    this._logSpace = !!val;
+    if (this._logSpace !== !!val) {
+      this._logSpace = !!val;
+      this._resourceDirty = true;
+    }
   }
   getType() {
     return 'esm' as const;
+  }
+  /** The pattern they are drawn in would show through the blur of the map */
+  supportsPartialCasters() {
+    return false;
   }
   getShadowMapBorder(_shadowMapParams: ShadowMapParams) {
     return this._blur ? Math.ceil(((this._kernelSize + 1) / 2) * this._blurSize) : 0;
@@ -350,6 +457,16 @@ export class ESM extends ShadowImpl {
     }
     return fb;
   }
+  private getReduction(shadowMapParams: ShadowMapParams) {
+    return getShadowMapReduction(
+      shadowMapParams.shadowMapFramebuffer!.getColorAttachments()[0],
+      this._blurSize
+    );
+  }
+  /** Whether the map that is looked up holds exponents rather than depths */
+  private storesExponents(shadowMapParams: ShadowMapParams) {
+    return this._blur && this._logSpace && shadowMapParams.shadowMap!.format !== 'rgba8unorm';
+  }
   doUpdateResources(shadowMapParams: ShadowMapParams) {
     const implData: ESMImplData = {
       blurFramebuffer: null,
@@ -357,16 +474,18 @@ export class ESM extends ShadowImpl {
     };
     shadowMapParams.implData = implData;
     const colorFormat = this.getShadowMapColorFormat(shadowMapParams)!;
-    const shadowMapWidth = shadowMapParams.shadowMapFramebuffer!.getColorAttachments()[0].width;
-    const shadowMapHeight = shadowMapParams.shadowMapFramebuffer!.getColorAttachments()[0].height;
     if (this._blur) {
+      const shadowMap = shadowMapParams.shadowMapFramebuffer!.getColorAttachments()[0];
+      const reduction = this.getReduction(shadowMapParams);
+      const blurredWidth = shadowMap.width / reduction;
+      const blurredHeight = shadowMap.height / reduction;
       shadowMapParams.implData = {
         blurFramebuffer: this.fetchTemporalFramebuffer(
           true,
           shadowMapParams.lightType,
           shadowMapParams.numShadowCascades,
-          shadowMapWidth,
-          shadowMapHeight,
+          blurredWidth,
+          blurredHeight,
           colorFormat,
           null,
           false
@@ -375,18 +494,21 @@ export class ESM extends ShadowImpl {
           true,
           shadowMapParams.lightType,
           shadowMapParams.numShadowCascades,
-          shadowMapWidth,
-          shadowMapHeight,
+          blurredWidth,
+          blurredHeight,
           colorFormat,
           null,
-          true
+          false
         )
       };
     } else {
       shadowMapParams.implData = null;
     }
     shadowMapParams.shadowMap = this.getShadowMap(shadowMapParams);
-    shadowMapParams.shadowMapSampler = shadowMapParams.shadowMap?.getDefaultSampler(false) ?? null;
+    // The texels of a map of exponents are interpolated by the shader
+    shadowMapParams.shadowMapSampler = this.storesExponents(shadowMapParams)
+      ? fetchSampler('clamp_nearest_nomip')
+      : (shadowMapParams.shadowMap?.getDefaultSampler(false) ?? null);
   }
   postRenderShadowMap(shadowMapParams: ShadowMapParams) {
     if (shadowMapParams.implData) {
@@ -394,17 +516,36 @@ export class ESM extends ShadowImpl {
       const colorAttachment = shadowMapParams.shadowMapFramebuffer!.getColorAttachments()[0];
       const packFloat = colorAttachment.format === 'rgba8unorm';
       const logSpace = this._logSpace && !packFloat;
+      // What passes is the average of exp(k * (occluder - receiver)) with depth that grows away from
+      // the light. Where it grows towards the light, the exponents to average are those of -k.
+      const negate = logSpace && REVERSE_Z && isDeviceDepthShadow(shadowMapParams.lightType);
+      const multiplier = negate ? -this._depthScale : this._depthScale;
+      const reduction = this.getReduction(shadowMapParams);
       this._blitterH.blurSize = this._blurSize / colorAttachment.width;
       this._blitterH.kernelSize = this._kernelSize;
       this._blitterH.logSpace = logSpace;
-      this._blitterH.logSpaceMultiplier = this._depthScale;
+      this._blitterH.logSpaceMultiplier = reduction > 1 ? 1 : multiplier;
       this._blitterH.packFloat = packFloat;
       this._blitterV.blurSize = this._blurSize / colorAttachment.height;
       this._blitterV.kernelSize = this._kernelSize;
       this._blitterV.logSpace = logSpace;
       this._blitterV.logSpaceMultiplier = this._depthScale;
       this._blitterV.packFloat = packFloat;
-      this._blitterH.blit(colorAttachment as any, implData.blurFramebuffer!);
+      this._blitterV.negateOutput = negate;
+      if (reduction > 1) {
+        this._blitterReduce.factor = reduction;
+        this._blitterReduce.logSpace = logSpace;
+        this._blitterReduce.multiplier = multiplier;
+        this._blitterReduce.blit(
+          colorAttachment as any,
+          implData.blurFramebuffer2!,
+          fetchSampler('clamp_nearest_nomip')
+        );
+      }
+      this._blitterH.blit(
+        (reduction > 1 ? implData.blurFramebuffer2!.getColorAttachments()[0] : colorAttachment) as any,
+        implData.blurFramebuffer!
+      );
       this._blitterV.blit(
         implData.blurFramebuffer!.getColorAttachments()[0] as any,
         implData.blurFramebuffer2!
@@ -454,7 +595,7 @@ export class ESM extends ShadowImpl {
   ) {
     const funcNameComputeShadowCSM = 'lib_computeShadowCSM';
     const pb = scope.$builder;
-    const logSpace = this._blur && this._logSpace && shadowMapParams.shadowMap!.format !== 'rgba8unorm';
+    const logSpace = this.storesExponents(shadowMapParams);
     pb.func(
       funcNameComputeShadowCSM,
       [pb.vec4('shadowVertex'), pb.float('NdotL'), pb.int('split')],
@@ -500,7 +641,7 @@ export class ESM extends ShadowImpl {
   ) {
     const funcNameComputeShadow = 'lib_computeShadow';
     const pb = scope.$builder;
-    const logSpace = this._blur && this._logSpace && shadowMapParams.shadowMap!.format !== 'rgba8unorm';
+    const logSpace = this.storesExponents(shadowMapParams);
     pb.func(funcNameComputeShadow, [pb.vec4('shadowVertex'), pb.float('NdotL')], function () {
       if (shadowMapParams.lightType === LIGHT_TYPE_POINT) {
         this.$l.dir = pb.sub(this.shadowVertex.xyz, ShaderHelper.getLightPositionAndRangeForShadow(this).xyz);
@@ -569,7 +710,7 @@ export class ESM extends ShadowImpl {
   /**
    * {@inheritDoc ShadowImpl.computeShadowInMedium}
    *
-   * The receivers' own lookup: the map is prefiltered, so it is a single fetch already.
+   * The receivers' own lookup: the map is prefiltered, so it takes four fetches at most.
    * @override
    */
   computeShadowInMedium(

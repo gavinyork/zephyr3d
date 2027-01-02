@@ -343,6 +343,8 @@ export class CascadedShadowCache {
   readonly frame: Texture2D | Texture2DArray;
   readonly frameFramebuffer: FrameBuffer;
   readonly cascades: CachedCascade[];
+  /** The casters that let a part of the light pass and are still there, see ShadowImpl.partialCasters */
+  readonly partialCasters: Set<SceneNode>;
   private readonly _bytes: number;
   private _disposed: boolean;
   lastUsed: number;
@@ -350,6 +352,7 @@ export class CascadedShadowCache {
     const device = getDevice();
     this.size = size;
     this.numCascades = numCascades;
+    this.partialCasters = new Set();
     this.format = format;
     this.depth = device.createTexture2DArray(format, size, size, numCascades, { mipmapping: false })!;
     this.depth.name = 'CachedShadowMap';

@@ -299,9 +299,11 @@ export class RenderQueue extends Disposable {
   /** @internal */
   private _needSceneColor: boolean;
   private _needSceneDepth: boolean;
+  private _needSceneColorMips: boolean;
+  /** @internal What shows the scene color bent or blurred, see Material.distortsSceneColor */
+  private readonly _sceneColorDistorters: Drawable[];
   private _needHiZNearest: boolean;
   private _needHiZ: boolean;
-  private _needSceneColorWithDepth: boolean;
   /** @internal */
   private _drawTransparent: boolean;
   /** @internal */
@@ -353,9 +355,10 @@ export class RenderQueue extends Disposable {
     this._instanceInfo = new Map();
     this._needSceneColor = false;
     this._needSceneDepth = false;
+    this._needSceneColorMips = false;
+    this._sceneColorDistorters = [];
     this._needHiZNearest = false;
     this._needHiZ = false;
-    this._needSceneColorWithDepth = false;
     this._drawTransparent = false;
     this._objectColorMaps = [new Map()];
     this._objectColorsRegistered = false;
@@ -469,6 +472,22 @@ export class RenderQueue extends Disposable {
   needSceneColor() {
     return this._needSceneColor;
   }
+  /**
+   * Whether a drawable blurs the scene color beyond the levels it always has, see
+   * {@link Material.needSceneColorMips}
+   * @internal
+   */
+  needSceneColorMips() {
+    return this._needSceneColorMips;
+  }
+  /** Whether a drawable shows the scene color bent or blurred, see {@link Material.distortsSceneColor} @internal */
+  distortsSceneColor() {
+    return this._sceneColorDistorters.length > 0;
+  }
+  /** The drawables that do so, see {@link RenderQueue.distortsSceneColor} @internal */
+  get sceneColorDistorters(): readonly Drawable[] {
+    return this._sceneColorDistorters;
+  }
   /** @internal */
   needSceneDepth() {
     return this._needSceneDepth;
@@ -492,10 +511,6 @@ export class RenderQueue extends Disposable {
    */
   needHiZ() {
     return this._needHiZ;
-  }
-  /** @internal */
-  needSceneColorWithDepth() {
-    return this._needSceneColorWithDepth;
   }
   /** Whether this render queue has transparent objects to be drawn */
   get drawTransparent() {
@@ -624,9 +639,10 @@ export class RenderQueue extends Disposable {
     this._itemList.transmission_trans.unlit.push(...newItemLists.transmission_trans.unlit);
     this._needSceneColor ||= queue._needSceneColor;
     this._needSceneDepth ||= queue._needSceneDepth;
+    this._needSceneColorMips ||= queue._needSceneColorMips;
+    this._sceneColorDistorters.push(...queue._sceneColorDistorters);
     this._needHiZNearest ||= queue._needHiZNearest;
     this._needHiZ ||= queue._needHiZ;
-    this._needSceneColorWithDepth ||= queue._needSceneColorWithDepth;
     this._drawTransparent ||= queue._drawTransparent;
     this._sunLight ||= queue._sunLight;
     if (
@@ -665,13 +681,15 @@ export class RenderQueue extends Disposable {
           ? false
           : drawable.getQueueType() === QUEUE_TRANSPARENT;
       const unlit = drawable.isUnlit();
-      const needDepth = !!drawable.needSceneDepth();
-      const transmission = !!drawable.needSceneColor() || needDepth;
+      const transmission = !!drawable.needSceneColor() || !!drawable.needSceneDepth();
       this._needSceneColor ||= transmission;
       this._needSceneDepth ||= drawable.needSceneDepth();
+      this._needSceneColorMips ||= transmission && !!material?.needSceneColorMips();
+      if (transmission && material?.distortsSceneColor()) {
+        this._sceneColorDistorters.push(drawable);
+      }
       this._needHiZNearest ||= !!drawable.needHiZNearest?.();
       this._needHiZ ||= !!drawable.needHiZ?.();
-      this._needSceneColorWithDepth ||= transmission && needDepth;
       this._drawTransparent ||= trans;
       const batchable = drawable.isBatchable();
       if (camera.needsObjectColors()) {
@@ -882,9 +900,10 @@ export class RenderQueue extends Disposable {
     this._waterList = [];
     this._needSceneColor = false;
     this._needSceneDepth = false;
+    this._needSceneColorMips = false;
+    this._sceneColorDistorters.length = 0;
     this._needHiZNearest = false;
     this._needHiZ = false;
-    this._needSceneColorWithDepth = false;
     this._drawTransparent = false;
   }
   /**

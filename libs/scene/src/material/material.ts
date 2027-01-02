@@ -311,6 +311,31 @@ export class Material extends Disposable implements Clonable<Material>, IDisposa
     return false;
   }
   /**
+   * Whether this material blurs the scene color so much that it reads coarser levels of it than
+   * there are for every other material, such as frosted glass does.
+   */
+  needSceneColorMips(): boolean {
+    return false;
+  }
+  /**
+   * Whether the scene color is seen bent or blurred by this material, as through glass. With temporal
+   * anti-aliasing the scene color then is free of the jitter of the camera, which glass that enlarges
+   * the scene makes that of several pixels: look it up by
+   * {@link ShaderHelper.getUnjitteredViewProjectionMatrix}.
+   */
+  distortsSceneColor(): boolean {
+    return false;
+  }
+  /**
+   * How far from its surface this material looks up the scene color at most, in the units of the mesh:
+   * the longest way of the light through the glass. Only as much of the screen as can be seen that way
+   * is anti-aliased for a material that {@link Material.distortsSceneColor}; `Infinity`, the default,
+   * stands for all of it.
+   */
+  getSceneColorReach(): number {
+    return Infinity;
+  }
+  /**
    * Whether this material requires the linear scene depth texture (e.g., for depth-aware effects).
    */
   needSceneDepth(): boolean {
