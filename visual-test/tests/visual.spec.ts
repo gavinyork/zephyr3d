@@ -192,6 +192,8 @@ const REGRESSION_SCENE_NAMES = [
   'shadow-pcss',
   'shadow-vsm',
   'shadow-esm',
+  'shadow-esm-ground',
+  'shadow-esm-ground-point',
   'shadow-csm',
   'shadow-csm-transition',
   'shadow-defaults',

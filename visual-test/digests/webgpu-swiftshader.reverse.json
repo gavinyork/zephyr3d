@@ -1343,10 +1343,32 @@
     "shadow-esm": {
       "accepted": {
         "linux-x64": [
-          "7e64535da5bcc240f70f653be98ac95b"
+          "d6b3dc216922de1f5259a6959b367ebc"
         ],
         "win32-x64": [
-          "7e64535da5bcc240f70f653be98ac95b"
+          "d6b3dc216922de1f5259a6959b367ebc"
+        ]
+      },
+      "size": 512
+    },
+    "shadow-esm-ground": {
+      "accepted": {
+        "linux-x64": [
+          "dbf18d97bfb16bd79292b8ffa5a0db8e"
+        ],
+        "win32-x64": [
+          "dbf18d97bfb16bd79292b8ffa5a0db8e"
+        ]
+      },
+      "size": 512
+    },
+    "shadow-esm-ground-point": {
+      "accepted": {
+        "linux-x64": [
+          "28a558d87b3d31d460e5239715bcdc83"
+        ],
+        "win32-x64": [
+          "28a558d87b3d31d460e5239715bcdc83"
         ]
       },
       "size": 512

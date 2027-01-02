@@ -1,5 +1,6 @@
 import type { TextureFormat, PBInsideFunctionScope, PBShaderExp } from '@zephyr3d/device';
 import { hasDepthChannel } from '@zephyr3d/device';
+import type { Nullable } from '@zephyr3d/base';
 import { DEPTH_FARTHEST, REVERSE_Z } from '@zephyr3d/base';
 import { LIGHT_TYPE_DIRECTIONAL, LIGHT_TYPE_POINT, LIGHT_TYPE_SPOT } from '../values';
 import { decode2HalfFromRGBA, decodeNormalizedFloatFromRGBA, encodeNormalizedFloatToRGBA } from './misc';
@@ -1291,6 +1292,79 @@ export function filterShadowVSM(
   return pb.getGlobalScope()[funcNameFilterShadowVSM](texCoord, ...(cascade ? [cascade] : [])) as PBShaderExp;
 }
 
+/**
+ * Looks up a map of exponents between its texels: how much light reaches the receiver is interpolated, and
+ * not the exponents. Those reach far below where the last of the light is, towards which a soft edge would
+ * fall from a grey to black within a fraction of a texel.
+ *
+ * @param coord - Where to look in the map, a direction for that of a point light
+ * @param exponentAt - Exponent at the receiver for that in the map
+ */
+function interpolateExponentialShadow(
+  scope: PBInsideFunctionScope,
+  coord: PBShaderExp,
+  cube: boolean,
+  cascade: Nullable<PBShaderExp>,
+  exponentAt: (value: PBShaderExp) => PBShaderExp
+) {
+  const pb = scope.$builder;
+  const shadowMap = ShaderHelper.getShadowMap(scope);
+  scope.$l.mapSize = pb.vec2(pb.textureDimensions(shadowMap, 0));
+  if (cube) {
+    // The two axes along the face of the cube, and where the direction meets the face
+    scope.$l.extent = pb.abs(coord);
+    scope.$l.largest = pb.max(pb.max(scope.extent.x, scope.extent.y), scope.extent.z);
+    scope.$l.onFace = pb.div(coord, scope.largest);
+    scope.$l.axisU = pb.vec3(1, 0, 0);
+    scope.$l.axisV = pb.vec3(0, 1, 0);
+    scope
+      .$if(pb.equal(scope.extent.x, scope.largest), function () {
+        this.axisU = pb.vec3(0, 0, 1);
+      })
+      .$elseif(pb.equal(scope.extent.y, scope.largest), function () {
+        this.axisV = pb.vec3(0, 0, 1);
+      });
+    scope.$l.across = pb.vec2(pb.dot(scope.onFace, scope.axisU), pb.dot(scope.onFace, scope.axisV));
+    scope.$l.uv = pb.add(pb.mul(scope.across, 0.5), pb.vec2(0.5));
+  } else {
+    scope.$l.uv = coord;
+  }
+  scope.$l.texel = pb.sub(pb.mul(scope.uv, scope.mapSize), pb.vec2(0.5));
+  scope.$l.corner = pb.floor(scope.texel);
+  scope.$l.f = pb.sub(scope.texel, scope.corner);
+  scope.$l.passed = pb.float(0);
+  scope.$l.coverage = pb.float(0);
+  scope.$for(pb.int('y'), 0, 2, function () {
+    this.$for(pb.int('x'), 0, 2, function () {
+      this.$l.offset = pb.vec2(pb.float(this.x), pb.float(this.y));
+      this.$l.center = pb.div(pb.add(this.corner, this.offset, pb.vec2(0.5)), this.mapSize);
+      if (cube) {
+        this.$l.shift = pb.sub(pb.sub(pb.mul(this.center, 2), pb.vec2(1)), this.across);
+        this.$l.value = pb.textureSampleLevel(
+          shadowMap,
+          pb.add(this.onFace, pb.mul(this.axisU, this.shift.x), pb.mul(this.axisV, this.shift.y)),
+          0
+        ).xy;
+      } else {
+        this.$l.value = (
+          cascade
+            ? pb.textureArraySampleLevel(shadowMap, this.center, cascade, 0)
+            : pb.textureSampleLevel(shadowMap, this.center, 0)
+        ).xy;
+      }
+      this.$l.w = pb.mix(pb.sub(pb.vec2(1), this.f), this.f, this.offset);
+      this.$l.weight = pb.mul(this.w.x, this.w.y, pb.clamp(this.value.y, 0, 1));
+      this.coverage = pb.add(this.coverage, this.weight);
+      this.passed = pb.add(
+        this.passed,
+        pb.mul(this.weight, pb.exp(pb.min(exponentAt(this.value.x as PBShaderExp), 60)))
+      );
+    });
+  });
+  // All of the light passes where there is no caster
+  return pb.add(pb.sub(1, scope.coverage), pb.min(scope.coverage, scope.passed)) as PBShaderExp;
+}
+
 /** @internal */
 export function filterShadowESM(
   scope: PBInsideFunctionScope,
@@ -1311,39 +1385,38 @@ export function filterShadowESM(
       ...(depthBias ? [pb.float('depthBias')] : [])
     ],
     function () {
+      // A map of exponents, which is interpolated here
+      const interpolate = logSpace && shadowMapFormat !== 'rgba8unorm';
+      if (!interpolate) {
+        this.$l.shadowTex =
+          lightType === LIGHT_TYPE_POINT
+            ? pb.textureSampleLevel(ShaderHelper.getShadowMap(this), this.shadowVertex.xyz, 0)
+            : cascade
+              ? pb.textureArraySampleLevel(
+                  ShaderHelper.getShadowMap(this),
+                  this.shadowVertex.xy,
+                  this.cascade,
+                  0
+                )
+              : pb.textureSampleLevel(ShaderHelper.getShadowMap(this), this.shadowVertex.xy, 0);
+        if (shadowMapFormat === 'rgba8unorm') {
+          this.shadowTex.x = decodeNormalizedFloatFromRGBA(this, this.shadowTex);
+        }
+      }
       if (lightType === LIGHT_TYPE_POINT) {
         this.$l.depth = pb.div(
           pb.length(this.shadowVertex.xyz),
           ShaderHelper.getLightPositionAndRangeForShadow(this).w
         );
-        this.$l.shadowTex = pb.textureSampleLevel(ShaderHelper.getShadowMap(this), this.shadowVertex.xyz, 0);
-        if (shadowMapFormat === 'rgba8unorm') {
-          this.shadowTex.x = decodeNormalizedFloatFromRGBA(this, this.shadowTex);
-        }
+      } else if (lightType === LIGHT_TYPE_SPOT) {
+        this.$l.nearFar = ShaderHelper.getShadowCameraParams(this).xy;
+        this.$l.depth = ShaderHelper.nonLinearDepthToLinearNormalized(
+          this,
+          this.shadowVertex.z,
+          this.nearFar
+        );
       } else {
-        if (cascade) {
-          this.$l.shadowTex = pb.textureArraySampleLevel(
-            ShaderHelper.getShadowMap(this),
-            this.shadowVertex.xy,
-            this.cascade,
-            0
-          );
-        } else {
-          this.$l.shadowTex = pb.textureSampleLevel(ShaderHelper.getShadowMap(this), this.shadowVertex.xy, 0);
-        }
-        if (shadowMapFormat === 'rgba8unorm') {
-          this.shadowTex.x = decodeNormalizedFloatFromRGBA(this, this.shadowTex);
-        }
-        if (lightType === LIGHT_TYPE_SPOT) {
-          this.$l.nearFar = ShaderHelper.getShadowCameraParams(this).xy;
-          this.$l.depth = ShaderHelper.nonLinearDepthToLinearNormalized(
-            this,
-            this.shadowVertex.z,
-            this.nearFar
-          );
-        } else {
-          this.$l.depth = this.shadowVertex.z;
-        }
+        this.$l.depth = this.shadowVertex.z;
       }
       const deviceEncoded = isDeviceDepthShadow(lightType);
       if (depthBias) {
@@ -1353,6 +1426,21 @@ export function filterShadowESM(
             : pb.max(0, pb.sub(this.depth, this.depthBias));
       }
       const depthScale = ShaderHelper.getDepthBiasValues(this).z;
+      if (interpolate) {
+        this.$return(
+          interpolateExponentialShadow(
+            this,
+            (lightType === LIGHT_TYPE_POINT ? this.shadowVertex.xyz : this.shadowVertex.xy) as PBShaderExp,
+            lightType === LIGHT_TYPE_POINT,
+            cascade ? (this.cascade as PBShaderExp) : null,
+            (value) =>
+              (REVERSE_Z && deviceEncoded
+                ? pb.sub(pb.mul(depthScale, this.depth), value)
+                : pb.sub(value, pb.mul(depthScale, this.depth))) as PBShaderExp
+          )
+        );
+        return;
+      }
       // ESM expects exp(k * (occluder - receiver)) with depth growing away
       // from the light; device-encoded depth grows towards the light under
       // reverse-Z, so the difference is mirrored.

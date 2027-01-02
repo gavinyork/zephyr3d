@@ -411,7 +411,10 @@ export class ESM extends ShadowImpl {
     return this._logSpace;
   }
   set logSpace(val) {
-    this._logSpace = !!val;
+    if (this._logSpace !== !!val) {
+      this._logSpace = !!val;
+      this._resourceDirty = true;
+    }
   }
   getType() {
     return 'esm' as const;
@@ -507,6 +510,10 @@ export class ESM extends ShadowImpl {
     }
     return reduction;
   }
+  /** Whether the map that is looked up holds exponents rather than depths */
+  private storesExponents(shadowMapParams: ShadowMapParams) {
+    return this._blur && this._logSpace && shadowMapParams.shadowMap!.format !== 'rgba8unorm';
+  }
   doUpdateResources(shadowMapParams: ShadowMapParams) {
     const implData: ESMImplData = {
       blurFramebuffer: null,
@@ -545,7 +552,10 @@ export class ESM extends ShadowImpl {
       shadowMapParams.implData = null;
     }
     shadowMapParams.shadowMap = this.getShadowMap(shadowMapParams);
-    shadowMapParams.shadowMapSampler = shadowMapParams.shadowMap?.getDefaultSampler(false) ?? null;
+    // The texels of a map of exponents are interpolated by the shader
+    shadowMapParams.shadowMapSampler = this.storesExponents(shadowMapParams)
+      ? fetchSampler('clamp_nearest_nomip')
+      : (shadowMapParams.shadowMap?.getDefaultSampler(false) ?? null);
   }
   postRenderShadowMap(shadowMapParams: ShadowMapParams) {
     if (shadowMapParams.implData) {
@@ -632,7 +642,7 @@ export class ESM extends ShadowImpl {
   ) {
     const funcNameComputeShadowCSM = 'lib_computeShadowCSM';
     const pb = scope.$builder;
-    const logSpace = this._blur && this._logSpace && shadowMapParams.shadowMap!.format !== 'rgba8unorm';
+    const logSpace = this.storesExponents(shadowMapParams);
     pb.func(
       funcNameComputeShadowCSM,
       [pb.vec4('shadowVertex'), pb.float('NdotL'), pb.int('split')],
@@ -678,7 +688,7 @@ export class ESM extends ShadowImpl {
   ) {
     const funcNameComputeShadow = 'lib_computeShadow';
     const pb = scope.$builder;
-    const logSpace = this._blur && this._logSpace && shadowMapParams.shadowMap!.format !== 'rgba8unorm';
+    const logSpace = this.storesExponents(shadowMapParams);
     pb.func(funcNameComputeShadow, [pb.vec4('shadowVertex'), pb.float('NdotL')], function () {
       if (shadowMapParams.lightType === LIGHT_TYPE_POINT) {
         this.$l.dir = pb.sub(this.shadowVertex.xyz, ShaderHelper.getLightPositionAndRangeForShadow(this).xyz);
@@ -747,7 +757,7 @@ export class ESM extends ShadowImpl {
   /**
    * {@inheritDoc ShadowImpl.computeShadowInMedium}
    *
-   * The receivers' own lookup: the map is prefiltered, so it is a single fetch already.
+   * The receivers' own lookup: the map is prefiltered, so it takes four fetches at most.
    * @override
    */
   computeShadowInMedium(
