@@ -92,6 +92,25 @@ function leaningBars(scene: Scene) {
   }
 }
 
+/** A light beside the camera, whose highlights specularAntiAliasing widens */
+function sideLight(scene: Scene) {
+  const light = new DirectionalLight(scene);
+  light.intensity = 1;
+  light.castShadow = false;
+  light.lookAt(new Vector3(1, 1.5, 3), Vector3.zero(), Vector3.axisPY());
+}
+
+/** Turns specularAntiAliasing on. In every frame, the harness turns it off once the scene is set up. */
+function antiAliasHighlights(scene: Scene) {
+  scene.rootNode.iterate((node) => {
+    const material = node.isMesh() ? node.material : null;
+    if (material instanceof OpenPBRMaterial || material instanceof PBRMetallicRoughnessMaterial) {
+      material.specularAntiAliasing = true;
+    }
+    return false;
+  });
+}
+
 /** What keeps highlights on bent surfaces from flickering is not to blur what is seen through them */
 export const openPBRTransmissionSpecularAA: VisualScene = {
   name: 'openpbr-transmission-specular-aa',
@@ -100,24 +119,46 @@ export const openPBRTransmissionSpecularAA: VisualScene = {
   setup({ scene, camera }) {
     bareScene(scene);
     leaningBars(scene);
-    const light = new DirectionalLight(scene);
-    light.intensity = 1;
-    light.castShadow = false;
-    light.lookAt(new Vector3(1, 1.5, 3), Vector3.zero(), Vector3.axisPY());
+    sideLight(scene);
     glassGrid(scene, camera, [
       [{}, { geometryThinWalled: true }],
       [{ specularRoughness: 0.1 }, { coatWeight: 1, coatRoughness: 0 }]
     ]);
   },
-  // The harness turns it off once the scene is set up
   onFrame({ scene }) {
-    scene.rootNode.iterate((node) => {
-      const material = node.isMesh() ? node.material : null;
-      if (material instanceof OpenPBRMaterial) {
-        material.specularAntiAliasing = true;
-      }
-      return false;
+    antiAliasHighlights(scene);
+  }
+};
+
+/** The same for the glass of PBRMetallicRoughnessMaterial */
+export const pbrTransmissionSpecularAA: VisualScene = {
+  name: 'pbr-transmission-specular-aa',
+  description:
+    'Balls of PBRMetallicRoughnessMaterial with transmission before leaning bars with specularAntiAliasing, which is on for new materials: a solid one and a hollow one, a rough one and a coated one, with a light from the side of the camera. Pins that the bars are as sharp in the smooth balls as they are without it, up to the outline, while the highlights are wider.',
+  setup({ scene, camera }) {
+    bareScene(scene);
+    leaningBars(scene);
+    sideLight(scene);
+    const radius = 0.46;
+    [
+      { thicknessFactor: radius * 2 },
+      {},
+      { thicknessFactor: radius * 2, roughness: 0.2 },
+      { thicknessFactor: radius * 2, clearcoat: true, clearcoatIntensity: 1, clearcoatRoughnessFactor: 0 }
+    ].forEach((params, i) => {
+      const material = new PBRMetallicRoughnessMaterial();
+      material.metallic = 0;
+      material.roughness = 0;
+      material.transmission = true;
+      material.transmissionFactor = 1;
+      Object.assign(material, params);
+      const ball = new Mesh(scene, new SphereShape({ radius }), material);
+      ball.position.setXYZ((i % 2) - 0.5, 0.5 - (i >> 1), 0);
     });
+    placeCamera(camera, new Vector3(0, 0, 2.6));
+  },
+  onFrame({ scene }) {
+    antiAliasHighlights(scene);
   }
 };
 

@@ -1057,6 +1057,17 @@
       },
       "size": 512
     },
+    "pbr-transmission-specular-aa": {
+      "accepted": {
+        "linux-x64": [
+          "fd5f3b757b2eecbd373b5e305f1f4228"
+        ],
+        "win32-x64": [
+          "fd5f3b757b2eecbd373b5e305f1f4228"
+        ]
+      },
+      "size": 512
+    },
     "physics-drop": {
       "accepted": {
         "linux-x64": [

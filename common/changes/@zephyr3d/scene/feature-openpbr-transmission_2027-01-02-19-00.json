@@ -22,6 +22,11 @@
     },
     {
       "packageName": "@zephyr3d/scene",
+      "comment": "Fixed clear glass made with PBRMetallicRoughnessMaterial or PBRSpecularGlossinessMaterial blurring what is seen through it while specularAntiAliasing was on, as it is for new materials.",
+      "type": "patch"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
       "comment": "Fixed ESM shadows of directional lights, which were too large, had hard edges and left dark patches on surfaces nearby. Thin objects now cast a fainter shadow where the shadow map is coarse: use more cascades or PCF if it gets too faint.",
       "type": "patch"
     },

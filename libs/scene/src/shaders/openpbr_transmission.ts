@@ -1,6 +1,7 @@
 import type { Nullable } from '@zephyr3d/base';
 import type { PBInsideFunctionScope, PBShaderExp } from '@zephyr3d/device';
 import { ShaderHelper } from '../material/shader/helper';
+import { sceneColorFootprint } from './scene_color';
 import { SSR_interleavedGradientNoise } from './ssr';
 
 /** Width of the border of the screen over which refraction fades out, as a share of its height */
@@ -11,8 +12,6 @@ const FOREGROUND_RANGE = 0.005;
 const DEPTH_RADIUS = 1 / 64;
 /** Blur in pixels, as a standard deviation, below which the scene behind is taken to be sharp */
 const SHARP_BLUR = 0.25;
-/** Most texels of the copy of the scene side by side that one pixel is taken to show of it */
-const MAX_FOOTPRINT = 8;
 /** Blur in pixels that stands for none at all */
 const MIN_BLUR = 0.01;
 /** Standard deviation of openPBRSmoothSample in texels: a third of a texel squared for the spline, a twelfth for the texel */
@@ -475,14 +474,7 @@ export function openPBRSceneBehind(
     this.$l.straight = this.Z_openPBRScreenPos(this.worldPos);
     this.$l.uv = exit ? this.Z_openPBRScreenPos(this.exit) : this.straight;
     if (exit) {
-      // Bent surfaces show the scene smaller towards their outline, where it is filtered like any texture
-      this.$l.stepX = pb.mul(pb.dpdx(this.uv), this.size);
-      this.$l.stepY = pb.mul(pb.dpdy(this.uv), this.size);
-      this.$l.footprint = pb.clamp(
-        pb.sqrt(pb.max(pb.dot(this.stepX, this.stepX), pb.dot(this.stepY, this.stepY))),
-        1,
-        MAX_FOOTPRINT
-      );
+      sceneColorFootprint(this, this.uv);
     }
     // The depth has the jitter, as the pixels of this surface do
     this.$l.clip = pb.mul(ShaderHelper.getViewProjectionMatrix(this), pb.vec4(this.worldPos, 1));

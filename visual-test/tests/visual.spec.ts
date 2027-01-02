@@ -188,6 +188,7 @@ const REGRESSION_SCENE_NAMES = [
   'pbr-iridescence',
   'pbr-transmission',
   'pbr-transmission-ambient',
+  'pbr-transmission-specular-aa',
   'sky-atmosphere',
   'shadow-hard',
   'shadow-pcf',

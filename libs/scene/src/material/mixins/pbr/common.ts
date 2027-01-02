@@ -13,6 +13,7 @@ import { Vector4 } from '@zephyr3d/base';
 import type { DrawContext } from '../../../render';
 import { getSheenLUT } from '../../../utility/textures/sheenlut';
 import { evaluateLTCRectLightTerms } from '../../../shaders/ltc_rect';
+import { sceneColorFootprint } from '../../../shaders/scene_color';
 import type { TextureMixinInstanceTypes } from '../texture';
 import { mixinTextureProps } from '../texture';
 import { ShaderHelper } from '../../shader/helper';
@@ -475,6 +476,8 @@ export function mixinPBRCommon<T extends typeof MeshMaterial>(BaseCls: T) {
               pb.float('attenuationDistance')
             ]
           : []),
+        // The roughness without what specularAntiAliasing adds, for what is seen through the surface
+        ...(this.keepsSightRoughness() ? [pb.float('sightRoughness')] : []),
         ...(this.iridescence
           ? [pb.vec4('iridescenceFactor'), pb.vec3('iridescenceFresnel'), pb.vec3('iridescenceF0')]
           : []),
@@ -532,6 +535,9 @@ export function mixinPBRCommon<T extends typeof MeshMaterial>(BaseCls: T) {
             // After the whole calculateCommonData chain, since some light models set the roughness
             // only after calling up to here
             const roughnessFloor = that.calculateGeometricRoughness(this, this.TBN[2]);
+            if (that.keepsSightRoughness()) {
+              this.data.sightRoughness = this.data.roughness;
+            }
             this.data.roughness = pb.max(this.data.roughness, roughnessFloor);
             if (that.clearcoat) {
               this.data.ccFactor.y = pb.max(this.data.ccFactor.y, roughnessFloor);
@@ -653,6 +659,13 @@ export function mixinPBRCommon<T extends typeof MeshMaterial>(BaseCls: T) {
         ctx.renderPass?.type === RENDER_PASS_TYPE_LIGHT &&
         !!ctx.sceneColorTexture
       );
+    }
+    /**
+     * Whether the roughness of the surface is kept beside the one specularAntiAliasing raises it to
+     * where the surface is bent. That is to widen the highlights, not to blur the scene behind.
+     */
+    private keepsSightRoughness() {
+      return this.transmission && this.specularAntiAliasing;
     }
     private needsTransmissionData() {
       return this.transmission || this.needsSSSTransmissionData();
@@ -874,6 +887,7 @@ export function mixinPBRCommon<T extends typeof MeshMaterial>(BaseCls: T) {
       ior: PBShaderExp
     ) {
       const pb = scope.$builder;
+      const that = this;
       const funcName = 'getTransmissionSample';
       pb.func(funcName, [pb.vec2('fragCoord'), pb.float('roughness'), pb.float('ior')], function () {
         this.$l.applyIorToRoughness = pb.mul(
@@ -884,6 +898,13 @@ export function mixinPBRCommon<T extends typeof MeshMaterial>(BaseCls: T) {
           pb.mul(pb.log2(ShaderHelper.getSceneColorTextureSize(this).x), this.applyIorToRoughness),
           SCENE_COLOR_MAX_LOD
         );
+        if (that.keepsSightRoughness()) {
+          // Towards the outline, where the raised roughness is not there to smooth it
+          this.framebufferLod = pb.max(
+            this.framebufferLod,
+            pb.log2(sceneColorFootprint(this, this.fragCoord))
+          );
+        }
         this.$return(
           pb.textureSampleLevel(ShaderHelper.getSceneColorTexture(this), this.fragCoord, this.framebufferLod)
             .rgb
@@ -1529,7 +1550,7 @@ export function mixinPBRCommon<T extends typeof MeshMaterial>(BaseCls: T) {
               this.ggxLutSample.rg,
               this.normal,
               this.viewVec,
-              this.data.roughness,
+              that.keepsSightRoughness() ? this.data.sightRoughness : this.data.roughness,
               this.data.diffuse.rgb,
               this.data.f0.rgb,
               this.data.f90,

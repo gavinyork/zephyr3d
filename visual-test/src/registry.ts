@@ -62,6 +62,7 @@ import {
   openPBRTransmissionShadowSunPCSS,
   openPBRTransmissionSpecularAA,
   openPBRTransmissionSSR,
+  pbrTransmissionSpecularAA,
   openPBRTransmissionTAA,
   openPBRThinWalled,
   openPBRTransmission,
@@ -265,6 +266,7 @@ export const SCENES: VisualScene[] = [
   pbrIridescence,
   pbrTransmission,
   pbrTransmissionAmbient,
+  pbrTransmissionSpecularAA,
   skyAtmosphere,
   // Shadows: one scene per filter.
   shadowHard,
