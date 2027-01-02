@@ -1,0 +1,30 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "OpenPBRMaterial makes glass and liquids as well: set transmissionWeight. What is behind shows through bent by the thickness of the object and, in frosted glass, blurred the more the further away it is; colour deepens with the thickness, as in drinks and bottles. Turn on geometryThinWalled for window panes, light bulbs and soap bubbles, give the inside a cloudy look from mist and ice to juice, milk and opal glass with transmissionScatter, and get the coloured fringes of prisms and crystal with transmissionDispersionScale.",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Glass made with OpenPBRMaterial casts a pale shadow, the paler the clearer it is, with hard, PCF and PCSS shadows, lights up when a light is behind it and lets global illumination into rooms with window panes.",
+      "type": "minor"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Fixed what is seen through glass jittering and shimmering with TAA, for PBRMetallicRoughnessMaterial too.",
+      "type": "patch"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "Fixed ESM shadows of directional lights, which were too large, had hard edges and left dark patches on surfaces nearby. Thin objects now cast a fainter shadow where the shadow map is coarse: use more cascades or PCF if it gets too faint.",
+      "type": "patch"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
+      "comment": "The edges of VSM and ESM shadows are evenly soft instead of falling off in steps, and are softened to all sides with point lights, whichever way the floor or wall faces. These shadows take about half the GPU time they took.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@zephyr3d/scene"
+}

@@ -143,6 +143,9 @@ light.shadow.mode = 'esm';
 The exponential factor should be tuned per scene  
 to avoid overly wide or faint shadow falloff.
 
+Very thin things such as boards and railings cast a fainter shadow where the shadow map is coarse.
+Use cascades, described below, for a finer shadow map nearby, or PCF where it is still too faint.
+
 Parameters:
 
 | Parameter | Description |

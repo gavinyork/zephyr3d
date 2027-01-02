@@ -30,7 +30,7 @@ SSR 代替的是环境光的反射，所以场景必须有环境光。示例用�
 
 `camera.SSR` 只是总开关。像素是否接收 SSR 由材质的 `receiveSSR` 决定（默认 `true`，编辑器中为材质属性 **ReceiveSSR**），并且只对满足以下条件的材质生效：
 
-- 不透明（`blendMode` 为 `'none'`），且不读取场景颜色（折射、透射材质不接收）；
+- 不透明（`blendMode` 为 `'none'`），且不读取场景颜色（折射、透射材质不接收，透过它们看到的表面也还没有加上 SSR 的反射，见[玻璃与液体](zh-cn/material-glass.md#限制)）；
 - 使用 PBR 光照模型：`PBRMetallicRoughnessMaterial`、`PBRSpecularGlossinessMaterial`、`OpenPBRMaterial`、编辑器中的 PBR 蓝图材质和地形。Lambert、Blinn-Phong、无光照材质和草地不接收。
 
 关闭 `receiveSSR` 的表面保留自己的环境反射。如果一帧中可见的表面都不接收 SSR，这一帧会整个跳过 SSR，不产生它的开销。示例面板里的 **Floor receives SSR** 就是在切换地面材质的这个属性：

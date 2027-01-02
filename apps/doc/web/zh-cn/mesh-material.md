@@ -47,7 +47,7 @@ material为该网格的材质。通用材质有 unlit(非光照)、Lambert/Blinn
 <div class="showcase" case="tut-6"></div>
 
 车漆、拉丝金属、天鹅绒、陶土、粗糙金属这类表面，用 [OpenPBR 材质](zh-cn/material-openpbr.md)
-能得到更准确的效果，贴图可以沿用。
+能得到更准确的效果，贴图可以沿用。同一个材质也用来做[玻璃与液体](zh-cn/material-glass.md)。
 
 ## 加载现有材质
 

@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@zephyr3d/editor",
+      "comment": "Add a glass material to the built-in materials: create an instance of openpbr_glass.zmtl for glass, drinks, ice, window panes and soap bubbles, or let an AI agent do so.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@zephyr3d/editor"
+}

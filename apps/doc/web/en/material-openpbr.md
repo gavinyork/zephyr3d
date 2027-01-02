@@ -24,8 +24,9 @@ The six balls are, from left to right and top to bottom, rough gold, brushed ste
 | Car paint, varnished wood, wet stone | The color below the varnish gets darker and richer, and a rough varnish also blurs the highlight of what is below it |
 | Cloth, dust | The fuzz has a color of its own and hides the surface below it |
 | Soap bubbles, oil, blued steel | The colors follow from the real thickness of the film, on metals as well |
+| Glass, liquids, ice | Things behind frosted glass are sharp up close and blurred further away, and the shadow is pale. Also makes window panes, soap bubbles and milk, see [Glass and Liquids](en/material-glass.md) |
 
-Refraction and subsurface scattering are not part of `OpenPBRMaterial`. Keep using `PBRMetallicRoughnessMaterial` for glass; for skin see [Skin and Subsurface Scattering](en/material-skin.md).
+Subsurface scattering is not part of `OpenPBRMaterial`; for skin see [Skin and Subsurface Scattering](en/material-skin.md).
 
 ### Coming from the glTF Material
 
@@ -41,6 +42,9 @@ Color, normal and metallic-roughness maps can be used as they are. What changes 
 | `clearcoat`, `clearcoatIntensity`, `clearcoatRoughnessFactor` | `coatWeight`, `coatRoughness` | On whenever `coatWeight` is above 0, with no separate switch |
 | `sheen`, `sheenColorFactor`, `sheenRoughnessFactor` | `fuzzWeight`, `fuzzColor`, `fuzzRoughness` | The same |
 | `iridescence`, `iridescenceFactor`, `iridescenceThicknessMax` | `thinFilmWeight`, `thinFilmThickness` | The thickness is in **micrometers**, not nanometers |
+| `transmission`, `transmissionFactor` | `transmissionWeight` | On whenever it is above 0, with no separate switch |
+| `thicknessFactor`, `thicknessTexture` | `geometryThickness`, `transmissionTexture` | The same channels, R for the amount of transmission and G for the thickness, in a single texture |
+| `attenuationColor`, `attenuationDistance` | `transmissionColor`, `transmissionDepth` | `albedoColor` no longer tints the glass; all of its color goes into `transmissionColor` |
 
 ## The Surroundings Are Half of the Look
 
@@ -151,6 +155,7 @@ The cost grows with the area of the screen the surface covers and with the numbe
 
 ## See Also
 
+- [Glass and Liquids](en/material-glass.md): the transmission of the same material
 - [Meshes and Materials](en/mesh-material.md): the basics of meshes, materials and textures
 - [Indirect lighting](en/lighting-indirect.md): environment light and reflections
 - [Skin and Subsurface Scattering](en/material-skin.md): skin and other surfaces light shines into
