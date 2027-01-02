@@ -5,6 +5,8 @@ import {
   computeShadowMapDepth,
   filterPartialCubeShadow,
   filterShadowPCF,
+  getPartialCubeShadowShare,
+  getPartialShadowShare,
   ndcToShadowCoord,
   shadowCoordDepthInRange
 } from '../shaders/shadow';
@@ -45,6 +47,9 @@ export class PCFOPT extends ShadowImpl {
   }
   getPartialCasterReach() {
     return 1;
+  }
+  getPartialCasterLookupReach() {
+    return this._kernelSize * 0.5 + 2;
   }
   getParams(out?: Vector4) {
     return (out ?? new Vector4()).setXYZW(this.partialCasters ? 1 : 0, 0, 0, 0);
@@ -147,17 +152,31 @@ export class PCFOPT extends ShadowImpl {
           this.NdotL,
           true
         );
-        this.$if(pb.greaterThan(ShaderHelper.getShadowImplParams(this).x, 0), function () {
-          this.$return(
+        this.$l.shadow = that.sampleShadowMap(
+          shadowMapParams,
+          this,
+          this.dir,
+          this.distance,
+          this.shadowBias
+        );
+        this.$l.partialShare = getPartialCubeShadowShare(
+          this,
+          this.dir,
+          pb.greaterThan(ShaderHelper.getShadowImplParams(this).x, 0)
+        );
+        this.$if(pb.greaterThan(this.partialShare, 0), function () {
+          this.shadow = pb.mix(
+            this.shadow,
             filterPartialCubeShadow(
               this,
               this.dir,
               this.shadowBias,
               withNormal ? (this.worldNormal as PBShaderExp) : undefined
-            )
+            ),
+            this.partialShare
           );
         });
-        this.$return(that.sampleShadowMap(shadowMapParams, this, this.dir, this.distance, this.shadowBias));
+        this.$return(this.shadow);
       } else {
         this.$l.shadowCoord = pb.div(this.shadowVertex, this.shadowVertex.w);
         this.$l.shadowCoord = ndcToShadowCoord(this, this.shadowCoord);
@@ -240,9 +259,15 @@ export class PCFOPT extends ShadowImpl {
       );
     // Casters that let a part of the light pass are drawn in a pattern of 4x4 texels. What repeats
     // every two texels is not seen through the kernels, and what does every four cancels out between
-    // two of them that are two texels apart along both axes.
+    // two of them that are two texels apart along both axes. Away from those casters the two are one.
+    scope.$l.partialShare = getPartialShadowShare(
+      scope,
+      shadowCoord.xy,
+      pb.greaterThan(ShaderHelper.getShadowImplParams(scope).x, 0),
+      split
+    );
     scope.$l.aside = pb.vec4(
-      pb.vec2(pb.div(ShaderHelper.getShadowImplParams(scope).x, ShaderHelper.getShadowCameraParams(scope).z)),
+      pb.vec2(pb.div(scope.partialShare, ShaderHelper.getShadowCameraParams(scope).z)),
       0,
       0
     );

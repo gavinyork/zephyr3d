@@ -186,6 +186,7 @@ export class ShaderHelper {
     normalBiasScales: new Vector4(),
     cascadeTransitions: new Vector4(),
     implParams: new Vector4(),
+    partialRegions: new Float32Array(4 * 4),
     shadowMatrices: new Float32Array(16 * 4),
     shadowStrength: 1,
     envLightStrength: 1,
@@ -413,6 +414,7 @@ export class ShaderHelper {
             pb.vec4('normalBiasScales'),
             pb.vec4('cascadeTransitions'),
             pb.vec4('implParams'),
+            pb.vec4[4]('partialRegions'),
             pb.vec4[16]('shadowMatrices'),
             pb.float('shadowStrength'),
             pb.float('envLightStrength'),
@@ -2109,6 +2111,7 @@ export class ShaderHelper {
     this._lightUniformShadow.normalBiasScales.set(shadowMapParams.normalBiasScales);
     this._lightUniformShadow.cascadeTransitions.set(shadowMapParams.cascadeTransitions);
     shadowMapParams.impl!.getParams(this._lightUniformShadow.implParams);
+    this._lightUniformShadow.partialRegions.set(shadowMapParams.partialRegions);
     this._lightUniformShadow.shadowMatrices.set(shadowMapParams.shadowMatrices);
     this._lightUniformShadow.shadowStrength = light.shadow.shadowStrength;
     this._lightUniformShadow.envLightStrength = this.getEnvLightLuminance(ctx);
@@ -2854,6 +2857,10 @@ export class ShaderHelper {
   /** @internal */
   static getShadowImplParams(scope: PBInsideFunctionScope): PBShaderExp {
     return scope.light.implParams;
+  }
+  /** `ShadowMapParams.partialRegions`, undefined in passes that do not have them @internal */
+  static getPartialShadowRegions(scope: PBInsideFunctionScope): PBShaderExp | undefined {
+    return scope.light.partialRegions;
   }
   /** @internal */
   static getDepthBiasValues(scope: PBInsideFunctionScope): PBShaderExp {

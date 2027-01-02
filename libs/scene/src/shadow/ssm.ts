@@ -6,6 +6,8 @@ import {
   applyShadowDepthBias,
   computeShadowMapDepth,
   filterPartialCubeShadow,
+  getPartialCubeShadowShare,
+  getPartialShadowShare,
   filterPartialShadow,
   ndcToShadowCoord3,
   shadowCoordDepthInRange
@@ -31,6 +33,9 @@ export class SSM extends ShadowImpl {
   }
   getPartialCasterReach() {
     return 2;
+  }
+  getPartialCasterLookupReach() {
+    return 4;
   }
   getParams(out?: Vector4) {
     return (out ?? new Vector4()).setXYZW(this.partialCasters ? 1 : 0, 0, 0, 0);
@@ -96,23 +101,32 @@ export class SSM extends ShadowImpl {
           this.$l.shadowBias = computeShadowBiasCSM(this, this.NdotL, this.split);
           this.shadowCoord.z = applyShadowDepthBias(this, this.shadowCoord.z, this.shadowBias, true);
           const layered = shadowMapParams.shadowMap!.isTexture2DArray();
-          this.$if(pb.greaterThan(ShaderHelper.getShadowImplParams(this).x, 0), function () {
-            this.shadow = filterPartialShadow(this, this.shadowCoord, layered ? this.split : undefined);
-          }).$else(function () {
-            if (layered) {
-              this.shadow = pb.textureArraySampleCompareLevel(
-                ShaderHelper.getShadowMap(this),
-                this.shadowCoord.xy,
-                this.split,
-                this.shadowCoord.z
-              );
-            } else {
-              this.shadow = pb.textureSampleCompareLevel(
-                ShaderHelper.getShadowMap(this),
-                this.shadowCoord.xy,
-                this.shadowCoord.z
-              );
-            }
+          if (layered) {
+            this.shadow = pb.textureArraySampleCompareLevel(
+              ShaderHelper.getShadowMap(this),
+              this.shadowCoord.xy,
+              this.split,
+              this.shadowCoord.z
+            );
+          } else {
+            this.shadow = pb.textureSampleCompareLevel(
+              ShaderHelper.getShadowMap(this),
+              this.shadowCoord.xy,
+              this.shadowCoord.z
+            );
+          }
+          this.$l.partialShare = getPartialShadowShare(
+            this,
+            this.shadowCoord.xy,
+            pb.greaterThan(ShaderHelper.getShadowImplParams(this).x, 0),
+            this.split
+          );
+          this.$if(pb.greaterThan(this.partialShare, 0), function () {
+            this.shadow = pb.mix(
+              this.shadow,
+              filterPartialShadow(this, this.shadowCoord, layered ? this.split : undefined),
+              this.partialShare
+            );
           });
         });
         this.$return(this.shadow);
@@ -149,23 +163,29 @@ export class SSM extends ShadowImpl {
           this.NdotL,
           true
         );
-        this.$if(pb.greaterThan(ShaderHelper.getShadowImplParams(this).x, 0), function () {
-          this.$return(
+        this.$l.shadow = pb.textureSampleCompareLevel(
+          ShaderHelper.getShadowMap(this),
+          this.dir,
+          applyShadowDepthBias(this, this.distance, this.shadowBias, true)
+        );
+        this.$l.partialShare = getPartialCubeShadowShare(
+          this,
+          this.dir,
+          pb.greaterThan(ShaderHelper.getShadowImplParams(this).x, 0)
+        );
+        this.$if(pb.greaterThan(this.partialShare, 0), function () {
+          this.shadow = pb.mix(
+            this.shadow,
             filterPartialCubeShadow(
               this,
               this.dir,
               this.shadowBias,
               withNormal ? (this.worldNormal as PBShaderExp) : undefined
-            )
+            ),
+            this.partialShare
           );
         });
-        this.$return(
-          pb.textureSampleCompareLevel(
-            ShaderHelper.getShadowMap(this),
-            this.dir,
-            applyShadowDepthBias(this, this.distance, this.shadowBias, true)
-          )
-        );
+        this.$return(this.shadow);
       } else {
         this.$l.shadowCoord = pb.div(this.shadowVertex.xyz, this.shadowVertex.w);
         this.$l.shadowCoord = ndcToShadowCoord3(this, this.shadowCoord.xyz);
@@ -192,14 +212,18 @@ export class SSM extends ShadowImpl {
             false
           );
           this.shadowCoord.z = applyShadowDepthBias(this, this.shadowCoord.z, this.shadowBias, true);
-          this.$if(pb.greaterThan(ShaderHelper.getShadowImplParams(this).x, 0), function () {
-            this.shadow = filterPartialShadow(this, this.shadowCoord);
-          }).$else(function () {
-            this.shadow = pb.textureSampleCompareLevel(
-              ShaderHelper.getShadowMap(this),
-              this.shadowCoord.xy,
-              this.shadowCoord.z
-            );
+          this.shadow = pb.textureSampleCompareLevel(
+            ShaderHelper.getShadowMap(this),
+            this.shadowCoord.xy,
+            this.shadowCoord.z
+          );
+          this.$l.partialShare = getPartialShadowShare(
+            this,
+            this.shadowCoord.xy,
+            pb.greaterThan(ShaderHelper.getShadowImplParams(this).x, 0)
+          );
+          this.$if(pb.greaterThan(this.partialShare, 0), function () {
+            this.shadow = pb.mix(this.shadow, filterPartialShadow(this, this.shadowCoord), this.partialShare);
           });
         });
         this.$return(this.shadow);

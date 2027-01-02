@@ -6,6 +6,7 @@ import { LIGHT_TYPE_DIRECTIONAL, LIGHT_TYPE_POINT, LIGHT_TYPE_SPOT } from '../va
 import { decode2HalfFromRGBA, decodeNormalizedFloatFromRGBA, encodeNormalizedFloatToRGBA } from './misc';
 import { ShaderHelper } from '../material/shader/helper';
 import { smoothNoise3D } from './noise';
+import { PARTIAL_SHADOW_FADE } from '../shadow/partial_shadow_region';
 
 /**
  * Whether the shadow-space depth compared by a filter is the device depth
@@ -998,6 +999,97 @@ function findPointBlockerPCSS(
     [
       funcName
     ](dir, compareDepth, searchRadius, tapCount, transitionWidth, matrix, tangent, bitangent, plane, depthParams) as PBShaderExp;
+}
+
+/**
+ * How many texels a position in a shadow map is away from where lookups may read casters that let a
+ * part of the light pass, see `ShadowMapParams.partialRegions`: none or less where they may.
+ *
+ * @param coord - Position in the map
+ * @param partialCasters - Whether there are such casters
+ * @param cascade - Cascade that is looked up
+ */
+function getPartialShadowDistance(
+  scope: PBInsideFunctionScope,
+  coord: PBShaderExp,
+  partialCasters: PBShaderExp,
+  cascade?: PBShaderExp
+) {
+  const pb = scope.$builder;
+  if (!ShaderHelper.getPartialShadowRegions(scope)) {
+    return scope.$choice(partialCasters, pb.float(-1e4), pb.float(1e4)) as PBShaderExp;
+  }
+  const funcName = cascade ? 'lib_getPartialShadowDistance_C' : 'lib_getPartialShadowDistance';
+  pb.func(funcName, [pb.vec2('coord'), ...(cascade ? [pb.int('cascade')] : [])], function () {
+    this.$l.region = ShaderHelper.getPartialShadowRegions(this)!.at(cascade ? this.cascade : 0);
+    this.$l.outside = pb.max(pb.sub(this.region.xy, this.coord), pb.sub(this.coord, this.region.zw));
+    this.$return(pb.mul(pb.max(this.outside.x, this.outside.y), getShadowMapSize(this)));
+  });
+  return pb.getGlobalScope()[funcName](coord, ...(cascade ? [cascade] : [])) as PBShaderExp;
+}
+
+/**
+ * {@link getPartialShadowDistance} in a cube shadow map.
+ *
+ * @param dir - From the light to the receiver
+ */
+function getPartialCubeShadowDistance(
+  scope: PBInsideFunctionScope,
+  dir: PBShaderExp,
+  partialCasters: PBShaderExp
+) {
+  const pb = scope.$builder;
+  const cone = ShaderHelper.getPartialShadowRegions(scope)?.at(0);
+  if (!cone) {
+    return scope.$choice(partialCasters, pb.float(-1e4), pb.float(1e4)) as PBShaderExp;
+  }
+  // A texel spans the largest angle at the center of a face
+  return pb.mul(
+    pb.sub(pb.acos(pb.clamp(pb.dot(pb.normalize(dir), cone.xyz), -1, 1)), cone.w),
+    getShadowMapSize(scope),
+    0.5
+  ) as PBShaderExp;
+}
+
+/** How much of a lookup is widened at a distance from {@link getPartialShadowDistance} */
+function partialShadowShareAt(pb: PBInsideFunctionScope['$builder'], distance: PBShaderExp) {
+  return pb.clamp(pb.sub(1, pb.mul(distance, 1 / PARTIAL_SHADOW_FADE)), 0, 1) as PBShaderExp;
+}
+
+/**
+ * How much of a lookup is widened for casters that let a part of the light pass, see
+ * `ShadowImpl.partialCasters`: all of it, 1, wherever it could read them, and none, 0, some way from
+ * there.
+ *
+ * @param coord - Position in the map
+ * @param partialCasters - Whether there are such casters
+ * @param cascade - Cascade that is looked up
+ * @internal
+ */
+export function getPartialShadowShare(
+  scope: PBInsideFunctionScope,
+  coord: PBShaderExp,
+  partialCasters: PBShaderExp,
+  cascade?: PBShaderExp
+) {
+  return partialShadowShareAt(
+    scope.$builder,
+    getPartialShadowDistance(scope, coord, partialCasters, cascade)
+  );
+}
+
+/**
+ * {@link getPartialShadowShare} in a cube shadow map.
+ *
+ * @param dir - From the light to the receiver
+ * @internal
+ */
+export function getPartialCubeShadowShare(
+  scope: PBInsideFunctionScope,
+  dir: PBShaderExp,
+  partialCasters: PBShaderExp
+) {
+  return partialShadowShareAt(scope.$builder, getPartialCubeShadowDistance(scope, dir, partialCasters));
 }
 
 /**
@@ -2024,11 +2116,12 @@ export function filterShadowPCSS(
       this.$l.PCSSmaxFilterRadius = pb.abs(ShaderHelper.getShadowImplParams(this).w);
       // Negative where casters are drawn with a part of their texels missing, which takes a filter of
       // at least the size of their pattern of 4x4 texels: see ShadowImpl.partialCasters
-      this.$l.PCSSminFilterRadius = this.$choice(
-        pb.lessThan(ShaderHelper.getShadowImplParams(this).w, 0),
-        pb.float(2),
-        pb.float(0)
-      );
+      this.$l.PCSSpartialCasters = pb.lessThan(ShaderHelper.getShadowImplParams(this).w, 0);
+      this.$l.PCSSpartialDistance =
+        lightType === LIGHT_TYPE_POINT
+          ? getPartialCubeShadowDistance(this, this.texCoord.xyz, this.PCSSpartialCasters)
+          : getPartialShadowDistance(this, this.texCoord.xy, this.PCSSpartialCasters, this.cascade);
+      this.$l.PCSSminFilterRadius = pb.mul(partialShadowShareAt(pb, this.PCSSpartialDistance), 2);
       // A negative light radius is a physical source radius in world units rather
       // than a size in texels - see PCSS.physicalLightRadius. Only the cube
       // branch below reads it that way; the search itself spans the whole filter
@@ -2131,12 +2224,17 @@ export function filterShadowPCSS(
           pb.div(pb.div(pb.neg(this.PCSSlightRadius), this.receiverDistance), this.shadowMapTexelSize),
           this.PCSSlightRadius
         );
+        this.$l.filterTexels = pb.min(
+          pb.mul(this.penumbra, this.lightRadiusTexels),
+          this.PCSSmaxFilterRadius
+        );
+        // As far as the filter reaches from here
+        this.PCSSminFilterRadius = pb.mul(
+          partialShadowShareAt(pb, pb.sub(this.PCSSpartialDistance, this.filterTexels)),
+          2
+        );
         this.$l.filterRadius = pb.mul(
-          pb.clamp(
-            pb.mul(this.penumbra, this.lightRadiusTexels),
-            this.PCSSminFilterRadius,
-            pb.max(this.PCSSminFilterRadius, this.PCSSmaxFilterRadius)
-          ),
+          pb.max(this.filterTexels, this.PCSSminFilterRadius),
           this.shadowMapTexelSize
         );
         this.$l.shadow = pb.float(0);
@@ -2153,7 +2251,7 @@ export function filterShadowPCSS(
               pb.add(pb.mul(this.tangent, this.duv.x), pb.mul(this.bitangent, this.duv.y))
             )
           );
-          this.$if(pb.greaterThan(this.PCSSminFilterRadius, 0), function () {
+          this.$if(pb.equal(this.PCSSminFilterRadius, 2), function () {
             this.samplePointDir = snapToCubeShadowPattern(this, this.samplePointDir, this.i);
           });
           this.shadow = pb.add(
@@ -2232,12 +2330,14 @@ export function filterShadowPCSS(
               pb.max(pb.sub(1, this.blocker.x), 0.0001)
             )
           : pb.div(pb.max(pb.sub(this.lightDepth, this.blocker.x), 0), pb.max(this.blocker.x, 0.0001));
+      this.$l.filterTexels = pb.min(pb.mul(this.penumbra, this.PCSSlightRadius), this.PCSSmaxFilterRadius);
+      // As far as the filter reaches from here
+      this.PCSSminFilterRadius = pb.mul(
+        partialShadowShareAt(pb, pb.sub(this.PCSSpartialDistance, this.filterTexels)),
+        2
+      );
       this.$l.filterRadius = pb.mul(
-        pb.clamp(
-          pb.mul(this.penumbra, this.PCSSlightRadius),
-          this.PCSSminFilterRadius,
-          pb.max(this.PCSSminFilterRadius, this.PCSSmaxFilterRadius)
-        ),
+        pb.max(this.filterTexels, this.PCSSminFilterRadius),
         this.shadowMapTexelSize
       );
       this.$l.shadow = pb.float(0);
@@ -2250,7 +2350,7 @@ export function filterShadowPCSS(
           this.filterRadius
         );
         this.sampleCoord = pb.add(this.texCoord.xy, this.duv);
-        this.$if(pb.greaterThan(this.PCSSminFilterRadius, 0), function () {
+        this.$if(pb.equal(this.PCSSminFilterRadius, 2), function () {
           this.sampleCoord = pb.mul(
             pb.add(
               snapToShadowPattern(

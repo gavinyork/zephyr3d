@@ -97,6 +97,11 @@ export class PCSS extends ShadowImpl {
   getShadowMapBorder(_shadowMapParams: ShadowMapParams) {
     return this._lightRadius > 0 ? Math.ceil(Math.max(this._lightRadius, this._maxFilterRadius) + 2) : 0;
   }
+  getPartialCasterLookupReach() {
+    // For the smallest filter, with the way to the nearest texel whose turn it is in the pattern. A
+    // larger one is added to it as it is looked up.
+    return 5;
+  }
   getShadowMapClearColor(shadowMapParams: ShadowMapParams) {
     const colorAttachment = shadowMapParams.shadowMapFramebuffer?.getColorAttachments()[0];
     // Empty texels must read as "farthest" (no blocker): under reverse-Z

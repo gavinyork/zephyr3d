@@ -944,7 +944,8 @@ export class MeshMaterial extends Material implements Clonable<MeshMaterial> {
   }
   /**
    * Whether the current pass draws a shadow map this surface is to leave a partial shadow in, see
-   * {@link MeshMaterial.getShadowOpacity}. False by default.
+   * {@link MeshMaterial.getShadowOpacity}. False by default. Only for materials that
+   * {@link Material.distortsSceneColor}.
    */
   castsPartialShadow(_ctx?: DrawContext): boolean {
     return false;

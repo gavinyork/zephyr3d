@@ -41,6 +41,7 @@ import { getDevice } from '../app/api';
 import { RenderGraphExecutor } from '../render/rendergraph/executor';
 import { ShadowRegion } from './shadow_region';
 import { ShadowCasterBindings } from './shadow_caster_bindings';
+import { computePartialShadowCone, computePartialShadowRegion } from './partial_shadow_region';
 import { warnUnsupported } from '../utility/unsupported';
 import type { SceneNode } from '../scene/scene_node';
 import type { CachedCascade } from './shadow_cache';
@@ -190,6 +191,12 @@ export type ShadowMapParams = {
    */
   cascadeTransitions: Vector4;
   cameraParams: Vector4;
+  /**
+   * Where lookups may read casters that let a part of the light pass, see
+   * {@link computePartialShadowRegion}: four numbers for each cascade, or those of
+   * {@link computePartialShadowCone} for a cube
+   */
+  partialRegions: Float32Array;
   shadowMatrices: Float32Array;
   shadowMapFramebuffer: Nullable<FrameBuffer>;
   shadowMap: Nullable<BaseTexture>;
@@ -1684,6 +1691,7 @@ export class ShadowMapper extends Disposable {
         cascadeTransitions: new Vector4(),
         depthBiasValues: [new Vector4(), new Vector4(), new Vector4(), new Vector4()],
         numShadowCascades: 1,
+        partialRegions: new Float32Array(4 * 4),
         shadowMatrices: new Float32Array(16 * 4),
         shadowMap: null,
         shadowMapSampler: null,
@@ -2062,7 +2070,7 @@ export class ShadowMapper extends Disposable {
     tracker?.update();
     this.updateResources(shadowMapParams, cache?.frameFramebuffer);
     shadowMapParams.shaderHash = this.getShaderHash(shadowMapParams);
-    renderPass.partialCasters = false;
+    renderPass.partialCasters.clear();
     const device = getDevice();
     const fb = shadowMapParams.shadowMapFramebuffer!;
     shadowMapParams.depthClampEnabled = false;
@@ -2415,16 +2423,55 @@ export class ShadowMapper extends Disposable {
         ShadowMapper.releaseCamera(shadowMapRenderCamera);
       }
     }
-    if (cache) {
-      // Those in the cached maps are not drawn every frame
-      cache.partialCasters ||= renderPass.partialCasters;
-    }
-    this._impl!.partialCasters = cache ? cache.partialCasters : renderPass.partialCasters;
+    this.updatePartialCasters(shadowMapParams, renderPass.partialCasters, cache);
+    renderPass.partialCasters.clear();
     if (this._impl!.partialCasters && this._config.normalBias > 0) {
       const scale = 1 + this._impl!.getPartialCasterReach() / this._config.normalBias;
       shadowMapParams.depthBiasValues.forEach((values) => (values.y *= scale));
     }
     this.postRenderShadowMap(shadowMapParams);
+  }
+  /**
+   * Tells the lookups of the map whether and where it holds casters that let a part of the light pass
+   *
+   * @param drawn - Those drawn this frame
+   */
+  private updatePartialCasters(
+    shadowMapParams: ShadowMapParams,
+    drawn: Set<SceneNode>,
+    cache: Nullable<CascadedShadowCache>
+  ) {
+    let casters = drawn;
+    if (cache) {
+      // Those in the cached maps are not drawn every frame, but are where the maps have them
+      casters = cache.partialCasters;
+      drawn.forEach((node) => casters.add(node));
+      casters.forEach((node) => {
+        if (node.disposed || !node.attached) {
+          casters.delete(node);
+        }
+      });
+    }
+    const impl = this._impl!;
+    const reach = impl.getPartialCasterLookupReach();
+    const size = this._config.shadowMapSize;
+    impl.partialCasters = casters.size > 0;
+    if (shadowMapParams.lightType === LIGHT_TYPE_POINT) {
+      const light = this._light.positionAndRange;
+      computePartialShadowCone(casters, light, size, reach, shadowMapParams.partialRegions);
+    } else {
+      for (let i = 0; i < shadowMapParams.numShadowCascades; i++) {
+        computePartialShadowRegion(
+          casters,
+          shadowMapParams.shadowMatrices,
+          i * 16,
+          size,
+          reach,
+          shadowMapParams.partialRegions,
+          i * 4
+        );
+      }
+    }
   }
   /** @internal */
   private applyMode(mode: ShadowMode) {

@@ -741,10 +741,10 @@
     "openpbr-scatter-shadow": {
       "accepted": {
         "linux-x64": [
-          "06f6a1e65a2befa202dd3248e31ddf71"
+          "3a0d9f06173f8141d96e5ba234c28fff"
         ],
         "win32-x64": [
-          "06f6a1e65a2befa202dd3248e31ddf71"
+          "3a0d9f06173f8141d96e5ba234c28fff"
         ]
       },
       "size": 512
@@ -873,10 +873,10 @@
     "openpbr-transmission-lights": {
       "accepted": {
         "linux-x64": [
-          "cbcd817bd9f1542bf67911c39fd0e2e7"
+          "53bf4048e32b98ec5bbb55751e84a862"
         ],
         "win32-x64": [
-          "cbcd817bd9f1542bf67911c39fd0e2e7"
+          "53bf4048e32b98ec5bbb55751e84a862"
         ]
       },
       "size": 512
@@ -884,10 +884,10 @@
     "openpbr-transmission-shadow": {
       "accepted": {
         "linux-x64": [
-          "5bca56676a860942427db7e141375749"
+          "2ab738debdb76aaabf141bee45bdf190"
         ],
         "win32-x64": [
-          "5bca56676a860942427db7e141375749"
+          "2ab738debdb76aaabf141bee45bdf190"
         ]
       },
       "size": 512
@@ -895,10 +895,10 @@
     "openpbr-transmission-shadow-modes": {
       "accepted": {
         "linux-x64": [
-          "991ff4be5cb1da0cef77fbaa762971f4"
+          "2a929d652e4430287cb1386982126cc4"
         ],
         "win32-x64": [
-          "991ff4be5cb1da0cef77fbaa762971f4"
+          "2a929d652e4430287cb1386982126cc4"
         ]
       },
       "size": 512
@@ -906,10 +906,10 @@
     "openpbr-transmission-shadow-sun-pcss": {
       "accepted": {
         "linux-x64": [
-          "0b11bbbddda2b1d9d26585280fedf6b4"
+          "01282a5c4022a2c9a7398bcc2bf9f0da"
         ],
         "win32-x64": [
-          "0b11bbbddda2b1d9d26585280fedf6b4"
+          "01282a5c4022a2c9a7398bcc2bf9f0da"
         ]
       },
       "size": 512

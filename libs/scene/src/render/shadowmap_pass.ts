@@ -8,7 +8,6 @@ import type { Nullable } from '@zephyr3d/base';
 import type { Camera } from '../camera';
 import type { CullDrawnCallback, ShadowCasterFilter } from './cull_visitor';
 import type { SceneNode } from '../scene/scene_node';
-import type { MeshMaterial } from '../material/meshmaterial';
 
 /**
  * Shadow map render pass
@@ -25,7 +24,7 @@ export class ShadowMapPass extends RenderPass {
   /** @internal */
   protected _cullNodes: Nullable<readonly SceneNode[]>;
   /** @internal */
-  protected _partialCasters: boolean;
+  protected readonly _partialCasters: Set<SceneNode>;
   /**
    * Creates an instance of ShadowMapPass
    */
@@ -35,18 +34,15 @@ export class ShadowMapPass extends RenderPass {
     this._casterFilter = null;
     this._casterDrawn = null;
     this._cullNodes = null;
-    this._partialCasters = false;
+    this._partialCasters = new Set();
   }
   /**
-   * Whether any caster drawn since this was last reset lets a part of the light pass, see
+   * The casters drawn since this was last cleared that let a part of the light pass, see
    * `ShadowImpl.partialCasters`.
    * @internal
    */
   get partialCasters() {
     return this._partialCasters;
-  }
-  set partialCasters(val) {
-    this._partialCasters = val;
   }
   /**
    * Picks the casters drawn among those that cast shadows, while a light caching its shadow map
@@ -121,17 +117,14 @@ export class ShadowMapPass extends RenderPass {
       }
       for (const lit of items.transmission.lit) {
         this.drawItemList(lit, ctx, reverseWinding);
-        if (!this._partialCasters) {
-          for (const material of lit.materialList) {
-            if ((material as MeshMaterial).castsPartialShadow?.(ctx)) {
-              this._partialCasters = true;
-              break;
-            }
-          }
-        }
       }
       for (const unlit of items.transmission.unlit) {
         this.drawItemList(unlit, ctx, reverseWinding);
+      }
+      for (const drawable of renderQueue.sceneColorDistorters) {
+        if (drawable.getMaterial()?.castsPartialShadow(ctx)) {
+          this._partialCasters.add(drawable.getNode());
+        }
       }
     }
   }

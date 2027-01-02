@@ -51,6 +51,13 @@ export abstract class ShadowImpl {
     return 0;
   }
   /**
+   * How many texels from its center a lookup widened for {@link partialCasters} reads at most. It is
+   * only widened where it could read them, see `ShadowMapParams.partialRegions`.
+   */
+  getPartialCasterLookupReach() {
+    return 0;
+  }
+  /**
    * Whether casters that let a part of the light pass can leave a partial shadow in the map, see
    * {@link partialCasters}. They cast a solid one otherwise.
    */
