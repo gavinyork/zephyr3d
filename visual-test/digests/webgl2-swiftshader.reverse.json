@@ -1236,10 +1236,10 @@
     "shadow-vsm": {
       "accepted": {
         "linux-x64": [
-          "71de7186ee69ace3a22720ba0d3d61d1"
+          "05097eb156fc3eab4efeb3d9ae82caff"
         ],
         "win32-x64": [
-          "71de7186ee69ace3a22720ba0d3d61d1"
+          "05097eb156fc3eab4efeb3d9ae82caff"
         ]
       },
       "size": 512

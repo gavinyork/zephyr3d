@@ -8,7 +8,7 @@ import type {
 } from '@zephyr3d/device';
 import { getPackedShadowMapClearColor, getShadowMapFarthestDepth, ShadowImpl } from './shadow_impl';
 import type { BlitType } from '../blitter';
-import { Blitter, GaussianBlurBlitter } from '../blitter';
+import { GaussianBlurBlitter } from '../blitter';
 import {
   computeShadowMapDepth,
   filterShadowESM,
@@ -24,6 +24,7 @@ import { getDevice } from '../app/api';
 import { fetchSampler } from '../utility/misc';
 import { REVERSE_Z, Vector4, type Nullable } from '@zephyr3d/base';
 import { computeShadowBias, computeShadowBiasCSM } from './shader';
+import { getShadowMapReduction, ShadowMapReduceBlitter } from './reduce';
 
 type ESMImplData = {
   blurFramebuffer: Nullable<FrameBuffer>;
@@ -239,23 +240,12 @@ class BlurBlitter extends GaussianBlurBlitter {
 }
 
 /**
- * Averages blocks of texels of a shadow map into one texel each, with the same weight for every texel:
- * the average of their exponents in logarithmic space, that of their depths otherwise.
+ * Averages blocks of texels of a shadow map for ESM: the average of their exponents in logarithmic space,
+ * that of their depths otherwise.
  */
-class ReduceBlitter extends Blitter {
-  private _factor = 1;
+class ExponentReduceBlitter extends ShadowMapReduceBlitter {
   private _logSpace = false;
   private _multiplier = 1;
-  /** Texels along each side of a block */
-  get factor() {
-    return this._factor;
-  }
-  set factor(val) {
-    if (this._factor !== val) {
-      this._factor = val;
-      this.invalidateHash();
-    }
-  }
   /** Whether the exponents are averaged, which are then written in place of the depth */
   get logSpace() {
     return this._logSpace;
@@ -294,33 +284,26 @@ class ReduceBlitter extends Blitter {
   ) {
     const that = this;
     const pb = scope.$builder;
-    // From one texel to the next within a block. The blocks are as far apart as the texels written.
-    scope.$l.stepX = pb.div(pb.dpdx(srcUV), this._factor);
-    scope.$l.stepY = pb.div(pb.dpdy(srcUV), this._factor);
     scope.$l.largest = pb.float(-1e20);
     scope.$l.sum = pb.float(0);
     scope.$l.coverage = pb.float(0);
-    scope.$for(pb.int('y'), 0, this._factor, function () {
-      this.$for(pb.int('x'), 0, that._factor, function () {
-        this.$l.offset = pb.sub(pb.vec2(pb.float(this.x), pb.float(this.y)), pb.vec2((that._factor - 1) / 2));
-        this.$l.uv = pb.add(srcUV, pb.mul(this.stepX, this.offset.x), pb.mul(this.stepY, this.offset.y));
-        this.$l.texel = that.readTexel(this, type, srcTex, this.uv, srcLayer, sampleType);
-        // Texels without a caster count for the coverage only
-        this.$if(pb.greaterThan(this.texel.y, 0), function () {
-          this.coverage = pb.add(this.coverage, 1);
-          if (that._logSpace) {
-            // The sum is relative to the largest exponent so far, the exponential of which may overflow
-            this.$l.value = pb.mul(this.texel.x, this.multiplier);
-            this.$l.next = pb.max(this.largest, this.value);
-            this.sum = pb.add(
-              pb.mul(this.sum, pb.exp(pb.sub(this.largest, this.next))),
-              pb.exp(pb.sub(this.value, this.next))
-            );
-            this.largest = this.next;
-          } else {
-            this.sum = pb.add(this.sum, this.texel.x);
-          }
-        });
+    this.forEachSample(scope, srcUV, this.factor, (scope, uv) => {
+      scope.$l.texel = that.readTexel(scope, type, srcTex, uv, srcLayer, sampleType);
+      // Texels without a caster count for the coverage only
+      scope.$if(pb.greaterThan(scope.texel.y, 0), function () {
+        this.coverage = pb.add(this.coverage, 1);
+        if (that._logSpace) {
+          // The sum is relative to the largest exponent so far, the exponential of which may overflow
+          this.$l.value = pb.mul(this.texel.x, this.multiplier);
+          this.$l.next = pb.max(this.largest, this.value);
+          this.sum = pb.add(
+            pb.mul(this.sum, pb.exp(pb.sub(this.largest, this.next))),
+            pb.exp(pb.sub(this.value, this.next))
+          );
+          this.largest = this.next;
+        } else {
+          this.sum = pb.add(this.sum, this.texel.x);
+        }
       });
     });
     scope.$l.mean = pb.float(this._logSpace ? 0 : 1);
@@ -330,15 +313,12 @@ class ReduceBlitter extends Blitter {
         this.mean = pb.add(this.largest, pb.log(this.mean));
       }
     });
-    return pb.vec4(scope.mean, pb.div(scope.coverage, this._factor * this._factor), 0, 1);
+    return pb.vec4(scope.mean, pb.div(scope.coverage, this.factor * this.factor), 0, 1);
   }
   protected calcHash() {
-    return `${this._factor}-${Number(this._logSpace)}`;
+    return `${super.calcHash()}-${Number(this._logSpace)}`;
   }
 }
-
-/** Largest number of texels along each side that are averaged into one ahead of the blur */
-const MAX_REDUCTION = 16;
 
 /** @internal */
 export class ESM extends ShadowImpl {
@@ -357,9 +337,7 @@ export class ESM extends ShadowImpl {
   /** @internal */
   protected _blitterV: BlurBlitter;
   /** @internal */
-  protected _blitterReduce: ReduceBlitter;
-  /** @internal */
-  protected _mipmap: boolean;
+  protected _blitterReduce: ExponentReduceBlitter;
   constructor(kernelSize?: number, blurSize?: number, depthScale?: number) {
     super();
     this._blur = true;
@@ -367,10 +345,9 @@ export class ESM extends ShadowImpl {
     this._kernelSize = kernelSize ?? 5;
     this._blurSize = blurSize ?? 1;
     this._logSpace = true;
-    this._mipmap = true;
     this._blitterH = new BlurBlitter('horizonal', this._kernelSize, 4, 1 / 1024);
     this._blitterV = new BlurBlitter('vertical', this._kernelSize, 4, 1 / 1024);
-    this._blitterReduce = new ReduceBlitter();
+    this._blitterReduce = new ExponentReduceBlitter();
   }
   resourceDirty() {
     return this._resourceDirty;
@@ -382,17 +359,6 @@ export class ESM extends ShadowImpl {
     if (this._blur !== !!val) {
       this._blur = !!val;
       this._resourceDirty = true;
-    }
-  }
-  get mipmap() {
-    return this._mipmap;
-  }
-  set mipmap(b) {
-    if (this._mipmap !== !!b) {
-      this._mipmap = !!b;
-      if (this._blur) {
-        this._resourceDirty = true;
-      }
     }
   }
   get kernelSize() {
@@ -490,25 +456,11 @@ export class ESM extends ShadowImpl {
     }
     return fb;
   }
-  /**
-   * How many texels along each side of the shadow map become one in the blurred map, a power of two.
-   *
-   * The blur takes a few samples that are its radius apart, each of which has to stand for everything up
-   * to the next: a single texel for each makes as many steps of a soft edge as there are samples. And the
-   * blurred map has no detail that is finer than that, so that it does not need more texels either.
-   */
   private getReduction(shadowMapParams: ShadowMapParams) {
-    const shadowMap = shadowMapParams.shadowMapFramebuffer!.getColorAttachments()[0];
-    if (shadowMap.format === 'rgba8unorm') {
-      return 1;
-    }
-    // The faces of a cube are twice as wide in the units the blur is measured in
-    const spacing = shadowMapParams.lightType === LIGHT_TYPE_POINT ? this._blurSize / 2 : this._blurSize;
-    let reduction = 1;
-    while (reduction < spacing && reduction < MAX_REDUCTION && shadowMap.width % (reduction * 2) === 0) {
-      reduction *= 2;
-    }
-    return reduction;
+    return getShadowMapReduction(
+      shadowMapParams.shadowMapFramebuffer!.getColorAttachments()[0],
+      this._blurSize
+    );
   }
   /** Whether the map that is looked up holds exponents rather than depths */
   private storesExponents(shadowMapParams: ShadowMapParams) {

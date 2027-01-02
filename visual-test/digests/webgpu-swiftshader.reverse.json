@@ -1423,10 +1423,10 @@
     "shadow-vsm": {
       "accepted": {
         "linux-x64": [
-          "698a8e6b54f9d90eadde6cf427afdb8c"
+          "527bcf14c2ace344fdfbd01c33e722d8"
         ],
         "win32-x64": [
-          "698a8e6b54f9d90eadde6cf427afdb8c"
+          "527bcf14c2ace344fdfbd01c33e722d8"
         ]
       },
       "size": 512
