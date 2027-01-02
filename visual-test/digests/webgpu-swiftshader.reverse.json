@@ -925,6 +925,17 @@
       },
       "size": 512
     },
+    "openpbr-transmission-ssr": {
+      "accepted": {
+        "linux-x64": [
+          "af0e896573ba408015c0e3f37712cb7e"
+        ],
+        "win32-x64": [
+          "af0e896573ba408015c0e3f37712cb7e"
+        ]
+      },
+      "size": 512
+    },
     "openpbr-transmission-taa": {
       "accepted": {
         "linux-x64": [

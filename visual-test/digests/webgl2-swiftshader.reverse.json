@@ -760,6 +760,17 @@
       },
       "size": 512
     },
+    "openpbr-transmission-ssr": {
+      "accepted": {
+        "linux-x64": [
+          "9496a45651dd41fbfe5f32eb3ed9c7ff"
+        ],
+        "win32-x64": [
+          "9496a45651dd41fbfe5f32eb3ed9c7ff"
+        ]
+      },
+      "size": 512
+    },
     "openpbr-transmission-taa": {
       "accepted": {
         "linux-x64": [

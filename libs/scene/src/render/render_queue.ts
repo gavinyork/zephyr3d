@@ -304,7 +304,6 @@ export class RenderQueue extends Disposable {
   private readonly _sceneColorDistorters: Drawable[];
   private _needHiZNearest: boolean;
   private _needHiZ: boolean;
-  private _needSceneColorWithDepth: boolean;
   /** @internal */
   private _drawTransparent: boolean;
   /** @internal */
@@ -360,7 +359,6 @@ export class RenderQueue extends Disposable {
     this._sceneColorDistorters = [];
     this._needHiZNearest = false;
     this._needHiZ = false;
-    this._needSceneColorWithDepth = false;
     this._drawTransparent = false;
     this._objectColorMaps = [new Map()];
     this._objectColorsRegistered = false;
@@ -514,10 +512,6 @@ export class RenderQueue extends Disposable {
   needHiZ() {
     return this._needHiZ;
   }
-  /** @internal */
-  needSceneColorWithDepth() {
-    return this._needSceneColorWithDepth;
-  }
   /** Whether this render queue has transparent objects to be drawn */
   get drawTransparent() {
     return this._drawTransparent;
@@ -649,7 +643,6 @@ export class RenderQueue extends Disposable {
     this._sceneColorDistorters.push(...queue._sceneColorDistorters);
     this._needHiZNearest ||= queue._needHiZNearest;
     this._needHiZ ||= queue._needHiZ;
-    this._needSceneColorWithDepth ||= queue._needSceneColorWithDepth;
     this._drawTransparent ||= queue._drawTransparent;
     this._sunLight ||= queue._sunLight;
     if (
@@ -688,8 +681,7 @@ export class RenderQueue extends Disposable {
           ? false
           : drawable.getQueueType() === QUEUE_TRANSPARENT;
       const unlit = drawable.isUnlit();
-      const needDepth = !!drawable.needSceneDepth();
-      const transmission = !!drawable.needSceneColor() || needDepth;
+      const transmission = !!drawable.needSceneColor() || !!drawable.needSceneDepth();
       this._needSceneColor ||= transmission;
       this._needSceneDepth ||= drawable.needSceneDepth();
       this._needSceneColorMips ||= transmission && !!material?.needSceneColorMips();
@@ -698,7 +690,6 @@ export class RenderQueue extends Disposable {
       }
       this._needHiZNearest ||= !!drawable.needHiZNearest?.();
       this._needHiZ ||= !!drawable.needHiZ?.();
-      this._needSceneColorWithDepth ||= transmission && needDepth;
       this._drawTransparent ||= trans;
       const batchable = drawable.isBatchable();
       if (camera.needsObjectColors()) {
@@ -913,7 +904,6 @@ export class RenderQueue extends Disposable {
     this._sceneColorDistorters.length = 0;
     this._needHiZNearest = false;
     this._needHiZ = false;
-    this._needSceneColorWithDepth = false;
     this._drawTransparent = false;
   }
   /**

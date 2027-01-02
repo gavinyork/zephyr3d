@@ -30,7 +30,7 @@ The parameters below make sense once these steps are clear:
 
 `camera.SSR` is the master switch. Whether a pixel receives SSR is decided by its material's `receiveSSR` (default `true`, the **ReceiveSSR** material property in the editor), and only for materials that are:
 
-- opaque (`blendMode` is `'none'`) and do not read the scene color (refractive and transmissive materials do not receive it, and surfaces seen through them do not have the reflections of SSR yet, see [Glass and Liquids](en/material-glass.md#limits));
+- opaque (`blendMode` is `'none'`) and do not read the scene color (refractive and transmissive materials do not receive it, and do not show up in the reflections of other surfaces);
 - shaded with a PBR lighting model: `PBRMetallicRoughnessMaterial`, `PBRSpecularGlossinessMaterial`, `OpenPBRMaterial`, the editor's PBR blueprint materials and terrain. Lambert, Blinn-Phong, unlit and grass materials do not receive it.
 
 A surface with `receiveSSR` off keeps its own environment reflection. In a frame where no visible surface receives SSR, SSR is skipped altogether and costs nothing. **Floor receives SSR** in the example's panel switches this property of the floor material:

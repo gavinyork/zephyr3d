@@ -17,6 +17,11 @@
     },
     {
       "packageName": "@zephyr3d/scene",
+      "comment": "With SSR on, smooth and metal surfaces keep their reflections when seen through glass or water instead of turning dark, glass no longer punches holes into the reflections on the floor, and the scene is not drawn a second time for it any more. Glass and water are now drawn after the effects on opaque objects: in custom render pipelines the modules SceneColorGrab and TransmissionDepthForSSR are gone, use OpaqueEffects and Transmission to insert your own before or after them.",
+      "type": "patch"
+    },
+    {
+      "packageName": "@zephyr3d/scene",
       "comment": "Fixed ESM shadows of directional lights, which were too large, had hard edges and left dark patches on surfaces nearby. Thin objects now cast a fainter shadow where the shadow map is coarse: use more cascades or PCF if it gets too faint.",
       "type": "patch"
     },

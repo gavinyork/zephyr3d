@@ -129,9 +129,7 @@ function createOptions(overrides: Partial<ForwardPlusOptions> = {}): ForwardPlus
     ssrCalcThickness: false,
     gpuPicking: false,
     needSceneColor: false,
-    needSceneColorWithDepth: false,
     needSceneColorMips: false,
-    needsTransmissionDepthForSSR: false,
     sss: false,
     postSSS: false,
     sssProfileId: false,
@@ -212,10 +210,10 @@ describe('Forward+ render graph builder', () => {
       order: ['ClusterLights', 'ShadowMaps', 'DepthPrepass']
     },
     {
-      pass: 'SceneColorGrab',
+      pass: 'TransmissionPass',
       on: { needSceneColor: true },
       off: { needSceneColor: false },
-      order: ['DepthPrepass', 'SceneColorGrab', 'LightPass']
+      order: ['LightPass', 'SkyPass', 'TransmissionPass', 'TransparentPass', 'TransmissionDepth']
     }
   ] as {
     pass: string;
@@ -234,116 +232,6 @@ describe('Forward+ render graph builder', () => {
       expect(compileForwardPlusPassNames(createOptions(off), offQueue)).not.toContain(pass);
     }
   );
-
-  test('inserts SSR transmission depth before LightPass and omits late TransmissionDepth', () => {
-    const passNames = compileForwardPlusPassNames(
-      createOptions({
-        hiZ: true,
-        needSceneColor: true,
-        ssr: true,
-        needsTransmissionDepthForSSR: true
-      })
-    );
-
-    expect(passNames).toContain('DepthPrepass');
-    expect(passNames).toContain('TransmissionDepthForSSR');
-    expect(passNames).toContain('HiZ');
-    expect(passNames).toContain('LightPass');
-    expect(passNames).not.toContain('TransmissionDepth');
-    expect(passNames.indexOf('DepthPrepass')).toBeLessThan(passNames.indexOf('TransmissionDepthForSSR'));
-    expect(passNames.indexOf('TransmissionDepthForSSR')).toBeLessThan(passNames.indexOf('HiZ'));
-    expect(passNames.indexOf('HiZ')).toBeLessThan(passNames.indexOf('LightPass'));
-    expect(passNames.indexOf('TransmissionDepthForSSR')).toBeLessThan(passNames.indexOf('LightPass'));
-  });
-
-  test('keeps TransmissionDepth after LightPass when SSR scene-color materials also need depth', () => {
-    const passNames = compileForwardPlusPassNames(
-      createOptions({
-        needSceneColor: true,
-        needSceneColorWithDepth: true,
-        ssr: true,
-        needsTransmissionDepthForSSR: false
-      })
-    );
-
-    expect(passNames).not.toContain('TransmissionDepthForSSR');
-    expect(passNames).toContain('TransmissionDepth');
-    expect(passNames.indexOf('LightPass')).toBeLessThan(passNames.indexOf('TransmissionDepth'));
-    expect(passNames.indexOf('TransmissionDepth')).toBeLessThan(passNames.indexOf('Blit'));
-  });
-
-  test('models TransmissionDepthForSSR as a versioned write consumed by later depth readers', () => {
-    const { graph, backbuffer } = buildForwardPlusGraphForTest(
-      createOptions({
-        needSceneColor: true,
-        ssr: true,
-        hiZ: true,
-        needsTransmissionDepthForSSR: true
-      })
-    );
-    graph.compile([backbuffer]);
-
-    const transmissionPass = graph.passes.find((pass) => pass.name === 'TransmissionDepthForSSR')!;
-    expect(transmissionPass).toBeDefined();
-    const depthRead = transmissionPass.reads.find((res) => res.name === 'linearDepth');
-    expect(depthRead).toBeDefined();
-    const depthWrite = transmissionPass.writes.find((res) => res.physicalId === depthRead!.physicalId);
-    expect(depthWrite).toBeDefined();
-    // Later depth readers consume the post-transmission version, giving them a
-    // real data dependency instead of relying on the ordering token.
-    for (const passName of ['HiZ', 'LightPass']) {
-      const pass = graph.passes.find((p) => p.name === passName)!;
-      expect(pass.reads).toContain(depthWrite);
-      expect(pass.reads).not.toContain(depthRead);
-    }
-  });
-
-  test('derives SSR transmission depth prepass only when scene-color materials do not need depth', () => {
-    const scene = {
-      gi: { screenResolve: 'off' },
-      env: {
-        light: {
-          envLight: {
-            hasRadiance: () => true
-          }
-        }
-      }
-    };
-    const camera = {
-      SSR: true,
-      SSS: false,
-      postSSS: false,
-      TAA: false,
-      motionBlur: false,
-      ssrTemporal: false,
-      ssrCalcThickness: false,
-      HiZ: false,
-      needsObjectColors: () => false
-    };
-    const baseRenderQueue = {
-      needSceneColor: () => true,
-      needHiZNearest: () => false,
-      // SSR runs only when the frame draws a surface that receives it
-      itemList: {
-        opaque: { lit: [{ materialList: new Set([{ isSSRReceiver: () => true }]) }], unlit: [] }
-      }
-    };
-
-    expect(
-      deriveForwardPlusOptions(scene as any, camera as any, 'webgpu', {
-        ...baseRenderQueue,
-        needSceneColorWithDepth: () => false,
-        needSceneColorMips: () => false
-      } as any).needsTransmissionDepthForSSR
-    ).toBe(true);
-    expect(
-      deriveForwardPlusOptions(scene as any, camera as any, 'webgpu', {
-        ...baseRenderQueue,
-        needSceneColorWithDepth: () => true,
-        needSceneColorMips: () => false
-      } as any).needsTransmissionDepthForSSR
-    ).toBe(false);
-  });
 
   test('does not enable SSS for non-opaque-only SSS materials', () => {
     const scene = {
@@ -371,7 +259,6 @@ describe('Forward+ render graph builder', () => {
     const emptyBundle = { lit: [], unlit: [] };
     const renderQueue = {
       needSceneColor: () => false,
-      needSceneColorWithDepth: () => false,
       needSceneColorMips: () => false,
       needHiZNearest: () => false,
       itemList: {
@@ -413,7 +300,6 @@ describe('Forward+ render graph builder', () => {
     const emptyBundle = { lit: [], unlit: [] };
     const renderQueue = {
       needSceneColor: () => false,
-      needSceneColorWithDepth: () => false,
       needSceneColorMips: () => false,
       needHiZNearest: () => false,
       itemList: {
@@ -474,8 +360,7 @@ describe('Forward+ render graph builder', () => {
         ssr: true,
         sceneNormal: true,
         sceneRoughness: true,
-        needSceneColor: true,
-        needSceneColorWithDepth: true
+        needSceneColor: true
       }),
       {},
       {
@@ -580,7 +465,6 @@ describe('Forward+ render graph builder', () => {
     };
     const renderQueue = {
       needSceneColor: () => false,
-      needSceneColorWithDepth: () => false,
       needSceneColorMips: () => false,
       needHiZNearest: () => false,
       itemList: { opaque: { lit: [], unlit: [] } }
@@ -1007,13 +891,22 @@ describe('Forward+ transparent-layer post effect chain', () => {
   });
 });
 
-describe('SceneColorGrab pass (P2)', () => {
-  test('LightPass reads the grab output', () => {
+describe('TransmissionPass', () => {
+  const findPass = (graph: RenderGraph, name: string) => graph.passes.find((pass) => pass.name === name)!;
+  const names = (resources: readonly { name: string }[]) => resources.map((res) => res.name);
+
+  test('copies the scene and draws over it', () => {
     const { graph, backbuffer } = buildForwardPlusGraphForTest(createOptions({ needSceneColor: true }));
     graph.compile([backbuffer]);
-    const lightPass = graph.passes.find((pass) => pass.name === 'LightPass');
 
-    expect(lightPass?.reads.map((res) => res.name)).toContain('sceneColorCopy');
+    // The light pass draws the opaque scene alone, whatever shows it afterwards
+    const lightPass = findPass(graph, 'LightPass');
+    expect(names([...lightPass.reads, ...lightPass.writes])).not.toContain('sceneColorCopy');
+    const pass = findPass(graph, 'TransmissionPass');
+    expect(names(pass.writes)).toContain('sceneColorCopy');
+    expect(names(pass.writes).some((name) => name.startsWith('sceneColor@'))).toBe(true);
+    // The transparent surfaces after it read the copy too
+    expect(names(findPass(graph, 'TransparentPass').reads)).toContain('sceneColorCopy');
   });
 
   test('the copy has coarser levels only where a surface blurs the scene that much', () => {
@@ -1021,9 +914,7 @@ describe('SceneColorGrab pass (P2)', () => {
       const { graph } = buildForwardPlusGraphForTest(
         createOptions({ needSceneColor: true, needSceneColorMips })
       );
-      const copy = graph.passes
-        .find((pass) => pass.name === 'LightPass')
-        ?.reads.find((res) => res.name === 'sceneColorCopy');
+      const copy = findPass(graph, 'TransmissionPass').writes.find((res) => res.name === 'sceneColorCopy');
       return (copy?.desc as RGTextureDesc | undefined)?.mipLevels;
     };
 
@@ -1032,34 +923,76 @@ describe('SceneColorGrab pass (P2)', () => {
     expect(levels(true)).toBe(10);
   });
 
-  test('a copy that is anti-aliased on its own leaves the grabbed scene to draw on in', () => {
+  test('shows the scene with the reflections in screen space in it, and keeps out of their way', () => {
+    const compositor = new Compositor();
+    compositor.appendPostEffect(new SSR());
+    const { graph, backbuffer } = buildForwardPlusGraphForTest(
+      createOptions({
+        needSceneColor: true,
+        ssr: true,
+        hiZ: true,
+        sceneNormal: true,
+        sceneRoughness: true,
+        fogPresents: true
+      }),
+      {},
+      {
+        compositor,
+        SSR: true,
+        camera: { ssrTemporal: false, ssrBlurScale: 0, ssrBlurKernelSize: 0 }
+      }
+    );
+    const order = graph.compile([backbuffer]).orderedPasses.map((pass) => pass.name);
+
+    expect(order.indexOf('PostEffect:SSR')).toBeLessThan(order.indexOf('TransmissionPass'));
+    const reflected = findPass(graph, 'PostEffect:SSR').writes.find((res) =>
+      res.name.startsWith('PostEffect:SSR:out')
+    );
+    expect(reflected).toBeDefined();
+    expect(findPass(graph, 'TransmissionPass').reads).toContain(reflected);
+    // The rays see neither the fog nor the depth of the surfaces the scene shows through
+    expect(names(findPass(graph, 'SSR:Resolve').reads)).toContain('sceneColorNoFog');
+    expect(order.indexOf('TransmissionDepth')).toBeGreaterThan(order.indexOf('TransmissionPass'));
+  });
+
+  test('a copy that is anti-aliased on its own keeps a history', () => {
     const allocator: RGTextureAllocator<any> = { allocate: () => ({}), release: () => {}, retain: () => {} };
     const historyManager = new HistoryResourceManager(allocator);
-    const build = (distortsSceneColor: boolean) => {
+    const reads = (distortsSceneColor: boolean) => {
       const { graph, backbuffer } = buildForwardPlusGraphForTest(
         createOptions({ needSceneColor: true, motionVectors: true }),
         { distortsSceneColor },
         { camera: { TAA: true, getHistoryResourceManager: () => historyManager } }
       );
       graph.compile([backbuffer]);
-      const pass = (name: string) => graph.passes.find((pass) => pass.name === name);
-      return {
-        written: pass('LightPass')!.writes.map((res) => res.name),
-        read: pass('TransparentPass')!.reads.map((res) => res.name)
-      };
+      return names(findPass(graph, 'TransmissionPass').reads);
     };
 
-    const stable = build(true);
-    expect(stable.written).not.toContain('sceneColor');
-    expect(stable.written.some((name) => name.startsWith('sceneColorGrab@'))).toBe(true);
-    // What is drawn after sees the anti-aliased copy, not the one with the glass in it
-    expect(stable.written).toContain('sceneColorCopy');
-    expect(stable.read).toContain('sceneColorCopy');
-    expect(stable.read).not.toContain('sceneColorGrab');
+    expect(reads(true)).toContain('motionVector');
+    expect(reads(false)).not.toContain('motionVector');
+  });
 
-    const plain = build(false);
-    expect(plain.written).toContain('sceneColor');
-    expect(plain.written).not.toContain('sceneColorCopy');
+  test('draws into the final framebuffer directly only where the scene can be copied off it', () => {
+    const draws = (format: string, isTexture2D = true) => {
+      const depth = { uid: 1, width: 1920, height: 1080, format: 'd24s8', isTexture2D: () => true };
+      const { graph, backbuffer } = buildForwardPlusGraphForTest(
+        createOptions({ needSceneColor: true }),
+        {},
+        {
+          finalFramebuffer: {
+            getDepthAttachment: () => depth,
+            getColorAttachments: () => [{ format, isTexture2D: () => isTexture2D }]
+          }
+        }
+      );
+      graph.compile([backbuffer]);
+      return names(findPass(graph, 'LightPass').writes).some((name) => name.startsWith('backbuffer@'));
+    };
+
+    // The mock context renders in rgba8unorm
+    expect(draws('rgba8unorm')).toBe(true);
+    expect(draws('rgba16f')).toBe(false);
+    expect(draws('rgba8unorm', false)).toBe(false);
   });
 });
 
@@ -1473,11 +1406,9 @@ describe('Forward+ pipeline customization', () => {
   });
 
   test.each([
-    // The grab pass renders the refraction background only while the light pass writes no
-    // surface targets; otherwise the light pass copies it off its own target.
-    ['SceneColorGrab', createOptions({ shadowMask: true, needSceneColor: true })],
+    ['TransmissionPass', createOptions({ shadowMask: true, needSceneColor: true })],
     ['SSSProfile', createOptions({ shadowMask: true, sss: true, sceneNormal: true })]
-  ])('pre-light scene pass %s reads ShadowMask before rendering a shaded scene copy', (passName, options) => {
+  ])('%s, which shades surfaces apart from the light pass, reads ShadowMask', (passName, options) => {
     const { graph } = buildForwardPlusGraphForTest(options, {
       needSceneColor: options.needSceneColor,
       shadowedLights: [{}]

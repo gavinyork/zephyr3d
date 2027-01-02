@@ -18,7 +18,7 @@
 渲染图不是手写的，而是由一条**管线**（`RenderPipeline`）里的一串**模块**
 （`RenderModule`）各自贡献 pass 组装出来的。
 
-默认管线由 `createForwardPlusPipeline()` 构造，包含 17 个模块，按此顺序：
+默认管线由 `createForwardPlusPipeline()` 构造，包含 21 个模块，按此顺序：
 
 | # | 模块 `type` | `ForwardPlusModules` 中的键 | 职责 |
 | --- | --- | --- | --- |
@@ -31,14 +31,18 @@
 | 7 | `VirtualTextureUpdate` | `VirtualTextureUpdate` | 地形虚拟纹理更新 |
 | 8 | `ShadowMaskPass` | `ShadowMask` | 屏幕空间阴影遮罩 |
 | 9 | `TransmissionThicknessPass` | `TransmissionThickness` | 根据阴影深度计算透射厚度（供皮肤等材质的透射使用） |
-| 10 | `TransmissionDepthForSSR` | `TransmissionDepthForSSR` | 透射物体深度（供 SSR 用） |
-| 11 | `HiZ` | `HiZ` | 构建 Hi-Z 层级深度 |
-| 12 | `SSSProfile` | `SSSProfile` | 次表面散射 profile |
-| 13 | `SceneColorGrab` | `SceneColorGrab` | 抓取场景颜色（供折射用） |
-| 14 | `LightPass` | `LightPass` | 主光照 pass |
-| 15 | `SkyPass` | `SkyPass` | 天空与雾 |
-| 16 | `Underwater` | `Underwater` | 水下效果 |
-| 17 | `CompositeTail` | `CompositeTail` | 后处理链与最终合成 |
+| 10 | `HiZ` | `HiZ` | 构建 Hi-Z 层级深度 |
+| 11 | `GTAO` | `GTAO` | 环境光遮蔽 |
+| 12 | `GIResolve` | `GIResolve` | 按像素解算探针全局光照 |
+| 13 | `LocalFogVolumes` | `LocalFogVolumes` | 局部雾体 |
+| 14 | `VolumetricFog` | `VolumetricFog` | 体积雾 |
+| 15 | `SSSProfile` | `SSSProfile` | 次表面散射 profile |
+| 16 | `LightPass` | `LightPass` | 不透明物体的主光照 |
+| 17 | `SkyPass` | `SkyPass` | 天空与雾 |
+| 18 | `OpaqueEffects` | `OpaqueEffects` | 作用于不透明物体的后处理（SSR、SSGI、次表面散射） |
+| 19 | `TransmissionPass` | `Transmission` | 抓取场景颜色，再绘制折射它的玻璃和水面 |
+| 20 | `Underwater` | `Underwater` | 水下效果 |
+| 21 | `CompositeTail` | `CompositeTail` | 半透明物体、其余后处理与最终合成 |
 
 这些模块可以从 `ForwardPlusModules` 取到，例如 `ForwardPlusModules.LightPass`。注意少数模块的键名与 `type` 不同（如 `ShadowMask` 对应 `ShadowMaskPass`）。
 

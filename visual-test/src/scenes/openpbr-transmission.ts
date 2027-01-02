@@ -143,6 +143,49 @@ export const openPBRTransmissionTAA: VisualScene = {
   }
 };
 
+/** The scene behind glass has the reflections in screen space in it */
+export const openPBRTransmissionSSR: VisualScene = {
+  name: 'openpbr-transmission-ssr',
+  description:
+    'A polished metal floor that reflects leaning bars in screen space, seen past and through a clear pane over its right half and through three balls: clear and frosted OpenPBRMaterial and PBRMetallicRoughnessMaterial. Pins that the reflections run on behind the pane, that the floor is not black in the balls and that the glass leaves no hole in the reflections.',
+  frames: 3,
+  setup({ scene, camera }) {
+    bareScene(scene);
+    uniformEnvironment(scene, 0.35);
+    leaningBars(scene);
+    camera.SSR = true;
+    const floor = new Mesh(
+      scene,
+      new PlaneShape({ sizeX: 7, sizeY: 7 }),
+      openPBR({ albedoColor: new Vector4(0.6, 0.6, 0.62, 1), baseMetalness: 1, specularRoughness: 0.08 })
+    );
+    floor.position.setXYZ(0, -0.8, 1);
+    const clear: OpenPBRParams = { albedoColor: BLACK, specularRoughness: 0, transmissionWeight: 1 };
+    const pane = new Mesh(
+      scene,
+      new PlaneShape({ sizeX: 1.5, sizeY: 1.8 }),
+      openPBR({ ...clear, geometryThinWalled: true })
+    );
+    pane.rotation.fromEulerAngle(Math.PI / 2, 0, 0);
+    pane.position.setXYZ(0.95, 0.1, 0.6);
+    const old = new PBRMetallicRoughnessMaterial();
+    old.metallic = 0;
+    old.roughness = 0;
+    old.transmission = true;
+    old.transmissionFactor = 1;
+    old.thicknessFactor = 0.7;
+    [
+      openPBR({ ...clear, geometryThickness: 0.7 }),
+      openPBR({ ...clear, geometryThickness: 0.7, specularRoughness: 0.2 }),
+      old
+    ].forEach((material, i) => {
+      const ball = new Mesh(scene, new SphereShape({ radius: 0.35 }), material);
+      ball.position.setXYZ(-1.45 + i * 0.75, -0.44, 0.5);
+    });
+    placeCamera(camera, new Vector3(0, 0.9, 3.9), new Vector3(0, -0.2, 0));
+  }
+};
+
 /** Frosted glass shows what touches it and hides what is far away */
 export const openPBRTransmissionDistance: VisualScene = {
   name: 'openpbr-transmission-distance',

@@ -121,8 +121,7 @@ Measured on an AMD Radeon 780M integrated GPU, with sunlight only. For large gla
 - **Glass does not show other glass behind it.** Each piece only shows the opaque things behind it; water and blended materials do not show through either. Make a glass of tea a single object, as in the example: with the cup and the tea as two pieces of glass, the tea does not show through the cup.
 - **The view inside a glass ball is not upside down**, because the thickness is a number you set rather than measured from the shape.
 - **Only what is on screen can be seen.** Where refraction leads off the screen or to something hidden by another object, the view smoothly returns to the unshifted one.
-- **With [SSR](en/posteffect-ssr.md), smooth surfaces have no reflections when seen through glass**, and polished metal turns black, because the glass shows the scene before SSR has added its reflections. Turn off `receiveSSR` on metals and mirrors that are often seen through glass, so that they reflect the environment instead.
-- Glass itself reflects only the environment map and does not receive SSR.
+- Glass itself reflects only the environment map. It does not receive [SSR](en/posteffect-ssr.md) and does not show up in its reflections either: a polished floor reflects what is behind the glass. Surfaces seen through glass are not affected and keep the reflections SSR gives them.
 - **Cloudy glass is derived for round objects.** Flat slabs look too bright from shallow angles. What lights it from behind are lights and the environment, not emissive objects behind it.
 - Thin walls can be neither cloudy nor show colored fringes. For an opal glass lampshade, use a solid object with the light outside of it.
 
