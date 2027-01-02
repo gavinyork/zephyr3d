@@ -11,6 +11,8 @@ const FOREGROUND_RANGE = 0.005;
 const DEPTH_RADIUS = 1 / 64;
 /** Blur in pixels, as a standard deviation, below which the scene behind is taken to be sharp */
 const SHARP_BLUR = 0.25;
+/** Most texels of the copy of the scene side by side that one pixel is taken to show of it */
+const MAX_FOOTPRINT = 8;
 /** Blur in pixels that stands for none at all */
 const MIN_BLUR = 0.01;
 /** Standard deviation of openPBRSmoothSample in texels: a third of a texel squared for the spline, a twelfth for the texel */
@@ -472,6 +474,16 @@ export function openPBRSceneBehind(
     this.$l.perspective = pb.sub(1, this.projection[3].w);
     this.$l.straight = this.Z_openPBRScreenPos(this.worldPos);
     this.$l.uv = exit ? this.Z_openPBRScreenPos(this.exit) : this.straight;
+    if (exit) {
+      // Bent surfaces show the scene smaller towards their outline, where it is filtered like any texture
+      this.$l.stepX = pb.mul(pb.dpdx(this.uv), this.size);
+      this.$l.stepY = pb.mul(pb.dpdy(this.uv), this.size);
+      this.$l.footprint = pb.clamp(
+        pb.sqrt(pb.max(pb.dot(this.stepX, this.stepX), pb.dot(this.stepY, this.stepY))),
+        1,
+        MAX_FOOTPRINT
+      );
+    }
     // The depth has the jitter, as the pixels of this surface do
     this.$l.clip = pb.mul(ShaderHelper.getViewProjectionMatrix(this), pb.vec4(this.worldPos, 1));
     this.$l.pixel = pb.add(pb.mul(pb.div(this.clip.xy, pb.max(this.clip.w, 1e-4)), 0.5), pb.vec2(0.5));
@@ -530,9 +542,11 @@ export function openPBRSceneBehind(
     );
     const blurAt = (uv: PBShaderExp) =>
       pb.max(pb.sub(this.blurRange.x, pb.div(this.blurRange.y, storedDepth(uv))), MIN_BLUR) as PBShaderExp;
+    const sharpScene = () =>
+      sceneColor(this.uv, exit ? (pb.log2(this.footprint) as PBShaderExp) : dispersedExits ? pb.float(0) : 0);
     // Nothing is blurred more than what is as far away as can be
     this.$if(pb.lessThan(pb.sub(this.blurRange.x, this.blurRange.y), SHARP_BLUR), function () {
-      this.$return(sceneColor(this.uv, dispersedExits ? pb.float(0) : 0));
+      this.$return(sharpScene());
     });
 
     // The distance jumps at the outline of objects, where the blur is not to. What is next to the
@@ -564,6 +578,12 @@ export function openPBRSceneBehind(
       }
     }
     this.blur = pb.exp2(pb.mul(this.blur, 0.125));
+    if (exit) {
+      // The variance of a box as wide as the footprint, without that of a single texel
+      this.blur = pb.sqrt(
+        pb.add(pb.mul(this.blur, this.blur), pb.div(pb.sub(pb.mul(this.footprint, this.footprint), 1), 12))
+      );
+    }
     // Two levels, mixed for the squares of their deviations to make up that of the blur. Nothing less
     // than the blur of the first level comes out of it: below, it is mixed with the scene as it is.
     this.$l.relative = pb.div(this.blur, SPLINE_BLUR);
@@ -576,11 +596,7 @@ export function openPBRSceneBehind(
       pb.clamp(pb.div(pb.sub(pb.mul(this.relative, this.relative), 1), 3), 0, 1)
     );
     this.$if(pb.lessThan(this.relative, 1), function () {
-      this.blurred = pb.mix(
-        sceneColor(this.uv, dispersedExits ? pb.float(0) : 0),
-        this.blurred,
-        pb.mul(this.relative, this.relative)
-      );
+      this.blurred = pb.mix(sharpScene(), this.blurred, pb.mul(this.relative, this.relative));
     });
     this.$return(this.blurred);
   });

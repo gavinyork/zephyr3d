@@ -5,6 +5,7 @@ import {
   CylinderShape,
   DirectionalLight,
   Mesh,
+  OpenPBRMaterial,
   PBRMetallicRoughnessMaterial,
   PlaneShape,
   PointLight,
@@ -76,6 +77,50 @@ export const openPBRTransmission: VisualScene = {
   }
 };
 
+/** Leaning bars of four colours behind the spheres of glassGrid */
+function leaningBars(scene: Scene) {
+  const colors = [
+    new Vector4(0.75, 0.08, 0.06, 1),
+    new Vector4(0.8, 0.6, 0.05, 1),
+    new Vector4(0.1, 0.5, 0.12, 1),
+    new Vector4(0.08, 0.18, 0.7, 1)
+  ];
+  for (let i = 0; i < 13; i++) {
+    const bar = unlit(scene, colors[i % 4], new BoxShape({ sizeX: 0.2, sizeY: 6, sizeZ: 0.2 }));
+    bar.position.setXYZ((i - 6) * 0.45, 0, -2);
+    bar.rotation.fromEulerAngle(0, 0, 0.1 * ((i % 3) - 1));
+  }
+}
+
+/** What keeps highlights on bent surfaces from flickering is not to blur what is seen through them */
+export const openPBRTransmissionSpecularAA: VisualScene = {
+  name: 'openpbr-transmission-specular-aa',
+  description:
+    'Clear balls before leaning bars with specularAntiAliasing, which is on for new materials: a solid one and one with a thin wall, a slightly rough one and a coated one, with a light from the side of the camera. Pins that the bars are as sharp in the clear balls as they are without it, up to the outline, while the highlights are wider.',
+  setup({ scene, camera }) {
+    bareScene(scene);
+    leaningBars(scene);
+    const light = new DirectionalLight(scene);
+    light.intensity = 1;
+    light.castShadow = false;
+    light.lookAt(new Vector3(1, 1.5, 3), Vector3.zero(), Vector3.axisPY());
+    glassGrid(scene, camera, [
+      [{}, { geometryThinWalled: true }],
+      [{ specularRoughness: 0.1 }, { coatWeight: 1, coatRoughness: 0 }]
+    ]);
+  },
+  // The harness turns it off once the scene is set up
+  onFrame({ scene }) {
+    scene.rootNode.iterate((node) => {
+      const material = node.isMesh() ? node.material : null;
+      if (material instanceof OpenPBRMaterial) {
+        material.specularAntiAliasing = true;
+      }
+      return false;
+    });
+  }
+};
+
 /** Glass that enlarges the scene behind, with the camera moving within the pixel */
 export const openPBRTransmissionTAA: VisualScene = {
   name: 'openpbr-transmission-taa',
@@ -84,17 +129,7 @@ export const openPBRTransmissionTAA: VisualScene = {
   frames: 24,
   setup({ scene, camera }) {
     bareScene(scene);
-    const colors = [
-      new Vector4(0.75, 0.08, 0.06, 1),
-      new Vector4(0.8, 0.6, 0.05, 1),
-      new Vector4(0.1, 0.5, 0.12, 1),
-      new Vector4(0.08, 0.18, 0.7, 1)
-    ];
-    for (let i = 0; i < 13; i++) {
-      const bar = unlit(scene, colors[i % 4], new BoxShape({ sizeX: 0.2, sizeY: 6, sizeZ: 0.2 }));
-      bar.position.setXYZ((i - 6) * 0.45, 0, -2);
-      bar.rotation.fromEulerAngle(0, 0, 0.1 * ((i % 3) - 1));
-    }
+    leaningBars(scene);
     glassGrid(scene, camera, [[{}, { specularRoughness: 0.1 }], [{ specularRoughness: 0.3 }]]);
     const material = new PBRMetallicRoughnessMaterial();
     material.metallic = 0;

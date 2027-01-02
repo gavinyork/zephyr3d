@@ -1214,6 +1214,9 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
               pb.vec3('transmitted'),
               // See openPBRTransmissionAlpha
               pb.float('transmissionAlpha'),
+              // The same for what is seen through the surface, which the roughness that keeps highlights
+              // on bent surfaces from flickering is not to blur
+              ...(this.specularAntiAliasing ? [pb.float('sightAlpha')] : []),
               // One over the albedo of the lobe a light behind is seen in
               pb.float('transmissionGain'),
               this.geometryThinWalled
@@ -1427,6 +1430,9 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
         pb.mul(data.roughness, data.roughness),
         scope.bodyIor
       );
+      if (this.specularAntiAliasing) {
+        data.sightAlpha = openPBRTransmissionAlpha(scope, pb.mul(scope.mr.y, scope.mr.y), scope.bodyIor);
+      }
       scope.$l.transmissionLobe = pb.textureSampleLevel(
         scope.zGGXLut,
         pb.vec2(data.NoV, pb.sqrt(data.transmissionAlpha)),
@@ -2561,7 +2567,7 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
           scope,
           worldPos,
           this.geometryThinWalled ? null : this.getExitPos(scope, worldPos, surface),
-          surface.transmissionAlpha,
+          this.specularAntiAliasing ? surface.sightAlpha : surface.transmissionAlpha,
           this.disperses()
             ? [
                 pb.add(worldPos, surface.redPath) as PBShaderExp,
