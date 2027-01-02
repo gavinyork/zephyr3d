@@ -95,6 +95,7 @@ function createMockDrawContext(overrides: Record<string, unknown> = {}) {
 interface MockRenderQueueOptions {
   needSceneColor: boolean;
   needHiZNearest?: boolean;
+  distortsSceneColor?: boolean;
   shadowedLights?: unknown[];
   waters?: unknown[];
 }
@@ -108,7 +109,8 @@ function createMockRenderQueue(options: MockRenderQueueOptions) {
     needSceneColor: () => options.needSceneColor,
     // Materials request the Hi-Z pyramid's nearest-depth channel through the
     // queue; water's shoreline foam is the one that does.
-    needHiZNearest: () => options.needHiZNearest ?? false
+    needHiZNearest: () => options.needHiZNearest ?? false,
+    distortsSceneColor: () => options.distortsSceneColor ?? false
   } as any;
 }
 
@@ -1028,6 +1030,36 @@ describe('SceneColorGrab pass (P2)', () => {
     expect(levels(false)).toBe(7);
     // 1920x1080 down to 3x2
     expect(levels(true)).toBe(10);
+  });
+
+  test('a copy that is anti-aliased on its own leaves the grabbed scene to draw on in', () => {
+    const allocator: RGTextureAllocator<any> = { allocate: () => ({}), release: () => {}, retain: () => {} };
+    const historyManager = new HistoryResourceManager(allocator);
+    const build = (distortsSceneColor: boolean) => {
+      const { graph, backbuffer } = buildForwardPlusGraphForTest(
+        createOptions({ needSceneColor: true, motionVectors: true }),
+        { distortsSceneColor },
+        { camera: { TAA: true, getHistoryResourceManager: () => historyManager } }
+      );
+      graph.compile([backbuffer]);
+      const pass = (name: string) => graph.passes.find((pass) => pass.name === name);
+      return {
+        written: pass('LightPass')!.writes.map((res) => res.name),
+        read: pass('TransparentPass')!.reads.map((res) => res.name)
+      };
+    };
+
+    const stable = build(true);
+    expect(stable.written).not.toContain('sceneColor');
+    expect(stable.written.some((name) => name.startsWith('sceneColorGrab@'))).toBe(true);
+    // What is drawn after sees the anti-aliased copy, not the one with the glass in it
+    expect(stable.written).toContain('sceneColorCopy');
+    expect(stable.read).toContain('sceneColorCopy');
+    expect(stable.read).not.toContain('sceneColorGrab');
+
+    const plain = build(false);
+    expect(plain.written).toContain('sceneColor');
+    expect(plain.written).not.toContain('sceneColorCopy');
   });
 });
 

@@ -1871,18 +1871,21 @@ const LightPassModule: RenderModule<FrameGraphContext> = {
         builder.read(prevSceneColorHandle);
       }
 
-      // Direct rendering writes the backbuffer; otherwise create a texture.
-      const sceneColorHandle = useFinalFramebufferAsIntermediate
-        ? builder.write(backbuffer)
-        : builder.createTexture({
-            format: ctx.colorFormat!,
-            label: 'sceneColor',
-            allocationKey: 'ForwardPlus.SceneColor'
-          });
-
       if (sceneColorCopyHandle) {
         builder.read(sceneColorCopyHandle);
       }
+      // Direct rendering writes the backbuffer; otherwise create a texture. The one of the grab pass
+      // is drawn on in once the background is resolved out of it into a texture of its own.
+      const sceneColorHandle = useFinalFramebufferAsIntermediate
+        ? builder.write(backbuffer)
+        : stabilizeCopy && sceneColorCopyHandle
+          ? builder.write(sceneColorCopyHandle)
+          : builder.createTexture({
+              format: ctx.colorFormat!,
+              label: 'sceneColor',
+              allocationKey: 'ForwardPlus.SceneColor'
+            });
+
       // The refraction background, taken off the target once the opaque scene is in it
       const grabbedCopyHandle = grabSceneColor ? createSceneColorCopy(builder, ctx, options) : undefined;
       // The background without the jitter of the camera, out of that of this frame and the last
@@ -2072,14 +2075,14 @@ const LightPassModule: RenderModule<FrameGraphContext> = {
         sssDiffuseHandle,
         sssTransmissionHandle,
         postSSSHandle: postSSSHandle,
-        grabbedCopyHandle
+        copyHandle: grabbedCopyHandle ?? stableCopyHandle
       };
     });
-    const { grabbedCopyHandle, ...lightPassResult } = opaquePassResult;
+    const { copyHandle, ...lightPassResult } = opaquePassResult;
     fg.state.lightPass = lightPassResult;
-    if (grabbedCopyHandle) {
+    if (copyHandle) {
       // For the passes after this one, as from the grab pass
-      blackboard.set(FrameResources.SceneColorCopy, grabbedCopyHandle);
+      blackboard.set(FrameResources.SceneColorCopy, copyHandle);
     }
     blackboard.set(FrameResources.SceneColor, lightPassResult.sceneColorHandle);
     if (lightPassResult.sceneRoughnessHandle) {
@@ -3234,10 +3237,12 @@ export function renderOpaqueScenePass(
       _scenePass.clearDepth = null;
       _scenePass.clearStencil = null;
     } else if (renderQueue.needSceneColor() && sceneColorCopyTex) {
-      // Seed the main target with the refraction background.
+      // Seed the main target with the refraction background, unless that is what is in it already.
       ctx.sceneColorTexture = stabilizeSceneColor?.(sceneColorCopyTex) ?? sceneColorCopyTex;
       ctx.prevSceneColorTexture = prevSceneColorTex;
-      blitToCurrentColorAttachment(ctx, sceneColorCopyTex);
+      if (sceneColorTex !== sceneColorCopyTex) {
+        blitToCurrentColorAttachment(ctx, sceneColorCopyTex);
+      }
       if (hasSurfaceMRT(ctx)) {
         // Re-render opaque lists to populate MRT data missing from the copy. The copy is the main
         // target's content, so only the surface targets are cleared.
