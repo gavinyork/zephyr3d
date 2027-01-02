@@ -15,6 +15,16 @@ const SHARP_BLUR = 0.25;
 const MIN_BLUR = 0.01;
 /** Frames after which the pattern of the noise comes back */
 const NOISE_FRAMES = 64;
+/**
+ * How far the index of refraction is from that at 587.6 nm, at the wavelengths the three colours stand
+ * for: 650, 550 and 450 nm. In units of the difference between 486.1 and 656.3 nm, by the formula of
+ * Cauchy, in which the index changes with one over the square of the wavelength.
+ */
+const DISPERSION_OFFSETS = [-0.277, 0.214, 1.069] as const;
+/** Distance between the samples of a colour, which stands for a band of wavelengths, in the same units */
+const DISPERSION_STEPS = [0.164, 0.2, 0.286] as const;
+/** Largest anisotropy of the scattering: one that goes straight on only would be none at all */
+const MAX_SCATTER_ANISOTROPY = 0.98;
 
 /**
  * Roughness of the lobe of the light that has passed two rough surfaces, as alpha of a GGX lobe of
@@ -73,6 +83,163 @@ export function openPBRRefractedPath(
     }
   );
   return scope.$g[funcName](normal, viewVec, ior, thickness) as PBShaderExp;
+}
+
+/**
+ * Indices of refraction of a body for red and for blue light, from the specification of OpenPBR
+ * Surface, "Translucent base".
+ *
+ * @param ior - Index of refraction for yellow light, at 587.6 nm
+ * @param dispersion - One over the Abbe number
+ * @returns vec2
+ *
+ * @internal
+ */
+export function openPBRDispersedIor(scope: PBInsideFunctionScope, ior: PBShaderExp, dispersion: PBShaderExp) {
+  const pb = scope.$builder;
+  return pb.max(
+    pb.add(
+      pb.vec2(ior),
+      pb.mul(pb.vec2(DISPERSION_OFFSETS[0], DISPERSION_OFFSETS[2]), pb.mul(pb.sub(ior, 1), dispersion))
+    ),
+    pb.vec2(1)
+  ) as PBShaderExp;
+}
+
+/**
+ * Where a cloudy body sends the light that it scatters, as shares of the light that enters along the
+ * ray from the viewer, or of light from all around that leaves along it.
+ *
+ * The two-stream solution for a layer, from Meador and Weaver, "Two-Stream Approximations to Radiative
+ * Transfer in Planetary Atmospheres" (1980), with the coefficients of Eddington and, for scattering
+ * that mostly goes on in the same direction, the scaling of Joseph, Wiscombe and Weinman, "The
+ * Delta-Eddington Approximation for Radiative Flux Transfer" (1976). Reflections from the inside of
+ * the surface are left out, which for a ball is closer to what a random walk gives.
+ *
+ * @param albedo - vec3: what is scattered of the light that hits something, the rest is absorbed
+ * @param anisotropy - Mean cosine of the angle the light is scattered by
+ * @param depth - vec3: length of the ray through the body in mean free paths
+ * @param outBack - vec3: receives the share that leaves on the far side, without what was not scattered
+ * @returns vec3: the share that leaves on the side it came from
+ *
+ * @internal
+ */
+export function openPBRScattering(
+  scope: PBInsideFunctionScope,
+  albedo: PBShaderExp,
+  anisotropy: PBShaderExp,
+  depth: PBShaderExp,
+  outBack: PBShaderExp
+) {
+  const pb = scope.$builder;
+  const funcName = 'Z_openPBRScattering';
+  pb.func(
+    funcName,
+    [pb.vec3('albedo'), pb.float('anisotropy'), pb.vec3('depth'), pb.vec3('back').out()],
+    function () {
+      // What is scattered straight on counts as not scattered
+      this.$l.g = pb.clamp(this.anisotropy, -MAX_SCATTER_ANISOTROPY, MAX_SCATTER_ANISOTROPY);
+      this.$l.ahead = pb.mul(pb.max(this.g, 0), this.g);
+      this.$l.rest = pb.sub(pb.vec3(1), pb.mul(this.albedo, this.ahead));
+      this.$l.t = pb.mul(this.rest, this.depth);
+      // The solution has another form where nothing is absorbed
+      this.$l.w = pb.min(pb.div(pb.mul(this.albedo, pb.sub(1, this.ahead)), this.rest), pb.vec3(0.99999));
+      this.g = pb.div(pb.sub(this.g, this.ahead), pb.sub(1, this.ahead));
+      const squaredRate = () =>
+        pb.mul(pb.sub(pb.vec3(1), this.w), pb.sub(pb.vec3(1), pb.mul(this.w, this.g)), 3) as PBShaderExp;
+      this.$l.k2 = squaredRate();
+      // A zero over zero at a rate of 1
+      this.w = pb.add(
+        this.w,
+        pb.mul(pb.sub(pb.vec3(1), pb.step(pb.vec3(0.002), pb.abs(pb.sub(this.k2, pb.vec3(1))))), 0.002)
+      );
+      this.k2 = squaredRate();
+      this.$l.k = pb.sqrt(this.k2);
+      this.$l.g1 = pb.mul(pb.sub(pb.vec3(7), pb.mul(this.w, pb.add(4, pb.mul(this.g, 3)))), 0.25);
+      this.$l.g2 = pb.mul(pb.sub(pb.mul(this.w, pb.sub(4, pb.mul(this.g, 3))), pb.vec3(1)), 0.25);
+      this.$l.g3 = pb.mul(pb.sub(2, pb.mul(this.g, 3)), 0.25);
+      this.$l.g4 = pb.sub(1, this.g3);
+      this.$l.a1 = pb.add(pb.mul(this.g1, this.g4), pb.mul(this.g2, this.g3));
+      this.$l.a2 = pb.add(pb.mul(this.g1, this.g3), pb.mul(this.g2, this.g4));
+      this.$l.e = pb.exp(pb.neg(pb.mul(this.k, this.t)));
+      this.$l.e2 = pb.mul(this.e, this.e);
+      this.$l.x = pb.exp(pb.neg(this.t));
+      this.$l.faster = pb.add(pb.vec3(1), this.k);
+      this.$l.slower = pb.sub(pb.vec3(1), this.k);
+      this.$l.scale = pb.div(
+        this.w,
+        pb.mul(
+          pb.sub(pb.vec3(1), this.k2),
+          pb.add(pb.add(this.k, this.g1), pb.mul(pb.sub(this.k, this.g1), this.e2))
+        )
+      );
+      this.$l.k3 = pb.mul(this.k, this.g3);
+      this.$l.k4 = pb.mul(this.k, this.g4);
+      this.$l.front = pb.mul(
+        this.scale,
+        pb.sub(
+          pb.sub(
+            pb.mul(this.slower, pb.add(this.a2, this.k3)),
+            pb.mul(this.faster, pb.sub(this.a2, this.k3), this.e2)
+          ),
+          pb.mul(this.k, pb.sub(pb.vec3(this.g3), this.a2), this.x, this.e, 2)
+        )
+      );
+      this.back = pb.mul(
+        this.scale,
+        pb.sub(
+          pb.mul(
+            this.x,
+            pb.sub(
+              pb.mul(this.faster, pb.add(this.a1, this.k4)),
+              pb.mul(this.slower, pb.sub(this.a1, this.k4), this.e2)
+            )
+          ),
+          pb.mul(this.k, pb.add(pb.vec3(this.g4), this.a1), this.e, 2)
+        )
+      );
+      this.back = pb.max(pb.sub(pb.sub(this.x, this.back), pb.exp(pb.neg(this.depth))), pb.vec3(0));
+      this.$return(pb.max(this.front, pb.vec3(0)));
+    }
+  );
+  return scope.$g[funcName](albedo, anisotropy, depth, outBack) as PBShaderExp;
+}
+
+/**
+ * Light of a distant source that a cloudy body scatters towards the viewer, times pi.
+ *
+ * Each side of a body that is close to opaque is lit like a matt surface. The more light passes, the
+ * more the two sides blend into each other, as in the first two terms of their expansion in spherical
+ * harmonics. How fast is fitted to random walks through balls.
+ *
+ * @param NoL - Cosine from the surface normal to the light, below 0 for one behind the body
+ * @param front - vec3: see openPBRScattering
+ * @param back - vec3: see openPBRScattering
+ * @returns vec3
+ *
+ * @internal
+ */
+export function openPBRScatteredLight(
+  scope: PBInsideFunctionScope,
+  NoL: PBShaderExp,
+  front: PBShaderExp,
+  back: PBShaderExp
+) {
+  const pb = scope.$builder;
+  const funcName = 'Z_openPBRScatteredLight';
+  pb.func(funcName, [pb.float('NoL'), pb.vec3('front'), pb.vec3('back')], function () {
+    this.$l.both = pb.add(this.front, this.back);
+    this.$l.difference = pb.sub(this.front, this.back);
+    this.$l.opaque = pb.div(this.difference, pb.max(this.both, pb.vec3(1e-5)));
+    this.$return(
+      pb.mix(
+        pb.max(pb.add(pb.mul(this.both, 0.25), pb.mul(this.difference, pb.mul(this.NoL, 0.5))), pb.vec3(0)),
+        pb.add(pb.mul(this.front, pb.max(this.NoL, 0)), pb.mul(this.back, pb.max(pb.neg(this.NoL), 0))),
+        pb.mul(this.opaque, this.opaque)
+      )
+    );
+  });
+  return scope.$g[funcName](NoL, front, back) as PBShaderExp;
 }
 
 /**
@@ -145,6 +312,8 @@ export function openPBRSheetTransmission(
  * @param exit - Point where the ray from the camera leaves the body, in world space, or null for a
  * sheet, which displaces nothing
  * @param alpha - See openPBRTransmissionAlpha
+ * @param dispersedExits - The points where red and blue light leave, for a body that bends them
+ * differently, see openPBRDispersedIor
  * @returns vec3
  *
  * @internal
@@ -153,10 +322,45 @@ export function openPBRSceneBehind(
   scope: PBInsideFunctionScope,
   worldPos: PBShaderExp,
   exit: Nullable<PBShaderExp>,
-  alpha: PBShaderExp
+  alpha: PBShaderExp,
+  dispersedExits?: [PBShaderExp, PBShaderExp]
 ) {
   const pb = scope.$builder;
   const funcName = exit ? 'Z_openPBRSceneBehind' : 'Z_openPBRSceneBehindSheet';
+  if (dispersedExits) {
+    pb.func('Z_openPBRSpectrum', [pb.vec2('uv'), pb.vec2('spread'), pb.float('lod')], function () {
+      const channelAt = (offset: number) =>
+        pb.textureSampleLevel(
+          ShaderHelper.getSceneColorTexture(this),
+          pb.add(this.uv, pb.mul(this.spread, offset)),
+          this.lod
+        );
+      const sample = (offsets: readonly number[]) =>
+        pb.vec3(channelAt(offsets[0]).r, channelAt(offsets[1]).g, channelAt(offsets[2]).b) as PBShaderExp;
+      this.$l.color = sample(DISPERSION_OFFSETS);
+      // One sample for each colour shows as three images where they are further apart than a texel
+      this.$if(
+        pb.greaterThan(
+          pb.mul(
+            pb.length(pb.mul(this.spread, ShaderHelper.getSceneColorTextureSize(this))),
+            DISPERSION_STEPS[2]
+          ),
+          pb.mul(pb.exp2(this.lod), 0.5)
+        ),
+        function () {
+          this.color = pb.div(
+            pb.add(
+              this.color,
+              sample(DISPERSION_OFFSETS.map((offset, i) => offset - DISPERSION_STEPS[i])),
+              sample(DISPERSION_OFFSETS.map((offset, i) => offset + DISPERSION_STEPS[i]))
+            ),
+            3
+          );
+        }
+      );
+      this.$return(this.color);
+    });
+  }
   pb.func('Z_openPBRScreenPos', [pb.vec3('pos')], function () {
     this.$l.clip = pb.mul(ShaderHelper.getViewProjectionMatrix(this), pb.vec4(this.pos, 1));
     this.$return(pb.add(pb.mul(pb.div(this.clip.xy, pb.max(this.clip.w, 1e-4)), 0.5), pb.vec2(0.5)));
@@ -185,10 +389,17 @@ export function openPBRSceneBehind(
       )
     );
   });
-  const params = [pb.vec3('worldPos'), pb.float('alpha'), ...(exit ? [pb.vec3('exit')] : [])];
+  const params = [
+    pb.vec3('worldPos'),
+    pb.float('alpha'),
+    ...(exit ? [pb.vec3('exit')] : []),
+    ...(dispersedExits ? [pb.vec3('redExit'), pb.vec3('blueExit')] : [])
+  ];
   pb.func(funcName, params, function () {
     const sceneColor = (uv: PBShaderExp, lod: PBShaderExp | number) =>
-      pb.textureSampleLevel(ShaderHelper.getSceneColorTexture(this), uv, lod).rgb as PBShaderExp;
+      (dispersedExits
+        ? this.Z_openPBRSpectrum(uv, this.dispersed, lod)
+        : pb.textureSampleLevel(ShaderHelper.getSceneColorTexture(this), uv, lod).rgb) as PBShaderExp;
     const depthBehind = (uv: PBShaderExp) => this.Z_openPBRDepthBehind(uv, this.perspective) as PBShaderExp;
     this.$l.size = ShaderHelper.getSceneColorTextureSize(this);
     this.$l.projection = ShaderHelper.getProjectionMatrix(this);
@@ -204,13 +415,22 @@ export function openPBRSceneBehind(
         pb.smoothStep(pb.vec2(0), this.border, this.uv),
         pb.smoothStep(pb.vec2(0), this.border, pb.sub(pb.vec2(1), this.uv))
       );
-      this.uv = pb.mix(this.straight, this.uv, pb.mul(this.inside.x, this.inside.y));
+      this.$l.displaced = pb.mul(this.inside.x, this.inside.y);
+      this.uv = pb.mix(this.straight, this.uv, this.displaced);
       // What is in front of the surface is not to be seen in it
-      this.uv = pb.mix(
-        this.straight,
-        this.uv,
-        pb.clamp(pb.div(pb.sub(depthBehind(this.uv), this.depth), pb.mul(this.depth, FOREGROUND_RANGE)), 0, 1)
+      this.$l.unobstructed = pb.clamp(
+        pb.div(pb.sub(depthBehind(this.uv), this.depth), pb.mul(this.depth, FOREGROUND_RANGE)),
+        0,
+        1
       );
+      this.uv = pb.mix(this.straight, this.uv, this.unobstructed);
+      if (dispersedExits) {
+        // Where the scene is displaced to for light that is bent one unit more, see DISPERSION_OFFSETS
+        this.$l.dispersed = pb.mul(
+          pb.sub(this.Z_openPBRScreenPos(this.blueExit), this.Z_openPBRScreenPos(this.redExit)),
+          pb.mul(this.displaced, this.unobstructed, 1 / (DISPERSION_OFFSETS[2] - DISPERSION_OFFSETS[0]))
+        );
+      }
     }
 
     // A GGX lobe has no variance: the Gaussian is the one that half of the light is as close to the
@@ -228,7 +448,7 @@ export function openPBRSceneBehind(
     this.$if(
       pb.lessThan(blurAt(ShaderHelper.getCameraParams(this).y as PBShaderExp), SHARP_BLUR),
       function () {
-        this.$return(sceneColor(this.uv, 0));
+        this.$return(sceneColor(this.uv, dispersedExits ? pb.float(0) : 0));
       }
     );
 
@@ -282,5 +502,10 @@ export function openPBRSceneBehind(
       )
     );
   });
-  return scope.$g[funcName](worldPos, alpha, ...(exit ? [exit] : [])) as PBShaderExp;
+  return scope.$g[funcName](
+    worldPos,
+    alpha,
+    ...(exit ? [exit] : []),
+    ...(dispersedExits ?? [])
+  ) as PBShaderExp;
 }

@@ -4094,6 +4094,97 @@ export function getOpenPBRMaterialClass(manager: ResourceManager): SerializableC
               return !this.$isInstance && this.transmissionWeight > 0 && !this.geometryThinWalled;
             }
           },
+          {
+            name: 'TransmissionScatter',
+            description:
+              'Makes the inside cloudy, in this color: black is clear, a dim color misty like juice or frosted ice, a bright one milky like opal glass or soap. What is behind fades, and the object glows softly in the light that falls on it, also from behind. Smaller TransmissionDepth values make it denser. Needs a TransmissionDepth and a GeometryThickness',
+            type: 'rgb',
+            phase: 1,
+            default: [0, 0, 0],
+            options: { animatable: true, group: 'Transmission' },
+            get(this: OpenPBRMaterial, value) {
+              value.num[0] = this.transmissionScatter.x;
+              value.num[1] = this.transmissionScatter.y;
+              value.num[2] = this.transmissionScatter.z;
+            },
+            set(this: OpenPBRMaterial, value) {
+              this.transmissionScatter = new Vector3(value.num[0], value.num[1], value.num[2]);
+            },
+            isValid(this: OpenPBRMaterial) {
+              return (
+                !this.$isInstance &&
+                this.transmissionWeight > 0 &&
+                !this.geometryThinWalled &&
+                this.transmissionDepth > 0
+              );
+            }
+          },
+          {
+            name: 'TransmissionScatterAnisotropy',
+            description:
+              'Which way the cloudy inside sends the light on: above 0 it looks clearer and glows more with a light behind it, as milk and skin do, below 0 it looks whiter from the side of the light',
+            type: 'float',
+            phase: 1,
+            default: 0,
+            options: { animatable: true, minValue: -1, maxValue: 1, group: 'Transmission' },
+            get(this: OpenPBRMaterial, value) {
+              value.num[0] = this.transmissionScatterAnisotropy;
+            },
+            set(this: OpenPBRMaterial, value) {
+              this.transmissionScatterAnisotropy = value.num[0];
+            },
+            isValid(this: OpenPBRMaterial) {
+              return (
+                !this.$isInstance &&
+                this.transmissionWeight > 0 &&
+                !this.geometryThinWalled &&
+                this.transmissionDepth > 0 &&
+                Math.max(this.transmissionScatter.x, this.transmissionScatter.y, this.transmissionScatter.z) >
+                  0
+              );
+            }
+          },
+          {
+            name: 'TransmissionDispersionScale',
+            description:
+              'Gives what is seen through the object colored fringes, as a prism or a cut diamond does: 0 for none, 1 for the strongest. They widen towards the outline and with GeometryThickness',
+            type: 'float',
+            phase: 1,
+            default: 0,
+            options: { animatable: true, minValue: 0, maxValue: 1, group: 'Transmission' },
+            get(this: OpenPBRMaterial, value) {
+              value.num[0] = this.transmissionDispersionScale;
+            },
+            set(this: OpenPBRMaterial, value) {
+              this.transmissionDispersionScale = value.num[0];
+            },
+            isValid(this: OpenPBRMaterial) {
+              return !this.$isInstance && this.transmissionWeight > 0 && !this.geometryThinWalled;
+            }
+          },
+          {
+            name: 'TransmissionDispersionAbbeNumber',
+            description:
+              'How wide the colored fringes are at a TransmissionDispersionScale of 1, as known from data sheets of glass: 20 for heavy crystal glass with wide fringes, 55 for water and diamond, 64 for window glass with hardly any',
+            type: 'float',
+            phase: 1,
+            default: 20,
+            options: { animatable: true, minValue: 9, maxValue: 91, group: 'Transmission' },
+            get(this: OpenPBRMaterial, value) {
+              value.num[0] = this.transmissionDispersionAbbeNumber;
+            },
+            set(this: OpenPBRMaterial, value) {
+              this.transmissionDispersionAbbeNumber = value.num[0];
+            },
+            isValid(this: OpenPBRMaterial) {
+              return (
+                !this.$isInstance &&
+                this.transmissionWeight > 0 &&
+                !this.geometryThinWalled &&
+                this.transmissionDispersionScale > 0
+              );
+            }
+          },
           ...getTextureProps<OpenPBRMaterial>(manager, 'transmissionTexture', '2D', false, 1, function () {
             return this.transmissionWeight > 0;
           }),

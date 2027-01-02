@@ -416,6 +416,17 @@
       },
       "size": 512
     },
+    "openpbr-dispersion": {
+      "accepted": {
+        "linux-x64": [
+          "965ae601164a1220ef6380e2d2fd899a"
+        ],
+        "win32-x64": [
+          "965ae601164a1220ef6380e2d2fd899a"
+        ]
+      },
+      "size": 512
+    },
     "openpbr-env": {
       "accepted": {
         "linux-x64": [
@@ -522,6 +533,50 @@
         ],
         "win32-x64": [
           "7285647637ec083f8f6923ef59023c3f"
+        ]
+      },
+      "size": 512
+    },
+    "openpbr-scatter": {
+      "accepted": {
+        "linux-x64": [
+          "6bc8ce16f00a45b0b218d152426579f9"
+        ],
+        "win32-x64": [
+          "6bc8ce16f00a45b0b218d152426579f9"
+        ]
+      },
+      "size": 512
+    },
+    "openpbr-scatter-furnace": {
+      "accepted": {
+        "linux-x64": [
+          "f15e43678a4cc917aa3b9063acfff6f4"
+        ],
+        "win32-x64": [
+          "f15e43678a4cc917aa3b9063acfff6f4"
+        ]
+      },
+      "size": 512
+    },
+    "openpbr-scatter-lights": {
+      "accepted": {
+        "linux-x64": [
+          "c9b7820d4bca407e015b2ea8c5f4d8c5"
+        ],
+        "win32-x64": [
+          "c9b7820d4bca407e015b2ea8c5f4d8c5"
+        ]
+      },
+      "size": 512
+    },
+    "openpbr-scatter-shadow": {
+      "accepted": {
+        "linux-x64": [
+          "c54fe8ea96ce2b8a03bc66cd9246bb6a"
+        ],
+        "win32-x64": [
+          "c54fe8ea96ce2b8a03bc66cd9246bb6a"
         ]
       },
       "size": 512

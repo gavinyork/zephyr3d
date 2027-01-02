@@ -2,6 +2,7 @@ import { Vector3, Vector4 } from '@zephyr3d/base';
 import type { PerspectiveCamera, PunctualLight, Scene } from '@zephyr3d/scene';
 import {
   BoxShape,
+  CylinderShape,
   DirectionalLight,
   Mesh,
   PlaneShape,
@@ -232,6 +233,177 @@ export const openPBRTransmissionFurnace: VisualScene = {
         { transmissionWeight: 0.5, albedoColor: new Vector4(1, 1, 1, 1) },
         { geometryThinWalled: true, specularIor: 2.2 }
       ].map((params) => [0, 0.3, 0.6, 1].map((specularRoughness) => ({ specularRoughness, ...params })))
+    );
+  }
+};
+
+/** Glass that splits the light into its colours */
+export const openPBRDispersion: VisualScene = {
+  name: 'openpbr-dispersion',
+  description:
+    'Balls of glass before white bars, without any light: with no dispersion, half of it and all of it at the Abbe number 20, and at 9 with a high index of refraction; by the roughness in the second row. Pins the width and the order of the coloured fringes, that they have no steps, and that roughness blurs them.',
+  setup({ scene, camera }) {
+    bareScene(scene);
+    // How far away it is must not change between the bars, as that sets the blur
+    unlit(scene, BLACK, new BoxShape({ sizeX: 12, sizeY: 12, sizeZ: 0.01 })).position.setXYZ(0, 0, -1.01);
+    for (let i = -6; i <= 6; i++) {
+      const bar = unlit(
+        scene,
+        new Vector4(0.8, 0.8, 0.8, 1),
+        new BoxShape({ sizeX: 0.16, sizeY: 9, sizeZ: 0.01 })
+      );
+      bar.position.setXYZ(i * 0.36, 0, -1);
+      bar.rotation.fromEulerAngle(0, 0, 0.35);
+    }
+    const strong = { transmissionDispersionScale: 1, transmissionDispersionAbbeNumber: 9, specularIor: 1.8 };
+    glassGrid(scene, camera, [
+      [0, 0.5, 1].map((transmissionDispersionScale) => ({ transmissionDispersionScale })),
+      [0, 0.1, 0.3].map((specularRoughness) => ({ ...strong, specularRoughness }))
+    ]);
+  }
+};
+
+const SCATTER_ROWS: OpenPBRParams[][] = [
+  [10, 2, 0.5, 0.1].map((transmissionDepth) => ({
+    transmissionDepth,
+    transmissionScatter: new Vector3(0.9, 0.9, 0.9)
+  })),
+  [
+    [0.3, 0.3, 0.3],
+    [0.9, 0.5, 0.15],
+    [0.2, 0.5, 0.9],
+    [0.9, 0.9, 0.9]
+  ].map(([r, g, b]) => ({
+    transmissionDepth: 0.4,
+    transmissionColor: new Vector3(0.6, 0.4, 0.25),
+    transmissionScatter: new Vector3(r, g, b)
+  })),
+  [-0.7, 0.4, 0.7, 0.95].map((transmissionScatterAnisotropy) => ({
+    transmissionDepth: 0.3,
+    transmissionScatter: new Vector3(0.9, 0.9, 0.9),
+    transmissionScatterAnisotropy
+  }))
+];
+
+/** Cloudy glass and liquids */
+export const openPBRScatter: VisualScene = {
+  name: 'openpbr-scatter',
+  description:
+    'Cloudy balls before a checkered wall in a uniform environment: white ones by their density, then coloured ones that absorb too, then by the anisotropy. Pins how much the wall fades, and the colour the balls take on from light that comes from everywhere.',
+  setup({ scene, camera }) {
+    bareScene(scene);
+    uniformEnvironment(scene, 0.5);
+    checkeredWall(scene);
+    glassGrid(scene, camera, SCATTER_ROWS);
+  }
+};
+
+/** The light of lamps in cloudy glass */
+export const openPBRScatterLights: VisualScene = {
+  name: 'openpbr-scatter-lights',
+  description:
+    'The balls of openpbr-scatter in the dark, with the sun from the left and a little from behind in the two rows on top, and a rect light behind and below the one at the bottom. Pins that the side away from a light is lit through the ball, without a dark ring between the two sides.',
+  setup({ scene, camera }) {
+    bareScene(scene);
+    glassGrid(scene, camera, SCATTER_ROWS);
+    const sun = new DirectionalLight(scene);
+    sun.lookAt(new Vector3(-6, 2.5, -1.5), Vector3.zero(), Vector3.axisPY());
+    sun.intensity = 3.5;
+    const panel = new RectLight(scene);
+    panel.lookAt(new Vector3(0, -2.2, -1.4), new Vector3(0, -1, 0), Vector3.axisPY());
+    panel.width = 3.6;
+    panel.height = 0.5;
+    panel.range = 2;
+    panel.intensity = 4;
+  }
+};
+
+/** The shadow a cloudy body casts must not fall on itself, as its inside has dimmed the light already */
+export const openPBRScatterShadow: VisualScene = {
+  name: 'openpbr-scatter-shadow',
+  description:
+    'Balls of misty to milky glass, a block and a cup on a floor, in the sun from the left and behind, which casts shadows: in front nothing else is in its way, and in the back row a board shades the lower part of each. Pins that the two sides of each body meet without an edge, and that it takes the shadow of other objects.',
+  setup({ scene, camera }) {
+    bareScene(scene);
+    scene.env.light.type = 'constant';
+    scene.env.light.ambientColor = new Vector4(0.06, 0.07, 0.09, 1);
+    matteFloor(scene, 0);
+    const from = Vector3.normalize(new Vector3(-6, 5, -4));
+    const bodies = [
+      { shape: () => new SphereShape({ radius: 0.32 }), depth: 0.5, turn: 0 },
+      { shape: () => new SphereShape({ radius: 0.32 }), depth: 0.1, turn: 0 },
+      { shape: () => new SphereShape({ radius: 0.32 }), depth: 0.02, turn: 0 },
+      { shape: () => new BoxShape({ size: 0.56 }), depth: 0.1, turn: 0.5 },
+      {
+        shape: () => new CylinderShape({ topRadius: 0.28, bottomRadius: 0.28, height: 0.6 }),
+        depth: 0.1,
+        turn: 0
+      }
+    ];
+    [0.9, -1.1].forEach((z) =>
+      bodies.forEach(({ shape, depth, turn }, i) => {
+        const body = new Mesh(
+          scene,
+          shape(),
+          openPBR({
+            albedoColor: BLACK,
+            specularRoughness: 0.3,
+            transmissionWeight: 1,
+            geometryThickness: 0.6,
+            transmissionDepth: depth,
+            transmissionScatter: new Vector3(0.9, 0.85, 0.75)
+          })
+        );
+        body.position.setXYZ((i - 2) * 0.95, 0.5, z);
+        body.rotation.fromEulerAngle(0, turn, 0);
+      })
+    );
+    const board = new Mesh(
+      scene,
+      new BoxShape({ sizeX: 6, sizeY: 0.6, sizeZ: 0.1 }),
+      openPBR({ albedoColor: new Vector4(0.5, 0.5, 0.5, 1) })
+    );
+    board.position.set(Vector3.add(new Vector3(0, 0.6, -1.1), Vector3.scale(from, 2.6)));
+    const sun = new DirectionalLight(scene);
+    sun.lookAt(from, Vector3.zero(), Vector3.axisPY());
+    sun.castShadow = true;
+    sun.shadow.applyQualityPreset('character-small');
+    sun.intensity = Math.PI;
+    placeCamera(camera, new Vector3(0, 3.4, 5.6), new Vector3(0, 0.3, -0.1));
+  }
+};
+
+/** What a cloudy body does not let through it sends back */
+export const openPBRScatterFurnace: VisualScene = {
+  name: 'openpbr-scatter-furnace',
+  description:
+    'White furnace test of glass with a white cloudy inside, by its density in the columns: isotropic, scattering ahead, scattering back, rough, and half opaque, before a wall as bright as the environment. Nothing at all may be seen.',
+  tolerance: { threshold: 0.004 },
+  setup({ scene, camera }) {
+    bareScene(scene);
+    uniformEnvironment(scene, 0.8);
+    const wall = unlit(scene, new Vector4(0.8, 0.8, 0.8, 1), new PlaneShape({ size: 20 }));
+    wall.rotation.fromEulerAngle(Math.PI / 2, 0, 0);
+    wall.position.setXYZ(0, 0, -2);
+    // The harness takes an image of one colour for a failed one
+    const mark = unlit(scene, BLACK, new BoxShape({ size: 0.1 }));
+    mark.position.setXYZ(0, 0, 0);
+    glassGrid(
+      scene,
+      camera,
+      [
+        {},
+        { transmissionScatterAnisotropy: 0.8 },
+        { transmissionScatterAnisotropy: -0.8 },
+        { specularRoughness: 0.6 },
+        { transmissionWeight: 0.5, albedoColor: new Vector4(1, 1, 1, 1) }
+      ].map((params) =>
+        [10, 1, 0.2, 0.02].map((transmissionDepth) => ({
+          transmissionDepth,
+          transmissionScatter: new Vector3(1, 1, 1),
+          ...params
+        }))
+      )
     );
   }
 };

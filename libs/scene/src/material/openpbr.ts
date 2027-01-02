@@ -32,6 +32,11 @@ import type { Clonable } from '@zephyr3d/base';
  * and the shadow they cast is a shade of grey that is as light as the glass. Where most of the light
  * passes, a mesh is not in the way of the global illumination either, see {@link Mesh.sdfMode}.
  *
+ * {@link OpenPBRMaterial.transmissionScatter} makes the inside of the body cloudy, from mist and ice to
+ * milk and opal glass, which glow when they are lit from behind. It is made for round bodies. With
+ * {@link OpenPBRMaterial.transmissionDispersionScale}, sharp edges behind the body get the coloured
+ * fringes that are seen through a prism.
+ *
  * @public
  */
 export class OpenPBRMaterial

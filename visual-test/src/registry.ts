@@ -50,6 +50,11 @@ import {
   openPBRThinFilmLight
 } from './scenes/openpbr';
 import {
+  openPBRDispersion,
+  openPBRScatter,
+  openPBRScatterShadow,
+  openPBRScatterFurnace,
+  openPBRScatterLights,
   openPBRBubble,
   openPBRTransmissionLights,
   openPBRTransmissionShadow,
@@ -232,6 +237,11 @@ export const SCENES: VisualScene[] = [
   openPBRTransmissionLayers,
   openPBRTransmissionFog,
   openPBRTransmissionFurnace,
+  openPBRDispersion,
+  openPBRScatter,
+  openPBRScatterLights,
+  openPBRScatterShadow,
+  openPBRScatterFurnace,
   openPBRThinWalled,
   openPBRBubble,
   openPBRTransmissionLights,
