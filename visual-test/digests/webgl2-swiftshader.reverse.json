@@ -1057,10 +1057,10 @@
     "shadow-esm": {
       "accepted": {
         "linux-x64": [
-          "f70b9737879c03b13fc968f76e70f938"
+          "b65924cfbd1f144af7361e0fa8bfb0f4"
         ],
         "win32-x64": [
-          "f70b9737879c03b13fc968f76e70f938"
+          "b65924cfbd1f144af7361e0fa8bfb0f4"
         ]
       },
       "size": 512

@@ -5,6 +5,7 @@ import { GaussianBlurBlitter } from '../blitter';
 import {
   computeShadowMapDepth,
   filterShadowESM,
+  isDeviceDepthShadow,
   ndcToShadowCoord,
   shadowCoordDepthInRange
 } from '../shaders/shadow';
@@ -13,7 +14,7 @@ import { LIGHT_TYPE_POINT } from '../values';
 import type { ShadowMapParams, ShadowMapType } from './shadowmapper';
 import { ShaderHelper } from '../material/shader/helper';
 import { getDevice } from '../app/api';
-import { Vector4, type Nullable } from '@zephyr3d/base';
+import { REVERSE_Z, Vector4, type Nullable } from '@zephyr3d/base';
 import { computeShadowBias, computeShadowBiasCSM } from './shader';
 
 type ESMImplData = {
@@ -23,12 +24,26 @@ type ESMImplData = {
 
 class BlurBlitter extends GaussianBlurBlitter {
   protected _packFloat = false;
+  protected _negateOutput = false;
   get packFloat() {
     return this._packFloat;
   }
   set packFloat(b) {
     if (this._packFloat !== !!b) {
       this._packFloat = !!b;
+      this.invalidateHash();
+    }
+  }
+  /**
+   * In logarithmic space, whether the filtered exponent is written with its sign changed. The last
+   * pass does so for a map whose depth grows towards the light: its exponents are averaged negated.
+   */
+  get negateOutput() {
+    return this._negateOutput;
+  }
+  set negateOutput(b) {
+    if (this._negateOutput !== !!b) {
+      this._negateOutput = !!b;
       this.invalidateHash();
     }
   }
@@ -188,7 +203,12 @@ class BlurBlitter extends GaussianBlurBlitter {
       scope.$if(pb.greaterThan(scope.coverageSum, 0.000001), function () {
         this.moment = pb.add(this.maxLogValue, pb.log(pb.div(this.momentSum, this.coverageSum)));
       });
-      return pb.vec4(scope.moment, pb.div(scope.coverageSum, scope.coefficientSum), 0, 1);
+      return pb.vec4(
+        that._negateOutput ? pb.neg(scope.moment) : scope.moment,
+        pb.div(scope.coverageSum, scope.coefficientSum),
+        0,
+        1
+      );
     } else {
       scope.$l.depth = pb.float(1);
       scope.$if(pb.greaterThan(scope.coverageSum, 0.000001), function () {
@@ -206,7 +226,7 @@ class BlurBlitter extends GaussianBlurBlitter {
     }
   }
   protected calcHash() {
-    return `${super.calcHash()}-${Number(this.packFloat)}`;
+    return `${super.calcHash()}-${Number(this.packFloat)}-${Number(this._negateOutput)}`;
   }
 }
 
@@ -398,16 +418,20 @@ export class ESM extends ShadowImpl {
       const colorAttachment = shadowMapParams.shadowMapFramebuffer!.getColorAttachments()[0];
       const packFloat = colorAttachment.format === 'rgba8unorm';
       const logSpace = this._logSpace && !packFloat;
+      // What passes is the average of exp(k * (occluder - receiver)) with depth that grows away from
+      // the light. Where it grows towards the light, the exponents to average are those of -k.
+      const negate = logSpace && REVERSE_Z && isDeviceDepthShadow(shadowMapParams.lightType);
       this._blitterH.blurSize = this._blurSize / colorAttachment.width;
       this._blitterH.kernelSize = this._kernelSize;
       this._blitterH.logSpace = logSpace;
-      this._blitterH.logSpaceMultiplier = this._depthScale;
+      this._blitterH.logSpaceMultiplier = negate ? -this._depthScale : this._depthScale;
       this._blitterH.packFloat = packFloat;
       this._blitterV.blurSize = this._blurSize / colorAttachment.height;
       this._blitterV.kernelSize = this._kernelSize;
       this._blitterV.logSpace = logSpace;
       this._blitterV.logSpaceMultiplier = this._depthScale;
       this._blitterV.packFloat = packFloat;
+      this._blitterV.negateOutput = negate;
       this._blitterH.blit(colorAttachment as any, implData.blurFramebuffer!);
       this._blitterV.blit(
         implData.blurFramebuffer!.getColorAttachments()[0] as any,
