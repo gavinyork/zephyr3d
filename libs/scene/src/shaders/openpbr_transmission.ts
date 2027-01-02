@@ -412,19 +412,13 @@ export function openPBRSceneBehind(
     this.$l.clip = pb.mul(ShaderHelper.getUnjitteredViewProjectionMatrix(this), pb.vec4(this.pos, 1));
     this.$return(pb.add(pb.mul(pb.div(this.clip.xy, pb.max(this.clip.w, 1e-4)), 0.5), pb.vec2(0.5)));
   });
-  // Read without a filter, which would make up distances at the outline of objects
-  pb.func('Z_openPBRDepthBehind', [pb.vec2('uv'), pb.float('perspective')], function () {
+  // What the linear depth texture holds, without a filter, which would make up distances at the outline
+  // of objects
+  pb.func('Z_openPBRStoredDepth', [pb.vec2('uv')], function () {
     this.$l.size = ShaderHelper.getLinearDepthTextureSize(this);
     this.$l.texel = pb.clamp(pb.mul(this.uv, this.size), pb.vec2(0), pb.sub(this.size, pb.vec2(1)));
-    this.$l.depth = pb.textureLoad(ShaderHelper.getLinearDepthTexture(this), pb.ivec2(this.texel), 0).r;
-    this.$l.nearFar = ShaderHelper.getCameraParams(this).xy;
-    // The texture is made for a perspective projection, whichever the camera has
     this.$return(
-      pb.mix(
-        pb.sub(pb.add(this.nearFar.x, this.nearFar.y), pb.div(this.nearFar.x, pb.max(this.depth, 1e-7))),
-        pb.mul(this.depth, this.nearFar.y),
-        this.perspective
-      )
+      pb.max(pb.textureLoad(ShaderHelper.getLinearDepthTexture(this), pb.ivec2(this.texel), 0).r, 1e-7)
     );
   });
   pb.func('Z_openPBRBlurAround', [pb.float('center'), pb.float('around'), pb.float('gap')], function () {
@@ -471,8 +465,8 @@ export function openPBRSceneBehind(
         : pb.textureSampleLevel(ShaderHelper.getSceneColorTexture(this), uv, lod).rgb) as PBShaderExp;
     const smoothScene = (lod: PBShaderExp) =>
       this[smoothFuncName](this.uv, lod, ...(dispersedExits ? [this.dispersed] : [])) as PBShaderExp;
-    const depthBehind = (uv: PBShaderExp) =>
-      this.Z_openPBRDepthBehind(pb.add(uv, this.jitter), this.perspective) as PBShaderExp;
+    const storedDepth = (uv: PBShaderExp) =>
+      this.Z_openPBRStoredDepth(pb.add(uv, this.jitter)) as PBShaderExp;
     this.$l.size = ShaderHelper.getSceneColorTextureSize(this);
     this.$l.projection = ShaderHelper.getProjectionMatrix(this);
     this.$l.perspective = pb.sub(1, this.projection[3].w);
@@ -483,6 +477,7 @@ export function openPBRSceneBehind(
     this.$l.pixel = pb.add(pb.mul(pb.div(this.clip.xy, pb.max(this.clip.w, 1e-4)), 0.5), pb.vec2(0.5));
     this.$l.jitter = pb.sub(this.pixel, this.straight);
     this.$l.depth = pb.neg(pb.mul(ShaderHelper.getViewMatrix(this), pb.vec4(this.worldPos, 1)).z);
+    this.$l.nearFar = ShaderHelper.getCameraParams(this).xy;
 
     if (exit) {
       // There is nothing to see beyond the border of the screen
@@ -493,9 +488,16 @@ export function openPBRSceneBehind(
       );
       this.$l.displaced = pb.mul(this.inside.x, this.inside.y);
       this.uv = pb.mix(this.straight, this.uv, this.displaced);
-      // What is in front of the surface is not to be seen in it
+      // What is in front of the surface is not to be seen in it. The texture is made for a perspective
+      // projection, whichever the camera has.
+      this.$l.stored = storedDepth(this.uv);
+      this.$l.depthBehind = pb.mix(
+        pb.sub(pb.add(this.nearFar.x, this.nearFar.y), pb.div(this.nearFar.x, this.stored)),
+        pb.mul(this.stored, this.nearFar.y),
+        this.perspective
+      );
       this.$l.unobstructed = pb.clamp(
-        pb.div(pb.sub(depthBehind(this.uv), this.depth), pb.mul(this.depth, FOREGROUND_RANGE)),
+        pb.div(pb.sub(this.depthBehind, this.depth), pb.mul(this.depth, FOREGROUND_RANGE)),
         0,
         1
       );
@@ -515,18 +517,23 @@ export function openPBRSceneBehind(
     this.$l.spread = pb.div(pb.mul(this.a, 2 / 1.177), pb.sub(1, pb.mul(this.a, this.a)));
     // Pixels for a unit of length at the distance 1, or at any without perspective
     this.$l.scale = pb.mul(this.spread, pb.abs(this.projection[1].y), this.size.y, 0.5);
-    const blurAt = (depth: PBShaderExp) =>
-      pb.div(
-        pb.mul(this.scale, pb.max(pb.sub(depth, this.depth), 0)),
-        pb.mix(pb.float(1), pb.max(depth, 1e-4), this.perspective)
-      ) as PBShaderExp;
-    // Nothing is blurred more than what is as far away as can be
-    this.$if(
-      pb.lessThan(blurAt(ShaderHelper.getCameraParams(this).y as PBShaderExp), SHARP_BLUR),
-      function () {
-        this.$return(sceneColor(this.uv, dispersedExits ? pb.float(0) : 0));
-      }
+    // The blur of what is at a distance is the scale times how far it is behind the surface, divided by
+    // its distance with perspective. In terms of what the depth texture holds, that is one value less
+    // another over the stored one with either projection, so the two are worked out once for all samples.
+    this.$l.blurRange = pb.mul(
+      pb.mix(
+        pb.vec2(pb.sub(pb.add(this.nearFar.x, this.nearFar.y), this.depth), this.nearFar.x),
+        pb.vec2(1, pb.div(this.depth, this.nearFar.y)),
+        this.perspective
+      ),
+      this.scale
     );
+    const blurAt = (uv: PBShaderExp) =>
+      pb.max(pb.sub(this.blurRange.x, pb.div(this.blurRange.y, storedDepth(uv))), MIN_BLUR) as PBShaderExp;
+    // Nothing is blurred more than what is as far away as can be
+    this.$if(pb.lessThan(pb.sub(this.blurRange.x, this.blurRange.y), SHARP_BLUR), function () {
+      this.$return(sceneColor(this.uv, dispersedExits ? pb.float(0) : 0));
+    });
 
     // The distance jumps at the outline of objects, where the blur is not to. What is next to the
     // point counts as far as its light and that of the point are spread over the gap between them:
@@ -539,23 +546,23 @@ export function openPBRSceneBehind(
       Math.PI * 0.25
     );
     this.$l.radius = pb.mul(this.size.y, DEPTH_RADIUS);
-    this.$l.centerBlur = pb.max(blurAt(depthBehind(this.uv)), MIN_BLUR);
+    this.$l.centerBlur = blurAt(this.uv);
     this.$l.blur = pb.float(0);
-    this.$for(pb.int('i'), 0, 8, function () {
-      this.$l.direction = pb.add(this.angle, pb.mul(pb.float(this.i), Math.PI * 0.25));
-      this.$l.around = pb.add(
-        this.uv,
-        pb.div(pb.mul(pb.vec2(pb.cos(this.direction), pb.sin(this.direction)), this.radius), this.size)
-      );
-      this.blur = pb.add(
-        this.blur,
-        this.Z_openPBRBlurAround(
-          this.centerBlur,
-          pb.max(blurAt(depthBehind(this.around)), MIN_BLUR),
-          this.radius
-        )
-      );
-    });
+    // Eight points an eighth of a turn apart follow from one: the sine and cosine of each would cost
+    // more than reading its depth
+    this.$l.cosSin = pb.vec2(pb.cos(this.angle), pb.sin(this.angle));
+    this.$l.axis0 = pb.div(pb.mul(this.cosSin, this.radius), this.size);
+    this.$l.axis2 = pb.div(pb.mul(pb.vec2(pb.neg(this.cosSin.y), this.cosSin.x), this.radius), this.size);
+    this.$l.axis1 = pb.mul(pb.add(this.axis0, this.axis2), Math.SQRT1_2);
+    this.$l.axis3 = pb.mul(pb.sub(this.axis2, this.axis0), Math.SQRT1_2);
+    for (const axis of [this.axis0, this.axis1, this.axis2, this.axis3]) {
+      for (const around of [pb.add(this.uv, axis), pb.sub(this.uv, axis)]) {
+        this.blur = pb.add(
+          this.blur,
+          this.Z_openPBRBlurAround(this.centerBlur, blurAt(around as PBShaderExp), this.radius)
+        );
+      }
+    }
     this.blur = pb.exp2(pb.mul(this.blur, 0.125));
     // Two levels, mixed for the squares of their deviations to make up that of the blur. Nothing less
     // than the blur of the first level comes out of it: below, it is mixed with the scene as it is.
