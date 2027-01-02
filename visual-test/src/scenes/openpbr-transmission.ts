@@ -5,6 +5,7 @@ import {
   CylinderShape,
   DirectionalLight,
   Mesh,
+  PBRMetallicRoughnessMaterial,
   PlaneShape,
   PointLight,
   RectLight,
@@ -72,6 +73,38 @@ export const openPBRTransmission: VisualScene = {
         [0, 0.15, 0.3, 0.6].map((specularRoughness) => ({ specularIor, specularRoughness }))
       )
     );
+  }
+};
+
+/** Glass that enlarges the scene behind, with the camera moving within the pixel */
+export const openPBRTransmissionTAA: VisualScene = {
+  name: 'openpbr-transmission-taa',
+  description:
+    'Glass before leaning bars with temporal anti-aliasing: three balls from clear to frosted, and one of PBRMetallicRoughnessMaterial. Pins that the scene behind is anti-aliased before the glass enlarges it. Without that, the outlines of the bars in the clear balls are in another place in every frame.',
+  frames: 24,
+  setup({ scene, camera }) {
+    bareScene(scene);
+    const colors = [
+      new Vector4(0.75, 0.08, 0.06, 1),
+      new Vector4(0.8, 0.6, 0.05, 1),
+      new Vector4(0.1, 0.5, 0.12, 1),
+      new Vector4(0.08, 0.18, 0.7, 1)
+    ];
+    for (let i = 0; i < 13; i++) {
+      const bar = unlit(scene, colors[i % 4], new BoxShape({ sizeX: 0.2, sizeY: 6, sizeZ: 0.2 }));
+      bar.position.setXYZ((i - 6) * 0.45, 0, -2);
+      bar.rotation.fromEulerAngle(0, 0, 0.1 * ((i % 3) - 1));
+    }
+    glassGrid(scene, camera, [[{}, { specularRoughness: 0.1 }], [{ specularRoughness: 0.3 }]]);
+    const material = new PBRMetallicRoughnessMaterial();
+    material.metallic = 0;
+    material.roughness = 0;
+    material.transmission = true;
+    material.transmissionFactor = 1;
+    material.thicknessFactor = 0.92;
+    const ball = new Mesh(scene, new SphereShape({ radius: 0.46 }), material);
+    ball.position.setXYZ(0.5, -0.5, 0);
+    camera.TAA = true;
   }
 };
 

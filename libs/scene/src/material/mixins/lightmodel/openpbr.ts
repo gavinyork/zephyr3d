@@ -691,6 +691,9 @@ export function mixinOpenPBR<T extends typeof MeshMaterial>(BaseCls: T) {
     needSceneColor() {
       return this.featureUsed<boolean>(FEATURE_TRANSMISSION) || super.needSceneColor();
     }
+    distortsSceneColor() {
+      return this.featureUsed<boolean>(FEATURE_TRANSMISSION) || super.distortsSceneColor();
+    }
     /** How far away the scene behind is sets how much it is blurred */
     needSceneDepth() {
       return this.featureUsed<boolean>(FEATURE_TRANSMISSION) || super.needSceneDepth();

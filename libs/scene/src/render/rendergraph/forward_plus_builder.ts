@@ -36,6 +36,7 @@ import { fetchSampler } from '../../utility/misc';
 import { MaterialVaryingFlags, SCENE_COLOR_MAX_LOD } from '../../values';
 import { MAX_CAUSTIC_WATERS, ShaderHelper } from '../../material/shader/helper';
 import { AbstractPostEffect, PostEffectLayer } from '../../posteffect/posteffect';
+import { TAA } from '../../posteffect/taa';
 import { RenderGraph } from './rendergraph';
 import { RenderGraphExecutor } from './executor';
 import { RGTextureAffinityCache } from './texture_affinity_cache';
@@ -72,6 +73,8 @@ const _shadowMaskRenderer = new ShadowMaskRenderer();
 const _transmissionThicknessRenderer = new TransmissionThicknessRenderer();
 const _waterCausticsRenderer = new WaterCausticsRenderer();
 const _underwaterRenderer = new UnderwaterRenderer();
+/** Resolves the refraction background, see stabilizesSceneColorCopy */
+let _sceneColorCopyTAA: Nullable<TAA> = null;
 const _devicePoolAllocator = new DevicePoolAllocator();
 /** Clear value of the light pass's main target, the scene color */
 const LIGHT_PASS_CLEAR_COLOR = new Vector4(0, 0, 0, 1);
@@ -430,6 +433,30 @@ function importPrevSceneColor(fg: FrameGraphContext): Nullable<RGHandle> {
 }
 
 /**
+ * Whether the refraction background gets an anti-aliasing of its own, see Material.distortsSceneColor
+ */
+function stabilizesSceneColorCopy(fg: FrameGraphContext) {
+  return (
+    !!fg.history &&
+    fg.options.needSceneColor &&
+    fg.options.motionVectors &&
+    fg.ctx.camera.TAA &&
+    fg.frame.renderQueue.distortsSceneColor()
+  );
+}
+
+/** Describes the refraction background texture, see createSceneColorCopy */
+function getSceneColorCopyDesc(ctx: DrawContext, options: ForwardPlusOptions): RGTextureDesc {
+  const deep = options.needSceneColorMips;
+  return {
+    format: ctx.colorFormat!,
+    label: 'sceneColorCopy',
+    mipLevels: getSceneColorMipLevelCount(ctx.renderWidth, ctx.renderHeight, deep),
+    allocationKey: `ForwardPlus.SceneColorCopy${deep ? '.Deep' : ''}`
+  };
+}
+
+/**
  * Declares the refraction background texture, see FrameResources.SceneColorCopy.
  *
  * @remarks
@@ -451,13 +478,7 @@ function importPrevSceneColor(fg: FrameGraphContext): Nullable<RGHandle> {
  * would cost bandwidth every frame to produce levels nothing may read.
  */
 function createSceneColorCopy(builder: RGPassBuilder, ctx: DrawContext, options: ForwardPlusOptions) {
-  const deep = options.needSceneColorMips;
-  return builder.createTexture({
-    format: ctx.colorFormat!,
-    label: 'sceneColorCopy',
-    mipLevels: getSceneColorMipLevelCount(ctx.renderWidth, ctx.renderHeight, deep),
-    allocationKey: `ForwardPlus.SceneColorCopy${deep ? '.Deep' : ''}`
-  });
+  return builder.createTexture(getSceneColorCopyDesc(ctx, options));
 }
 
 function getLightPassColorAttachments(
@@ -1701,7 +1722,14 @@ const SceneColorGrabModule: RenderModule<FrameGraphContext> = {
         // from recycling it while this pass is still sampling it.
         builder.read(waterCausticsHandle);
       }
-      const copyHandle = createSceneColorCopy(builder, ctx, options);
+      // Of a background that is resolved after this only the first level is read
+      const copyHandle = stabilizesSceneColorCopy(fg)
+        ? builder.createTexture({
+            format: ctx.colorFormat!,
+            label: 'sceneColorGrab',
+            allocationKey: 'ForwardPlus.SceneColorGrab'
+          })
+        : createSceneColorCopy(builder, ctx, options);
       // Isolate depth when SSR inserts transmission depth before LightPass.
       const copyFramebufferHandle = !options.needsTransmissionDepthForSSR
         ? builder.createFramebuffer({
@@ -1756,6 +1784,25 @@ const LightPassModule: RenderModule<FrameGraphContext> = {
     const useFinalFramebufferAsIntermediate = fg.state.useFinalFramebufferAsIntermediate;
     const renderDepthAttachment = fg.state.renderDepthAttachment;
     const historyManager = fg.history;
+    const stabilizeCopy = stabilizesSceneColorCopy(fg);
+    const copySize = { width: ctx.renderWidth, height: ctx.renderHeight };
+    const copyDesc = getSceneColorCopyDesc(ctx, options);
+    const copyHistoryHandle = stabilizeCopy
+      ? historyManager!.importPreviousIfCompatible(
+          graph,
+          RGHistoryResources.SCENE_COLOR_COPY,
+          copyDesc,
+          copySize
+        )
+      : null;
+    const prevMotionVectorHandle = stabilizeCopy
+      ? historyManager!.importPreviousIfCompatible(
+          graph,
+          RGHistoryResources.TAA_MOTION_VECTOR,
+          { format: 'rgba16f', sizeMode: 'absolute', ...copySize },
+          copySize
+        )
+      : null;
 
     const lightHistoryReadBindings = fg.state.lightHistoryReadBindings;
     const prevSceneColorHandle = importPrevSceneColor(fg);
@@ -1838,6 +1885,17 @@ const LightPassModule: RenderModule<FrameGraphContext> = {
       }
       // The refraction background, taken off the target once the opaque scene is in it
       const grabbedCopyHandle = grabSceneColor ? createSceneColorCopy(builder, ctx, options) : undefined;
+      // The background without the jitter of the camera, out of that of this frame and the last
+      const stableCopyHandle =
+        !stabilizeCopy || grabSceneColor ? undefined : createSceneColorCopy(builder, ctx, options);
+      if (stabilizeCopy) {
+        builder.read(blackboard.expect(FrameResources.MotionVector));
+        for (const handle of [copyHistoryHandle, prevMotionVectorHandle]) {
+          if (handle) {
+            builder.read(handle);
+          }
+        }
+      }
       if (sssProfileHandle) {
         builder.read(sssProfileHandle);
       }
@@ -1948,7 +2006,32 @@ const LightPassModule: RenderModule<FrameGraphContext> = {
             rgCtx,
             sceneColorFramebufferHandle,
             !!grabbedCopyHandle,
-            prevSceneColorTex
+            prevSceneColorTex,
+            stabilizeCopy
+              ? (source) => {
+                  const target = stableCopyHandle
+                    ? rgCtx.getTexture<Texture2D>(stableCopyHandle)
+                    : sceneColorCopyTex!;
+                  if (copyHistoryHandle && prevMotionVectorHandle) {
+                    (_sceneColorCopyTAA ??= new TAA()).resolveSceneColor(
+                      ctx,
+                      source,
+                      rgCtx.getTexture<Texture2D>(copyHistoryHandle),
+                      rgCtx.getTexture<Texture2D>(prevMotionVectorHandle),
+                      target
+                    );
+                  } else {
+                    new CopyBlitter().blit(source, target, fetchSampler('clamp_nearest_nomip'));
+                  }
+                  historyManager!.queueRetainedCommit(
+                    RGHistoryResources.SCENE_COLOR_COPY,
+                    copyDesc,
+                    copySize,
+                    target
+                  );
+                  return target;
+                }
+              : null
           );
         if (historyManager && lightHistoryReadBindings.length > 0) {
           const ssgiIrradianceBinding = lightHistoryReadBindings.find(
@@ -3060,7 +3143,8 @@ export function renderOpaqueScenePass(
   rgCtx: RGExecuteContext,
   sceneColorFramebufferHandle?: RGHandle,
   grabSceneColor = false,
-  prevSceneColorTex: Nullable<Texture2D> = null
+  prevSceneColorTex: Nullable<Texture2D> = null,
+  stabilizeSceneColor: Nullable<(source: Texture2D) => Texture2D> = null
 ): void {
   const { ctx, renderQueue } = frame;
 
@@ -3134,8 +3218,12 @@ export function renderOpaqueScenePass(
       _scenePass.renderTransparent = false;
       _scenePass.render(ctx, null, null, renderQueue);
       _scenePass.renderSky = false;
-      new CopyBlitter().blit(sceneColorTex, sceneColorCopyTex, fetchSampler('clamp_nearest_nomip'));
-      ctx.sceneColorTexture = sceneColorCopyTex;
+      if (stabilizeSceneColor) {
+        ctx.sceneColorTexture = stabilizeSceneColor(sceneColorTex);
+      } else {
+        new CopyBlitter().blit(sceneColorTex, sceneColorCopyTex, fetchSampler('clamp_nearest_nomip'));
+        ctx.sceneColorTexture = sceneColorCopyTex;
+      }
       ctx.prevSceneColorTexture = prevSceneColorTex;
       ctx.device.setFramebuffer(ctx.intermediateFramebuffer);
       ctx.device.setViewport(null);
@@ -3147,9 +3235,9 @@ export function renderOpaqueScenePass(
       _scenePass.clearStencil = null;
     } else if (renderQueue.needSceneColor() && sceneColorCopyTex) {
       // Seed the main target with the refraction background.
-      ctx.sceneColorTexture = sceneColorCopyTex;
+      ctx.sceneColorTexture = stabilizeSceneColor?.(sceneColorCopyTex) ?? sceneColorCopyTex;
       ctx.prevSceneColorTexture = prevSceneColorTex;
-      blitToCurrentColorAttachment(ctx, ctx.sceneColorTexture);
+      blitToCurrentColorAttachment(ctx, sceneColorCopyTex);
       if (hasSurfaceMRT(ctx)) {
         // Re-render opaque lists to populate MRT data missing from the copy. The copy is the main
         // target's content, so only the surface targets are cleared.

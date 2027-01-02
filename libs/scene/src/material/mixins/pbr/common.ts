@@ -416,6 +416,9 @@ export function mixinPBRCommon<T extends typeof MeshMaterial>(BaseCls: T) {
     needSceneColor() {
       return this.transmission;
     }
+    distortsSceneColor() {
+      return this.transmission || super.distortsSceneColor();
+    }
     applyUniformValues(bindGroup: BindGroup, ctx: DrawContext, pass: number) {
       super.applyUniformValues(bindGroup, ctx, pass);
       if (this.needFragmentColor(ctx)) {
@@ -1023,8 +1026,9 @@ export function mixinPBRCommon<T extends typeof MeshMaterial>(BaseCls: T) {
           );
           this.$l.transmissionRayLength = pb.length(this.transmissionRay);
           this.$l.refractedRayExit = pb.add(this.position, this.transmissionRay);
+          // The copy of the scene is free of the jitter of temporal anti-aliasing
           this.$l.ndcPos = pb.mul(
-            ShaderHelper.getViewProjectionMatrix(this),
+            ShaderHelper.getUnjitteredViewProjectionMatrix(this),
             pb.vec4(this.refractedRayExit, 1)
           );
           this.$l.refractionCoords = pb.add(pb.mul(pb.div(this.ndcPos.xy, this.ndcPos.w), 0.5), pb.vec2(0.5));

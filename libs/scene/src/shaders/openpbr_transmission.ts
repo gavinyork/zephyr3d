@@ -13,8 +13,8 @@ const DEPTH_RADIUS = 1 / 64;
 const SHARP_BLUR = 0.25;
 /** Blur in pixels that stands for none at all */
 const MIN_BLUR = 0.01;
-/** Frames after which the pattern of the noise comes back */
-const NOISE_FRAMES = 64;
+/** Standard deviation of openPBRSmoothSample in texels: a third of a texel squared for the spline, a twelfth for the texel */
+const SPLINE_BLUR = Math.sqrt(1 / 3 + 1 / 12);
 /**
  * How far the index of refraction is from that at 587.6 nm, at the wavelengths the three colours stand
  * for: 650, 550 and 450 nm. In units of the difference between 486.1 and 656.3 nm, by the formula of
@@ -303,6 +303,51 @@ export function openPBRSheetTransmission(
 }
 
 /**
+ * Samples a level of a texture through a cubic B-spline, which has no corners between the texels, unlike
+ * linear interpolation. Four samples between the texels do, see Sigg and Hadwiger, "Fast Third-Order
+ * Texture Filtering", GPU Gems 2 (2005).
+ *
+ * @param sample - Samples the texture with linear interpolation
+ * @param uv - Where to sample
+ * @param size - Size of the level in texels
+ */
+function smoothSample(
+  scope: PBInsideFunctionScope,
+  sample: (uv: PBShaderExp) => PBShaderExp,
+  uv: PBShaderExp,
+  size: PBShaderExp
+) {
+  const pb = scope.$builder;
+  scope.$l.levelSize = size;
+  scope.$l.position = pb.sub(pb.mul(uv, scope.levelSize), pb.vec2(0.5));
+  scope.$l.corner = pb.floor(scope.position);
+  scope.$l.f = pb.sub(scope.position, scope.corner);
+  scope.$l.g = pb.sub(pb.vec2(1), scope.f);
+  // Of the four texels in a row, the weights of the second, of the last, and of the first two together
+  scope.$l.second = pb.div(
+    pb.add(pb.vec2(4), pb.mul(scope.f, scope.f, pb.sub(pb.mul(scope.f, 3), pb.vec2(6)))),
+    6
+  );
+  scope.$l.last = pb.div(pb.mul(scope.f, scope.f, scope.f), 6);
+  scope.$l.before = pb.add(pb.div(pb.mul(scope.g, scope.g, scope.g), 6), scope.second);
+  scope.$l.after = pb.sub(pb.vec2(1), scope.before);
+  scope.$l.uv0 = pb.div(
+    pb.add(scope.corner, pb.vec2(-0.5), pb.div(scope.second, scope.before)),
+    scope.levelSize
+  );
+  scope.$l.uv1 = pb.div(pb.add(scope.corner, pb.vec2(1.5), pb.div(scope.last, scope.after)), scope.levelSize);
+  const row = (y: PBShaderExp) =>
+    pb.add(
+      pb.mul(sample(pb.vec2(scope.uv0.x, y)), scope.before.x),
+      pb.mul(sample(pb.vec2(scope.uv1.x, y)), scope.after.x)
+    );
+  return pb.add(
+    pb.mul(row(scope.uv0.y), scope.before.y),
+    pb.mul(row(scope.uv1.y), scope.after.y)
+  ) as PBShaderExp;
+}
+
+/**
  * The scene behind a surface as it is seen through it, out of the copy of the scene drawn so far.
  *
  * The blur is that of a cone which opens at the surface: what touches the surface stays sharp, and the
@@ -327,6 +372,7 @@ export function openPBRSceneBehind(
 ) {
   const pb = scope.$builder;
   const funcName = exit ? 'Z_openPBRSceneBehind' : 'Z_openPBRSceneBehindSheet';
+  const smoothFuncName = dispersedExits ? 'Z_openPBRSmoothSpectrum' : 'Z_openPBRSmoothScene';
   if (dispersedExits) {
     pb.func('Z_openPBRSpectrum', [pb.vec2('uv'), pb.vec2('spread'), pb.float('lod')], function () {
       const channelAt = (offset: number) =>
@@ -361,8 +407,9 @@ export function openPBRSceneBehind(
       this.$return(this.color);
     });
   }
+  // Where the copy of the scene has a point. It is free of the jitter of temporal anti-aliasing.
   pb.func('Z_openPBRScreenPos', [pb.vec3('pos')], function () {
-    this.$l.clip = pb.mul(ShaderHelper.getViewProjectionMatrix(this), pb.vec4(this.pos, 1));
+    this.$l.clip = pb.mul(ShaderHelper.getUnjitteredViewProjectionMatrix(this), pb.vec4(this.pos, 1));
     this.$return(pb.add(pb.mul(pb.div(this.clip.xy, pb.max(this.clip.w, 1e-4)), 0.5), pb.vec2(0.5)));
   });
   // Read without a filter, which would make up distances at the outline of objects
@@ -389,6 +436,28 @@ export function openPBRSceneBehind(
       )
     );
   });
+  // A level of the copy of the scene through a spline
+  pb.func(
+    smoothFuncName,
+    [pb.vec2('uv'), pb.float('lod'), ...(dispersedExits ? [pb.vec2('spread')] : [])],
+    function () {
+      this.$return(
+        smoothSample(
+          this,
+          (uv) =>
+            (dispersedExits
+              ? this.Z_openPBRSpectrum(uv, this.spread, this.lod)
+              : pb.textureSampleLevel(ShaderHelper.getSceneColorTexture(this), uv, this.lod)
+                  .rgb) as PBShaderExp,
+          this.uv,
+          pb.max(
+            pb.floor(pb.div(ShaderHelper.getSceneColorTextureSize(this), pb.exp2(this.lod))),
+            pb.vec2(1)
+          ) as PBShaderExp
+        )
+      );
+    }
+  );
   const params = [
     pb.vec3('worldPos'),
     pb.float('alpha'),
@@ -400,12 +469,19 @@ export function openPBRSceneBehind(
       (dispersedExits
         ? this.Z_openPBRSpectrum(uv, this.dispersed, lod)
         : pb.textureSampleLevel(ShaderHelper.getSceneColorTexture(this), uv, lod).rgb) as PBShaderExp;
-    const depthBehind = (uv: PBShaderExp) => this.Z_openPBRDepthBehind(uv, this.perspective) as PBShaderExp;
+    const smoothScene = (lod: PBShaderExp) =>
+      this[smoothFuncName](this.uv, lod, ...(dispersedExits ? [this.dispersed] : [])) as PBShaderExp;
+    const depthBehind = (uv: PBShaderExp) =>
+      this.Z_openPBRDepthBehind(pb.add(uv, this.jitter), this.perspective) as PBShaderExp;
     this.$l.size = ShaderHelper.getSceneColorTextureSize(this);
     this.$l.projection = ShaderHelper.getProjectionMatrix(this);
     this.$l.perspective = pb.sub(1, this.projection[3].w);
     this.$l.straight = this.Z_openPBRScreenPos(this.worldPos);
     this.$l.uv = exit ? this.Z_openPBRScreenPos(this.exit) : this.straight;
+    // The depth has the jitter, as the pixels of this surface do
+    this.$l.clip = pb.mul(ShaderHelper.getViewProjectionMatrix(this), pb.vec4(this.worldPos, 1));
+    this.$l.pixel = pb.add(pb.mul(pb.div(this.clip.xy, pb.max(this.clip.w, 1e-4)), 0.5), pb.vec2(0.5));
+    this.$l.jitter = pb.sub(this.pixel, this.straight);
     this.$l.depth = pb.neg(pb.mul(ShaderHelper.getViewMatrix(this), pb.vec4(this.worldPos, 1)).z);
 
     if (exit) {
@@ -452,55 +528,54 @@ export function openPBRSceneBehind(
       }
     );
 
-    // Four samples in a square, turned by a different angle at each pixel, and in each frame too
-    // where the camera moves within the pixel for temporal anti-aliasing
-    this.$l.frame = pb.float(0);
-    this.$if(
-      pb.notEqual(pb.dot(ShaderHelper.getProjectionMatrixJitterValue(this), pb.vec2(1)), 0),
-      function () {
-        this.frame = pb.mod(pb.float(ShaderHelper.getFramestamp(this)), NOISE_FRAMES);
-      }
-    );
-    this.$l.angle = pb.mul(
-      SSR_interleavedGradientNoise(this, pb.floor(pb.mul(this.straight, this.size)), this.frame),
-      Math.PI * 0.5
-    );
-    this.$l.side = pb.vec2(pb.cos(this.angle), pb.sin(this.angle));
-    this.$l.across = pb.vec2(pb.neg(this.side.y), this.side.x);
-    const corners = (offset: PBShaderExp, sample: (uv: PBShaderExp) => PBShaderExp) =>
-      pb.add(
-        sample(pb.add(this.uv, pb.mul(this.side, offset)) as PBShaderExp),
-        sample(pb.sub(this.uv, pb.mul(this.side, offset)) as PBShaderExp),
-        sample(pb.add(this.uv, pb.mul(this.across, offset)) as PBShaderExp),
-        sample(pb.sub(this.uv, pb.mul(this.across, offset)) as PBShaderExp)
-      ) as PBShaderExp;
     // The distance jumps at the outline of objects, where the blur is not to. What is next to the
     // point counts as far as its light and that of the point are spread over the gap between them:
-    // what touches the surface keeps its outline.
+    // what touches the surface keeps its outline. The circle of samples is turned by a different angle
+    // at each pixel, so that it does not show. The angle stays the same from frame to frame: temporal
+    // anti-aliasing does not average more than a few frames, and what it leaves of noise that changes
+    // is seen to move.
+    this.$l.angle = pb.mul(
+      SSR_interleavedGradientNoise(this, pb.floor(pb.mul(this.pixel, this.size)), pb.float(0)),
+      Math.PI * 0.25
+    );
     this.$l.radius = pb.mul(this.size.y, DEPTH_RADIUS);
     this.$l.centerBlur = pb.max(blurAt(depthBehind(this.uv)), MIN_BLUR);
-    this.$l.blur = pb.exp2(
-      pb.mul(
-        corners(pb.div(pb.vec2(this.radius), this.size) as PBShaderExp, (uv) =>
-          this.Z_openPBRBlurAround(this.centerBlur, pb.max(blurAt(depthBehind(uv)), MIN_BLUR), this.radius)
-        ),
-        0.25
-      )
+    this.$l.blur = pb.float(0);
+    this.$for(pb.int('i'), 0, 8, function () {
+      this.$l.direction = pb.add(this.angle, pb.mul(pb.float(this.i), Math.PI * 0.25));
+      this.$l.around = pb.add(
+        this.uv,
+        pb.div(pb.mul(pb.vec2(pb.cos(this.direction), pb.sin(this.direction)), this.radius), this.size)
+      );
+      this.blur = pb.add(
+        this.blur,
+        this.Z_openPBRBlurAround(
+          this.centerBlur,
+          pb.max(blurAt(depthBehind(this.around)), MIN_BLUR),
+          this.radius
+        )
+      );
+    });
+    this.blur = pb.exp2(pb.mul(this.blur, 0.125));
+    // Two levels, mixed for the squares of their deviations to make up that of the blur. Nothing less
+    // than the blur of the first level comes out of it: below, it is mixed with the scene as it is.
+    this.$l.relative = pb.div(this.blur, SPLINE_BLUR);
+    this.$l.lastLod = pb.sub(pb.floor(pb.log2(pb.min(this.size.x, this.size.y))), 1);
+    this.$l.lod = pb.clamp(pb.floor(pb.log2(this.relative)), 0, this.lastLod);
+    this.relative = pb.div(this.relative, pb.exp2(this.lod));
+    this.$l.blurred = pb.mix(
+      smoothScene(this.lod as PBShaderExp),
+      smoothScene(pb.min(pb.add(this.lod, 1), this.lastLod) as PBShaderExp),
+      pb.clamp(pb.div(pb.sub(pb.mul(this.relative, this.relative), 1), 3), 0, 1)
     );
-    // Deviation of the samples together: half a texel for the texture, half for where they are
-    this.$l.texel = pb.mul(this.blur, Math.SQRT2);
-    this.$l.lod = pb.clamp(
-      pb.log2(pb.max(this.texel, 1e-4)),
-      0,
-      pb.sub(pb.floor(pb.log2(pb.min(this.size.x, this.size.y))), 1)
-    );
-    this.$l.offset = pb.div(pb.vec2(pb.mul(pb.min(this.texel, pb.exp2(this.lod)), Math.SQRT1_2)), this.size);
-    this.$return(
-      pb.mul(
-        corners(this.offset, (uv) => sceneColor(uv, this.lod)),
-        0.25
-      )
-    );
+    this.$if(pb.lessThan(this.relative, 1), function () {
+      this.blurred = pb.mix(
+        sceneColor(this.uv, dispersedExits ? pb.float(0) : 0),
+        this.blurred,
+        pb.mul(this.relative, this.relative)
+      );
+    });
+    this.$return(this.blurred);
   });
   return scope.$g[funcName](
     worldPos,

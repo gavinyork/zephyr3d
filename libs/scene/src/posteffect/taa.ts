@@ -6,7 +6,7 @@ import { linearToGamma } from '../shaders/misc';
 import { ShaderHelper } from '../material/shader/helper';
 import { fetchSampler } from '../utility/misc';
 import { BoxShape } from '../shapes';
-import { computeTemporalFilterWeights, temporalResolve } from '../shaders/temporal';
+import { computeTemporalFilterWeights, TAA_DEBUG_NONE, temporalResolve } from '../shaders/temporal';
 import type { Nullable } from '@zephyr3d/base';
 import { DEPTH_COMPARE_DEFAULT, DEPTH_FARTHEST, Vector2, Vector4 } from '@zephyr3d/base';
 import { RGHistoryResources } from '../render/rendergraph/history_resources';
@@ -31,6 +31,45 @@ export class TAA extends AbstractPostEffect {
     this._bindGroup = [null, null];
     this._layer = PostEffectLayer.end;
     this._skyMotionVectorBindGroup = null;
+  }
+  /**
+   * Resolves the opaque scene into a texture of the same size, for what is drawn over it next to show,
+   * see Material.distortsSceneColor.
+   *
+   * @param source - The opaque scene of this frame, as jittered
+   * @param history - What this wrote in the last frame
+   * @param prevMotionVectors - Motion vectors of the last frame
+   * @param target - Receives the scene without jitter
+   * @internal
+   */
+  resolveSceneColor(
+    ctx: DrawContext,
+    source: Texture2D,
+    history: Texture2D,
+    prevMotionVectors: Texture2D,
+    target: Texture2D
+  ) {
+    const device = ctx.device;
+    const framebuffer = device.pool.fetchTemporalFramebuffer(false, 0, 0, target, null);
+    device.pushDeviceStates();
+    try {
+      device.setFramebuffer(framebuffer);
+      device.setViewport(null);
+      device.setScissor(null);
+      this._resolve(
+        ctx,
+        source,
+        ctx.linearDepthTexture!,
+        ctx.motionVectorTexture!,
+        history,
+        prevMotionVectors,
+        false,
+        TAA_DEBUG_NONE
+      );
+    } finally {
+      device.popDeviceStates();
+      device.pool.releaseFrameBuffer(framebuffer);
+    }
   }
   renderSkyMotionVectors(ctx: DrawContext) {
     const fb = ctx.device.pool.fetchTemporalFramebuffer(
@@ -94,7 +133,8 @@ export class TAA extends AbstractPostEffect {
     motionVectorTexture: Texture2D,
     prevColorTex: Texture2D,
     prevMotionVectorTex: Texture2D,
-    srgbOutput: boolean
+    srgbOutput: boolean,
+    debug = ctx.camera.TAADebug
   ) {
     // The history, and the target, are at the output size; the current frame is smaller when the
     // camera renders at a reduced resolution
@@ -102,7 +142,6 @@ export class TAA extends AbstractPostEffect {
     const outputWidth = target ? target.getWidth() : ctx.device.getDrawingBufferWidth();
     const outputHeight = target ? target.getHeight() : ctx.device.getDrawingBufferHeight();
     const upsample = outputWidth !== inputColorTexture.width || outputHeight !== inputColorTexture.height;
-    const debug = ctx.camera.TAADebug;
     const key = `${debug}:${upsample ? 1 : 0}`;
     let program = TAA._resolveProgram.get(key);
     if (!program) {

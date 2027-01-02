@@ -318,6 +318,15 @@ export class Material extends Disposable implements Clonable<Material>, IDisposa
     return false;
   }
   /**
+   * Whether the scene color is seen bent or blurred by this material, as through glass. With temporal
+   * anti-aliasing the scene color then is free of the jitter of the camera, which glass that enlarges
+   * the scene makes that of several pixels: look it up by
+   * {@link ShaderHelper.getUnjitteredViewProjectionMatrix}.
+   */
+  distortsSceneColor(): boolean {
+    return false;
+  }
+  /**
    * Whether this material requires the linear scene depth texture (e.g., for depth-aware effects).
    */
   needSceneDepth(): boolean {
