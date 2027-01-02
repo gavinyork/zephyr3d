@@ -1167,6 +1167,17 @@
       },
       "size": 512
     },
+    "shadow-esm-corner": {
+      "accepted": {
+        "linux-x64": [
+          "7722afda7c7c6e443b5ffdf2bf8673a0"
+        ],
+        "win32-x64": [
+          "7722afda7c7c6e443b5ffdf2bf8673a0"
+        ]
+      },
+      "size": 512
+    },
     "shadow-esm-ground": {
       "accepted": {
         "linux-x64": [
@@ -1181,10 +1192,10 @@
     "shadow-esm-ground-point": {
       "accepted": {
         "linux-x64": [
-          "eff98d5d26ce2c20fd148d7ea7c5340f"
+          "7b5b9fb98e636ebec3a14c7ea9eee9c2"
         ],
         "win32-x64": [
-          "eff98d5d26ce2c20fd148d7ea7c5340f"
+          "7b5b9fb98e636ebec3a14c7ea9eee9c2"
         ]
       },
       "size": 512
@@ -1240,6 +1251,17 @@
         ],
         "win32-x64": [
           "05097eb156fc3eab4efeb3d9ae82caff"
+        ]
+      },
+      "size": 512
+    },
+    "shadow-vsm-corner": {
+      "accepted": {
+        "linux-x64": [
+          "3747cf3755ba03a2f13d510276c1bc03"
+        ],
+        "win32-x64": [
+          "3747cf3755ba03a2f13d510276c1bc03"
         ]
       },
       "size": 512

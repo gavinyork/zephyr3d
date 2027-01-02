@@ -8,7 +8,7 @@ import type {
 } from '@zephyr3d/device';
 import { ShadowImpl } from './shadow_impl';
 import type { BlitType } from '../blitter';
-import { Blitter } from '../blitter';
+import { Blitter, getBlurDirection } from '../blitter';
 import {
   applyShadowDepthBias,
   computeShadowMapDepth,
@@ -67,18 +67,10 @@ class VSMBlitter extends Blitter {
       this.invalidateHash();
     }
   }
-  setup(scope: PBGlobalScope, type: BlitType) {
+  setup(scope: PBGlobalScope, _type: BlitType) {
     const pb = scope.$builder;
     if (pb.shaderKind === 'fragment') {
       scope.blurSize = pb.float().uniform(0);
-      scope.blurMultiplyVec =
-        type === 'cube'
-          ? this._phase === 'horizonal'
-            ? pb.vec3(1, 0, 0)
-            : pb.vec3(0, 1, 0)
-          : this._phase === 'horizonal'
-            ? pb.vec2(1, 0)
-            : pb.vec2(0, 1);
       scope.numBlurPixelsPerSide = pb.float((this._kernelSize + 1) / 2);
       scope.blurStep = pb.float(2 / (this._kernelSize - 1));
     }
@@ -124,6 +116,7 @@ class VSMBlitter extends Blitter {
   ) {
     const that = this;
     const pb = scope.$builder;
+    scope.$l.blurMultiplyVec = getBlurDirection(scope, type, that._phase);
     // The moments are zero where there is no caster, so that their sum is that of the casters
     scope.d0 = that.readTexel(scope, type, srcTex, srcUV, srcLayer, sampleType);
     scope.moment1 = scope.d0.x;

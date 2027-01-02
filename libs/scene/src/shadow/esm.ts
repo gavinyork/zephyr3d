@@ -8,7 +8,7 @@ import type {
 } from '@zephyr3d/device';
 import { getPackedShadowMapClearColor, getShadowMapFarthestDepth, ShadowImpl } from './shadow_impl';
 import type { BlitType } from '../blitter';
-import { GaussianBlurBlitter } from '../blitter';
+import { GaussianBlurBlitter, getBlurDirection } from '../blitter';
 import {
   computeShadowMapDepth,
   filterShadowESM,
@@ -82,6 +82,7 @@ class BlurBlitter extends GaussianBlurBlitter {
   ) {
     const that = this;
     const pb = scope.$builder;
+    scope.$l.blurMultiplyVec = getBlurDirection(scope, type, that._phase);
     scope.incrementalGaussian = pb.vec3();
     scope.incrementalGaussian.x = pb.div(1, pb.mul(scope.sigma, Math.sqrt(2 * Math.PI)));
     scope.incrementalGaussian.y = pb.exp(pb.div(-0.5, pb.mul(scope.sigma, scope.sigma)));

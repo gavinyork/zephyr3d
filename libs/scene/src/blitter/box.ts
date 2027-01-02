@@ -1,6 +1,6 @@
 import type { BindGroup, PBShaderExp, PBInsideFunctionScope, PBGlobalScope } from '@zephyr3d/device';
 import type { BlitType } from './blitter';
-import { Blitter } from './blitter';
+import { Blitter, getBlurDirection } from './blitter';
 
 /**
  * Box-filter blitter
@@ -53,7 +53,7 @@ export class BoxFilterBlitter extends Blitter {
    * {@inheritDoc Blitter.setup}
    * @override
    */
-  setup(scope: PBGlobalScope, type: BlitType) {
+  setup(scope: PBGlobalScope, _type: BlitType) {
     const pb = scope.$builder;
     if (pb.shaderKind === 'fragment') {
       scope.blurSize = pb.float().uniform(0);
@@ -66,14 +66,6 @@ export class BoxFilterBlitter extends Blitter {
       if (!Number.isInteger(this._kernelSize) || this._kernelSize < 0 || (this._kernelSize & 1) === 0) {
         throw new Error(`GaussianBlurFilter.setupFilter() failed: invalid kernel size: ${this._kernelSize}`);
       }
-      scope.blurMultiplyVec =
-        type === 'cube'
-          ? this._phase === 'horizonal'
-            ? pb.vec3(1, 0, 0)
-            : pb.vec3(0, 1, 0)
-          : this._phase === 'horizonal'
-            ? pb.vec2(1, 0)
-            : pb.vec2(0, 1);
       scope.numBlurPixelsPerSide = pb.float((this._kernelSize + 1) / 2);
       scope.weight = pb.float(1 / this._kernelSize);
     }
@@ -102,6 +94,7 @@ export class BoxFilterBlitter extends Blitter {
   ) {
     const that = this;
     const pb = scope.$builder;
+    scope.$l.blurMultiplyVec = getBlurDirection(scope, type, that._phase);
     scope.d0 = that.readTexel(scope, type, srcTex, srcUV, srcLayer, sampleType);
     if (that._logSpace) {
       scope.avgValue = pb.vec4(scope.weight);

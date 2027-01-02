@@ -471,6 +471,37 @@ export abstract class Blitter {
   }
 }
 
+/**
+ * The direction in which a pass of a separable blur moves over the source texture, for use in
+ * {@link Blitter.filter}.
+ *
+ * @remarks
+ * For a cube texture it lies in the face that is written, whose two axes depend on the face: moving along
+ * the one that points out of the face would only look at the same place of it.
+ *
+ * @param scope - The shader scope
+ * @param type - The blit type
+ * @param phase - Which of the two passes
+ * @returns A vector of length one, of as many components as the texture coordinate
+ * @internal
+ */
+export function getBlurDirection(
+  scope: PBInsideFunctionScope,
+  type: BlitType,
+  phase: 'horizonal' | 'vertical'
+): PBShaderExp {
+  const pb = scope.$builder;
+  if (type !== 'cube') {
+    return phase === 'horizonal' ? pb.vec2(1, 0) : pb.vec2(0, 1);
+  }
+  // It is z that changes from left to right on the faces of +X and -X, and from top to bottom on those of
+  // +Y and -Y
+  const face = pb.float(scope.cubeFace);
+  return phase === 'horizonal'
+    ? pb.mix(pb.vec3(0, 0, 1), pb.vec3(1, 0, 0), pb.step(1.5, face))
+    : pb.mix(pb.vec3(0, 0, 1), pb.vec3(0, 1, 0), pb.step(1, pb.abs(pb.sub(face, 2.5))));
+}
+
 const blitProgramCache: {
   [hash: string]: BlitProgramInfo;
 } = {};
